@@ -1,0 +1,97 @@
+# 0012. Keep the host's secrets in the repository encrypted with SOPS and age, rather than in 1Password
+
+- Status: **Proposed. This is a decision for the maintainer**, who chooses between the two options below;
+  the recommendation is SOPS and age. Until it is accepted, roles take secrets as plain variables, so either
+  option fits them.
+- Date: 2026-12-23
+
+## Context
+
+The host needs secrets: the NAS's SMB credentials, the admin user's password hash, the DNS provider's token
+for ACME, Authelia's secrets, the VPN client's WireGuard private key, InfluxDB's tokens and password, the mail
+account speedtest-tracker sends with, the notifiarr key, and the like. Today they are in a plain `.env` on the
+host, made by hand. The design also needs the host's real, non-secret values (the domain, the NAS's address,
+the user name), which the project rule "Never commit real data" keeps out of git in plain text (decision D2 of
+the [design](../design.md#decisions-for-the-maintainer)).
+
+Constraints:
+
+- `ansible-pull` runs on the host, unattended, every 30 minutes and at boot ([ADR 0010](0010-sync-the-host-with-ansible-pull-and-no-control-machine.md)).
+- The repository is public.
+- The agents never hold a decryption key or a token (CLAUDE.md, rule 3); the agents' deny rules already
+  refuse `op` ([ADR 0006](0006-keep-the-host-secrets-for-one-command-and-the-1password-token-out-of-what-it-starts.md)).
+- The molecule tests use no credentials.
+
+The maintainer named two options in issue #2.
+
+### Option A: SOPS and age, in the repository
+
+Secrets live in `*.sops.yaml` files in the inventory (`inventories/home/host_vars/homeserver/secrets.sops.yaml`),
+their keys in clear and their values encrypted to two age recipients: the host's and the maintainer's. The
+`community.sops.sops` vars plugin decrypts them on the host during each run with the age identity at
+`/etc/home-server/age.key` (mode `0400`, root). The maintainer edits them with `sops` on their own machine and
+commits them through a PR.
+
+- For: decryption is local, so a run needs no network beyond GitHub and works at boot and during an outage of
+  any third party; secrets are versioned with the code that uses them, so a PR that adds a service and its
+  secret is one reviewable change (the diff shows which key changed, not the value); no rate limit; no
+  account or subscription; the gitleaks configuration already detects age private keys
+  (`dev/gitleaks.toml`), so a leaked identity is caught before commit.
+- Against: the encrypted values are public forever, so a later break of the cipher or a leak of the
+  identity exposes every past version (mitigated by a post-quantum age identity, which age supports, and by
+  rotating a secret's value, not only the key, after a leak); rotating the age key means re-encrypting every
+  file (`sops updatekeys`); `sops` is one more tool on the host and the maintainer's machine; the host's
+  identity is a single file that must be backed up (in the maintainer's 1Password, read by hand only).
+
+### Option B: a 1Password service account
+
+Secrets live in a 1Password vault that one service account can read. The host holds the token in
+`/etc/home-server/op.env` (mode `0400`, root), which the pull service loads; a lookup
+(`community.general.onepassword`, or `op read` through the CLI) reads each item during the run. The
+repository holds only the references (`op://<vault>/<item>/<field>`).
+
+- For: no secret, even encrypted, is ever in git; rotation and history are 1Password's; the maintainer already
+  uses 1Password and service accounts for the agents' host ([ADR 0006](0006-keep-the-host-secrets-for-one-command-and-the-1password-token-out-of-what-it-starts.md));
+  revoking the token cuts the host off at once.
+- Against: every run needs 1Password's API, so a run at boot without network, or during an outage, fails
+  before it changes anything; service accounts have hourly and daily request limits, and each secret is a
+  read (a full run with some thirty secrets, 48 runs a day, needs caching or `--only-if-changed` to stay
+  under them); the token reads every item in its vault from any machine until revoked, so it needs a vault of
+  its own; a value's change is invisible to git, so a PR cannot show that a service's secret was added with
+  it; the `op` CLI is a proprietary binary to install and keep current on the host.
+
+## Decision
+
+**Recommended: Option A, SOPS and age.** The deciding forces are the unattended pull at boot (local decryption
+has no network dependency and no rate limit) and reviewability (the secret's key travels in the same PR as the
+service that uses it). The detail, if accepted:
+
+- One age identity for the host (post-quantum), generated on the host at bootstrap; its public key, and the
+  maintainer's, are the recipients in `.sops.yaml` at the repository root. The host's private key never
+  leaves the host except as a backup in the maintainer's 1Password.
+- The real non-secret values (D2) are encrypted in the same files, which needs the maintainer to confirm that
+  a SOPS-encrypted value satisfies the "Never commit real data" project rule; otherwise they go in a
+  host-local file.
+- Roles never call `sops` themselves: they take variables, and only the inventory's vars plugin decrypts.
+
+The maintainer makes the final choice. If Option B is chosen, this record is rewritten to it before it is
+accepted, keeping these sections, and [plan-04](../../prds/plan-04-secrets-backend.md) follows Option B.
+
+## Alternatives considered
+
+- **Ansible Vault.** Built in, but one symmetric password for every secret, which must sit on the host in a
+  file, and whole-file encryption that hides which key changed in a PR.
+- **A plain `.env` on the host, as today.** Not reproducible from the repository, no history, no review.
+- **HashiCorp Vault or another secrets server.** A service to run, secure and back up, for one host.
+- **SOPS with a cloud KMS.** Ties the host's boot to a cloud account.
+
+## Consequences
+
+- Option A: `sops` (pinned by version and checksum) on the host, installed by `bootstrap.sh`, and on the
+  maintainer's machine; the `community.sops` collection in `requirements.yml`; `.sops.yaml` with the
+  recipients; the [Add a secret](../guides/add-a-secret.md) guide's SOPS procedure. Agents may write a new
+  key with a placeholder for the maintainer to fill, but never decrypt.
+- Option B: the `op` CLI on the host; a dedicated vault and service account; the
+  `community.general.onepassword` lookup; caching to stay inside the rate limits; the guide's 1Password
+  procedure. The agents' existing `op` deny rules stay as they are.
+- Either way, the molecule scenarios pass made-up values as plain variables and never touch the backend.

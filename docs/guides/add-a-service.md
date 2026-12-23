@@ -1,0 +1,69 @@
+# Add a service to a stack
+
+How a new service gets onto the host: a change to one stack's Compose file and its variables, tested, reviewed
+and pulled by the host. Planned: the stacks arrive with plan-07 to plan-10, the deployer with
+[plan-06](../../prds/plan-06-docker-and-compose-deployer.md); the decision is
+[ADR 0011](../adr/0011-deploy-one-compose-project-per-stack-with-ansible.md).
+
+## 1. Choose the stack
+
+| Stack | For |
+|---|---|
+| `proxy` | Reverse proxy, authentication, access control, remote access |
+| `monitoring` | Metrics, dashboards, uptime and speed checks |
+| `media` | Media servers and their automation, downloaders |
+| `home_automation` | Home Assistant and what talks to devices |
+
+A service that fits none of them is a new stack: a new folder under `stacks/` and an entry in
+`compose_stacks_enabled`, which deserves its own PRD.
+
+## 2. Add it to the stack's Compose file
+
+In `stacks/<stack>/compose.yaml`:
+
+- Pin the image by tag (never `latest`); Renovate moves it from then on.
+- Data under `${APPDATA}/<service>`, media under `${MEDIA_ROOT}`; no other host path.
+- `TZ=${TZ}`, and every other per-host value or secret as `${VARIABLE}`; no domain, address or secret in the
+  file.
+- Join the shared networks it needs (`proxy-net` to be routed by Traefik), declared `external: true`.
+- Traefik labels for its router, with the Authelia middleware if it has an admin UI.
+- `depends_on` only on services of the same stack.
+
+```yaml
+# stacks/monitoring/compose.yaml (example)
+services:
+  uptime:
+    image: example/uptime:1.2.3
+    environment:
+      - TZ=${TZ}
+    volumes:
+      - ${APPDATA}/uptime:/data
+    networks:
+      - proxy-net
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.uptime.rule=Host(`uptime.${DOMAIN}`)
+    restart: unless-stopped
+
+networks:
+  proxy-net:
+    external: true
+```
+
+## 3. Add its variables
+
+- A value that is neither secret nor real data: in `inventories/home/` and `inventories/example/`, under
+  `compose_stacks_env.<stack>`.
+- A secret or a real value: [Add a secret](add-a-secret.md), and a made-up value in `inventories/example/`
+  for the tests.
+
+## 4. Test, review, merge
+
+`make check` runs `docker compose config` on the stack with the example values in the `compose_stacks`
+scenario. Open the PR; once you merge it, the host's next run (or `systemctl start home-server-pull`) creates
+the container. Check it with `docker compose -p <stack> ps` on the host.
+
+## Removing a service
+
+Delete it from the Compose file: the deployer runs Compose with `remove_orphans`, so the container goes on the
+next run. Its data in `${APPDATA}` stays until you delete it.

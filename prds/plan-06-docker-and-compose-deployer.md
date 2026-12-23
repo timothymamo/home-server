@@ -1,0 +1,56 @@
+# PRD plan-06: Docker and the Compose stack deployer
+
+**Status:** Draft
+**Issue:** none yet. Opened when the maintainer accepts the plan (issue #2); the file is then renamed
+`<n>-docker-and-compose-deployer.md` ([prds/README.md](README.md#migration-plan)).
+
+## Problem
+
+Docker comes from DietPi's installer, its start delay "did not work", and the services are started by hand
+with `docker compose up` from one file. The stacks (plan-07 to plan-10) need an engine and a deployer first
+([ADR 0011](../docs/adr/0011-deploy-one-compose-project-per-stack-with-ansible.md)).
+
+## Outcome
+
+The `docker` role installs Docker Engine and the Compose plugin at pinned versions and starts Docker only once
+the NAS's shares are mounted; the `compose_stacks` role creates the shared networks and deploys each enabled
+stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only when a container changed.
+
+## Scope
+
+| | In scope | Out of scope |
+|---|---|---|
+| `docker` | Packages at pinned versions (source per D6, with a Renovate comment), `daemon.json` (log rotation), a drop-in with `RequiresMountsFor=` the shares, `docker_users` in the `docker` group | Rootless Docker; a socket proxy |
+| `compose_stacks` | Shared networks, copying stacks, rendering `.env` (`0600`), `docker_compose_v2` per stack in order, `compose_stacks_absent` | Any real stack (plan-07 onwards); a `hello` test stack lives under `molecule/` only |
+| Dependency | `community.docker` in `requirements.yml`, with the reason in the commit | Other collections |
+
+## Acceptance criteria
+
+- [ ] Given the `docker` scenario, then `docker-ce` (or the D6 equivalent) and the Compose plugin are
+  installed at `docker_version` and `docker_compose_version`, `docker compose version` runs, and
+  `/etc/docker/daemon.json` holds `docker_daemon_options`.
+- [ ] Then `/etc/systemd/system/docker.service.d/10-home-server.conf` has `RequiresMountsFor=` with each path
+  in `docker_requires_mounts`.
+- [ ] Given the `compose_stacks` scenario with a test stack, then `/opt/home-server/stacks/<stack>/` holds its
+  `compose.yaml` and a `.env` of mode `0600`, owner root, with each variable of `compose_stacks_env[<stack>]`,
+  and `docker compose config` in that folder passes.
+- [ ] Then a variable marked secret never appears in the converge output (`no_log`).
+- [ ] Converged twice, the second run reports no change.
+- [ ] Given a stack listed in neither `compose_stacks_enabled` nor `compose_stacks_absent`, then the role
+  leaves it alone.
+- [ ] The maintainer's apply: after a reboot Docker starts only once `findmnt` shows the shares, and the test
+  stack's container (if deployed on the host) runs.
+
+## Milestones
+
+1. [ ] The `docker` role and `molecule/docker/`.
+2. [ ] The `compose_stacks` role and `molecule/compose_stacks/`, with the shared networks.
+
+## Decisions and open questions
+
+- D6 (Docker packages) of the [design](../docs/design.md#decisions-for-the-maintainer).
+- The container cannot run the Docker daemon ([ADR 0013](../docs/adr/0013-test-the-roles-with-molecule-in-containers.md)):
+  the `docker_compose_v2` task is tested for its arguments only, or skipped in molecule by a variable, which
+  the PRD's first milestone settles.
+- `docker compose config` in the scenario needs the Compose plugin inside the container, installed by the
+  role under test.

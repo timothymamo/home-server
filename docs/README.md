@@ -1,9 +1,19 @@
 # Documentation
 
-The index of `home-server`'s documentation: every page, in reading order, grouped into the contributor
-guide, the architecture and the architecture decision records. The first PRD that adds a user guide adds
-its group above them. The
+The index of `home-server`'s documentation: every page, in reading order, grouped into the user guide, the
+design, the contributor guide, the architecture and the architecture decision records. The
 [README](../README.md) introduces the project; start there if you are new to it.
+
+## User guide
+
+[User guide](guides/README.md): how the maintainer bootstraps a host, how ansible-pull keeps it in sync, and
+how to add a service or a secret. The project is in planning: the guides describe the planned design.
+
+## Design
+
+[Design](design.md): the migration from the old setup to Ansible roles, Compose stacks and ansible-pull; the
+target layout, the secrets options, the testing approach, the mapping from the old repository, the decisions
+left to the maintainer and the milestones ([migration PRDs](../prds/README.md#migration-plan)).
 
 ## Contributor guide
 
@@ -31,6 +41,12 @@ supersedes it.
 - [0006. Read the host's secrets for one command from 1Password and keep its token out of what that command starts](adr/0006-keep-the-host-secrets-for-one-command-and-the-1password-token-out-of-what-it-starts.md)
 - [0007. Run the reviewer on DeepSeek, the releaser on Haiku and the AI reviewer on Sonnet](adr/0007-run-the-reviewer-on-deepseek-the-releaser-on-haiku-and-the-ai-reviewer-on-sonnet.md)
 - [0008. Choose the language at generation, through a language pack](adr/0008-language-pack.md)
+- [0009. Configure the home server host with Ansible roles](adr/0009-configure-the-host-with-ansible-roles.md)
+- [0010. Sync the host with ansible-pull on a systemd timer, with no control machine](adr/0010-sync-the-host-with-ansible-pull-and-no-control-machine.md)
+- [0011. Deploy the services as one Compose project per stack, with Ansible, ready for GitOps later](adr/0011-deploy-one-compose-project-per-stack-with-ansible.md)
+- [0012. Keep the host's secrets in the repository encrypted with SOPS and age, rather than in 1Password](adr/0012-choose-the-secrets-backend-sops-and-age-or-1password.md) (Proposed: the maintainer decides)
+- [0013. Test the host roles with molecule in containers, and leave what a container cannot show to the first apply](adr/0013-test-the-roles-with-molecule-in-containers.md)
+- [0014. Run the host on plain Debian 13 rather than DietPi](adr/0014-run-the-host-on-debian-rather-than-dietpi.md) (Proposed: the maintainer decides)
 
 ## Writing a page
 

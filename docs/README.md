@@ -47,6 +47,7 @@ supersedes it.
 - [0012. Keep the host's secrets in the repository encrypted with SOPS and age, rather than in 1Password](adr/0012-choose-the-secrets-backend-sops-and-age-or-1password.md) (Proposed: the maintainer decides)
 - [0013. Test the host roles with molecule in containers, and leave what a container cannot show to the first apply](adr/0013-test-the-roles-with-molecule-in-containers.md)
 - [0014. Run the host on plain Debian 13 rather than DietPi](adr/0014-run-the-host-on-debian-rather-than-dietpi.md) (Proposed: the maintainer decides)
+- [0015. Keep the host's real, non-secret values with the secrets, in the secrets backend](adr/0015-keep-the-real-host-values-with-the-secrets.md) (Proposed: the maintainer decides)
 
 ## Writing a page
 

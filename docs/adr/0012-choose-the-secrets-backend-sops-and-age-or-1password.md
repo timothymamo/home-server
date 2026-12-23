@@ -38,17 +38,24 @@ commits them through a PR.
   account or subscription; the gitleaks configuration already detects age private keys
   (`dev/gitleaks.toml`), so a leaked identity is caught before commit.
 - Against: the encrypted values are public forever, so a later break of the cipher or a leak of the
-  identity exposes every past version (mitigated by a post-quantum age identity, which age supports, and by
-  rotating a secret's value, not only the key, after a leak); rotating the age key means re-encrypting every
-  file (`sops updatekeys`); `sops` is one more tool on the host and the maintainer's machine; the host's
-  identity is a single file that must be backed up (in the maintainer's 1Password, read by hand only).
+  identity exposes every past version (mitigated by a post-quantum age identity, which age supports and
+  `sops` must be confirmed to accept, and by rotating a secret's value, not only the key, after a leak);
+  rotating the age key means re-encrypting every file (`sops updatekeys`); `sops` is one more tool on the host
+  and the maintainer's machine; the host's identity is a single file that must be backed up (in the
+  maintainer's 1Password, read by hand only); anyone can encrypt to the public recipients, so a PR could
+  replace an encrypted value with one of its author's choosing that the reviewer cannot read, which is why
+  only the maintainer changes the encrypted files (Decision); a new host's identity must be registered in
+  `.sops.yaml` before its first run can decrypt, so the bootstrap has two steps.
 
 ### Option B: a 1Password service account
 
 Secrets live in a 1Password vault that one service account can read. The host holds the token in
-`/etc/home-server/op.env` (mode `0400`, root), which the pull service loads; a lookup
-(`community.general.onepassword`, or `op read` through the CLI) reads each item during the run. The
-repository holds only the references (`op://<vault>/<item>/<field>`).
+`/etc/home-server/op-token` (mode `0400`, root, in `/etc/home-server`, mode `0700`), which the pull services
+load with systemd's `LoadCredential=`, so the token is a file in the unit's credentials directory and never in
+the environment every module and child process of the run would inherit (as it would with
+`EnvironmentFile=`); only a lookup (`community.general.onepassword` given the token, or `op read` through a
+wrapper that sets it for `op` alone) reads it, for each item during the run. The repository holds only the
+references (`op://<vault>/<item>/<field>`).
 
 - For: no secret, even encrypted, is ever in git; rotation and history are 1Password's; the maintainer already
   uses 1Password and service accounts for the agents' host ([ADR 0006](0006-keep-the-host-secrets-for-one-command-and-the-1password-token-out-of-what-it-starts.md));
@@ -58,7 +65,9 @@ repository holds only the references (`op://<vault>/<item>/<field>`).
   read (a full run with some thirty secrets, 48 runs a day, needs caching or `--only-if-changed` to stay
   under them); the token reads every item in its vault from any machine until revoked, so it needs a vault of
   its own; a value's change is invisible to git, so a PR cannot show that a service's secret was added with
-  it; the `op` CLI is a proprietary binary to install and keep current on the host.
+  it; a PR could add a reference to any item in the vault and render it somewhere readable, so review checks
+  every new reference against its PRD; the `op` CLI is a proprietary binary to install and keep current on
+  the host.
 
 ## Decision
 
@@ -66,12 +75,22 @@ repository holds only the references (`op://<vault>/<item>/<field>`).
 has no network dependency and no rate limit) and reviewability (the secret's key travels in the same PR as the
 service that uses it). The detail, if accepted:
 
-- One age identity for the host (post-quantum), generated on the host at bootstrap; its public key, and the
-  maintainer's, are the recipients in `.sops.yaml` at the repository root. The host's private key never
-  leaves the host except as a backup in the maintainer's 1Password.
-- The real non-secret values (D2) are encrypted in the same files, which needs the maintainer to confirm that
-  a SOPS-encrypted value satisfies the "Never commit real data" project rule; otherwise they go in a
-  host-local file.
+- One age identity for the host, post-quantum if the pinned `sops` release accepts age's post-quantum
+  recipients (to be confirmed before plan-04 relies on it; otherwise an X25519 identity first, rotated to a
+  post-quantum one once `sops` supports it). It is generated on the host by `bootstrap.sh`'s first step,
+  which prints its public key and stops before any run that decrypts; the maintainer adds that key to
+  `.sops.yaml` and re-encrypts (`sops updatekeys`) in a commit of their own, merges it, and only then runs
+  `bootstrap.sh --pull`. On a reinstall the maintainer pastes the backed-up identity instead, which is
+  already a recipient. The host's private key never leaves the host except as a backup in the maintainer's
+  1Password. Recipients in `.sops.yaml` at the repository root: the host's and the maintainer's.
+- Only the maintainer changes `.sops.yaml` and the `*.sops.yaml` files, in commits of their own (CLAUDE.md,
+  Project rules; CODEOWNERS). An agent's PR names a new variable in `inventories/example/` and in its PRD,
+  and the maintainer adds the encrypted value; an agent cannot add even a placeholder to an encrypted file
+  without the data key. How those commits reach `main` is decision D17 of the
+  [design](../design.md#decisions-for-the-maintainer).
+- The real non-secret values are encrypted in the same files if [ADR 0015](0015-keep-the-real-host-values-with-the-secrets.md)
+  (Proposed) is accepted as recommended; SSH public keys stay in plain text, without comments, so review
+  sees them.
 - Roles never call `sops` themselves: they take variables, and only the inventory's vars plugin decrypts.
 
 The maintainer makes the final choice. If Option B is chosen, this record is rewritten to it before it is
@@ -89,9 +108,10 @@ accepted, keeping these sections, and [plan-04](../../prds/plan-04-secrets-backe
 
 - Option A: `sops` (pinned by version and checksum) on the host, installed by `bootstrap.sh`, and on the
   maintainer's machine; the `community.sops` collection in `requirements.yml`; `.sops.yaml` with the
-  recipients; the [Add a secret](../guides/add-a-secret.md) guide's SOPS procedure. Agents may write a new
-  key with a placeholder for the maintainer to fill, but never decrypt.
-- Option B: the `op` CLI on the host; a dedicated vault and service account; the
-  `community.general.onepassword` lookup; caching to stay inside the rate limits; the guide's 1Password
-  procedure. The agents' existing `op` deny rules stay as they are.
+  recipients; the [Add a secret](../guides/add-a-secret.md) guide's SOPS procedure; a bootstrap in two steps.
+  Agents never touch the encrypted files and never decrypt.
+- Option B: the `op` CLI on the host; a dedicated vault and service account; the token delivered by
+  `LoadCredential=`; the `community.general.onepassword` lookup; caching to stay inside the rate limits; the
+  guide's 1Password procedure; a review rule for new `op://` references. The agents' existing `op` deny rules
+  stay as they are.
 - Either way, the molecule scenarios pass made-up values as plain variables and never touch the backend.

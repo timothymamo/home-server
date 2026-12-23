@@ -30,7 +30,9 @@ On the host, a systemd timer runs `ansible-pull`, which applies `playbooks/site.
 - **Roles never read the secrets backend.** Secrets reach roles as variables from the inventory layer, so the
   tests run without the backend.
 - **Stacks never depend on Ansible.** A stack's files are plain Compose that `docker compose` can run with a
-  `.env`; no Jinja in `stacks/`. Only `compose_stacks` reads `stacks/`. Checked by `docker compose config` in
+  `.env`; no Jinja and no literal host path in `stacks/` (data under `${APPDATA}` or `${MEDIA_ROOT}`, other
+  host paths only from the design's [allowlist](design.md#host-path-allowlist)). Only `compose_stacks` reads
+  `stacks/`. Checked by `docker compose config` in
   the `compose_stacks` scenario.
 - **Stacks never depend on each other.** No `depends_on` across stacks; shared networks are external and
   created by `compose_stacks`.
@@ -47,3 +49,9 @@ The ADRs behind this design, linked from the [index](README.md#architecture-deci
 - [0012](adr/0012-choose-the-secrets-backend-sops-and-age-or-1password.md): the secrets backend (Proposed).
 - [0013](adr/0013-test-the-roles-with-molecule-in-containers.md): molecule in containers.
 - [0014](adr/0014-run-the-host-on-debian-rather-than-dietpi.md): Debian rather than DietPi (Proposed).
+- [0015](adr/0015-keep-the-real-host-values-with-the-secrets.md): the real host values with the secrets
+  (Proposed).
+
+The design's [security model](design.md#security-model) states what the host trusts (anyone who can merge to
+`main` has root on it, so `main`'s protection is a precondition) and the risks left to the maintainer's
+decisions (D12 to D17).

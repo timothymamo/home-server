@@ -48,9 +48,13 @@ that accepts only keys and only the listed users, and the base packages with una
 
 ## Decisions and open questions
 
-- D7 (trim the package list) and D8 (no SSH key pair generated on the host) of the
-  [design](../docs/design.md#decisions-for-the-maintainer).
-- Until plan-04, the scenarios pass a made-up password hash and a made-up public key; the host's real ones come
-  from the secrets backend.
+- D7 (trim the package list), D8 (no SSH key pair generated on the host) and D2 (whether SSH public keys and
+  the user name are real data, [ADR 0015](../docs/adr/0015-keep-the-real-host-values-with-the-secrets.md)) of
+  the [design](../docs/design.md#decisions-for-the-maintainer).
+- The scenarios pass a made-up password hash and a made-up public key. On the host, the password hash comes
+  from the secrets backend (plan-04); the public keys, without their comments, are plain text in
+  `inventories/home/` where review sees them (recommended), or encrypted if D2 decides they are real data.
+- `sudo` with a password fixes defect 3 only while the admin user is not in the `docker` group (D15,
+  plan-06).
 - Lock-out guard: the `ssh` role asserts `ssh_authorized_keys` is not empty before it disables password
   login.

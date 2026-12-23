@@ -10,18 +10,21 @@ design is in [the design](../design.md#the-ansible-pull-flow).
 | Unit | When | What |
 |---|---|---|
 | `home-server-pull.timer` | 5 minutes after boot, then every 30 minutes (up to 5 minutes' random delay) | Starts `home-server-pull.service` |
-| `home-server-pull.service` | From the timer, or by hand | `ansible-pull` of `playbooks/site.yml` from the ref in `/etc/home-server/pull.env`, only if a new commit arrived |
-| `home-server-pull-full.timer` | Once a day | The same run without `--only-if-changed`, which puts back anything that drifted |
-| `home-server-pull-failure.service` | When a run fails | Notifies you (mail by default) |
+| `home-server-pull.service` | From its timer, or by hand | `ansible-pull` of the playbook in `/etc/home-server/pull.env` (`playbooks/site.yml` by default) from the ref there, only if a new commit arrived |
+| `home-server-pull-full.timer` | Once a day | Starts `home-server-pull-full.service` |
+| `home-server-pull-full.service` | From its timer, or by hand | The same run without `--only-if-changed`, which puts back anything that drifted |
+| `home-server-pull-failure.service` | When either run fails | Notifies you (mail by default) with the failed unit and the end of its journal |
 
-A merged PR reaches the host within about half an hour. Runs never overlap.
+A merged PR reaches the host within about half an hour. Both services take the same lock
+(`flock /run/lock/home-server-pull.lock`), so when one fires while the other runs, it waits: two runs never
+overlap.
 
 ## Everyday commands (on the host, as root)
 
 ```bash
 systemctl start home-server-pull         # apply now, if main has a new commit
 systemctl start home-server-pull-full    # apply now, whatever changed
-journalctl -u home-server-pull -n 100    # the last run's output
+journalctl -u home-server-pull -u home-server-pull-full -n 100   # the last runs' output
 systemctl list-timers 'home-server-*'    # when the next runs are
 cat /var/lib/home-server/last-success    # when a run last succeeded
 ```
@@ -55,6 +58,19 @@ Rolling back a change means reverting its PR on `main`; pinning is for the time 
 A change to the `pull` role or `ansible.cfg` that breaks the run cannot be fixed by the next run. Pin the last
 good commit as above and start a run by hand over SSH. If even that fails, run the command from
 `/etc/systemd/system/home-server-pull.service` by hand to see the error.
+
+## Cut the host off
+
+The host runs whatever `main` holds, as root ([design: trust boundary](../design.md#trust-boundary-and-its-preconditions)).
+If you suspect `main` or one of its writers is compromised, stop it applying at once, then investigate:
+
+```bash
+systemctl disable --now home-server-pull.timer home-server-pull-full.timer
+# or keep the timers and pin the last commit you trust:
+#   HOME_SERVER_REF=<full-commit-sha> in /etc/home-server/pull.env
+```
+
+Re-enable the timers only once `main`'s protection is checked again (the preconditions in the design).
 
 ## What never happens
 

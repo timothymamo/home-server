@@ -20,7 +20,7 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
 
 | | In scope | Out of scope |
 |---|---|---|
-| `docker` | Packages at pinned versions (source per D6, with a Renovate comment), `daemon.json` (log rotation), a drop-in with `RequiresMountsFor=` the shares, `docker_users` in the `docker` group | Rootless Docker; a socket proxy |
+| `docker` | Packages at pinned versions (source per D6, with a Renovate comment), `daemon.json` (log rotation), a drop-in with `RequiresMountsFor=` the shares, `docker_users` in the `docker` group, empty by default (D15) | Rootless Docker; the socket proxy itself (a service of the proxy stack, plan-07, if D13 chooses it) |
 | `compose_stacks` | Shared networks, copying stacks, rendering `.env` (`0600`), `docker_compose_v2` per stack in order, `compose_stacks_absent` | Any real stack (plan-07 onwards); a `hello` test stack lives under `molecule/` only |
 | Dependency | `community.docker` in `requirements.yml`, with the reason in the commit | Other collections |
 
@@ -31,6 +31,10 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
   `/etc/docker/daemon.json` holds `docker_daemon_options`.
 - [ ] Then `/etc/systemd/system/docker.service.d/10-home-server.conf` has `RequiresMountsFor=` with each path
   in `docker_requires_mounts`.
+- [ ] Then, with the default `docker_users: []`, the `docker` group has no member (D15); with a user listed,
+  that user is a member.
+- [ ] Then `/opt/home-server/stacks` and each stack's folder and files are owned by root and not writable by
+  group or others.
 - [ ] Given the `compose_stacks` scenario with a test stack, then `/opt/home-server/stacks/<stack>/` holds its
   `compose.yaml` and a `.env` of mode `0600`, owner root, with each variable of `compose_stacks_env[<stack>]`,
   and `docker compose config` in that folder passes.
@@ -48,7 +52,11 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
 
 ## Decisions and open questions
 
-- D6 (Docker packages) of the [design](../docs/design.md#decisions-for-the-maintainer).
+- D6 (Docker packages), D13 (the Docker socket: a filtering proxy or the accepted risk) and D15 (the admin
+  user in the `docker` group, which is root without a password and undoes defect 3's fix and the root-only
+  `.env` modes: recommended none, with `sudo docker`) of the
+  [design](../docs/design.md#decisions-for-the-maintainer), and its
+  [security model](../docs/design.md#security-model).
 - The container cannot run the Docker daemon ([ADR 0013](../docs/adr/0013-test-the-roles-with-molecule-in-containers.md)):
   the `docker_compose_v2` task is tested for its arguments only, or skipped in molecule by a variable, which
   the PRD's first milestone settles.

@@ -21,8 +21,8 @@ change and rotate one; the agents and the tests never need the backend.
 
 | | In scope | Out of scope |
 |---|---|---|
-| Option A (SOPS and age) | `.sops.yaml` with the recipients, `community.sops` in `requirements.yml`, the vars plugin enabled in `ansible.cfg`, `inventories/home/host_vars/homeserver/secrets.sops.yaml` with the values plan-02 and plan-03 need, `bootstrap.sh` generating the host's age identity and installing a pinned `sops` | Encrypting the stacks' secrets (each stack's PRD adds its own) |
-| Option B (1Password) | The `op` CLI on the host via `bootstrap.sh`, the token file and its `EnvironmentFile=` in the pull service, lookups in `inventories/home/`, caching within a run | A 1Password Connect server |
+| Option A (SOPS and age) | `community.sops` in `requirements.yml`, the vars plugin enabled in `ansible.cfg`, the variable names plan-02 and plan-03 need in `inventories/example/`, `bootstrap.sh`'s first step generating the host's age identity (post-quantum if the pinned `sops` accepts it, else X25519), printing its public key and stopping, and installing a pinned `sops`; by the maintainer, in commits of their own: `.sops.yaml` with the recipients and `inventories/home/host_vars/homeserver/secrets.sops.yaml` with the values | Encrypting the stacks' secrets (each stack's PRD names its own; the maintainer encrypts them) |
+| Option B (1Password) | The `op` CLI on the host via `bootstrap.sh`, the token file `/etc/home-server/op-token` delivered to both pull services by `LoadCredential=` (never `EnvironmentFile=`), lookups in `inventories/home/` that alone read it, caching within a run | A 1Password Connect server |
 | Both | The [Add a secret](../docs/guides/add-a-secret.md) guide made exact; the bootstrap guide's key step | Rotating the agents' own secrets ([ADR 0006](../docs/adr/0006-keep-the-host-secrets-for-one-command-and-the-1password-token-out-of-what-it-starts.md)) |
 
 ## Acceptance criteria
@@ -31,24 +31,41 @@ change and rotate one; the agents and the tests never need the backend.
   backend's (`*.sops.yaml`, or none with Option B) holds a value from the host.
 - [ ] Given Option A, then every value in `secrets.sops.yaml` is encrypted (`sops` metadata present, no
   plain value), and `.sops.yaml` lists exactly the host's and the maintainer's age public keys.
-- [ ] Given Option B, then the pull service's unit has `EnvironmentFile=/etc/home-server/op.env`, and the
-  inventory references items only by `op://` reference.
+- [ ] Given Option A, then no commit of an agent's PR touches `.sops.yaml` or a `*.sops.yaml` file, and
+  CODEOWNERS names the maintainer for them.
+- [ ] Given Option B, then both pull services have `LoadCredential=op-token:/etc/home-server/op-token` and no
+  `EnvironmentFile=` or `Environment=` holding the token; the inventory references items only by `op://`
+  reference, each one named in a PRD; and the `pull` scenario shows `/etc/home-server` root-owned, mode
+  `0700`, and `/etc/home-server/op-token` root-owned, mode `0400`, when present.
 - [ ] Given the `site` scenario, then it still converges with plain made-up values and no backend.
-- [ ] Given `bootstrap.sh`, then the key file it writes is mode `0400`, owner root, and the script never
-  echoes the key.
-- [ ] The maintainer's apply: an `ansible-pull` run on the host sets the admin user's password hash and
-  authorized keys from the backend, and `journalctl -u home-server-pull` shows no secret value.
+- [ ] Given `bootstrap.sh`, then the key file it writes is mode `0400`, owner root, written under
+  `umask 077`; the script reads a pasted key with `read -rs` and never echoes it; with a newly generated age
+  identity it prints the public key and stops before any `ansible-pull`, and `--pull` runs the first one.
+- [ ] Given Option A, then the plan notes which `sops` release is pinned and whether it accepts age's
+  post-quantum recipients, and the identity type follows from it.
+- [ ] The maintainer's apply: an `ansible-pull` run on the host sets the admin user's password hash from the
+  backend, and `journalctl -u home-server-pull` shows no secret value.
 
 ## Milestones
 
-1. [ ] The maintainer accepts ADR 0012 with one option (status Accepted).
-2. [ ] The backend's wiring: configuration, inventory, bootstrap step, guide.
-3. [ ] The plan-02 and plan-03 values moved into the backend.
+1. [ ] The maintainer accepts ADR 0012 with one option (status Accepted), and decides D2 (ADR 0015) and D17.
+2. [ ] The backend's wiring: configuration, the variable names in `inventories/example/`, bootstrap step,
+   guide (an agent's PR).
+3. [ ] The plan-02 and plan-03 values put in the backend: `.sops.yaml` and the encrypted files, or the vault
+   (the maintainer, in commits of their own).
 
 ## Decisions and open questions
 
-- D1 and D2 of the [design](../docs/design.md#decisions-for-the-maintainer).
-- The maintainer alone creates the key, encrypts the values or fills the vault; an agent's PR may add a key
-  with a placeholder value that the maintainer replaces before merging.
+- D1, D2 ([ADR 0015](../docs/adr/0015-keep-the-real-host-values-with-the-secrets.md)) and D17 (how the
+  maintainer's own commits reach `main`) of the [design](../docs/design.md#decisions-for-the-maintainer).
+- The maintainer alone creates the key, edits `.sops.yaml` and the encrypted files, or fills the vault, in
+  commits of their own (CLAUDE.md, Project rules). An agent's PR names each variable in `inventories/example/`
+  with a made-up value and in its PRD; it cannot add a placeholder to an encrypted file, since that needs the
+  data key.
+- The bootstrap has two steps with SOPS: a new host's identity is registered in `.sops.yaml` (the maintainer's
+  merge) between `bootstrap.sh` and `bootstrap.sh --pull`; a reinstall pastes the backed-up identity, already a
+  recipient.
+- SSH public keys stay in plain text, without comments, unless D2 decides otherwise (plan-02); the password
+  hash is encrypted.
 - Option A adds `sops` to the host and the maintainer's machine; testing the vars plugin in molecule would add
   `sops` and `age` to the VM (CLAUDE.md, rule 11: the maintainer adds them) and is optional.

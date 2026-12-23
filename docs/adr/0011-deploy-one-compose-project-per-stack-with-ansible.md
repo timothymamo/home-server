@@ -6,7 +6,7 @@
 
 ## Context
 
-The old setup runs 30 services from one Compose file. One `docker compose up` touches all of them, one
+The old setup runs 27 services from one Compose file. One `docker compose up` touches all of them, one
 mistake in the file stops all of them, and unrelated services (the media automation and Home Assistant) are
 coupled by `depends_on`. The maintainer wants the services split into stacks (proxy, media, monitoring, home
 automation), deployed by Ansible, with the option of moving them to a GitOps tool later.
@@ -24,14 +24,18 @@ copies each enabled stack to `/opt/home-server/stacks/<stack>/`, renders its `.e
 - No `depends_on` across stacks; the order and the services' own retries replace it.
 - A stack leaves the deployment only when listed in `compose_stacks_absent`, never by being dropped from the
   enabled list, so moving a stack to another deployer does not take it down.
-- Images stay pinned by tag; Renovate's Compose manager moves them, as in the old repository.
+- Images are pinned by tag and digest (`<name>:<tag>@sha256:<digest>`), so a tag re-pushed upstream reaches
+  the host only through a PR; Renovate's Compose manager moves both, with `pinDigests`.
+- No literal host path: data under `${APPDATA}` or `${MEDIA_ROOT}`, and any other host path or device one
+  of the named variables of the design's
+  [host-path allowlist](../design.md#host-path-allowlist).
 
 ## Alternatives considered
 
 - **One Compose file, as today.** Keeps the coupling the split is meant to remove.
 - **Compose files as Jinja templates rendered by Ansible.** Simpler variable handling, but a GitOps tool
   could not deploy them without Ansible, and Renovate cannot read a template reliably.
-- **One Compose project per service.** Thirty projects, and the services that belong together (gluetun and
+- **One Compose project per service.** Twenty-seven projects, and the services that belong together (gluetun and
   Transmission) would need external networks for every link.
 - **Ansible's `docker_container` module per container.** Replaces Compose altogether; no GitOps path and
   every service rewritten as tasks.
@@ -46,4 +50,8 @@ copies each enabled stack to `/opt/home-server/stacks/<stack>/`, renders its `.e
   this one's deployer part ([design: later, GitOps for Compose](../design.md#later-gitops-for-compose)).
 - molecule can check each stack with `docker compose config` (no daemon), but cannot start it; that is the
   maintainer's first apply.
-- Every stack's PRD lists its `.env` variables and which are secret.
+- Every stack's PRD lists its `.env` variables and which are secret, and its implementing PRDs are
+  [plan-07](../../prds/plan-07-proxy-stack.md) to [plan-10](../../prds/plan-10-home-automation-stack.md).
+- The stacks keep the host access the old file gives some services (the Docker socket, privileged
+  containers, host networking); decisions D13 and D14 of the
+  [design](../design.md#decisions-for-the-maintainer) say whether that is narrowed or accepted.

@@ -81,5 +81,8 @@ and every admin UI behind Authelia on HTTPS, reachable from the network only thr
   This PRD does not start before they are decided.
 - fail2ban reads the host's auth log through `${AUTH_LOG}`, which needs `rsyslog` (plan-02).
 - fail2ban (host network) calls back to its UI on `127.0.0.1`, so fail2ban-ui keeps a loopback-only port.
+- The socket proxy's path rules are anchored at both ends, allow the optional `/v1.NN` prefix and match the
+  path after normalisation (no `..` or `//` route to `archive`); the refusal checks include the versioned
+  form (`/v1.47/containers/{id}/archive`).
 - wg-easy keeps the `/lib/modules` mount (`${HOST_MODULES_DIR}`, read-only) to load the WireGuard module, as
   today.

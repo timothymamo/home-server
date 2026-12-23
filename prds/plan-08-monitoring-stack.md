@@ -41,7 +41,9 @@ Authelia.
   `/proc/<pid>/environ` and `/proc/<pid>/root` of every process of its own uid, so Telegraf as `${PUID}`
   would read the media services' secrets. The `compose_stacks` scenario's `docker compose config` output
   shows no `privileged` and the `user:`, and asserts that the uid differs from `PUID` and from the admin
-  user's uid.
+  user's uid, and the gid (`TELEGRAF_GID`) from `PGID` and from every group of the admin user's. The PRD
+  recommends `TELEGRAF_UID`/`TELEGRAF_GID` always, chosen outside the host's uid and gid ranges: an image's
+  fixed `telegraf` uid can match a host system account that owns files.
 - [ ] Then the file holds no literal host path: every volume source starts with `${APPDATA}` (a row of the
   appdata layout), is relative to the stack's folder, or is `${HOST_PROC}`, `${HOST_SYS}`,
   `${HOST_OS_RELEASE}`, `${LAST_SUCCESS_FILE}`, `${DOCKER_SOCKET}` or, only if this PRD says why the disk
@@ -82,5 +84,10 @@ Authelia.
   filesystem's usage, or the narrow mounts suffice: settled in the first milestone; if `/` stays, it is
   readable only as Telegraf's dedicated uid, which cannot read root-only files and owns no file of the host's
   or another service's.
+- The socket proxy's path rules are anchored at both ends, allow the optional `/v1.NN` prefix and match the
+  path after normalisation (no `..` or `//` route to `archive`); the refusal checks include the versioned
+  form (`/v1.47/containers/{id}/archive`).
+- The last-success stamp is a single-file bind mount, which keeps the old inode if the file is replaced by a
+  rename: the backup writes it in place, or the scenario asserts the metric updates.
 - Whether Home Assistant's InfluxDB variables (`HA_INFLUXDB_*` in the old `.env-example`) are still used by
   Home Assistant's own config: the maintainer checks during plan-10.

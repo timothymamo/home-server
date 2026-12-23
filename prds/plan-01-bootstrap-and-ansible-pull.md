@@ -71,8 +71,8 @@ logs to the journal, and tells the maintainer when a run fails. At this point th
   `bootstrap.sh --host-only` and the maintainer do.
 - [ ] Then in `bootstrap.sh` the `systemd-run` command's values (`'${HOME_SERVER_REPO}'`, `'${HOME_SERVER_REF}'`,
   `'${HOME_SERVER_PLAYBOOK}'`) are single-quoted, so systemd expands them from `EnvironmentFile=`, not the
-  root shell; it passes `-p Environment=HOME_SERVER_PLAYBOOK=playbooks/site.yml` before the
-  `EnvironmentFile=`, as the units do; and it passes only the chosen backend's property, never both, since
+  root shell; it passes `-p Environment=HOME_SERVER_PLAYBOOK=playbooks/site.yml` as the default, as the
+  units do (a value in the `EnvironmentFile=` overrides it whatever the order); and it passes only the chosen backend's property, never both, since
   `LoadCredential=` of a missing file fails the unit.
 - [ ] Given the guides, then the reinstall step after the restore sets `HOME_SERVER_PLAYBOOK=playbooks/site.yml`
   in `pull.env` (it never deletes the line and relies on nothing else), removes

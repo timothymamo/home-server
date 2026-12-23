@@ -20,7 +20,7 @@ that accepts only keys and only the listed users, and the base packages with una
 
 | | In scope | Out of scope |
 |---|---|---|
-| `users` | Admin user, groups, login shell, sudoers drop-in requiring a password, password hash variable | The shell's dotfiles (plan-03); the hash's real value (plan-04) |
+| `users` | Admin user, groups, login shell, sudoers drop-in requiring a password, password hash variable; the services' account for `PUID`/`PGID` (no login, no `sudo`, not in `docker`) | The shell's dotfiles (plan-03); the hash's real value (plan-04) |
 | `ssh` | `sshd_config.d` drop-in (no root login, no password login, `AllowUsers`), authorized keys | Port knocking, 2FA |
 | `packages` | Base list (decision D7), unattended upgrades, `rsyslog` enabled, time zone, locale | Docker (plan-06); starship and vim plugins (plan-03) |
 
@@ -28,6 +28,11 @@ that accepts only keys and only the listed users, and the base packages with una
 
 - [ ] Given the `users` scenario with `users_admin_name: admin`, then the user exists with the listed groups
   and shell, and `/etc/sudoers.d/` holds a drop-in for it without `NOPASSWD`, which `visudo -c` accepts.
+- [ ] Then the services' account (`users_service_name`, the stacks' `PUID`/`PGID`) exists with a `nologin`
+  shell, no sudoers entry and no `docker` membership, its uid differs from the admin user's uid and its gid
+  from every group of the admin user's. Whoever runs as `PUID` reads `/proc/<pid>/environ` and
+  `/proc/<pid>/root` of every `PUID` container and the secret files readable by `PUID`, so the admin user
+  must not be that account (keeping 1000 is only the accepted-risk option beside D15).
 - [ ] Given the `ssh` scenario, then `/etc/ssh/sshd_config.d/10-home-server.conf` sets `PermitRootLogin no`,
   `PasswordAuthentication no` and `AllowUsers` to the listed users, `sshd -t` passes, and the admin user's
   `authorized_keys` holds exactly `ssh_authorized_keys`, mode `0600`.

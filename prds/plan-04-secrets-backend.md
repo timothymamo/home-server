@@ -23,7 +23,7 @@ change and rotate one; the agents and the tests never need the backend.
 |---|---|---|
 | Option A (SOPS and age) | `community.sops` in `requirements.yml`, the vars plugin enabled in `ansible.cfg`, the variable names plan-02 and plan-03 need in `inventories/example/`, `bootstrap.sh`'s first step generating the host's age identity (post-quantum if the pinned `sops` accepts it, else X25519), printing its public key and stopping, and installing a pinned `sops`; by the maintainer, in commits of their own: `.sops.yaml` with the recipients and `inventories/home/host_vars/homeserver/secrets.sops.yaml` with the values | Encrypting the stacks' secrets (each stack's PRD names its own; the maintainer encrypts them) |
 | Option B (1Password) | The `op` CLI on the host via `bootstrap.sh`, the token file `/etc/home-server/op-token` delivered to both pull services by `LoadCredential=` (never `EnvironmentFile=`), lookups in `inventories/home/` that alone read it, caching within a run | A 1Password Connect server |
-| CI (Option A) | A workflow under `.github/workflows/` (a later `.github` change, in this PRD's wiring milestone) with two checks made required on `main`: every value in every `*.sops.yaml` is encrypted; a PR that changes `.sops.yaml` or a `*.sops.yaml` fails unless its author is the maintainer. The workflow file added to CODEOWNERS. The guide recommends a pre-commit hook on the maintainer's machine running the same encrypted-values check | Checks on the maintainer's machine beyond that hook |
+| CI (Option A) | A workflow under `.github/workflows/` (a later `.github` change, in this PRD's wiring milestone) with two checks made required on `main`: every value in every `*.sops.yaml` is encrypted; a PR that changes `.sops.yaml` or a `*.sops.yaml` fails unless the maintainer opened it and signed (or merged on GitHub) every commit that touches one, checked from the base branch's copy of the workflow. The workflow file added to CODEOWNERS. The guide recommends a pre-commit hook on the maintainer's machine running the same encrypted-values check | Checks on the maintainer's machine beyond that hook |
 | Both | The [Add a secret](../docs/guides/add-a-secret.md) guide made exact; the bootstrap guide's key step; `bootstrap.sh --pull` running its first run through `systemd-run` with the backend's property | Rotating the agents' own secrets ([ADR 0006](../docs/adr/0006-keep-the-host-secrets-for-one-command-and-the-1password-token-out-of-what-it-starts.md)) |
 
 ## Acceptance criteria
@@ -35,14 +35,18 @@ change and rotate one; the agents and the tests never need the backend.
 - [ ] Given Option A, then no commit of an agent's PR touches `.sops.yaml` or a `*.sops.yaml` file, and
   CODEOWNERS names the maintainer for them.
 - [ ] Given Option A, then CI has two required checks on `main`: one fails when any value in a `*.sops.yaml`
-  is not encrypted, the other fails a PR that changes `.sops.yaml` or a `*.sops.yaml` unless its author is the
-  maintainer; a test PR from the agents' account that touches one fails, and CODEOWNERS names the maintainer
-  for the workflow that runs them. The author check looks at the author of every commit in the PR, not only
-  the PR's author (a writer could push into an open maintainer PR). Since a `pull_request` workflow runs the
-  PR's own copy, the check runs from the base branch's copy (`pull_request_target` with no checkout of the
-  PR's code, `permissions: contents: read, pull-requests: read`, the changed files and the commits' authors
-  from the API), or else it also fails any PR that changes that workflow file unless the maintainer wrote
-  every commit.
+  is not encrypted, the other fails a PR that changes `.sops.yaml` or a `*.sops.yaml` unless the maintainer
+  made it; a test PR from the agents' account that touches one fails, and CODEOWNERS names the maintainer
+  for the workflow that runs them (the human layer).
+  - The identity check MUST run from the base branch's copy, since a `pull_request` run uses the PR's own
+    copy of the workflow: `pull_request_target`, no checkout of the PR's code, `permissions: contents: read,
+    pull-requests: read`, no secret referenced, and every value that comes from the PR (file names, branch,
+    title) passed to `run:` through `env:`, never by `${{ }}` inside `run:`.
+  - It trusts only what a pusher cannot forge, never a commit's author name or email (set by whoever pushes):
+    the PR's author (`pull_request.user.login`) is the maintainer, and every commit that touches an encrypted
+    file is either signed with `verification.verified: true` and resolving to the maintainer's account, or a
+    web-flow commit made by a merge on GitHub. An option to weigh: a ruleset that lets only the maintainer
+    create branches under one prefix, and the check requires encrypted-file PRs to come from that prefix.
 - [ ] Given D17's recommendation, then the ruleset's only bypass is the maintainer's account in the mode "for
   pull requests only", and the guide has the maintainer merge an encrypted-value PR on GitHub only once its
   checks pass.

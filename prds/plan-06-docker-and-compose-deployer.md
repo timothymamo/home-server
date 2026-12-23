@@ -44,7 +44,8 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
 - [ ] Then each secret file of `compose_stacks_secret_files[<stack>]` is rendered beside the stack's `.env`,
   owner root and readable only by root and the service's own uid.
 - [ ] Then, with `PLEX_TRANSCODE_DIR` set, `/var/cache/home-server` is root, mode `0755`, and the folder is
-  the media stack's `PUID`:`PGID`, mode `0700`; when the path is a symlink the role fails and changes
+  the media stack's `PUID`:`PGID` (the `users` role's service account, never the admin user's uid or gids,
+  plan-02), mode `0700`; when the path is a symlink the role fails and changes
   nothing.
 - [ ] Converged twice, the second run reports no change.
 - [ ] Given a stack listed in neither `compose_stacks_enabled` nor `compose_stacks_absent`, then the role
@@ -68,5 +69,8 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
 - The container cannot run the Docker daemon ([ADR 0013](../docs/adr/0013-test-the-roles-with-molecule-in-containers.md)):
   the `docker_compose_v2` task is tested for its arguments only, or skipped in molecule by a variable, which
   the PRD's first milestone settles.
+- Compose `secrets: file:` outside Swarm bind-mounts the host file with its host owner and mode (`uid`, `gid`
+  and `mode` are ignored), so the scenario asserts each secret file's exact owner and mode (for example
+  `root:<service gid>` `0640`).
 - `docker compose config` in the scenario needs the Compose plugin inside the container, installed by the
   role under test.

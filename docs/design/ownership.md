@@ -39,10 +39,16 @@ folders are the [exceptions](#ownership-exceptions) below.
 
 - `/srv/appdata` itself: owner root, group `users_appdata_group`, mode `0750`, so the admin user can list it
   and no other user can.
-- Every folder under it: owner `users_service_uid`, group `users_appdata_gid`, with the setgid bit (`2775` for
-  folders), so files the services create inherit the appdata group; their mode is the service's own umask
-  (`022` in most images), which gives the group read access. The admin user reads them through the group and
-  changes them with `sudo`.
+- Every folder under it: owner `users_service_uid`, group `users_appdata_gid`, mode `2750`: the setgid bit,
+  so files the services create inherit the appdata group, and the group can read but **never write**. Files
+  take the service's own umask (`022` in most images), which gives the group read access and no more. A
+  folder is `2755` only where a service that is neither its owner nor in its group must read it, and only as
+  a listed [exception](#ownership-exceptions); no folder under `/srv/appdata` has group write except a listed
+  exception.
+- The admin user reads through the group and changes anything with `sudo`, never directly. Group write would
+  let the admin user, or anything running as it, change a service's configuration without the password: Home
+  Assistant's configuration, for one, can run commands in a privileged container on the host network, so
+  write access to its folder is root on the host.
 - The appdata holds secrets of its own (Authelia's configuration, Home Assistant's `secrets.yaml`, the \*arr
   API keys): reading it through the group is the access the maintainer asked for, and it is why the admin
   user's password-protected `sudo` and D15 still matter. A folder whose files must not be group-readable is
@@ -68,13 +74,22 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
 `/usr/local/sbin/home-server-restore <source>`, so the cut-over and a reinstall run the same tested steps:
 
 1. Refuse unless `/etc/home-server/restore-pending` exists (no stack runs and no backup runs meanwhile).
-2. `rsync --archive` from the source (a snapshot or copy of the backup share) into `/srv/appdata`.
-3. `chown -R -h -P <backup_restore_owner>:<backup_restore_group> /srv/appdata/*`: `-P` never follows a
-   symlink while recursing and `-h` changes a symlink itself, never its target, so a symlink in the NAS copy
-   that points outside `/srv/appdata` (to `/etc`, say) changes nothing outside it.
-4. Set the setgid bit on every folder (`find /srv/appdata -type d -exec chmod g+s {} +`, which does not follow
-   symlinks).
-5. Apply the exceptions, in the order listed, with `chown -R -h -P` and, where an entry gives one, `chmod`.
+2. `rsync --archive --no-devices --no-specials` from the source (a snapshot or copy of the backup share) into
+   `/srv/appdata`: no device node, socket or FIFO from the NAS copy is created on the host.
+3. `find /srv/appdata -mindepth 1 -exec chown -h <backup_restore_owner>:<backup_restore_group> {} +`: `find`
+   never follows a symlink (its default, `-P`) and `chown -h` changes a symlink itself, never its target, so a
+   symlink in the NAS copy that points outside `/srv/appdata` (to `/etc`, say) changes nothing outside it.
+   Unlike a glob (`/srv/appdata/*`), it also reaches top-level dotfiles and does not fail on an empty folder.
+4. Set every folder to `2750` and take group and other write from every file
+   (`find /srv/appdata -mindepth 1 -type d -exec chmod 2750 {} +`,
+   `find /srv/appdata -mindepth 1 -type f -exec chmod go-w {} +`; `find` does not follow symlinks).
+5. Apply the exceptions, in the order listed. For each, refuse (and stop with an error) when the path, or any
+   of its components below `/srv/appdata`, is a symlink, or when its `realpath` is not under `/srv/appdata`.
+   Then `find -P /srv/appdata/<path> -exec chown -h <owner>:<group> {} +` and, where the entry gives a mode,
+   `find -P /srv/appdata/<path> \( -type d -o -type f \) -exec chmod <mode> {} +`. Never `chown -R` or
+   `chmod -R`, which would follow a symlinked path given on the command line.
+6. Clear setuid and setgid on every regular file (`find /srv/appdata -type f -perm /6000 -exec chmod ug-s {} +`),
+   so no file from the NAS copy runs with another user's rights. Folders keep their setgid bit.
 
 `backup_restore_owner` and `backup_restore_group` default to nothing and are set in the inventory to the
 service account's uid and the appdata gid.
@@ -98,7 +113,7 @@ The real list is the maintainer's, from the mini-PC inventory.
 
 ## To confirm against the mini-PC inventory
 
-**To confirm against the mini-PC inventory:** the plan above assumes what the old repository shows. The
+The plan above assumes what the old repository shows. The
 maintainer's inventory of the mini-PC may change it in these places, each a step of the cut-over
 ([#16](../../prds/16-cut-over-and-decommission.md)):
 

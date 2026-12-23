@@ -35,6 +35,11 @@ that accepts only keys and only the listed users, and the base packages with una
   assert message if a fixed uid or gid is already taken by another account or group. Whoever runs as `PUID` reads `/proc/<pid>/environ` and
   `/proc/<pid>/root` of every `PUID` container and the secret files readable by `PUID`, so the admin user
   must not be that account (keeping 1000 was the option D15 did not take).
+- [ ] Then the appdata group gives the admin user read access and never write: no task of these roles makes
+  a folder or file group-writable for `users_appdata_gid`, and, once `/srv/appdata` holds the restored data
+  (#15, #16), `sudo find /srv/appdata -mindepth 1 -type d -perm -g+w` lists nothing but a listed exception
+  ([ownership plan](../docs/design/ownership.md#appdata)). Group write would let the admin user change Home
+  Assistant's configuration, a privileged container on the host network, without `sudo`.
 - [ ] Given the `ssh` scenario, then `/etc/ssh/sshd_config.d/10-home-server.conf` sets `PermitRootLogin no`,
   `PasswordAuthentication no` and `AllowUsers` to the listed users, `sshd -t` passes, and the admin user's
   `authorized_keys` holds exactly `ssh_authorized_keys`, mode `0600`.

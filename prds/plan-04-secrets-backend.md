@@ -23,7 +23,7 @@ change and rotate one; the agents and the tests never need the backend.
 |---|---|---|
 | Option A (SOPS and age) | `community.sops` in `requirements.yml`, the vars plugin enabled in `ansible.cfg`, the variable names plan-02 and plan-03 need in `inventories/example/`, `bootstrap.sh`'s first step generating the host's age identity (post-quantum if the pinned `sops` accepts it, else X25519), printing its public key and stopping, and installing a pinned `sops`; by the maintainer, in commits of their own: `.sops.yaml` with the recipients and `inventories/home/host_vars/homeserver/secrets.sops.yaml` with the values | Encrypting the stacks' secrets (each stack's PRD names its own; the maintainer encrypts them) |
 | Option B (1Password) | The `op` CLI on the host via `bootstrap.sh`, the token file `/etc/home-server/op-token` delivered to both pull services by `LoadCredential=` (never `EnvironmentFile=`), lookups in `inventories/home/` that alone read it, caching within a run | A 1Password Connect server |
-| CI (Option A) | A workflow under `.github/workflows/` (a later `.github` change, in this PRD's wiring milestone) with two checks made required on `main`: every value in every `*.sops.yaml` is encrypted; a PR that changes `.sops.yaml` or a `*.sops.yaml` fails unless the maintainer opened it and signed (or merged on GitHub) every commit that touches one, checked from the base branch's copy of the workflow. The workflow file added to CODEOWNERS. The guide recommends a pre-commit hook on the maintainer's machine running the same encrypted-values check | Checks on the maintainer's machine beyond that hook |
+| CI (Option A) | A workflow under `.github/workflows/` (a later `.github` change, in this PRD's wiring milestone) with two checks made required on `main`: every value in every `*.sops.yaml` is encrypted; a PR that changes `.sops.yaml` or a `*.sops.yaml` fails unless the maintainer opened it and signed every commit that touches one (the one exception: a web-flow merge commit by the maintainer that brings `main`'s version of each encrypted file in unchanged), checked from the base branch's copy of the workflow. The workflow file added to CODEOWNERS. The guide recommends a pre-commit hook on the maintainer's machine running the same encrypted-values check | Checks on the maintainer's machine beyond that hook |
 | Both | The [Add a secret](../docs/guides/add-a-secret.md) guide made exact; the bootstrap guide's key step; `bootstrap.sh --pull` running its first run through `systemd-run` with the backend's property | Rotating the agents' own secrets ([ADR 0006](../docs/adr/0006-keep-the-host-secrets-for-one-command-and-the-1password-token-out-of-what-it-starts.md)) |
 
 ## Acceptance criteria
@@ -44,9 +44,22 @@ change and rotate one; the agents and the tests never need the backend.
     title) passed to `run:` through `env:`, never by `${{ }}` inside `run:`.
   - It trusts only what a pusher cannot forge, never a commit's author name or email (set by whoever pushes):
     the PR's author (`pull_request.user.login`) is the maintainer, and every commit that touches an encrypted
-    file is either signed with `verification.verified: true` and resolving to the maintainer's account, or a
-    web-flow commit made by a merge on GitHub. An option to weigh: a ruleset that lets only the maintainer
-    create branches under one prefix, and the check requires encrypted-file PRs to come from that prefix.
+    file is signed with `verification.verified: true` and resolving to the maintainer's account.
+  - The web-flow exception is narrow. GitHub signs with web-flow every commit it creates for any user ("Update
+    branch", "Resolve conflicts", the web editor, the contents API), so a web-flow signature alone proves
+    nothing about who wrote the content. A web-flow commit that touches an encrypted file passes only if both
+    hold: (1) its author resolves to the maintainer's account, and (2) it is a merge commit whose tree, for
+    every encrypted file, equals that file's blob in one of its parents (it brings `main`'s version in
+    unchanged, adding no content of its own). The alternative is to drop the exception: the maintainer rebases
+    such a branch locally and signs the result.
+  - The maintainer's commits that touch an encrypted file are signed (`git commit -S`, with a key registered on
+    their GitHub account): the check fails an unsigned one.
+  - The check lists the PR's commits through the API, which returns at most 250: a PR with more fails closed,
+    never checked in part. A rename or a deletion of an encrypted file counts as touching it.
+  - An option to weigh: a ruleset that lets only the maintainer create branches under one prefix, and the
+    check requires encrypted-file PRs to come from that prefix.
+- [ ] Given Option A, then a web-flow commit by the agents' account ("Update branch" or a conflict
+  resolution on GitHub) that touches an encrypted file fails the identity check.
 - [ ] Given D17's recommendation, then the ruleset's only bypass is the maintainer's account in the mode "for
   pull requests only", and the guide has the maintainer merge an encrypted-value PR on GitHub only once its
   checks pass.

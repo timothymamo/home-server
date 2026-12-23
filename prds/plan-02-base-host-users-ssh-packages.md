@@ -61,5 +61,7 @@ that accepts only keys and only the listed users, and the base packages with una
   `inventories/home/` where review sees them (recommended), or encrypted if D2 decides they are real data.
 - `sudo` with a password fixes defect 3 only while the admin user is not in the `docker` group (D15,
   plan-06).
+- The old setup's appdata belongs to uid 1000. The migration (plan-12) and every restore (plan-11) `chown` it
+  to the services' account, or the services cannot write to it after the switch.
 - Lock-out guard: the `ssh` role asserts `ssh_authorized_keys` is not empty before it disables password
   login.

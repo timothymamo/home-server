@@ -67,3 +67,6 @@ says that SQLite copies may be inconsistent, and the design's defect 6 is marked
   restore has started `/srv/appdata` is no longer empty, and an `rsync --delete` then would remove from the
   NAS every file not yet restored. `bootstrap.sh --host-only` creates the marker and the maintainer removes it
   only after the restore ([design: bootstrap](../docs/design.md#bootstrap-once-per-install-by-the-maintainer)).
+- The old setup's appdata, and so the NAS's copy, belongs to uid 1000. A restore, and the cut-over's first one
+  (plan-12), `chown`s it to the services' account (plan-02) before the stacks start, or the services cannot
+  write to it after the switch.

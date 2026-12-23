@@ -33,8 +33,9 @@ machine, with `sops` installed and your age identity:
 sops inventories/home/host_vars/homeserver/secrets.sops.yaml
 ```
 
-Add the key and its value in the editor that opens, save, and commit the file in a commit of your own on a
-branch; a pre-commit hook that checks every value is encrypted stops a plain file here. How it reaches `main`
+Add the key and its value in the editor that opens, save, and commit the file in a signed commit of your own
+on a branch (`git commit -S`, with a signing key registered on your GitHub account: the author check fails an
+unsigned commit that touches an encrypted file); a pre-commit hook that checks every value is encrypted stops a plain file here. How it reaches `main`
 is decision D17 of the [design](../design.md#decisions-for-the-maintainer); the recommendation is a ruleset
 bypass for your account alone in the mode "for pull requests only": push the branch, open a PR, let CI run
 (gitleaks, the encrypted-values check and the author check), and merge it on GitHub yourself once the checks
@@ -47,7 +48,7 @@ it on its next run with its own identity.
 - **Rotate a value:** edit it the same way; the old value stays in git history, encrypted, so rotate it at its
   source too if it may have leaked.
 - **Add or replace a recipient** (a new host identity, a new key of yours): change `.sops.yaml`, then
-  `sops updatekeys` on every `*.sops.yaml` file, in one commit of your own. A new host's identity must be
+  `sops updatekeys` on every `*.sops.yaml` file, in one signed commit of your own. A new host's identity must be
   merged before `bootstrap.sh --pull` ([Bootstrap a host](bootstrap-a-host.md)).
 - **Back up** the host's age identity in your 1Password; it is the one secret the repository cannot rebuild.
 

@@ -67,7 +67,10 @@ that accepts only keys and only the listed users, and the base packages with una
   and prints nothing (a non-zero status, such as an unknown device, is a failure, not a pass; Docker's `wg`
   bridge has a global address by design once #11 runs).
 - [ ] The maintainer's apply, after a reboot: `sysctl net.ipv6.conf.<uplink>.accept_ra`, with `<uplink>`
-  as above, exits with status 0 and prints `net.ipv6.conf.<uplink>.accept_ra = 0`.
+  as above, exits with status 0 and prints `net.ipv6.conf.<uplink>.accept_ra = 0`, and
+  `ip -6 addr show dev <uplink> scope global`, with `<uplink>` as above, exits with status 0 and prints
+  nothing (an address taken by SLAAC before the key applied would survive until the reboot, so only this
+  check after it shows the key's effect).
 
 ## Milestones
 

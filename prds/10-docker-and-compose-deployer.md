@@ -39,6 +39,9 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
 - [ ] Given the `compose_stacks` scenario with a test stack, then `/opt/home-server/stacks/<stack>/` holds its
   `compose.yaml` and a `.env` of mode `0600`, owner root, with each variable of `compose_stacks_env[<stack>]`,
   and `docker compose config` in that folder passes.
+- [ ] Then the role copies `stacks/<stack>/` verbatim (the `copy` module, never `template`): a file of the
+  test stack containing `{{ env "X" }}` arrives byte-identical (its checksum on the instance equals the
+  source's).
 - [ ] Then `compose_stacks_appdata_root` (`/srv/appdata`) is owner root, group the appdata gid, mode `0750`,
   and each stack's `.env` sets `PUID` and `PGID` to the service account's fixed uid and gid from the
   inventory, which the scenario asserts differ from the admin user's uid and groups and from the appdata gid.

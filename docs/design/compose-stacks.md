@@ -1,8 +1,11 @@
 # Compose stacks
 
 Each stack is a folder under `stacks/` with a `compose.yaml`, the files its services mount read-only (fail2ban's
-jails, `telegraf.conf`), and nothing else. The Compose files are plain Compose, not Jinja templates: every
-value that differs per host or is secret is a `${VARIABLE}` that Compose reads from the stack's `.env`, which
+jails, `telegraf.conf`, Authelia's access policy `proxy/authelia/access-control.yml`), and nothing else. Those
+files are mounted by a path relative to the stack's folder, beside a service's `${APPDATA}/<path>` and never
+copied into appdata, and the deployer copies them verbatim: they may use only the service's own templating
+(Authelia's `template` filter, `{{ env "NAME" }}`), never Jinja. The Compose files are plain Compose, not
+Jinja templates: every value that differs per host or is secret is a `${VARIABLE}` that Compose reads from the stack's `.env`, which
 the `compose_stacks` role renders. This keeps the files deployable by `docker compose` alone, by Ansible today
 and by a GitOps tool later ([ADR 0011](../adr/0011-deploy-one-compose-project-per-stack-with-ansible.md)).
 Every image is pinned by tag and digest (`image: <name>:<tag>@sha256:<digest>`), so a tag re-pushed upstream
@@ -114,7 +117,8 @@ table is the mapping #16 restores and every stack PRD's mounts must match.
 
 `flaresolverr` and `telegraf` have no config data. `${APPDATA}` is `/srv/appdata` on the host.
 
-Deployment: for each enabled stack, in order, the role copies the folder, renders `.env`, and runs
+Deployment: for each enabled stack, in order, the role copies the folder verbatim (`copy`, never `template`),
+renders `.env`, and runs
 `community.docker.docker_compose_v2` with `state: present`, `remove_orphans: true` and `pull: missing`. It
 reports a change only when a container was created or recreated, so the second molecule converge, and an
 `ansible-pull` run with nothing new, change nothing. A stack removed from `compose_stacks_enabled` is not

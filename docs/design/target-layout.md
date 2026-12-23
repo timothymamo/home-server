@@ -36,8 +36,10 @@ roles/                        (exists: roles/example, the template's, removed by
   docker/                     Docker Engine and the Compose plugin, daemon settings, start after the mounts
   compose_stacks/             The deployer: shared networks, each stack's files and .env, compose up
 stacks/
-  proxy/                      compose.yaml, plus fail2ban/ (seed script, jails, filter); Traefik's own config
-                              and acme.json are appdata, not here
+  proxy/                      compose.yaml, plus fail2ban/ (seed script, jails, filter) and
+                              authelia/access-control.yml (Authelia's access policy, mounted read-only on
+                              /policy, never copied into appdata); Traefik's own config and acme.json are
+                              appdata, not here
   monitoring/                 compose.yaml, plus telegraf/telegraf.conf
   media/                      compose.yaml
   home_automation/            compose.yaml

@@ -34,7 +34,7 @@ as root, as the old setup's `wget ... | bash` never allowed.
 | The SSH key in `authorized_keys`, root locked, SSH password logins refused | **Automated** by the preseed's late command | |
 | Downloading `bootstrap.sh` by commit to `/root/bootstrap.sh` | **Automated** by the preseed | |
 | Checking the host's SSH key fingerprint on the console before the first `ssh` | **Manual** | Nothing else proves the first connection reaches the host |
-| Copying the age identity to the host (a reinstall) | **Manual**: one copy, streamed over `ssh` into memory (`/dev/shm`) | It must never be on the USB stick, the LAN server or a disk on the way |
+| Copying the age identity to the host (a reinstall) | **Manual**: one copy, streamed over `ssh` into memory (tmpfs, `/dev/shm`) | It must never be on the USB stick, the LAN server or in a file on a disk on the way |
 | Checking `bootstrap.sh` against your own clone and reading it | **Manual** | The point of not piping it into a shell |
 | Running `bootstrap.sh`, registering a new age identity, `bootstrap.sh --pull` | **Manual** ([Bootstrap a host](bootstrap-a-host.md)) | The trust step: the host will run `main` as root from here on |
 | The router's port forwards | **Manual**, at the cut-over ([#16](../../prds/16-cut-over-and-decommission.md)) | The [security model's list](../design/security-model.md#the-routers-port-forwards) |
@@ -197,20 +197,26 @@ sudo rm <file>                        # or: sudo chmod 0600 <file>
 ### Copy the age identity
 
 On a **reinstall**, the host's age identity already exists, backed up in your 1Password: put it on the host
-with one copy, streamed over `ssh` into memory, before `bootstrap.sh`; never on the USB stick, the LAN server
-or a disk on the way (not your own machine's, not the host's). The target is `/etc/home-server/age.key`, owner
-root, mode `0400`, in `/etc/home-server`, owner root, mode `0700` ([#8](../../prds/8-secrets-backend.md)). With
-root SSH refused, it goes through `/dev/shm` (memory, not disk) for a moment:
+with one copy, streamed over `ssh` into the host's memory (tmpfs, `/dev/shm`), never into a file on a disk on
+the way (not your own machine's, not the host's), the USB stick or the LAN server. The target is
+`/etc/home-server/age.key`, owner root, mode `0400`, in `/etc/home-server`, owner root, mode `0700`
+([#8](../../prds/8-secrets-backend.md)). With root SSH refused, it goes through `/dev/shm` for a moment.
+tmpfs can be swapped out (the install keeps its swap volume), so the key's protection at rest is the host's
+disk itself, which holds its plaintext copy in `/etc/home-server/age.key` anyway:
 
 ```bash
 # on your own machine: from 1Password straight into the host's memory, never into a file or the terminal
 op document get '<age identity item>' --vault '<vault>' \
-  | ssh admin@homeserver 'umask 077; cat > /dev/shm/age.key'
+  | ssh admin@homeserver 'rm -f /dev/shm/age.key; umask 077; install -m 0400 /dev/stdin /dev/shm/age.key'
 # on the host:
 sudo install -d -o root -g root -m 0700 /etc/home-server
 sudo install -o root -g root -m 0400 /dev/shm/age.key /etc/home-server/age.key
-rm /dev/shm/age.key
+rm -f /dev/shm/age.key
 ```
+
+The remote command first removes whatever is at `/dev/shm/age.key`, so it never writes through a file or
+symlink left there. If any step fails, run `rm -f /dev/shm/age.key` on the host (or reboot it) before you
+try again.
 
 On a **new host**, skip this: `bootstrap.sh` creates the identity and prints its public key for `.sops.yaml`;
 [Bootstrap a host](bootstrap-a-host.md#steps) (step 6) says how to back the private key up.

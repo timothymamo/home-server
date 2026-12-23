@@ -64,10 +64,10 @@ Several services keep the host access they have today; each is a decision, not a
   `NET_ADMIN`, `NET_RAW`), `esphome` (privileged, host network), `plex` (host network), `fail2ban` (host
   network, `NET_ADMIN`, `NET_RAW`), `wg-easy` (`NET_ADMIN`, `SYS_MODULE`) and `gluetun` (`NET_ADMIN`, the tun
   device). Decided ([D14](decisions.md#decisions-for-the-maintainer)): carried over as accepted debt, each listed
-  in its stack's PRD, and narrowed in a hardening PRD after #16. `telegraf` (privileged today, with the host's root
-  filesystem) is not part of D14: D14(a) carries the others over as accepted debt, but not Telegraf: #12 drops its `privileged`, runs it as a
-  dedicated uid:gid (the image's own `telegraf` user, or `TELEGRAF_UID`/`TELEGRAF_GID` in `.env`) that no
-  other service uses and that owns no host file, never `PUID`, the admin user's uid or gid 0, and gives it
+  in its stack's PRD, and narrowed in a hardening PRD after #16. `telegraf` (privileged today, with the
+  host's root filesystem) is not part of D14: D14(a) carries the others over as accepted debt, but not
+  Telegraf: #12 drops its `privileged`, runs it as a dedicated uid:gid (the image's own `telegraf` user,
+  or `TELEGRAF_UID`/`TELEGRAF_GID` in `.env`) that no other service uses and that owns no host file, never `PUID`, the admin user's uid or gid 0, and gives it
   the narrow read-only mounts of the [allowlist](compose-stacks.md#host-path-allowlist) (`/proc`, `/sys`, `/etc/os-release`)
   instead of `/` (kept read-only only if its disk input needs it, and then readable only as that uid): a
   privileged Telegraf is root on the host, a uid-0 one with `/` mounted reads the backend's key, and one
@@ -102,9 +102,10 @@ Rules that follow:
   `.env` variable `HOME_SUBNETS`: the home network and the WireGuard subnets (`WG_SUBNET_V4`,
   `WG_SUBNET_V6`), never one of Docker's bridge subnets, which would let every container through. Traefik's
   static configuration sets it on the entrypoint (`entryPoints.web.http.middlewares=home-only@docker`), so
-  every HTTP router gets it by default and none can forget it; every router names exactly one entrypoint, and
-  `make test` checks both. Which source address Traefik sees for a VPN client is confirmed on the
-  maintainer's apply of #11.
+  every HTTP router gets it by default and none can forget it. `make test` checks that every router names
+  exactly one entrypoint; the static configuration lives in `${APPDATA}/traefik`, out of the stack's files, so
+  the entrypoint middleware is set and verified on the maintainer's apply of #11, as is which source address
+  Traefik sees for a VPN client.
 - **Authelia denies by default.** Its `access_control.default_policy` is `deny`; wg-easy's public name
   (`${WG_UI_HOST}`) needs `two_factor` (TOTP or WebAuthn), `regulation` (locking an account after failed
   logins) is on, and wg-easy keeps its own password as a second layer behind Authelia.

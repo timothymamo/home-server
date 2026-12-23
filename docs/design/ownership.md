@@ -75,7 +75,10 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
 
 1. Refuse unless `/etc/home-server/restore-pending` exists (no stack runs and no backup runs meanwhile).
 2. `rsync --archive --no-devices --no-specials` from the source (a snapshot or copy of the backup share) into
-   `/srv/appdata`: no device node, socket or FIFO from the NAS copy is created on the host.
+   `/srv/appdata`: no device node, socket or FIFO from the NAS copy is created on the host. `--archive` also
+   gives `/srv/appdata` itself the owner, group and mode of the source's top folder, so the script then resets
+   it explicitly: `chown 0:<backup_restore_group> /srv/appdata && chmod 0750 /srv/appdata` (its
+   [appdata](#appdata) owner and mode). The steps below use `-mindepth 1` and never touch it again.
 3. `find /srv/appdata -mindepth 1 -exec chown -h <backup_restore_owner>:<backup_restore_group> {} +`: `find`
    never follows a symlink (its default, `-P`) and `chown -h` changes a symlink itself, never its target, so a
    symlink in the NAS copy that points outside `/srv/appdata` (to `/etc`, say) changes nothing outside it.
@@ -87,7 +90,10 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
    of its components below `/srv/appdata`, is a symlink, or when its `realpath` is not under `/srv/appdata`.
    Then `find -P /srv/appdata/<path> -exec chown -h <owner>:<group> {} +` and, where the entry gives a mode,
    `find -P /srv/appdata/<path> \( -type d -o -type f \) -exec chmod <mode> {} +`. Never `chown -R` or
-   `chmod -R`, which would follow a symlinked path given on the command line.
+   `chmod -R`, which would follow a symlinked path given on the command line. The same mode reaches folders
+   and files alike, so it must be symbolic and use `X` for the execute bit (`u=rwX,go=`), never octal: the
+   script refuses (and stops with an error) a mode matching `^[0-7]+$`, which would make every file
+   executable or every folder unsearchable.
 6. Clear setuid and setgid on every regular file (`find /srv/appdata -type f -perm /6000 -exec chmod ug-s {} +`),
    so no file from the NAS copy runs with another user's rights. Folders keep their setgid bit.
 
@@ -98,7 +104,7 @@ service account's uid and the appdata gid.
 
 `backup_restore_ownership_exceptions` lists the paths, relative to `/srv/appdata`, whose owner is not the
 service account: files that must stay root-owned, or belong to an image's own fixed uid. Each entry has `path`,
-`owner`, `group` and optionally `mode`:
+`owner`, `group` and optionally `mode`, a symbolic mode using `X`, never octal ([restore](#restore), step 5):
 
 ```yaml
 # inventories/example/host_vars/homeserver.yml (planned); example values only

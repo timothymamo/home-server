@@ -72,6 +72,7 @@ itself from then on. It starts where [Install Debian on the host](install-debian
 
    ```bash
    # on the host:
+   sudo rm -f /dev/shm/age.key
    sudo install -o admin -g admin -m 0400 /etc/home-server/age.key /dev/shm/age.key   # your admin user
    # on your own machine:
    ssh admin@homeserver 'cat /dev/shm/age.key' \
@@ -79,6 +80,10 @@ itself from then on. It starts where [Install Debian on the host](install-debian
    # on the host:
    rm -f /dev/shm/age.key
    ```
+
+   If any step fails, run `rm -f /dev/shm/age.key` on the host (or reboot it) before you try again.
+   `/dev/shm` is memory (tmpfs) and can be swapped out; the key's protection at rest is the host's disk,
+   which holds it in `/etc/home-server/age.key` anyway.
 
    A copied identity that is already a recipient needs nothing here.
 7. Run the first `ansible-pull` in the foreground:

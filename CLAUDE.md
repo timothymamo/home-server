@@ -54,7 +54,8 @@ decisions are ADRs 0009 to 0015.
   that order in the play. A role reads only its own variables and facts, never another role's tasks, and never
   the secrets backend.
 - `stacks/<stack>/`: plain Compose, no Jinja, no literal host path, domain or secret; values from the stack's
-  `.env`.
+  `.env`. Other files in `stacks/<stack>/` are copied verbatim and may use only the service's own templating,
+  never Jinja.
   Only `compose_stacks` reads `stacks/`. No `depends_on` across stacks.
 - Enforced by ansible-lint and yamllint (`make lint`), molecule (`make test`, including `docker compose
   config` on each stack), gitleaks (`make lint-core`) and review.

@@ -32,7 +32,7 @@ itself with `ansible-pull`, with no control machine. This page is the design; th
 
 Goals:
 
-- The host is described entirely by this repository plus one secret (the key or token of the secrets backend)
+- The host is described entirely by this repository plus one secret (the age identity)
   and the data on the NAS: a reinstalled host converges to the same state from a bootstrap and one
   `ansible-pull` run.
 - Every role is idempotent and tested in molecule containers before it reaches the host.

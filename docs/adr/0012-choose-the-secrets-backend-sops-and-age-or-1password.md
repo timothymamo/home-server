@@ -88,11 +88,14 @@ service that uses it). The detail:
   `.sops.yaml` and re-encrypts (`sops updatekeys`) in a commit of their own, merges it, and only then runs
   `bootstrap.sh --pull`. On a reinstall the maintainer copies the backed-up identity, already a recipient,
   to `/etc/home-server/age.key` once after the install and before `bootstrap.sh`, streamed from 1Password
-  over `ssh` into the host's memory and never written to a disk on the way, never on the installer's USB
-  stick, and only after comparing the host's SSH key fingerprint with the one on its console
-  ([Install Debian on the host](../guides/install-debian.md)); the script then uses it and creates none. A
-  new host's private key is backed up the same way, streamed into 1Password, never printed to a terminal. The host's private key never leaves the host except as a backup in the maintainer's
-  1Password. Recipients in `.sops.yaml` at the repository root: the host's and the maintainer's.
+  over `ssh` into the host's memory (tmpfs, `/dev/shm`) and never into a file on a disk on the way, never on
+  the installer's USB stick, and only after comparing the host's SSH key fingerprint with the one on its
+  console ([Install Debian on the host](../guides/install-debian.md)); the script then uses it and creates
+  none. tmpfs can be swapped out: the key's protection at rest is the host's disk itself, which holds its
+  plaintext copy in `/etc/home-server/age.key`. A new host's private key is backed up the same way, streamed
+  into 1Password, never printed to a terminal. The host's private key never leaves the host except as a
+  backup in the maintainer's 1Password. Recipients in `.sops.yaml` at the repository root: the host's and
+  the maintainer's.
 - Only the maintainer changes `.sops.yaml` and the `*.sops.yaml` files, in commits of their own (CLAUDE.md,
   Project rules; CODEOWNERS). An agent's PR names a new variable in `inventories/example/` and in its PRD,
   and the maintainer adds the encrypted value; an agent cannot add even a placeholder to an encrypted file

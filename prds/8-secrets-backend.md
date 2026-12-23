@@ -101,9 +101,11 @@ change and rotate one; the agents and the tests never need the backend.
   and in its PRD; it cannot add a placeholder to an encrypted file, since that needs the data key.
 - The bootstrap has two steps for a new host identity: it is registered in `.sops.yaml` (the maintainer's
   merge) between `bootstrap.sh` and `bootstrap.sh --pull`. A reinstall copies the backed-up identity, already
-  a recipient, with one copy streamed over `ssh` into the host's memory before `bootstrap.sh`, never on the
-  installer's USB stick or a disk on the way
-  ([install guide](../docs/guides/install-debian.md#copy-the-age-identity)).
+  a recipient, with one copy streamed over `ssh` into the host's memory (tmpfs, `/dev/shm`) before
+  `bootstrap.sh`, never on the installer's USB stick or into a file on a disk on the way
+  ([install guide](../docs/guides/install-debian.md#copy-the-age-identity)). tmpfs can be swapped out: the
+  key's protection at rest is the host's disk itself, which holds its plaintext copy in
+  `/etc/home-server/age.key`.
 - SSH public keys stay in plain text, without comments (D2, #6); the password hash is encrypted.
 - SOPS adds `sops` and `age` to the host and the maintainer's machine; testing the vars plugin in molecule
   would add them to the VM (CLAUDE.md, rule 11: the maintainer adds them) and is optional.

@@ -23,11 +23,13 @@ Rules:
   adds the value.
 - **The host's identity never travels on the installer's USB stick.** It is created on the host by
   `bootstrap.sh`, or, for a reinstall, copied to `/etc/home-server/age.key` once after the install and before
-  `bootstrap.sh`, streamed from 1Password over `ssh` into the host's memory (`/dev/shm`), never written to a
-  disk on the way, and only after the maintainer has compared the host's SSH key fingerprint with the one on
-  its console ([Install Debian on the host](../guides/install-debian.md#copy-the-age-identity)). A new host's
+  `bootstrap.sh`, streamed from 1Password over `ssh` into the host's memory (tmpfs, `/dev/shm`), never into a
+  file on a disk on the way, and only after the maintainer has compared the host's SSH key fingerprint with
+  the one on its console ([Install Debian on the host](../guides/install-debian.md#copy-the-age-identity)). A new host's
   private key is backed up to 1Password the same way, streamed, never shown in a terminal
-  ([Bootstrap a host](../guides/bootstrap-a-host.md#steps)).
+  ([Bootstrap a host](../guides/bootstrap-a-host.md#steps)). tmpfs can be swapped out (the host keeps its swap
+  volume): the key's protection at rest is the host's disk itself, which holds its plaintext copy in
+  `/etc/home-server/age.key` anyway.
 - **Only the maintainer changes encrypted files** (CLAUDE.md, Project rules). Anyone can encrypt
   to the public recipients, so a PR could replace `secrets.sops.yaml` with values of its author's choosing
   (an SSH key, a password hash) that the reviewer sees only as ciphertext and the host applies as root. So

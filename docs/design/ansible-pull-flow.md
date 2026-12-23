@@ -14,7 +14,9 @@ how it runs. The user guide [How ansible-pull runs](../guides/ansible-pull.md) i
    ([Install Debian on the host](../guides/install-debian.md)). The maintainer compares the host's SSH key
    fingerprint with the one on its console before the first `ssh`. On a reinstall, the maintainer then copies
    the host's age identity from its backup to `/etc/home-server/age.key` once, streamed over `ssh` into the
-   host's memory, never to a disk on the way.
+   host's memory (tmpfs, `/dev/shm`), never into a file on a disk on the way (tmpfs can be swapped out: the
+   key's protection at rest is the host's disk, which holds its plaintext copy in
+   `/etc/home-server/age.key`).
 2. The maintainer checks, in their own clone, that the commit is on `main` (`git merge-base --is-ancestor`)
    and that the script's `sha256sum` equals that of `git show <sha>:bootstrap/bootstrap.sh`, reads it, and
    runs it as root. Never pipe it from the network into a shell (the old setup's `wget -O - ... | bash`).

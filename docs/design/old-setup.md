@@ -81,6 +81,31 @@ Not in the old repository but on the host today, and so not migrated by Ansible:
 (restored from the NAS in the cut-over), including Traefik's own config, its dynamic config and `acme.json`
 (in `config/traefik`, [appdata layout](compose-stacks.md#appdata-layout)).
 
+## On the old host but not in the old repository
+
+The maintainer's inventory of the mini-PC (read-only input, never committed; only generic facts are written
+here) shows what the host runs beyond the repository. The Compose file in use is the old repository's
+`docker-compose/docker-compose.yaml` as it is on `main`, the same services, images, ports, volumes, devices,
+networks and environment: the mapping above holds. The rest:
+
+| On the host | What it is | Fate |
+|---|---|---|
+| Debian 13 under DietPi's tools, booting by UEFI from one NVMe disk with no swap | The base | Reinstalled from the preseed (D3) |
+| Address from a DHCP reservation on the router | The host's fixed address | Kept: [install guide](../guides/install-debian.md) (manual, on the router) |
+| `/etc/cron.daily/rsync-nas` | The appdata backup | `backup` (#15) |
+| `/etc/cron.daily/dietpi`, `dietpi-*` units, DietPi RAMlog (`/var/log` on a 50 MB tmpfs) | DietPi's own maintenance; logs lost at each reboot | Dropped with DietPi: Debian keeps `/var/log` on disk, which fail2ban's sshd jail and the backup's logs want |
+| `fake-hwclock` and its timer | Saves the clock for boards without a real-time clock | Dropped: the host has one |
+| `fstrim.timer`, `dpkg-db-backup.timer`, `e2scrub_all` | Debian's defaults | Kept as Debian installs them; no role |
+| `smbd` and `nmbd` (the `samba` package), enabled | An SMB server on the host, which no Compose service and no script mentions | Not carried over unless the maintainer says what it serves (#6) |
+| `iperf3` server, enabled | A network speed test server listening on the home network | Not carried over as a service (#6) |
+| `rpcbind` and `nfs-client.target`, enabled | Pulled in by `nfs-common` (D7), with no NFS mount | `nfs-common` stays (D7); #6 says whether `rpcbind` stays enabled |
+| Packages installed by hand beyond the old list | Admin tools, firmware, a speed test CLI from a vendor repository | Listed in #6 for the maintainer to keep or drop (D7 keeps the old list) |
+| `vm.swappiness=1`, a `ping_group_range` and a `kernel.printk` setting | DietPi's defaults (no swap on the host) | Not carried over; wg-easy's sysctls stay per container in its service, as today |
+| `/etc/docker/daemon.json`: Docker's data on DietPi's userdata folder, `journald` log driver, `log-level` `warn` | Docker's settings | Debian's default data root (`/var/lib/docker`, nothing restored from it); the log driver and level in `docker_daemon_options` (#10) |
+| Two anonymous Docker volumes | Paths an image declares as a volume that the old file does not bind-mount | Not backed up today and lost with the reinstall; the cut-over checks which container uses each before the final backup (#16) |
+| sshd: port 22, keys only, **root login permitted** | SSH | `ssh` (#6) forbids root login ([defect 13](#defects-of-the-old-setup-that-the-migration-fixes)) |
+| The router's forwards: 443 (TCP) and the WireGuard port (UDP) to the host, nothing else | The exposure | Unchanged: they are the [security model's list](security-model.md#the-routers-port-forwards) |
+
 ## Defects of the old setup that the migration fixes
 
 Found while reading the old repository. Each is fixed by the role or stack named, not copied over.
@@ -108,3 +133,21 @@ Found while reading the old repository. Each is fixed by the role or stack named
 11. The Traefik dashboard is served without authentication on plain HTTP. (The proxy stack turns it off; turned
     on, it is a name reached only at home or over the VPN: [exposure](security-model.md#exposure).)
 12. The vim plugins and their manager are cloned at whatever their default branch holds. (`dotfiles`, pinned.)
+
+Found in the maintainer's inventory of the mini-PC:
+
+13. Root login over SSH is permitted on the host (keys only), although the script sets `PermitRootLogin no`:
+    the running sshd does not apply it. (`ssh`, a drop-in in `sshd_config.d`, checked with `sshd -T`.)
+14. fail2ban's Traefik jails reject banned addresses on ports 80 and 443 in a chain on the `input` hook, but
+    those ports are Docker's published ports, whose packets are translated to Traefik's container and pass
+    the `forward` hook instead (Docker's `DOCKER-USER` chain is empty): the bans block nothing. (The proxy
+    stack's fail2ban action, #11.)
+15. gluetun publishes its HTTP proxy, Shadowsocks, Transmission's web UI and peer port, and one more port
+    on every address of the host, so any device at home reaches them without Traefik. (The media stack, #13.)
+16. Authelia runs as uid 1000 and InfluxDB's image as its own uid 1000, the admin user's uid on the new host.
+    (`${PUID}:${PGID}`, #11, #12.)
+17. The live `.env` holds variables that nothing reads: the WireGuard password (the running wg-easy release
+    keeps its login in its own data), a commented-out WireGuard device, and Home Assistant's InfluxDB
+    values, which the Compose file never passes. (Not carried over; #11, #12.)
+18. Home Assistant's device is `/dev/ttyACM0`, a name the kernel can give another USB serial device.
+    (`HA_SERIAL_DEVICE`, a `/dev/serial/by-id/` path, #14.)

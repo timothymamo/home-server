@@ -75,3 +75,27 @@ HTTP without Authelia; from outside, Plex is reached through Plex Relay, with no
 - The services write as `PUID`:`PGID`, the service account; their appdata and the data share are owned per
   the [ownership plan](../docs/design/ownership.md#service-account-and-file-ownership).
 - `sonarr-4k` and `radarr-4k` stay as separate services, as today.
+- From the maintainer's inventory of the mini-PC (read-only input; generic facts only):
+  - **gluetun's published ports.** Today gluetun publishes, on every address of the host, its HTTP proxy
+    (8888/tcp), Shadowsocks (8388/tcp and udp), Transmission's web UI (9091/tcp), Transmission's peer port
+    (51413/tcp and udp) and 8090/tcp, which no service of the file explains
+    ([defect 15](../docs/design/old-setup.md#defects-of-the-old-setup-that-the-migration-fixes)). The router
+    forwards none of them, so they are reached at home only. Recommendation, for the maintainer to settle in
+    the first milestone: publish none. Transmission's UI is reached through Traefik (its route already points
+    at gluetun on `media-net`); the peer port is useless unless the VPN provider forwards it, which it does
+    not here; the proxy and Shadowsocks only if a device at home uses them, and then on the home address
+    with the reason listed here; 8090 dropped unless the maintainer names its use. The acceptance criterion
+    on published ports lists what stays.
+  - **`MEDIA_ROOT`** is the media folder inside the data share, not its mount point
+    ([ownership plan](../docs/design/ownership.md#nas-mounts)); every media path today is under it.
+  - **No hardware transcoding.** The host has an integrated GPU, but Plex is given no device today and the
+    migration keeps it so; turning it on is a later PR with its own allowlist row
+    ([host-path allowlist](../docs/design/compose-stacks.md#host-path-allowlist)).
+  - **The live `.env`'s keys of this stack, by name**, beyond the old `.env-example`: `DN_API_KEY` and
+    `DN_UI_PASSWORD`, Notifiarr's (now `NOTIFIARR_API_KEY` and `NOTIFIARR_UI_PASSWORD`, both secret).
+    `NORDVPN_TOKEN` becomes `VPN_WIREGUARD_PRIVATE_KEY` (secret), and `TRANSMISSION_USERNAME` and
+    `TRANSMISSION_PASSWORD` keep their names. flaresolverr's `LOG_LEVEL`, `LOG_HTML` and `CAPTCHA_SOLVER`
+    are not in the live `.env`, so their defaults in the Compose file apply; the stack writes those defaults
+    as literals, not variables.
+  - The VPN's country and city, written into the old file, are real data of the maintainer's choice:
+    `VPN_SERVER_COUNTRIES` and `VPN_SERVER_CITIES` in the backend, as listed above.

@@ -74,11 +74,39 @@ that accepts only keys and only the listed users, and the base packages with una
   when the values match.
 - `sudo` with a password fixes defect 3 only while the admin user is not in the `docker` group (D15,
   #10).
-- The old setup's appdata belongs to uid 1000 (DietPi's default user), `root` or the maintainer's own user,
-  and uid 1000 is the admin user on the new host. The migration (#16) and every restore (#15) set its owners
-  per the [ownership plan](../docs/design/ownership.md#restore), or the services cannot write to it after the
-  switch. The uid and gid numbers are fixed, so a reinstall gives the same owners; their real values come
-  from the maintainer's inventory of the mini-PC (#16), and the example inventory uses `2000`, `2000` and
-  `2001`.
+- The old setup's appdata belongs to uid 1000 (DietPi's default user, and InfluxDB's image user), `root`, an
+  image's own uid or the maintainer's own user, and uid 1000 is the admin user on the new host. The migration
+  (#16) and every restore (#15) set its owners per the
+  [ownership plan](../docs/design/ownership.md#restore), or the services cannot write to it after the
+  switch. The uid and gid numbers are fixed, so a reinstall gives the same owners; the maintainer chooses
+  them in the cut-over (#16) by the [ownership plan's rules](../docs/design/ownership.md#accounts-and-groups)
+  (outside `0`–`999` and `1000`, and none of the image uids `472`, `911`, `1000`, `1883` or Telegraf's), and
+  the example inventory uses `2000`, `2000` and `2001`, which satisfy them.
+- **The old host's sshd permits root login** (keys only, port 22), as the maintainer's inventory shows,
+  although the old script meant to forbid it ([defect 13](../docs/design/old-setup.md#defects-of-the-old-setup-that-the-migration-fixes)).
+  The `ssh` role's drop-in fixes it; the maintainer's apply checks it with `sudo sshd -T`, which shows the
+  setting sshd really uses, and not only with the file.
+- **Packages installed by hand on the old host** (from the inventory's `apt-mark showmanual`), beyond the old
+  list and beyond what Debian's installer and DietPi's base bring. D7 keeps the old list as it is, so none is
+  added unless the maintainer says so in this PRD's first milestone. Recommendation for each group:
+  - Admin tools: `curl`, `wget`, `git`, `gpg`, `htop`, `traceroute`, `iperf3`, `ethtool`, `hdparm`,
+    `usbutils`, `pciutils`, `bash-completion`, `zstd`. Recommended: add them to `packages_base` (`git` and
+    `curl` the bootstrap needs anyway). `iperf3` as a client tool only: Debian enables an `iperf3` server
+    service when the package is installed, which the role disables (the old host runs one).
+  - Hardware: `intel-microcode` and the Ethernet adapter's firmware. Recommended: let the installer choose
+    them (Debian 13's installer installs the firmware and microcode the hardware needs) and add none by hand.
+  - Wi-Fi firmware (several `firmware-*` packages). Recommended: drop; Wi-Fi is off on the host.
+  - `samba` (its `smbd` and `nmbd` are enabled on the old host, though no script or service mentions them).
+    Recommended: drop, unless the maintainer names what it serves; then it is a role and a PRD of its own.
+  - `speedtest`, the vendor's speed test CLI from the vendor's own apt repository. Recommended: drop;
+    speedtest-tracker (#12) measures the line, and a third-party apt repository is a supply-chain source the
+    plan would otherwise not need.
+  - DietPi's and the installer's own (`fake-hwclock`, `dhcpcd-base`, `ifupdown`, old kernels): dropped with
+    DietPi.
+- `nfs-common` (D7) brings `rpcbind`, enabled on the old host with no NFS mount. Recommended: keep the
+  package (D7) and disable `rpcbind` and its socket, so nothing listens on port 111 at home; the role does it
+  only if the maintainer agrees in the first milestone.
+- DietPi's sysctls (`vm.swappiness`, `ping_group_range`, `kernel.printk`) are not carried over: the host has
+  no swap, and the rest are DietPi's choices, not the services' needs.
 - Lock-out guard: the `ssh` role asserts `ssh_authorized_keys` is not empty before it disables password
   login.

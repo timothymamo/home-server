@@ -31,7 +31,8 @@ Rules that follow from splitting one Compose file into four projects:
   `depends_on` stays within a stack (transmission on gluetun, tautulli on plex).
 - **No literal host path in the files.** Data paths start with `${APPDATA}` or `${MEDIA_ROOT}`:
   `/home/<user>/config/<path>` becomes `${APPDATA}/<path>` ([appdata table](#appdata-layout)) and
-  `/home/<user>/nas/data` becomes `${MEDIA_ROOT}`. Any other host path a service needs is one of the named
+  `/home/<user>/nas/data` becomes `${MEDIA_ROOT}` (a folder inside the data share's mount point,
+  [ownership plan](ownership.md#nas-mounts)). Any other host path a service needs is one of the named
   variables of the [host-path allowlist](#host-path-allowlist), set in `.env` by the role and mounted
   read-only (one writable exception, named there). A path relative to the stack's folder (`./fail2ban/...`)
   is the stack's own file, not a host path.
@@ -75,7 +76,14 @@ here in the same PR. Device paths under `devices:` are variables in the same way
 | `TUN_DEVICE` | `/dev/net/tun` | media: `gluetun` (device) | device | The VPN tunnel |
 | `PLEX_TRANSCODE_DIR` | `/var/cache/home-server/plex-transcode` | media: `plex` | **read-write**, the one writable exception. `compose_stacks` creates it (parent `/var/cache/home-server` root, `0755`) owned by the media stack's `PUID`:`PGID`, mode `0700`, and fails if the path is a symlink; never under a sticky world-writable folder (`/tmp`, `/var/tmp`), where another local user could create it first. A `tmpfs` mount with no host path is the alternative #13 may choose | Scratch space for transcoding (`/tmp/transcoding` today); not appdata, not backed up |
 | `HOST_DBUS_DIR` | `/run/dbus` | home_automation: `homeassistant` | read-only | Bluetooth, as today |
-| `HA_SERIAL_DEVICE` | `/dev/ttyACM0` | home_automation: `homeassistant` (device) | device | The Zigbee stick |
+| `HA_SERIAL_DEVICE` | `/dev/serial/by-id/usb-EXAMPLE-if00` (the real stick's `by-id` name is a value of the inventory) | home_automation: `homeassistant` (device) | device | The Zigbee stick, a USB ACM serial device (group `dialout`). The old file names `/dev/ttyACM0`, which another USB serial device can take after a reboot; the `by-id` link always names this stick |
+
+The host's devices, from the maintainer's inventory: the Zigbee stick is its only USB serial device, and its
+integrated GPU (`/dev/dri/card0`, `/dev/dri/renderD128`, groups `video` and `render`) is used by no service
+today: Plex transcodes in software. Giving Plex the render node (hardware transcoding) would be a row here
+(`PLEX_RENDER_DEVICE`, a device) and the `render` group for Plex, added by the PR that turns it on; it is not
+part of the migration. No Z-Wave stick is attached; Bluetooth reaches Home Assistant only through
+`HOST_DBUS_DIR`, as today.
 
 Dropped from the old file: notifiarr's `/var/run/utmp` mount (it only shows logged-in users) and
 `config/fail2ban-run`, the socket folder fail2ban and its UI share, which becomes a named volume of the proxy

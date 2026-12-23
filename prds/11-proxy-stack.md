@@ -28,7 +28,7 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
 | Mounts | `${APPDATA}/<path>` per the design's [appdata layout](../docs/design/compose-stacks.md#appdata-layout) (`traefik`, `traefik-logs`, `authelia`, `fail2ban-lsio`, `fail2ban-ui`, `wireguard`); a named volume for fail2ban's socket folder (the old `config/fail2ban-run`); host paths only from the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist): `AUTH_LOG`, `HOST_MODULES_DIR`, `DOCKER_SOCKET` | |
 | Networks | `proxy-net`, `media-net`, `monitoring-net` as external; `wg` as the stack's own, with its IPv4 and IPv6 subnets and wg-easy's static addresses in them as variables; the stack's own `internal: true` network that only the socket proxy and Traefik join (D13(a)) | |
 | Exposure | The [exposure model](../docs/design/security-model.md#exposure): wg-easy's web UI (`WG_UI_HOST`) and Authelia's portal (`AUTHELIA_HOST`) on the HTTPS entrypoint with a DNS-challenge certificate for those names; every other router on the HTTP entrypoint with the `home-only` middleware; the router's port-forward list | HTTPS on the home-only names (D12(b), a possible later PRD) |
-| Variables | `.env`: `TZ`, `APPDATA`, `DOMAIN`, `HOME_DOMAIN` (the suffix of the names reached only at home or over the VPN), `HOME_SUBNETS` (the home network's and the WireGuard subnets, for `home-only`), `WG_UI_HOST`, `AUTHELIA_HOST`, `ACME_EMAIL`, `DUCKDNS_TOKEN` (secret), `WG_HOST`, `WG_PORT` (UDP, default `51820`), `WG_ALLOWED_IPS`, `WG_DEFAULT_DNS`, `WG_SUBNET_V4`, `WG_SUBNET_V6`, `WG_ADDRESS_V4`, `WG_ADDRESS_V6`, `AUTH_LOG`, `HOST_MODULES_DIR`, `DOCKER_SOCKET`, `DOCKER_HOST` (the socket proxy's `tcp://` address on its internal network, Traefik's Docker endpoint). Secrets passed as files (Compose `secrets:` or `*_FILE`) where an image supports it, listed here | |
+| Variables | `.env`: `TZ`, `APPDATA`, `PUID`, `PGID` (Authelia's `user:`), `DOMAIN`, `HOME_DOMAIN` (the suffix of the names reached only at home or over the VPN), `HOME_SUBNETS` (the home network's and the WireGuard subnets, for `home-only`), `WG_UI_HOST`, `AUTHELIA_HOST`, `ACME_EMAIL`, `DUCKDNS_TOKEN` (secret), `WG_HOST`, `WG_PORT` (UDP, default `51820`), `WG_ALLOWED_IPS`, `WG_DEFAULT_DNS`, `WG_SUBNET_V4`, `WG_SUBNET_V6`, `WG_ADDRESS_V4`, `WG_ADDRESS_V6`, `AUTH_LOG`, `HOST_MODULES_DIR`, `DOCKER_SOCKET`, `DOCKER_HOST` (the socket proxy's `tcp://` address on its internal network, Traefik's Docker endpoint). Secrets passed as files (Compose `secrets:` or `*_FILE`) where an image supports it, listed here | |
 | Renovate | `pinDigests` for the Compose manager in `.github/renovate.json5` | Other Renovate changes |
 
 ## Acceptance criteria
@@ -135,3 +135,30 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
   form (`/v1.47/containers/{id}/archive`).
 - wg-easy keeps the `/lib/modules` mount (`${HOST_MODULES_DIR}`, read-only) to load the WireGuard module, as
   today.
+- From the maintainer's inventory of the mini-PC (read-only input; generic facts only):
+  - **Authelia runs as `${PUID}:${PGID}`.** The old file sets `user: "1000:1000"`, the admin user's uid on the
+    new host ([ownership plan](../docs/design/ownership.md#accounts-and-groups)); its folder takes the
+    default owner. An acceptance criterion: the `authelia` service's `user:` is `${PUID}:${PGID}`.
+  - **fail2ban's bans must reach Docker's published ports.** Today its Traefik jails reject banned addresses
+    in a chain on the `input` hook, which the packets for Traefik's published ports never pass (they are
+    translated to the container and pass `forward`): the bans block nothing
+    ([defect 14](../docs/design/old-setup.md#defects-of-the-old-setup-that-the-migration-fixes)). The Traefik
+    jails' action works on Docker's `DOCKER-USER` chain (or an nftables chain on the `forward` hook) and
+    matches the original destination port; the sshd jail stays on `input`. The maintainer's apply bans a test
+    address and checks that it gets no answer on 443 (`fail2ban-client set <jail> banip`, then `unbanip`).
+  - **fail2ban's folder is never the service account's.** Its linuxserver image runs without `PUID` today, so
+    the folder belongs to the image's default user (`911`); its configuration names the commands fail2ban
+    runs with `NET_ADMIN` on the host network. The first milestone either keeps the image's own user or
+    gives fail2ban a dedicated uid of its own, never `PUID`, and the ownership plan's exception for
+    `fail2ban-lsio` follows ([exceptions](../docs/design/ownership.md#ownership-exceptions)).
+  - **The live `.env`'s keys, by name**, beyond the old `.env-example`: `ZERO_SSL_EMAIL` (now `ACME_EMAIL`,
+    real data), `WG_HOST`, `WG_ALLOWED_IPS` and `WG_DEFAULT_DNS` (same names, real data, not secret).
+    `WG_PASSWORD` is in the live `.env` but the Compose file passes it to no service, and `WG_DEVICE` is
+    commented out: neither is carried over. wg-easy's release line in use (15) keeps its login, and much of
+    its configuration, in its own data (`${APPDATA}/wireguard`, restored as it is), so the acceptance
+    criterion's "own password" is that login; the first milestone checks which `WG_*` variables the pinned
+    release still reads and drops from `.env` those it ignores. `DUCKDNS_TOKEN` (secret) keeps its name.
+  - The router forwards exactly the two ports of the
+    [security model's list](../docs/design/security-model.md#the-routers-port-forwards) today, to the host;
+    Traefik publishes 80 and 443 on every address and wg-easy its WireGuard port, while wg-easy's UI and
+    fail2ban-ui bind `127.0.0.1`: the stack keeps that.

@@ -135,6 +135,14 @@ router and nothing else:
 Port 80 is not forwarded (the certificates come from the DNS challenge), and every forward the old setup
 needed beyond these two is removed in the cut-over. UPnP and NAT-PMP stay off, so no service adds one.
 
+The maintainer's inventory of the mini-PC shows the router forwarding exactly these two today, to the host,
+and the old Compose file putting only wg-easy's UI and Authelia's portal on Traefik's HTTPS entrypoint: the
+exposure model holds as it is, and the cut-over removes no forward. What the inventory adds is inside the
+home network: gluetun publishes several ports on every address of the host, against the loopback rule above,
+and fail2ban's bans for Traefik block nothing, since they sit on the `input` hook and the published ports
+pass `forward` ([defects 14 and 15](old-setup.md#defects-of-the-old-setup-that-the-migration-fixes)); #13
+and #11 fix them.
+
 ### Accepted risk: plain HTTP at home and over the VPN
 
 Decision [D12](decisions.md#decisions-for-the-maintainer)(a): the names reached only at home or over the VPN

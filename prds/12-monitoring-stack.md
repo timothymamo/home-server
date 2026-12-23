@@ -91,7 +91,22 @@ WireGuard, through Traefik on plain HTTP with their own logins and no Authelia (
   form (`/v1.47/containers/{id}/archive`).
 - The last-success stamp is a single-file bind mount, which keeps the old inode if the file is replaced by a
   rename: the backup writes it in place, or the scenario asserts the metric updates.
-- Whether Home Assistant's InfluxDB variables (`HA_INFLUXDB_*` in the old `.env-example`) are still used by
-  Home Assistant's own config: #14 is built first and leaves Home Assistant's config data as it is, so the
-  maintainer checks it before this PRD's first milestone; if they are used, Home Assistant keeps reaching
-  InfluxDB on `127.0.0.1`, as above.
+- Home Assistant's InfluxDB variables (`HA_INFLUXDB_BUCKET`, `HA_INFLUXDB_ORG`, `HA_INFLUXDB_TOKEN`) are in
+  the old `.env-example` and the live `.env` (the maintainer's inventory of the mini-PC), but the Compose
+  file passes them to no service: Home Assistant's InfluxDB settings, if any, are in its own config data
+  (`secrets.yaml`), restored as they are. They are not carried over. Home Assistant keeps reaching InfluxDB
+  on `127.0.0.1`, as above.
+- **InfluxDB runs as `${PUID}:${PGID}`.** Its image runs as its own `influxdb` user, uid 1000, which owns its
+  folder today and is the admin user's uid on the new host
+  ([ownership plan](../docs/design/ownership.md#accounts-and-groups)). An acceptance criterion: the `influxdb`
+  service's `user:` is `${PUID}:${PGID}` and its folder takes the default owner. The image also declares
+  `/etc/influxdb2` (its CLI configuration) as a volume the old file does not mount, which may be one of the
+  old host's two anonymous volumes; the cut-over checks (#16). It holds the `influx` CLI's saved connection,
+  which can be made again, not the server's data (`/var/lib/influxdb2`).
+- The live `.env`'s other keys of this stack, by name, match the old `.env-example`: `INFLUXDB_USER`,
+  `INFLUXDB_USER_PASSWORD` (now `INFLUXDB_PASSWORD`, secret), `TELEGRAF_INFLUXDB_TOKEN`,
+  `TELEGRAF_INFLUXDB_ORG`, `TELEGRAF_INFLUXDB_BUCKET` and the `SPEEDTEST_*` values; `TELEGRAF_DB_PASSWORD`
+  is unused, as above. InfluxDB's `DOCKER_INFLUXDB_INIT_*` settings act only on an empty data folder, so the
+  restored folder keeps the real organisation, bucket and users.
+- Telegraf's `user:` today names the host's `docker` group by number; the new Telegraf has no group of the
+  host's (it reaches Docker through its socket proxy), so the number is not carried.

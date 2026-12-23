@@ -25,7 +25,7 @@ archived with a pointer here, and every real credential that was ever in it or o
 |---|---|---|
 | Runbook | `docs/guides/cut-over.md`, in this order: the maintainer's inventory of the mini-PC turned into values (below); the router's current port forwards written down; final backup; a snapshot or copy of the NAS's backup share, taken on the NAS; reinstall from the preseed ([Install Debian on the host](../docs/guides/install-debian.md)), with the host's SSH key fingerprint checked on its console before the first `ssh`, and the age identity, if it already exists, streamed once over `ssh` into the host's memory; `bootstrap.sh`, then `bootstrap.sh --pull --host-only` (the host play only: no Docker, no stack; creates `/etc/home-server/restore-pending`, so no backup runs); restore of `/srv/appdata` from that snapshot or copy with `home-server-restore` (#15), which sets the owners; set `HOME_SERVER_PLAYBOOK=playbooks/site.yml` in `pull.env`, remove the marker and `systemctl start home-server-pull-full` (the services play, on the restored data); the router's forwards changed to the list below; service checks; rollback | Automating the BIOS, the USB stick, the router or the reinstall's manual steps ([install guide](../docs/guides/install-debian.md#what-is-automated-and-what-stays-manual)) |
 | Data | Restore of the old `config/` copy into `/srv/appdata`, path for path, per the table below, with owners set per the [ownership plan](../docs/design/ownership.md#restore) | Media on the NAS (untouched) |
-| Ownership | The maintainer fills in, from the mini-PC inventory, in commits of their own (encrypted where they are real data): `users_service_uid`, `users_service_gid`, `users_appdata_gid` and `backup_restore_ownership_exceptions`; checking every point the ownership plan marks "to confirm against the mini-PC inventory" | Committing the inventory itself (read-only input, never committed) |
+| Ownership and host values | The maintainer fills in, from the mini-PC inventory, in commits of their own (encrypted where they are real data): `users_service_uid`, `users_service_gid` and `users_appdata_gid` by the [ownership plan's rules](../docs/design/ownership.md#accounts-and-groups); `backup_restore_ownership_exceptions` with the [plan's paths](../docs/design/ownership.md#ownership-exceptions) and the real appdata gid; `HA_SERIAL_DEVICE` (the Zigbee stick's `by-id` link); `MEDIA_ROOT` (the media folder inside the data share); `backup_destination` (this host's folder in the backup share) | Committing the inventory itself (read-only input, never committed) |
 | Router | The port forwards end as the [security model's list](../docs/design/security-model.md#the-routers-port-forwards): the WireGuard port (UDP) and 443 to the host, for wg-easy only; every other forward the old setup used is removed; UPnP and NAT-PMP off | The router's other settings |
 | Old repository | A README pointing here; archiving it on GitHub (the maintainer) | Rewriting its history |
 | Credentials | A rotation checklist (the maintainer) | |
@@ -81,12 +81,17 @@ each path; the two must stay equal.
   `/etc/home-server/restore-pending` in place until the restore is complete, and the maintainer's apply shows
   the backup's log refusing while it exists. The guide restores from a snapshot or copy of the backup share,
   not from the share the backup writes to.
-- [ ] Then the guide's first step has the maintainer fill in the service account's uid and gid, the appdata
-  gid and the ownership exceptions from the mini-PC inventory before the reinstall, and resolve each "to
-  confirm against the mini-PC inventory" point of the
-  [ownership plan](../docs/design/ownership.md#to-confirm-against-the-mini-pc-inventory) (ownership
-  exceptions, devices, extra `.env` keys, cron jobs), each either as a value, a PRD change, or a recorded
-  "not needed".
+- [ ] Then the guide's first step has the maintainer fill in, before the reinstall, the values of the
+  "Ownership and host values" row above, as the
+  [ownership plan](../docs/design/ownership.md#resolved-against-the-mini-pc-inventory) resolves them from
+  the mini-PC inventory, and check that the inventory still holds (no new service, device, `.env` key or
+  scheduled job since it was taken), each change either a value, a PRD change, or a recorded "not needed".
+- [ ] Then, before the final backup, the guide lists the old host's anonymous Docker volumes and the
+  container that uses each (`docker ps -a --filter volume=<name>`), and copies out anything in them the
+  maintainer wants kept: they are not in the appdata backup and the reinstall removes them.
+- [ ] Then the guide restores from a copy of the snapshot that holds only the
+  [restore mapping](#restore-mapping)'s paths; the [unmapped folders](../docs/design/ownership.md#unmapped-folders)
+  stay in the snapshot on the NAS.
 - [ ] Then the guide restores with `home-server-restore`, never with a `chown` that follows symlinks, and
   checks after it that no file under `/srv/appdata` is owned by uid 1000 (the admin user on the new host)
   unless the exception list says so, and that no folder under it has group write
@@ -118,8 +123,21 @@ each path; the two must stay equal.
   [ADR 0010](../docs/adr/0010-sync-the-host-with-ansible-pull-and-no-control-machine.md) (#5).
 - The credential rotation checklist is given to the maintainer outside the repository; it is not committed.
   The `PIHOLE_PASSWORD` in the old repository's history was a dummy value: nothing to rotate.
-- **To confirm against the mini-PC inventory**: the maintainer's inventory of the mini-PC is not available
-  yet. Filling in the uid and gid numbers and the exception list from it, and checking the ownership plan's
-  open points against it, is the guide's first step; the inventory is read-only input and never committed.
-- The router's forwards today are not in the old repository: the guide writes them down first, so the
-  rollback can put them back.
+- **The mini-PC inventory**: the maintainer's inventory of the mini-PC (read-only input, never committed) has
+  resolved the plan's open points ([ownership plan](../docs/design/ownership.md#resolved-against-the-mini-pc-inventory),
+  [the old host beyond the repository](../docs/design/old-setup.md#on-the-old-host-but-not-in-the-old-repository)).
+  What stays for the guide's first step is turning it into the real values above, in the maintainer's own
+  commits, and checking it is still current.
+- **The router's forwards today** are exactly the two of the security model's list (the WireGuard port, UDP,
+  and 443, TCP, both to the host), so the cut-over removes none and changes none; port 80 is not forwarded.
+  The guide still writes them down first and checks them after the full run, so the rollback can put them
+  back and a forward added meanwhile is caught. The host's address stays its DHCP reservation, so the
+  forwards' target does not change.
+- **Ports reached at home only.** The old host has no firewall on the `input` hook beyond fail2ban's, so at
+  home every listening port answers: sshd, an SMB server, an `iperf3` server, `rpcbind`, gluetun's published
+  ports, and the host-network services. The new host drops the SMB and `iperf3` servers unless the maintainer
+  keeps them (#6), and gluetun's ports (#13). A host firewall is not part of the migration: the router keeps
+  the internet out, as today.
+- **Unmapped folders.** The NAS's copy holds folders of services not in the old Compose file; they are not
+  restored ([unmapped folders](../docs/design/ownership.md#unmapped-folders)). Recommendation for the
+  maintainer: keep the snapshot on the NAS until each has been kept or dropped.

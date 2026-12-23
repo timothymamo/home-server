@@ -79,3 +79,12 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
   `root:<service gid>` `0640`).
 - `docker compose config` in the scenario needs the Compose plugin inside the container, installed by the
   role under test.
+- The old host (the maintainer's inventory of the mini-PC) runs a Docker Engine newer than 28.0 with the
+  `overlay2` driver on cgroup v2, as Debian 13 gives; its `daemon.json` puts Docker's data on DietPi's
+  userdata folder, uses the `journald` log driver and the `warn` log level. The new host keeps Debian's
+  default data root (`/var/lib/docker`: images are pulled again, nothing is restored from it), and
+  `docker_daemon_options` defaults to the `journald` driver with the `warn` level, as today: journald
+  rotates the logs itself, so the role's "log rotation" is journald's own limits. Choosing `json-file` with
+  `max-size`/`max-file` instead is this PRD's first milestone's to record, with the reason.
+- The shared networks keep today's names and `media-net`'s pinned subnet, the one subnet SABnzbd's
+  trusted-proxy setting relies on. The other networks take Docker's automatic subnets, as today.

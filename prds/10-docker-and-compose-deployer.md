@@ -19,7 +19,7 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
 
 | | In scope | Out of scope |
 |---|---|---|
-| `docker` | Packages at pinned versions, Engine 28.0 or later from Docker's own apt repository (D6, with a Renovate comment), `daemon.json` (log rotation), a drop-in with `RequiresMountsFor=` the shares, `docker_users` in the `docker` group, empty by default (D15) | Rootless Docker; the socket proxy itself (a service of the proxy stack, #11, per D13(a)) |
+| `docker` | Packages at pinned versions, Engine 28.0 or later from Docker's own apt repository (D6, with a Renovate comment), `daemon.json` (log rotation), a drop-in with `RequiresMountsFor=` the shares, `docker_users` in the `docker` group, empty by default (D15) | Rootless Docker; the socket proxies themselves (services of the proxy stack, #11, and of the monitoring stack, #12, per D13(a)) |
 | `compose_stacks` | Shared networks, copying stacks, rendering `.env` (`0600`), rendering stack secrets as files beside it where a stack asks for one (`compose_stacks_secret_files`), creating the allowlist's writable folder (`PLEX_TRANSCODE_DIR`: owner and mode per the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist), failing on a symlink), `docker_compose_v2` per stack in order, `compose_stacks_absent`; `/srv/appdata` itself (`compose_stacks_appdata_root`: root, the appdata group, `0750`, per the [ownership plan](../docs/design/ownership.md#appdata)) | Any real stack (#11 onwards); a `hello` test stack lives under `molecule/` only |
 | Dependency | `community.docker` in `requirements.yml`, with the reason in the commit | Other collections |
 

@@ -65,7 +65,7 @@ Several services keep the host access they have today; each is a decision, not a
   network, `NET_ADMIN`, `NET_RAW`), `wg-easy` (`NET_ADMIN`, `SYS_MODULE`) and `gluetun` (`NET_ADMIN`, the tun
   device). Decided ([D14](decisions.md#decisions-for-the-maintainer)): carried over as accepted debt, each listed
   in its stack's PRD, and narrowed in a hardening PRD after #16. `telegraf` (privileged today, with the host's root
-  filesystem) is not part of D14: whatever D14 decides, #12 drops its `privileged`, runs it as a
+  filesystem) is not part of D14: D14(a) carries the others over as accepted debt, but not Telegraf: #12 drops its `privileged`, runs it as a
   dedicated uid:gid (the image's own `telegraf` user, or `TELEGRAF_UID`/`TELEGRAF_GID` in `.env`) that no
   other service uses and that owns no host file, never `PUID`, the admin user's uid or gid 0, and gives it
   the narrow read-only mounts of the [allowlist](compose-stacks.md#host-path-allowlist) (`/proc`, `/sys`, `/etc/os-release`)
@@ -97,9 +97,17 @@ Rules that follow:
   that is wg-easy's web UI alone. A service that ever needs such access gets Authelia and an HTTPS public
   name in the PR that exposes it, and a row in this table.
 - **Only the public names are on Traefik's HTTPS entrypoint.** Every other router is on the HTTP entrypoint
-  only, which the router does not forward, with an IP allowlist middleware for the home network and the
-  WireGuard subnet (`WG_SUBNET_V4`, `WG_SUBNET_V6`) as a second layer: a request for a home-only name that
-  arrives on 443 from the internet finds no router.
+  only, which the router does not forward, with an IP allowlist middleware (`home-only`) as a second layer:
+  a request for a home-only name that arrives on 443 from the internet finds no router. The allowlist is the
+  `.env` variable `HOME_SUBNETS`: the home network and the WireGuard subnets (`WG_SUBNET_V4`,
+  `WG_SUBNET_V6`), never one of Docker's bridge subnets, which would let every container through. Traefik's
+  static configuration sets it on the entrypoint (`entryPoints.web.http.middlewares=home-only@docker`), so
+  every HTTP router gets it by default and none can forget it; every router names exactly one entrypoint, and
+  `make test` checks both. Which source address Traefik sees for a VPN client is confirmed on the
+  maintainer's apply of #11.
+- **Authelia denies by default.** Its `access_control.default_policy` is `deny`; wg-easy's public name
+  (`${WG_UI_HOST}`) needs `two_factor` (TOTP or WebAuthn), `regulation` (locking an account after failed
+  logins) is on, and wg-easy keeps its own password as a second layer behind Authelia.
 - **No Authelia middleware on the HTTP entrypoint.** Authelia over HTTP protects nothing: its login, session
   cookie and forward-auth headers could be read and replayed by anyone on the path.
 - **The Traefik dashboard stays off** unless the maintainer turns it on, and then it is a home-only name like
@@ -138,7 +146,13 @@ maintainer accepts that risk, for these reasons:
 - **What it would reveal.** A device on the home network that is compromised or hostile could read or replay
   the services' logins and session cookies (Grafana, InfluxDB, fail2ban-ui, the \*arr services, Home
   Assistant), and so act in those services. It would gain no route to the internet-facing name, which stays on
-  HTTPS behind Authelia, and no access to the host's shell or secrets beyond what those services hold.
+  HTTPS behind Authelia. For most services that is the limit: their own data and secrets.
+- **The two exceptions: Home Assistant and fail2ban-ui.** A session on either is worth **root on the host**.
+  Home Assistant runs privileged, on the host network, with `NET_ADMIN`, and its administrator can add a
+  `shell_command` or an integration that runs code in that container; fail2ban-ui drives fail2ban, which runs
+  on the host network with `NET_ADMIN` and `NET_RAW` and whose configuration names the commands its actions
+  run. So a cleartext Home Assistant or fail2ban-ui session read on the home network is a path to the host
+  itself, its secrets included, not only to that service. The maintainer accepts this risk as stated here.
 - **What keeps it small.** The services keep their own logins; no admin UI publishes a port beyond loopback;
   the HTTP routers accept only the home and VPN subnets; Authelia is never put on an HTTP route, so no doc
   claims a protection HTTP cannot give.
@@ -150,3 +164,5 @@ maintainer accepts that risk, for these reasons:
 only at home and over the VPN) and a wildcard certificate from the DNS challenge (`*.<domain>`, so the names
 never appear in the public Certificate Transparency logs), is a possible later PRD. It needs no change to the
 stacks' files beyond their routers' entrypoints, and would let Authelia protect the admin UIs at home too.
+Home Assistant and fail2ban-ui, whose sessions are worth root on the host (above), are its first
+candidates.

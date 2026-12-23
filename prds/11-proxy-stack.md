@@ -23,7 +23,7 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
 
 | | In scope | Out of scope |
 |---|---|---|
-| Services | `web` (Traefik), `authelia`, `fail2ban`, `fail2ban-ui`, `wg-easy`, at the old repository's pinned image tags, now with digests; a filtering Docker socket proxy (D13(a)); the `home-only` IP allowlist middleware, defined by labels on Traefik, which every other stack's routers use | New services; Authelia's own configuration and Traefik's own config, dynamic config and `acme.json` (appdata, `${APPDATA}/traefik`) |
+| Services | `web` (Traefik), `authelia`, `fail2ban`, `fail2ban-ui`, `wg-easy`, at the old repository's pinned image tags, now with digests; a filtering Docker socket proxy (D13(a)); the `home-only` IP allowlist middleware, defined by labels on Traefik, which every other stack's routers use and Traefik's static configuration sets on the HTTP entrypoint (`entryPoints.web.http.middlewares=home-only@docker`); Authelia's access policy (`access_control` and `regulation`) as a file in the stack folder, with no domain literal (Authelia's `template` configuration filter fills in `${WG_UI_HOST}` from its environment), loaded beside its configuration in appdata | New services; the rest of Authelia's configuration (users, session and storage secrets) and Traefik's own config, dynamic config and `acme.json` (appdata, `${APPDATA}/traefik`) |
 | Files | `stacks/proxy/fail2ban/` (seed script, jails, filter) | |
 | Mounts | `${APPDATA}/<path>` per the design's [appdata layout](../docs/design/compose-stacks.md#appdata-layout) (`traefik`, `traefik-logs`, `authelia`, `fail2ban-lsio`, `fail2ban-ui`, `wireguard`); a named volume for fail2ban's socket folder (the old `config/fail2ban-run`); host paths only from the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist): `AUTH_LOG`, `HOST_MODULES_DIR`, `DOCKER_SOCKET` | |
 | Networks | `proxy-net`, `media-net`, `monitoring-net` as external; `wg` as the stack's own, with its IPv4 and IPv6 subnets and wg-easy's static addresses in them as variables; the stack's own `internal: true` network that only the socket proxy and Traefik join (D13(a)) | |
@@ -49,6 +49,18 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
 - [ ] Then every other router (fail2ban-ui, the Traefik dashboard if on) is on the HTTP entrypoint only, on a
   name under `${HOME_DOMAIN}`, with the `home-only` middleware (an IP allowlist of `${HOME_SUBNETS}`) and
   without Authelia; no router with the Authelia middleware is on the HTTP entrypoint (D12(a)).
+- [ ] Then Traefik's static configuration sets `entryPoints.web.http.middlewares=home-only@docker`, so every
+  HTTP router gets the allowlist even without its own label, and a check in `make test` asserts, over every
+  stack's Compose file, that every `traefik.http.routers.<name>` names exactly one
+  `traefik.http.routers.<name>.entrypoints` label (one entrypoint, `web` or `websecure`).
+- [ ] Then `${HOME_SUBNETS}` in `inventories/example/` holds only the home network's and the WireGuard
+  subnets (`192.0.2.0/24` and the example `WG_SUBNET_V4`/`WG_SUBNET_V6`), and the check fails if it holds a
+  Docker bridge subnet (`172.16.0.0/12`, or the subnet of `proxy-net` or the default bridge).
+- [ ] Then Authelia's access policy, rendered with the example values (a check in `make test` that applies
+  the `template` filter's substitution and parses the result), has `access_control.default_policy: deny`, one
+  rule for `${WG_UI_HOST}` with `policy: two_factor` (TOTP or WebAuthn enabled), and no rule with `bypass` or
+  `one_factor`; `regulation` is enabled (`max_retries` above 0, a `find_time` and a `ban_time`); and wg-easy
+  keeps its own password (`PASSWORD_HASH` or its successor, secret) as a second layer behind Authelia.
 - [ ] Then the Traefik dashboard is off (`api.dashboard=false`) unless the maintainer's inventory turns it on.
 - [ ] Then no service but Traefik (80, 443) and wg-easy's WireGuard port (`${WG_PORT}`, UDP) publishes a port
   on a non-loopback address: wg-easy's UI and fail2ban-ui bind `127.0.0.1` only, if at all (which holds on
@@ -73,7 +85,12 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
 - [ ] The maintainer's apply: from outside the home network without the VPN, wg-easy's public name gets a
   valid certificate and shows Authelia's login, a WireGuard client connects on `${WG_PORT}`, and no other
   name answers (a home-only name sent to 443 finds no router); at home and over the VPN, fail2ban-ui answers
-  on its home-only name without Authelia; `fail2ban-client status` lists the three jails.
+  on its home-only name without Authelia; `fail2ban-client status` lists the three jails. Authelia asks for
+  the second factor on wg-easy's name, and `authelia config validate` passes on the host. The maintainer
+  confirms, from Traefik's access log, the source address Traefik sees for a request from a VPN client (the
+  client's WireGuard address, not a Docker bridge or gateway address) and that `HOME_SUBNETS` matches it
+  without any Docker bridge subnet; if Traefik sees a bridge address, the allowlist is fixed before the
+  cut-over, never widened to that subnet.
 
 ## Milestones
 
@@ -89,6 +106,10 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
 - Authelia's forward-auth redirects the browser to its own portal, so the portal needs a public HTTPS name
   too (`AUTHELIA_HOST`), or a path under wg-easy's name if Authelia's subpath setting allows it; this PRD's
   first milestone picks one. The certificate covers those names only; a wildcard is D12(b)'s, later.
+- Authelia's access policy lives in the stack folder so that review and `make test` see it; it needs an
+  Authelia release with configuration filters (`X_AUTHELIA_CONFIG_FILTERS=template`) and several
+  configuration files. If the old pinned tag lacks them, this PRD's first milestone records the upgrade (a
+  Renovate PR) or another way to keep the policy checked; the policy itself does not change.
 - The router's two port forwards (the WireGuard port, UDP, and 443) are the
   [security model's list](../docs/design/security-model.md#the-routers-port-forwards); the cut-over (#16)
   puts them in place and removes every other.

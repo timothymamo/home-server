@@ -13,8 +13,9 @@ nothing watches whether the host's own `ansible-pull` runs succeed.
 
 `stacks/monitoring/compose.yaml` runs the four services as the `monitoring` project
 ([ADR 0011](../docs/adr/0011-deploy-one-compose-project-per-stack-with-ansible.md)), Telegraf reaches InfluxDB
-directly on `monitoring-net`, runs unprivileged as a dedicated non-root uid with narrow read-only host mounts, its
-Docker group ID (if it still needs one) comes from the host, Telegraf reports the age of
+directly on `monitoring-net`, runs unprivileged as a dedicated non-root uid with narrow read-only host mounts, it
+reaches Docker through the stack's own filtering socket proxy (`DOCKER_HOST`, D13(a)) with no socket mounted
+and no Docker group ID, Telegraf reports the age of
 `/var/lib/home-server/last-success`, and Grafana's and InfluxDB's UIs are reached only at home or over
 WireGuard, through Traefik on plain HTTP with their own logins and no Authelia (D12(a)).
 
@@ -32,7 +33,8 @@ WireGuard, through Traefik on plain HTTP with their own logins and no Authelia (
 
 - [ ] Given `stacks/monitoring/compose.yaml`, then `docker compose config` passes with the example values,
   and `monitoring-net` and `proxy-net` are external.
-- [ ] Then `telegraf` has no `privileged`, whatever D14 decides, and its `user:` is a dedicated uid:gid that
+- [ ] Then `telegraf` has no `privileged` (D14(a) carries the other services' privileges over as accepted debt, not
+  Telegraf's), and its `user:` is a dedicated uid:gid that
   no other service uses and that owns no host file: the image's own `telegraf` user, or
   `${TELEGRAF_UID}:${TELEGRAF_GID}`; never `${PUID}`, never
   the admin user's uid, never uid 0 or gid 0. With the host's `/proc` mounted, a process can read

@@ -1,0 +1,33 @@
+# The addresses a commit's author, committer or Co-Authored-By trailer may carry. GitHub credits the account
+# an address belongs to with every commit whose trailer names it, and a squash merge copies a pull request's
+# trailers onto main, so a trailer that carries an address must carry one the project owns or uses.
+#
+# Read by .github/scripts/coauthor-trailers.sh (the Co-author trailers check, docs/adr/0005-...), at the base
+# commit of the pull request's range, which checks the pull request's own commits against this list, their
+# author and committer addresses too (a squash merge credits every distinct author of a pull request's
+# commits); a trailer with no address at all, such as "Co-Authored-By: pi (DeepSeek V4.1 Flash)", needs no
+# entry. One address per line, compared in any letter case, no angle brackets, none listed twice; # starts a
+# comment line. See the Commits section of .claude/skills/ansible-tdd/SKILL.md.
+#
+# Never add noreply@pi.dev, noreply@deepseek.com, noreply@earendil-works.com or pi@earendil-works.com: they
+# belong to third-party accounts.
+#
+# A new address is added by a pull request of its own, merged before the pull request whose commits carry it.
+
+# Claude Code's commits.
+noreply@anthropic.com
+
+# Renovate.
+29139614+renovate[bot]@users.noreply.github.com
+
+# GitHub itself: the committer of every commit made through its API or web interface, such as the
+# release App's and Renovate's commits on their pull request branches and every squash merge on main.
+noreply@github.com
+
+# The agents App: the agents' commits and pushes. Its bot user's ID, from agents-host's new-project, which
+# creates the App before it generates the project.
+372730422+home-server-agents[bot]@users.noreply.github.com
+
+# The maintainer's addresses (their commits and their own Co-Authored-By trailers), from agents-host's
+# maintainer.json, which new-project reads.
+github@timothymamo.com

@@ -1,0 +1,7 @@
+# The ansible pack's tools, by name and version: what make check runs. tools/requirements.txt is this file
+# resolved with every dependency and every file's SHA-256 (its header gives the command); the VM and CI install
+# from that file alone, with pip's --require-hashes.
+ansible-core==2.22.1
+ansible-lint==26.11.1
+molecule==26.12.0
+yamllint==1.38.0

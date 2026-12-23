@@ -1,0 +1,45 @@
+---
+# Starts one container per platform of the scenario, named after it, from the image molecule/driver/Containerfile
+# pins. The container CLI is nerdctl (the VM's rootless runtime) unless MOLECULE_CONTAINER_CLI names another
+# (make test sets it; CI's is docker). A container of the same name, left by a run that was cut short, is
+# removed first.
+#
+# The containers use the host's network (--network host): rootless nerdctl then needs no CNI plugin, which the
+# VM does not have, and the container still reaches the internet for what a role installs. With rootless nerdctl
+# "the host" is its own network namespace, not the VM's; with docker in CI it is the runner's. Either way a role
+# that listens on a port takes it there, so two scenarios that listen on the same port cannot run at once.
+- name: Create
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    molecule_container_cli: "{{ lookup('ansible.builtin.env', 'MOLECULE_CONTAINER_CLI') | default('nerdctl', true) }}"
+    molecule_containerfile: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/Containerfile') }}"
+    molecule_container_image: "{{ molecule_containerfile | regex_search('(?m)^FROM\\s+(\\S+)', '\\1') | first }}"
+  tasks:
+    - name: Remove a container left by an earlier run
+      ansible.builtin.command:
+        argv:
+          - "{{ molecule_container_cli }}"
+          - rm
+          - --force
+          - "{{ item.name }}"
+      loop: "{{ molecule_yml.platforms }}"
+      changed_when: false
+      failed_when: false
+
+    - name: Start the containers
+      ansible.builtin.command:
+        argv:
+          - "{{ molecule_container_cli }}"
+          - run
+          - --detach
+          - --name
+          - "{{ item.name }}"
+          - --network
+          - host
+          - "{{ molecule_container_image }}"
+          - sleep
+          - infinity
+      loop: "{{ molecule_yml.platforms }}"
+      changed_when: true

@@ -1,0 +1,39 @@
+# Repository layout
+
+Where everything lives in the repository: the code, the documentation, and the files that set up the
+agents' environment. [Architecture](../architecture.md) explains why the code is laid out as it is.
+
+```
+roles/                        The roles; roles/example is the template's, to be replaced
+playbooks/, inventories/      Playbooks and inventories (when the project has them; never used by agents on real hosts)
+molecule/                     The tests: one folder per scenario (molecule.yml, converge.yml, verify.yml)
+  driver/                     How scenarios get their containers: create.yml, destroy.yml, the pinned image
+                              (Containerfile) and the connection plugin that reaches them
+tools/                        The pinned tools: requirements.in, requirements.txt (with hashes), .python-version
+.yamllint, .ansible-lint      The linters' rules (make lint)
+```
+
+```
+docs/                         Contributor guide, architecture, ADRs (index: docs/README.md)
+prds/                         Product requirements, one per feature
+mk/                           The language pack's make targets (lang.mk) and the gate check
+dev/worktree.sh               Creates the worktree for a branch (make worktree)
+dev/shellcheck.sh             shellcheck on every tracked shell script (make lint-core)
+dev/actionlint.sh             The pinned actionlint, on .github/workflows (make lint-core)
+dev/gitleaks.sh               The pinned gitleaks, on the git history (make lint-core)
+dev/gitleaks.toml             gitleaks' configuration, the default rules plus post-quantum and lower-case
+                              legacy age keys (every scan of the repository passes it with --config)
+.cache/                       The pinned tools' downloads (git-ignored)
+.githooks/                    Refuse commits and pushes to main (make git-hooks)
+.worktrees/                   One git worktree per pull request (git-ignored)
+.dot-agent-deck.toml          Multi-agent orchestration
+.claude/skills/               Skills used by the agents (Claude Code and pi)
+.claude/settings.json         Claude Code's allow and deny rules
+.pi/settings.json             Points pi at .claude/skills
+.pi/extensions/               pi's project extension refusing env-printing commands (ADR 0004)
+.pi/deny-env-printing.json    The patterns that extension refuses
+```
+
+The Lima VM the agents run in, and the commands that create, provision and start it, are not in this
+repository: they are in `~/agents-host` ([Development environment](../dev-environment.md)). `make gate-check`
+(`mk/gate-check.mk`) is the one Mac-side target this repository carries; it runs agents-host's gate check.

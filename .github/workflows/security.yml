@@ -1,0 +1,94 @@
+name: Security
+
+# The checks a merged change can fail later without being changed: gitleaks over the whole history and the
+# language pack's vulnerability scan (make vuln), on every push to main and every Monday, so an advisory
+# published after the merge is caught; pull requests run both through ci.yml's make check. A public
+# repository also gets CodeQL (the workflows, as actions, and the pack's languages) and, on pull requests,
+# dependency review.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 6 * * 1" # Mondays: catch newly published advisories
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    name: gitleaks and make vuln
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # fetch-depth: 0: gitleaks reads the whole history.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # The Python the tools run on (tools/.python-version), then ansible-core, ansible-lint, yamllint and
+      # molecule in a virtual environment of their own, first on the PATH: exactly the files
+      # tools/requirements.txt pins by SHA-256, wheels only, so nothing is built from source and nothing
+      # outside the list is installed. The VM installs from the same list. Molecule's containers are docker's
+      # here (the runner has no nerdctl).
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: tools/.python-version
+      - name: Install the pinned Ansible tools
+        run: |
+          set -euo pipefail
+          venv="${RUNNER_TEMP}/ansible-venv"
+          python3 -m venv "${venv}"
+          "${venv}/bin/python" -m pip install --disable-pip-version-check --no-input \
+            --require-hashes --only-binary :all: -r tools/requirements.txt
+          echo "${venv}/bin" >> "${GITHUB_PATH}"
+          "${venv}/bin/ansible" --version
+          "${venv}/bin/ansible-lint" --version
+          "${venv}/bin/molecule" --version
+          "${venv}/bin/yamllint" --version
+      - name: gitleaks
+        run: dev/gitleaks.sh
+      - name: make vuln
+        run: make vuln
+
+  codeql:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language:
+          - actions
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # dependency-caching: false, set explicitly: left unset it is off only while the action's own default
+      # is off, and a mutable cache must not feed the analysis. The build mode is each language's default.
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          dependency-caching: false
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+
+  dependency-review:
+    name: Dependency review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: moderate

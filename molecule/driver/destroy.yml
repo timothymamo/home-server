@@ -1,0 +1,22 @@
+---
+# Removes the scenario's containers. One that is already gone is not an error; any other failure is.
+- name: Destroy
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    molecule_container_cli: "{{ lookup('ansible.builtin.env', 'MOLECULE_CONTAINER_CLI') | default('nerdctl', true) }}"
+  tasks:
+    - name: Remove the containers
+      ansible.builtin.command:
+        argv:
+          - "{{ molecule_container_cli }}"
+          - rm
+          - --force
+          - "{{ item.name }}"
+      loop: "{{ molecule_yml.platforms }}"
+      register: molecule_container_rm
+      changed_when: molecule_container_rm.rc == 0
+      failed_when:
+        - molecule_container_rm.rc != 0
+        - "'no such container' not in (molecule_container_rm.stderr | lower)"

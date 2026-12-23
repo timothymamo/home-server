@@ -1,0 +1,8 @@
+---
+# The example role's variables, each prefixed with the role's name.
+
+# The line the role writes.
+example_greeting: hello from example
+
+# The file the role writes it to.
+example_greeting_path: /etc/example-greeting

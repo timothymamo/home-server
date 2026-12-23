@@ -1,0 +1,221 @@
+# CLAUDE.md
+
+Guidance for every agent working in this repository. Claude Code and pi both load this file.
+
+## What this project is
+
+_The first PRD fills this in: what `home-server` is and for whom, in one paragraph, and its status. Update the status
+as PRDs land in `prds/done/`._
+
+## Ubiquitous language
+
+Use these words, in code and prose, with exactly these meanings.
+
+_The first PRD fills in the domain's terms, as a table with the columns Term and Meaning._
+
+## Architecture
+
+_The first PRD that adds code fills this in: the layers, their paths and what each may import, and what enforces
+that rule. See `docs/architecture.md` and `docs/adr/`._
+
+## Commands
+
+```bash
+make worktree BRANCH=feat/12-short-name   # create or resume the worktree for a PR (prints its path)
+make check             # lint-core + lint + test + vuln + check-extra: must pass before every commit
+make lint-core         # shellcheck, actionlint and gitleaks, whatever the language
+make lint              # yamllint, then ansible-lint, on roles/, playbooks/, collections/, inventories/, molecule/
+make test              # molecule test on every scenario, in containers of this checkout's own
+make vuln              # nothing to do: Renovate moves the pinned tools
+make fmt               # nothing to do: no formatter, make lint reports the layout
+make build             # nothing to build
+make help              # every target
+```
+
+`make test` is the only way Ansible runs here, and only against molecule's containers (Project rules below):
+nerdctl starts them in the VM, docker in CI. The tools are the ones `tools/requirements.txt` pins, with every
+dependency, by version and SHA-256; the VM and CI install from that file, and nothing is fetched when a target
+runs except the container image `molecule/driver/Containerfile` pins by digest.
+
+## Testing
+
+- Test first. Behaviour changes start with a failing test (skill: `ansible-tdd`).
+- Tests are [molecule](https://docs.ansible.com/projects/molecule/) scenarios, `molecule/<scenario>/`: `converge.yml`
+  applies the role or playbook to a container, `verify.yml` asserts on the result with Ansible's own modules.
+- Every scenario must be idempotent: molecule converges twice, and the second run must report no change.
+- The instances are containers the driver playbooks in `molecule/driver/` start and remove. Never a real host,
+  a VM of its own or a cloud instance (Project rules).
+- Default tests never need credentials, a vault password or an inventory of real machines. They fetch only the
+  pinned container image, and what a role under test installs inside its container.
+
+## Project rules
+
+The project's own rules, which the general rules below do not cover. The first PRD replaces, keeps or extends the
+example:
+
+- **Never commit real data.** Data from real systems stays out of git. Fixtures are sanitised (`192.0.2.0/24`,
+  `example.com`).
+- **Never run a playbook against a real host.** Agents run Ansible only through molecule (`make test`), whose
+  instances are containers in the VM. Never run `ansible-playbook`, `ansible`, `ansible-pull` or
+  `ansible-console` yourself, with any inventory, and never point molecule or an inventory at a machine that is
+  not one of its own containers. Never read or use an SSH key, a vault password or an inventory of real
+  machines. Applying to real machines is the maintainer's alone, outside the VM.
+
+## Rules
+
+The general rules. They start at 3, the number the deck, the skills and pi's refusal cite; the project's own rules
+are under Project rules above.
+
+3. **Never handle credentials yourself.** Never read, print, log or
+   persist credentials or the files that hold them. The agents' API keys and tokens are in the
+   environment and in `~/.config/dot-agent-deck/daemon.env`, and the local OpenTelemetry Collector's
+   Honeycomb ingest key, when the project sends telemetry, is in `/etc/home-server/otelcol.env`: never print the environment (`env`,
+   `printenv`, `set`), never read those files, and never copy any of them into files, output or tests.
+4. **Never work on `main`.** Every PRD milestone or issue gets its own branch, `<type>/<issue>-<slug>`, in
+   its own worktree under `.worktrees/` (`make worktree BRANCH=...`, skill: `start-work`); a Renovate
+   PR's existing `renovate/<name>` branch is resumed with `make worktree BRANCH=renovate/<name>`, never
+   created. Work only
+   inside that worktree; the repository root stays on `main` and is never edited. Never commit or push to
+   `main`, and never pass `--no-verify` to get past the hooks that refuse it. Commit messages are
+   Conventional Commits (`feat(<scope>): ...`, `fix(<scope>): ...`, `test(...)`, `docs(...)`).
+5. Architectural decisions get an ADR in `docs/adr/` (skill: `adr`).
+6. New third-party dependencies need a reason in the commit message. Prefer the standard library.
+7. Version bumps come from Renovate PRs (`.github/renovate.json5`), not by hand. Renovate finds the
+   package manifests and workflow actions by itself; any other pinned version (such as the versions in
+   `dev/actionlint.sh` and `dev/gitleaks.sh`) needs a `# renovate: datasource=... depName=...` comment on the line above. Keep those
+   comments when editing, and add one to every new pin of that kind.
+8. **Never delete a local branch.** That is the maintainer's job: `.claude/settings.json` denies
+   `git branch -D` on purpose. Never work around the deny (`git branch -d`, `git update-ref -d`, deleting
+   refs by hand). For a cleanup, write the local branches to delete, one per line, to a file in your
+   scratchpad or temporary directory, and give the maintainer its absolute path and the command
+   `xargs git branch -D < <file>` (`! xargs git branch -D < <file>` in Claude Code), which the maintainer
+   runs in the VM, never in the workspace on the Mac (`docs/dev-environment.md`). Remove
+   worktrees (`git worktree remove`) and delete remote branches (`git push origin --delete <branch>`)
+   yourself. A worker hands the list to the orchestrator, which passes it on.
+9. **Change files with your file-editing tool, never through the shell.** No heredoc, `cat >`, `tee`,
+   `sed -i` or scripted rewrite (`python3 - <<'EOF'`) of a file; the formatters and generators `make`
+   and the tests run (`make fmt`, `-update`) are fine. Write scratch files with that tool too, in your
+   scratchpad or temporary directory. Write commit messages and PR bodies longer than one line the same
+   way (`git commit -F <file>`, `gh pr create --body-file <file>`). Never `rm` a path held in a variable
+   or built at run time (`rm -rf "$dir"`); leave scratch directories for the system to clean. Why: such
+   commands stop an unattended pane at a permission prompt nobody answers.
+10. **Signal only what you started.**
+    - Never (other agents' runs share this machine, and your run shares its group with your shell or
+      your agent's tool):
+      - send a signal (`kill`, `pkill`, `killall`) to a process you did not start yourself;
+      - pick a process to signal by its name (`pgrep`, `pidof`, `pkill`);
+      - signal a process group yourself (stopping a background run through your agent's tool is the
+        exception: the tool started that group).
+    - To be able to stop a run of your own: prefer your agent's tool's background mode and stop it through
+      that tool, which stops the whole run. Otherwise:
+      - start it as
+        `cd <path> && { <cmd> < /dev/null > <log file in your scratchpad or temporary directory> 2>&1 & echo $!; ps -o lstart= -p $!; }`
+        (the braces background only `<cmd>`; the redirects keep your shell tool from waiting on it) and
+        note the pid and its start time;
+      - to stop it, signal only that pid, and only after `ps -o lstart=,args= -p <pid>` shows both the
+        start time and the command you noted: a pid is reused once its process exits, and every unit runs
+        the same `make check`.
+    - Leftovers: processes the run started (test binaries, a container) may outlive it; wait for the log to
+      stop growing and report what still runs; never look them up (by name, `ps | grep` or group) to signal
+      them.
+    - If you kept no pid, or the run has exited, signal nothing: wait, or report it.
+    - Why: a coder sent SIGTERM to the process group of a `make` it found with `pgrep -x make`, which may
+      have been another unit's run.
+11. **Never install system packages or tools.** No `apt`, `brew`, `sudo` install, `curl | sh` or global
+    language-tool install, in the VM or anywhere else, even though the VM user's sudo would allow it. Report the
+    need to your orchestrator instead: the maintainer adds the tool, to the VM's template in `~/agents-host` or
+    as a tool the repository pins. A tool the repository pins by version and checksum and a `make` target fetches
+    is a normal change, reviewed like any other (`docs/dev-environment.md`).
+
+## Multi-agent workflow
+
+The project is driven by [dot-agent-deck](https://github.com/vfarcic/dot-agent-deck) with six roles,
+defined in `.dot-agent-deck.toml`: **orchestrator**, **coder**, **tester**, **reviewer**, **auditor**,
+**releaser**. It runs inside an isolated Lima VM (`docs/dev-environment.md`).
+
+| Role | Agent and model | Skills |
+|---|---|---|
+| orchestrator | Claude Code, Opus | `start-work`, `prd-create` |
+| tester | pi, DeepSeek V4.1 Flash | `ansible-tdd` |
+| coder | Claude Code, Opus | `ansible-implement`, `adr` |
+| reviewer | pi, DeepSeek V4.1 Flash | `review-change` |
+| auditor | Claude Code, Opus | `security-audit` |
+| releaser | Claude Code, Haiku | `pr-create` |
+
+Tests and implementation come from different model families on purpose (`docs/adr/0002-...`). The reviewer
+shares the tester's family (ADR 0007), so a test-only round also goes to the auditor, the one Opus check
+before the maintainer; the GitHub AI reviewer, where the project has one, runs Claude Sonnet.
+Skills live only in `.claude/skills`: Claude Code finds them there, and the tester's and reviewer's pi loads them by
+`--skill` (its wrapper starts pi with `--no-approve --no-extensions`; `.pi/settings.json` names
+them only for a pi run by hand with `--approve`). Keep skills agent-neutral: refer to files and shell
+commands, never to one agent's built-in tools. A skill's project-specific rules go in a `PROJECT.md` beside
+its `SKILL.md` (`.claude/skills/<skill>/PROJECT.md`), which every skill's last line tells the agent to read when
+it exists: the `SKILL.md` files themselves stay the template's, so they can be replaced by a newer copy.
+Rule 3 has a second layer in both agents: the deny rules of
+`.claude/settings.json`, and in pi the installed copy of `.pi/extensions/deny-env-printing.ts`, which
+refuses the commands `.pi/deny-env-printing.json` lists (ADR 0004). The tester and the reviewer start through
+`/usr/local/lib/home-server/pi-tester/pi-tester.sh` with their role word first (`tester` or `reviewer`; any other
+word stops it), one root-owned copy of the wrapper and of the
+refusal's two files that the VM's template in `~/agents-host` installs, which does not use the unit folder's copies
+for its checks or for `--extension` and names them in one line. The wrapper starts pi with `--no-approve
+--no-extensions`, so pi applies no trust-gated project setting (it still reads
+`.pi/settings.json` as data before trust) and discovers no extension, and loads only the installed refusal
+and the deck's extension by `--extension`; it drops an `--approve` or `-a` with one line, keeps the other
+agents' keys out of pi's environment (and, with its marker, out of login shells) and refuses to start pi
+unless node loads the installed extension. After a merge that changes
+either refusal file the maintainer carries the merged files into agents-host's copies and runs
+`make vm-pi-tester` in the project's host folder, `~/agents/home-server/host` (or rebuilds the VM); a merge alone
+reaches no VM, and agents never do either step.
+
+Behind the wrapper pi runs in a sandbox (`pi-sandbox.sh`, installed beside the wrapper; agents-host holds it
+and says what it leaves open). A pi role keeps the VM user's id and loses that user's files. For the tester
+and the reviewer that means:
+
+- **No key file and no key.** The home holds pi and its caches: no `daemon.env`, no `~/.ssh`, no `~/.claude`,
+  and `sudo` fails. `DEEPSEEK_API_KEY` is a placeholder: a relay outside the sandbox puts the model's key on
+  pi's calls, so a placeholder there is not a fault. The tester has no GitHub token (`gh` says so, and
+  nothing needs a refresh): it commits, and the releaser pushes. The reviewer's token reads and cannot write.
+- **The workspace is read-only but for the unit folder and git's objects, refs and logs.** `git commit`,
+  `stash`, `switch` and `reset` print `error: Unable to create '.../.git/packed-refs.lock'` and then succeed:
+  carry on. A ref cannot be deleted (`git branch -d`, `git fetch --prune`), and `git config --local` or
+  `--worktree`, `git remote add` and `--track` are refused. A pi role started in the main checkout commits
+  in a pull request's worktree under `.worktrees/`, not in the main checkout itself.
+- **Nothing outside is in reach.** No other unit's folder can be written, no process outside the sandbox is
+  seen, and pi's own settings (`~/.pi/agent`) are read-only but for the unit's sessions. The network is as
+  it was.
+
+The deny patterns stay the second layer, and the first for what the sandbox leaves: the pane's variables and
+pi's `auth.json` are still there to print, the reviewer can still write in its unit folder, and what a pi
+role writes there the unit's other roles read and run. Rule 3 holds as it is, for every role.
+
+Workers start with no memory of earlier tasks: everything needed is in the task text, the PRD, this file
+and the skills. The first line of every task, `Worktree: <path>`, names the worktree to work in. Workers report only to their orchestrator via `dot-agent-deck work-done`; units report
+to the dispatcher, and only the dispatcher talks to the maintainer. The single human gate is the
+maintainer's approval and merge of a PR: no agent approves, merges an unapproved PR or enables
+auto-merge. The AI review, where the project has one (`.github/workflows/ai-review.yml`, which calls
+`timothymamo/agent-ci`'s reviewer on every pull request into `main`), is advice only: the maintainer weighs
+its comments and change requests, it never approves, and its check, `review / AI review`, is never a
+required check. Nobody pushes to an agent's branch by hand: on a public repository a push by the
+maintainer could not be approved (`require_last_push_approval`).
+
+### Dispatcher
+
+Above the orchestrations sits the dispatcher: the pane that talks to the maintainer, dispatches each
+issue or PRD milestone as a unit, verifies what the units report, closes a unit once its PR is ready and
+cleans up after a merge. Its process is the `dispatch` skill; its memory holds only its state (the queue,
+holds, decisions and the unit branches of waiting PRs). The skill refers to these values by name:
+
+| Name | Value |
+|---|---|
+| Orchestration | `home-server` |
+| CLI | `~/.local/bin/dot-agent-deck` |
+| Unit limit | 3 running units (2 when the VM has 8 GiB or less): a unit is closed once its PR is verified and reported ready |
+| Review limit | 10 PRs waiting for the maintainer's review or merge from 09:30 until 20:00, 20 from 20:00 until 09:30 (the local clock of the machine the deck runs on; counted as the sentence below the table says), not counting Renovate's PRs (author `app/renovate`; their label `dependencies` alone excludes nothing) or, with the release App, release-please's release PR (author `app/home-server-release`, head branch `release-please--branches--*` and label `autorelease: pending`, never the label alone) |
+| Checks on a merged scratch tree | `make check` |
+| Maintainer notes directory | `.idea/` in the repository root (git-ignored) |
+| Release flow | With the release App, the release-please PR, reviewed with the `release-tag` skill; without it, the maintainer releases by hand (`gh release create`) |
+
+The review limit that counts is the one in force when a unit is dispatched, against the waiting PRs plus
+the running units that will open a PR plus the new unit; after 09:30, units still running finish and their
+PRs count, nothing new is dispatched until that count, the new unit included, fits the day limit, and a
+finished PR is never held back or closed to get under it.

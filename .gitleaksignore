@@ -1,0 +1,4 @@
+# gitleaks findings (make lint-core, dev/gitleaks.sh) that the maintainer read and closed as no secret.
+# History cannot change, so without these lines every run would raise them again. Each entry is one full
+# fingerprint, <commit>:<path>:<rule>:<line>, never a path, a rule or a commit alone, and each says why it is no
+# secret, in a comment line above it. Adding a line needs the maintainer's review.

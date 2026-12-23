@@ -1,0 +1,85 @@
+name: CI
+
+# One Linux job runs make check, the same gate the agents and the maintainer run before every commit:
+# lint-core (shellcheck, actionlint and gitleaks, whatever the language), then the language pack's lint,
+# test, vulnerability scan and extra checks (Makefile, mk/lang.mk). Linux runners only: macOS minutes cost
+# ten times as much. The pack's setup steps (a toolchain, its cache settings) go before make check, and a pack may add steps after it
+# and jobs of its own.
+#
+# shellcheck is the release pinned below, the VM's (agents-host's lima/base.yaml), downloaded and checked by
+# SHA-256, so CI reports what the VM's make check does; actionlint and gitleaks are the releases
+# dev/actionlint.sh and dev/gitleaks.sh pin, downloaded and checked by SHA-256 on first use. Renovate moves a
+# version and its digest together.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: make check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # renovate: datasource=github-releases depName=koalaman/shellcheck
+      SHELLCHECK_VERSION: "v0.11.0"
+      # SHA-256 of shellcheck-<version>.linux.x86_64.tar.gz.
+      # renovate: datasource=github-release-attachments depName=koalaman/shellcheck digestVersion=v0.11.0
+      SHELLCHECK_SHA256: "b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6"
+    steps:
+      # fetch-depth: 0: gitleaks reads the whole history.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # First on the PATH, ahead of the runner image's shellcheck.
+      - name: Install the pinned shellcheck
+        run: |
+          set -euo pipefail
+          if ! [[ "${SHELLCHECK_VERSION}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error file=.github/workflows/ci.yml::SHELLCHECK_VERSION is not a release tag like v1.2.3"
+            exit 1
+          fi
+          name="shellcheck-${SHELLCHECK_VERSION}"
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --connect-timeout 20 --max-time 120 --retry-max-time 120 \
+            -o "${RUNNER_TEMP}/shellcheck.tar.gz" \
+            "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/${name}.linux.x86_64.tar.gz"
+          if ! echo "${SHELLCHECK_SHA256}  ${RUNNER_TEMP}/shellcheck.tar.gz" | sha256sum -c --strict -; then
+            echo "::error file=.github/workflows/ci.yml::shellcheck.tar.gz does not match its pinned SHA-256"
+            exit 1
+          fi
+          bin="${RUNNER_TEMP}/bin"
+          mkdir -p "${bin}"
+          tar -C "${RUNNER_TEMP}" --no-same-owner -xzf "${RUNNER_TEMP}/shellcheck.tar.gz"
+          install -m 0755 "${RUNNER_TEMP}/${name}/shellcheck" "${bin}/shellcheck"
+          echo "${bin}" >> "${GITHUB_PATH}"
+      # The Python the tools run on (tools/.python-version), then ansible-core, ansible-lint, yamllint and
+      # molecule in a virtual environment of their own, first on the PATH: exactly the files
+      # tools/requirements.txt pins by SHA-256, wheels only, so nothing is built from source and nothing
+      # outside the list is installed. The VM installs from the same list. Molecule's containers are docker's
+      # here (the runner has no nerdctl).
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: tools/.python-version
+      - name: Install the pinned Ansible tools
+        run: |
+          set -euo pipefail
+          venv="${RUNNER_TEMP}/ansible-venv"
+          python3 -m venv "${venv}"
+          "${venv}/bin/python" -m pip install --disable-pip-version-check --no-input \
+            --require-hashes --only-binary :all: -r tools/requirements.txt
+          echo "${venv}/bin" >> "${GITHUB_PATH}"
+          "${venv}/bin/ansible" --version
+          "${venv}/bin/ansible-lint" --version
+          "${venv}/bin/molecule" --version
+          "${venv}/bin/yamllint" --version
+      - name: make check
+        run: make check

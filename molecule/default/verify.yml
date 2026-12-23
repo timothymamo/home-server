@@ -1,0 +1,14 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Read the greeting file
+      ansible.builtin.slurp:
+        src: /etc/example-greeting
+      register: verify_greeting
+
+    - name: The greeting file holds the default greeting
+      ansible.builtin.assert:
+        that:
+          - (verify_greeting.content | b64decode) == "hello from example\n"

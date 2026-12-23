@@ -1,0 +1,7 @@
+---
+# ansible-lint's configuration (make lint). The profile is the rule set: each one includes those before it
+# (min, basic, moderate, safety, shared, production).
+profile: moderate
+
+# No network: the project's collections and roles are in the repository or in the VM's install.
+offline: true

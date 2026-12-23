@@ -1,0 +1,17 @@
+---
+# yamllint's rules for the Ansible code (make lint), which ansible-lint's own yaml rule reads too: the four
+# settings under "ansible-lint needs" are the ones it refuses to run without.
+extends: default
+
+rules:
+  line-length:
+    max: 120
+  # ansible-lint needs:
+  comments:
+    min-spaces-from-content: 1
+  comments-indentation: false
+  braces:
+    max-spaces-inside: 1
+  octal-values:
+    forbid-implicit-octal: true
+    forbid-explicit-octal: true

@@ -1,0 +1,131 @@
+{
+  $schema: 'https://docs.renovatebot.com/renovate-schema.json',
+  extends: [
+    'config:recommended',
+    // Keep workflow actions pinned to commit SHAs, with the version in a trailing comment.
+    'helpers:pinGitHubActionDigests',
+    ':semanticCommits',
+  ],
+  // Run every night, between 22:00 and 05:59 Amsterdam time. The hosted Renovate app runs every few
+  // hours, not on the clock, so a one-hour window was rarely hit and updates sat in "Awaiting Schedule";
+  // a window this wide should catch at least one hosted run each night.
+  timezone: 'Europe/Amsterdam',
+  schedule: ['* 22-23,0-5 * * *'],
+  labels: ['dependencies'],
+  // Never automerge: Renovate's pull requests need the maintainer's approval like any other, and get no
+  // bypass of Protect main.
+  automerge: false,
+  // Open security PRs from the OSV database straight away, outside the nightly schedule.
+  osvVulnerabilityAlerts: true,
+  packageRules: [
+    {
+      description: 'Batch GitHub Actions updates into one PR',
+      matchManagers: ['github-actions'],
+      groupName: 'GitHub Actions',
+    },
+    {
+      // With the reviewer App, .github/workflows/ai-review.yml calls agent-ci's reusable workflow at a commit
+      // SHA, with the release's tag in a trailing comment (@<sha> # v0.1.0). Renovate reads the tag as the
+      // version and the SHA as its digest, and a new agent-ci tag moves the two together; agent-ci has no
+      // moving tag, so a tag's commit never changes. A PR of its own, out of the GitHub Actions batch above:
+      // the new commit is the reviewer that runs with the ai-review environment's secrets. Listed after the
+      // batch, so its group wins. A project without the reviewer has no such dependency.
+      description: 'agent-ci, the AI reviewer: the pinned commit follows the release tag, in a PR of its own',
+      matchManagers: ['github-actions'],
+      matchDepNames: ['timothymamo/agent-ci'],
+      groupName: 'agent-ci',
+      prBodyNotes: [
+        '**Before merging:** this moves the commit of `timothymamo/agent-ci` that `.github/workflows/ai-review.yml` calls: the reviewer that runs with the `ai-review` environment\'s secrets, and the Claude Code CLI it installs. Read what changed between the two tags (https://github.com/timothymamo/agent-ci/releases), and check that the `uses:` line ends in the new commit SHA and `# <the new tag>`. This pull request is still reviewed by the commit `main` pins: the new one reviews from the next pull request on.',
+      ],
+    },
+    {
+      // dev/actionlint.sh and dev/gitleaks.sh pin their tool by version and by a SHA-256 per platform, and
+      // ci.yml pins shellcheck by version and its linux x86_64 SHA-256, each a dependency of its own: bump them
+      // in one PR per tool, so the version never moves without its digests.
+      description: 'actionlint, gitleaks and shellcheck: version and digests together',
+      matchDepNames: ['rhysd/actionlint', 'gitleaks/gitleaks', 'koalaman/shellcheck'],
+      groupName: '{{depName}}',
+      prBodyNotes: [
+        '**Before merging:** every `digestVersion` in the `dev/` script (or `ci.yml`, for shellcheck) must equal the new version, and `make check` must pass in CI, which downloads the new release and checks it against the pinned digest for the runner\'s platform; shellcheck releases carry no signature or attestation. Compare the other platforms\' digests with those GitHub lists for the release assets. New findings the version reports are fixed in this PR.',
+      ],
+    },
+    {
+      // tools/requirements.txt: ansible-core, ansible-lint, yamllint and molecule with every dependency, each
+      // pinned by version and hashes. The VM installs its own copy of the list, which agents-host moves.
+      description: 'Ansible tools: batch the updates of tools/requirements.txt into one PR',
+      matchManagers: ['pip_requirements'],
+      matchFileNames: ['tools/requirements.txt'],
+      groupName: 'Ansible tools',
+      prBodyNotes: [
+        '**Before merging:** `make check` must pass in CI, which installs exactly this list with `--require-hashes`. If the install fails because a new release needs a dependency the list lacks, resolve the list again (the command is in the header of `tools/requirements.txt`) after moving the versions in `tools/requirements.in`. New findings a linter reports are fixed in this PR. The VM keeps its own copy of the list until agents-host moves `lima/packs/ansible.yaml`.',
+      ],
+    },
+    {
+      // tools/requirements.in names the same four tools as the list resolved from it: moved by hand with it.
+      description: 'Ansible tools: requirements.in follows requirements.txt by hand',
+      matchManagers: ['pip_requirements'],
+      matchFileNames: ['tools/requirements.in'],
+      enabled: false,
+    },
+    {
+      // tools/.python-version is CI's Python, a minor line (3.14). The VM's is its distribution's: a newer
+      // line is a decision, not an update.
+      description: 'Python for the Ansible tools: no new minor line by itself',
+      matchManagers: ['pyenv'],
+      matchUpdateTypes: ['major', 'minor'],
+      enabled: false,
+    },
+    {
+      // molecule/driver/Containerfile: the image of molecule's instances, tag and digest together.
+      description: 'molecule: the instances\' image',
+      matchManagers: ['dockerfile'],
+      matchFileNames: ['molecule/driver/Containerfile'],
+      groupName: 'molecule image',
+    },
+    {
+      // A digest update keeps the tag: the release asset behind an existing tag was replaced. That is how a
+      // compromised release looks, so it gets a PR of its own that is never automerged. Defence in depth
+      // only: the github-release-attachments datasource keeps the pinned digest when the tag is unchanged,
+      // so it proposes no such PR today; the scripts' own digest check is what fails on a replaced asset.
+      description: 'actionlint, gitleaks and shellcheck: a release asset changed under an existing tag',
+      matchDepNames: ['rhysd/actionlint', 'gitleaks/gitleaks', 'koalaman/shellcheck'],
+      matchUpdateTypes: ['digest'],
+      groupName: 'replaced actionlint, gitleaks or shellcheck release asset',
+      addLabels: ['security-review'],
+      automerge: false,
+      prBodyNotes: [
+        '**Security review required. Do not merge without investigation.** The asset of an existing release tag changed: the new digest is not a new version. Find out from the upstream project why the asset was replaced before merging.',
+      ],
+    },
+  ],
+  customManagers: [
+    {
+      // "# renovate: datasource=github-release-attachments depName=<owner/repo> digestVersion=<tag>" above
+      // a SHA-256 of one release asset, as a shell assignment (name="<digest>") in dev/*.sh. Renovate finds
+      // the asset whose digest it is in the <tag> release (through the release's checksum file, or by
+      // hashing each asset when there is none), takes the same asset's digest from the new release, and
+      // updates digestVersion and the digest together. In a workflow the digest is a YAML value
+      // (KEY: "<digest>").
+      description: 'SHA-256 digests of GitHub release assets in dev/*.sh and the workflows',
+      customType: 'regex',
+      managerFilePatterns: ['/^dev/[^/]+\\.sh$/', '/^\\.github/workflows/[^/]+\\.ya?ml$/'],
+      matchStrings: [
+        '# renovate: datasource=(?<datasource>github-release-attachments) depName=(?<depName>\\S+) digestVersion=(?<currentValue>\\S+)\\s+[A-Za-z_][A-Za-z0-9_]*="(?<currentDigest>[a-f0-9]{64})"',
+        '# renovate: datasource=(?<datasource>github-release-attachments) depName=(?<depName>\\S+) digestVersion=(?<currentValue>\\S+)\\s+[A-Za-z_][A-Za-z0-9_-]*:\\s*"(?<currentDigest>[a-f0-9]{64})"',
+      ],
+    },
+    {
+      // "# renovate: datasource=... depName=..." above a shell assignment (name="<version>") in dev/*.sh,
+      // or a YAML value (key: "<version>") in a workflow. A new file with an annotated pin joins this list.
+      // A docker image in a workflow may be written image=<name>:<tag>@sha256:<digest> (setup-buildx-action's
+      // driver-opts): the tag and the digest are updated together.
+      description: 'Versions annotated with "# renovate: datasource=... depName=..." on the line above',
+      customType: 'regex',
+      managerFilePatterns: ['/^dev/[^/]+\\.sh$/', '/^\\.github/workflows/[^/]+\\.ya?ml$/'],
+      matchStrings: [
+        '# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: versioning=(?<versioning>\\S+))?\\s+[A-Za-z_][A-Za-z0-9_]*="(?<currentValue>[^"\\s]+)"',
+        '# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: versioning=(?<versioning>\\S+))?\\s+[A-Za-z_][A-Za-z0-9_-]*:\\s*(?:image=[^\\s:]+:)?"?(?<currentValue>[^"\\s@]+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?"?',
+      ],
+    },
+  ],
+}

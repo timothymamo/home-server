@@ -1,6 +1,6 @@
 # PRD #14: The home automation stack
 
-**Status:** Draft. Depends on decision D14.
+**Status:** Draft
 **Issue:** [#14](https://github.com/timothymamo/home-server/issues/14)
 
 ## Problem
@@ -13,7 +13,9 @@ into the file.
 
 `stacks/home_automation/compose.yaml` runs Home Assistant and ESPHome as the `home_automation` project
 ([ADR 0011](../docs/adr/0011-deploy-one-compose-project-per-stack-with-ansible.md)) on the host network, with no dependency on other stacks, the USB device from a variable, and Traefik still routing to
-them through the host gateway.
+them through the host gateway, on names reached only at home or over WireGuard, plain HTTP, no Authelia. From
+outside, Home Assistant is reached through Nabu Casa's cloud relay, with no port forwarded
+([exposure model](../docs/design/security-model.md#exposure)).
 
 ## Scope
 
@@ -22,7 +24,8 @@ them through the host gateway.
 | Services | `homeassistant`, `esphome` at the old pinned tags, now with digests | `zigbee2mqtt` and `mosquitto` (commented out in the old file) |
 | Mounts | `${APPDATA}/homeassistant` and `${APPDATA}/esphome/config` per the design's [appdata layout](../docs/design/compose-stacks.md#appdata-layout); host paths only from the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist): `HOST_DBUS_DIR` (read-only, as the old `/run/dbus` mount) | |
 | Devices | `HA_SERIAL_DEVICE` (default `/dev/ttyACM0`) | Bluetooth beyond the old `dbus` mount |
-| Variables | `.env`: `TZ`, `APPDATA`, `HA_SERIAL_DEVICE`, `HOST_DBUS_DIR` | Home Assistant's own secrets (its `secrets.yaml`, in its config data) |
+| Exposure | Traefik's routers to both services on the HTTP entrypoint only, on names under `${HOME_DOMAIN}`, with the proxy stack's `home-only` middleware; Nabu Casa's cloud relay from outside (configured in Home Assistant's config data) | A port forward; Authelia |
+| Variables | `.env`: `TZ`, `APPDATA`, `HOME_DOMAIN`, `HA_SERIAL_DEVICE`, `HOST_DBUS_DIR` | Home Assistant's own secrets (its `secrets.yaml`, in its config data) |
 
 ## Acceptance criteria
 
@@ -32,10 +35,14 @@ them through the host gateway.
   `${HOST_DBUS_DIR}`, mounted `:ro`; each `${APPDATA}` source is a row of the appdata layout.
 - [ ] Then every image is pinned by tag and digest.
 - [ ] Then each service's `privileged`, host networking and added capabilities (`homeassistant`:
-  `NET_ADMIN`, `NET_RAW`) are listed in this PRD as kept or narrowed, per D14.
+  `NET_ADMIN`, `NET_RAW`) are listed in this PRD as kept, accepted debt per D14(a).
+- [ ] Then the stack's Traefik routers are on the HTTP entrypoint only, on names under `${HOME_DOMAIN}`, with
+  the `home-only` middleware and without Authelia; none is on the HTTPS entrypoint (D12(a)).
 - [ ] Given the `compose_stacks` scenario with all four stacks enabled, then they deploy in the order proxy,
   monitoring, media, home automation.
-- [ ] The maintainer's apply: Home Assistant starts, sees the Zigbee stick, and is reachable through Traefik.
+- [ ] The maintainer's apply: Home Assistant starts, sees the Zigbee stick, and is reachable through Traefik
+  at home and over the VPN; from outside without the VPN it is reachable through Nabu Casa's relay, while the
+  router forwards no port for it.
 
 ## Milestones
 
@@ -43,8 +50,13 @@ them through the host gateway.
 
 ## Decisions and open questions
 
-- D14 of the [design](../docs/design/decisions.md#decisions-for-the-maintainer): the recommendation keeps
-  `privileged: true` and host networking for both services as today, as accepted debt, and narrows them to
-  the device and capabilities needed in a later hardening PRD; the other option narrows them here. A
-  privileged container on the host network is as good as root on the host
-  ([security model](../docs/design/security-model.md#containers-with-host-access)).
+- D14(a) of the [design](../docs/design/decisions.md#decisions-for-the-maintainer), decided: both services
+  keep `privileged: true` and host networking as today, as accepted debt, narrowed to the device and
+  capabilities needed in a later hardening PRD. A privileged container on the host network is as good as root
+  on the host ([security model](../docs/design/security-model.md#containers-with-host-access)).
+- Home Assistant's port (8123) and ESPHome's are open on the host network to the home network and the VPN,
+  as today; the router forwards neither. Home Assistant's `http:` settings (`use_x_forwarded_for`,
+  `trusted_proxies`) and its Nabu Casa link are its config data, restored as they are.
+- Home Assistant and ESPHome run as root in their images, so their appdata is on the ownership plan's
+  [exception list](../docs/design/ownership.md#ownership-exceptions) (to confirm against the mini-PC
+  inventory).

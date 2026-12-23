@@ -1,6 +1,6 @@
 # Security model
 
-Who and what the host trusts, and the risks the plan accepts or leaves to a decision.
+Who and what the host trusts, what it exposes, and the risks the maintainer accepted.
 
 ## Trust boundary and its preconditions
 
@@ -39,8 +39,8 @@ Several services keep the host access they have today; each is a decision, not a
 
 - **The Docker socket** is mounted into Traefik, which serves the internet, and into Telegraf. `:ro` on the
   mount does not limit the API: whoever controls either container controls Docker, which is root on the host,
-  and the host holds the backend's key. Decision [D13](decisions.md#decisions-for-the-maintainer): a filtering socket
-  proxy that allows only the read endpoints each client calls, or the risk accepted as it is today.
+  and the host holds the backend's key. Decided ([D13](decisions.md#decisions-for-the-maintainer)): a filtering
+  socket proxy that allows only the read endpoints each client calls.
   - The proxy's allowlist is by method and exact path, not by section: `GET` on `/_ping`, `/version` and
     `/info` (both clients call them first and fail without them), `/containers/json`, `/containers/{id}/json`,
     `/containers/{id}/stats` (Telegraf's proxy only), `/networks`, `/networks/{id}` and `/events`; nothing
@@ -63,8 +63,8 @@ Several services keep the host access they have today; each is a decision, not a
 - **Privileged containers, host networking and capabilities:** `homeassistant` (privileged, host network,
   `NET_ADMIN`, `NET_RAW`), `esphome` (privileged, host network), `plex` (host network), `fail2ban` (host
   network, `NET_ADMIN`, `NET_RAW`), `wg-easy` (`NET_ADMIN`, `SYS_MODULE`) and `gluetun` (`NET_ADMIN`, the tun
-  device). Decision [D14](decisions.md#decisions-for-the-maintainer): carry them over as accepted debt and narrow them in
-  a later PRD, or narrow each in its stack's PRD now. `telegraf` (privileged today, with the host's root
+  device). Decided ([D14](decisions.md#decisions-for-the-maintainer)): carried over as accepted debt, each listed
+  in its stack's PRD, and narrowed in a hardening PRD after #16. `telegraf` (privileged today, with the host's root
   filesystem) is not part of D14: whatever D14 decides, #12 drops its `privileged`, runs it as a
   dedicated uid:gid (the image's own `telegraf` user, or `TELEGRAF_UID`/`TELEGRAF_GID` in `.env`) that no
   other service uses and that owns no host file, never `PUID`, the admin user's uid or gid 0, and gives it
@@ -75,18 +75,78 @@ Several services keep the host access they have today; each is a decision, not a
   media service, so their secrets.
 - **The admin user in the `docker` group** is root without a password (`docker run -v /:/host ...`): it
   could read the backend's key and every `.env`, and change what root runs next. It undoes the password on
-  `sudo` (defect 3's fix) and the root-only modes above. Decision [D15](decisions.md#decisions-for-the-maintainer): no
-  `docker` group membership (`sudo docker`), or the risk accepted.
+  `sudo` (defect 3's fix) and the root-only modes above. Decided
+  ([D15](decisions.md#decisions-for-the-maintainer)): no `docker` group membership (`sudo docker`); the admin
+  user reads the services' data through the appdata group instead
+  ([ownership plan](ownership.md#service-account-and-file-ownership)).
 
-## The LAN-only names
+## Exposure
 
-The old setup serves its internal names (a `.home` suffix; `home.arpa` is the reserved choice for new names)
-over plain HTTP. Authelia over HTTP protects nothing against someone on the LAN: its login, session cookie
-and forward-auth headers can be read and replayed there. So admin UIs are protected by Authelia only on HTTPS
-routes. Decision [D12](decisions.md#decisions-for-the-maintainer): HTTPS on the LAN-only names, or plain HTTP on the LAN
-recorded as an accepted risk. Either way the admin UIs (the Traefik dashboard, wg-easy, fail2ban-ui, Grafana,
-InfluxDB) are reached from the network only through Traefik with Authelia, and any port they publish binds
-`127.0.0.1` only (fail2ban calls back to its UI there; Home Assistant, on the host network, reaches InfluxDB
-there). That binding holds only on Docker Engine 28.0 or later: before 28.0, a machine on the same LAN
-segment could reach a port published on `127.0.0.1` by sending packets for it to the host's MAC address. So
-D6 pins Engine 28.0 or later, and #10 checks it.
+What can be reached from where, decided with D12 (issue
+[#4](https://github.com/timothymamo/home-server/issues/4)):
+
+| Reached from | What | How |
+|---|---|---|
+| The internet | **wg-easy only**: its WireGuard port (UDP), and its web UI behind **Authelia** | The router forwards the WireGuard port to the host, and the HTTPS port (443) to Traefik, which routes only wg-easy's public name (and Authelia's login portal, which the forward-auth redirect needs) on its HTTPS entrypoint, with a certificate for those names from the DNS challenge |
+| The internet, through a vendor's relay | Home Assistant, through Nabu Casa's cloud relay; Plex, through [Plex Relay](https://support.plex.tv/articles/216766168-accessing-a-server-through-relay/) | Outbound connections the services open themselves; **no port is forwarded for either** |
+| Home, or the WireGuard VPN | Every other service, and Home Assistant and Plex directly | Through Traefik on the names reached only at home or over the VPN, on plain HTTP (D12(a)), with **no Authelia**: each service's own login, where it has one |
+
+Rules that follow:
+
+- **Authelia sits only in front of a service reached from outside the home network without the VPN.** Today
+  that is wg-easy's web UI alone. A service that ever needs such access gets Authelia and an HTTPS public
+  name in the PR that exposes it, and a row in this table.
+- **Only the public names are on Traefik's HTTPS entrypoint.** Every other router is on the HTTP entrypoint
+  only, which the router does not forward, with an IP allowlist middleware for the home network and the
+  WireGuard subnet (`WG_SUBNET_V4`, `WG_SUBNET_V6`) as a second layer: a request for a home-only name that
+  arrives on 443 from the internet finds no router.
+- **No Authelia middleware on the HTTP entrypoint.** Authelia over HTTP protects nothing: its login, session
+  cookie and forward-auth headers could be read and replayed by anyone on the path.
+- **The Traefik dashboard stays off** unless the maintainer turns it on, and then it is a home-only name like
+  the others.
+- **Plex never opens a port by itself:** UPnP and NAT-PMP are off on the router and Plex is given no manual
+  public port, so from outside Plex's apps reach it through the relay (Plex's "Enable Relay" setting on).
+  Which of Plex's remote-access settings the relay needs is checked on the maintainer's apply of #13.
+- **Any port a service publishes besides the router's two binds `127.0.0.1`** or is reached only at home
+  (Plex's and Home Assistant's, on the host network): fail2ban calls back to its UI on `127.0.0.1`, and Home
+  Assistant reaches InfluxDB there. The loopback binding holds only on Docker Engine 28.0 or later: before
+  28.0, a machine on the same LAN segment could reach a port published on `127.0.0.1` by sending packets for
+  it to the host's MAC address. So D6 pins Engine 28.0 or later, and #10 checks it.
+
+### The router's port forwards
+
+The complete list, which the cut-over ([#16](../../prds/16-cut-over-and-decommission.md)) leaves on the
+router and nothing else:
+
+| External port | Protocol | To | For |
+|---|---|---|---|
+| The WireGuard port (`WG_PORT`, 51820 by default) | UDP | The host, the same port | wg-easy's WireGuard server |
+| 443 | TCP | The host, port 443 | Traefik's HTTPS entrypoint: wg-easy's web UI and Authelia's portal only |
+
+Port 80 is not forwarded (the certificates come from the DNS challenge), and every forward the old setup
+needed beyond these two is removed in the cut-over. UPnP and NAT-PMP stay off, so no service adds one.
+
+### Accepted risk: plain HTTP at home and over the VPN
+
+Decision [D12](decisions.md#decisions-for-the-maintainer)(a): the names reached only at home or over the VPN
+(the old `.home` suffix; `home.arpa` is the reserved choice for new names) stay on plain HTTP, as today. The
+maintainer accepts that risk, for these reasons:
+
+- **Who can see the traffic.** Only devices on the home network, and the host itself. Traffic over the VPN is
+  encrypted by WireGuard up to the host, and none of these names is reachable from the internet, so the
+  exposure is to a device already on the home network.
+- **What it would reveal.** A device on the home network that is compromised or hostile could read or replay
+  the services' logins and session cookies (Grafana, InfluxDB, fail2ban-ui, the \*arr services, Home
+  Assistant), and so act in those services. It would gain no route to the internet-facing name, which stays on
+  HTTPS behind Authelia, and no access to the host's shell or secrets beyond what those services hold.
+- **What keeps it small.** The services keep their own logins; no admin UI publishes a port beyond loopback;
+  the HTTP routers accept only the home and VPN subnets; Authelia is never put on an HTTP route, so no doc
+  claims a protection HTTP cannot give.
+- **What would change it.** A device on the home network that is not trusted (a guest network bridged into
+  it, IoT devices on the same segment), or a service that holds something worth more than its own data,
+  reopens the decision.
+
+**Later:** D12(b), HTTPS on these names with split DNS (names under the public domain, resolved to the host
+only at home and over the VPN) and a wildcard certificate from the DNS challenge (`*.<domain>`, so the names
+never appear in the public Certificate Transparency logs), is a possible later PRD. It needs no change to the
+stacks' files beyond their routers' entrypoints, and would let Authelia protect the admin UIs at home too.

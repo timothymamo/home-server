@@ -1,6 +1,6 @@
 # PRD #11: The proxy stack
 
-**Status:** Draft. Depends on decisions D12, D13 and D14.
+**Status:** Draft
 **Issue:** [#11](https://github.com/timothymamo/home-server/issues/11)
 
 ## Problem
@@ -14,18 +14,21 @@ HTTP.
 
 `stacks/proxy/compose.yaml` runs the five services as the `proxy` Compose project
 ([ADR 0011](../docs/adr/0011-deploy-one-compose-project-per-stack-with-ansible.md)), with every per-host
-value and secret from its `.env`, fail2ban's jails and filters beside it, images pinned by tag and digest,
-and every admin UI behind Authelia on HTTPS, reachable from the network only through Traefik.
+value and secret from its `.env`, fail2ban's jails and filters beside it, images pinned by tag and digest.
+Only wg-easy is reachable from the internet: its WireGuard port (UDP), and its web UI on HTTPS behind
+Authelia. Every other name Traefik routes is reached only at home or over WireGuard, on plain HTTP, with no
+Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure)).
 
 ## Scope
 
 | | In scope | Out of scope |
 |---|---|---|
-| Services | `web` (Traefik), `authelia`, `fail2ban`, `fail2ban-ui`, `wg-easy`, at the old repository's pinned image tags, now with digests; a filtering Docker socket proxy if D13 chooses it | New services; Authelia's own configuration and Traefik's own config, dynamic config and `acme.json` (appdata, `${APPDATA}/traefik`) |
+| Services | `web` (Traefik), `authelia`, `fail2ban`, `fail2ban-ui`, `wg-easy`, at the old repository's pinned image tags, now with digests; a filtering Docker socket proxy (D13(a)); the `home-only` IP allowlist middleware, defined by labels on Traefik, which every other stack's routers use | New services; Authelia's own configuration and Traefik's own config, dynamic config and `acme.json` (appdata, `${APPDATA}/traefik`) |
 | Files | `stacks/proxy/fail2ban/` (seed script, jails, filter) | |
 | Mounts | `${APPDATA}/<path>` per the design's [appdata layout](../docs/design/compose-stacks.md#appdata-layout) (`traefik`, `traefik-logs`, `authelia`, `fail2ban-lsio`, `fail2ban-ui`, `wireguard`); a named volume for fail2ban's socket folder (the old `config/fail2ban-run`); host paths only from the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist): `AUTH_LOG`, `HOST_MODULES_DIR`, `DOCKER_SOCKET` | |
-| Networks | `proxy-net`, `media-net`, `monitoring-net` as external; `wg` as the stack's own, with its IPv4 and IPv6 subnets and wg-easy's static addresses in them as variables; under D13(a), the stack's own `internal: true` network that only the socket proxy and Traefik join | |
-| Variables | `.env`: `TZ`, `APPDATA`, `DOMAIN`, `ACME_EMAIL`, `DUCKDNS_TOKEN` (secret), `WG_HOST`, `WG_ALLOWED_IPS`, `WG_DEFAULT_DNS`, `WG_SUBNET_V4`, `WG_SUBNET_V6`, `WG_ADDRESS_V4`, `WG_ADDRESS_V6`, `AUTH_LOG`, `HOST_MODULES_DIR`, `DOCKER_SOCKET`, and under D13(a) `DOCKER_HOST` (the socket proxy's `tcp://` address on its internal network, Traefik's Docker endpoint). Secrets passed as files (Compose `secrets:` or `*_FILE`) where an image supports it, listed here | |
+| Networks | `proxy-net`, `media-net`, `monitoring-net` as external; `wg` as the stack's own, with its IPv4 and IPv6 subnets and wg-easy's static addresses in them as variables; the stack's own `internal: true` network that only the socket proxy and Traefik join (D13(a)) | |
+| Exposure | The [exposure model](../docs/design/security-model.md#exposure): wg-easy's web UI (`WG_UI_HOST`) and Authelia's portal (`AUTHELIA_HOST`) on the HTTPS entrypoint with a DNS-challenge certificate for those names; every other router on the HTTP entrypoint with the `home-only` middleware; the router's port-forward list | HTTPS on the home-only names (D12(b), a possible later PRD) |
+| Variables | `.env`: `TZ`, `APPDATA`, `DOMAIN`, `HOME_DOMAIN` (the suffix of the names reached only at home or over the VPN), `HOME_SUBNETS` (the home network's and the WireGuard subnets, for `home-only`), `WG_UI_HOST`, `AUTHELIA_HOST`, `ACME_EMAIL`, `DUCKDNS_TOKEN` (secret), `WG_HOST`, `WG_PORT` (UDP, default `51820`), `WG_ALLOWED_IPS`, `WG_DEFAULT_DNS`, `WG_SUBNET_V4`, `WG_SUBNET_V6`, `WG_ADDRESS_V4`, `WG_ADDRESS_V6`, `AUTH_LOG`, `HOST_MODULES_DIR`, `DOCKER_SOCKET`, `DOCKER_HOST` (the socket proxy's `tcp://` address on its internal network, Traefik's Docker endpoint). Secrets passed as files (Compose `secrets:` or `*_FILE`) where an image supports it, listed here | |
 | Renovate | `pinDigests` for the Compose manager in `.github/renovate.json5` | Other Renovate changes |
 
 ## Acceptance criteria
@@ -40,14 +43,17 @@ and every admin UI behind Authelia on HTTPS, reachable from the network only thr
   config has `pinDigests` for the Compose manager, and its dry run finds each image.
 - [ ] Then the `wg` network's subnets are `${WG_SUBNET_V4}` and `${WG_SUBNET_V6}`, and wg-easy's addresses on
   it are `${WG_ADDRESS_V4}` and `${WG_ADDRESS_V6}`.
-- [ ] Then the Traefik dashboard, wg-easy and fail2ban-ui are routed only on the HTTPS entrypoint with the
-  Authelia middleware (or the dashboard is off), per D12; no router with the Authelia middleware is on the
-  HTTP entrypoint, and HTTP redirects to HTTPS. Under D12(b) the LAN-only names use the wildcard certificate,
-  so no per-name certificate puts them in the Certificate Transparency logs.
-- [ ] Then no service but Traefik (80, 443) and wg-easy's WireGuard port (UDP) publishes a port on a
-  non-loopback address: wg-easy's UI and fail2ban-ui bind `127.0.0.1` only, if at all (which holds on Docker
-  Engine 28.0 or later, D6).
-- [ ] Then, if D13 chooses the socket proxy, only the socket proxy mounts `${DOCKER_SOCKET}`; it allows only
+- [ ] Then only two routers are on the HTTPS entrypoint: wg-easy's web UI on `${WG_UI_HOST}` with the
+  Authelia middleware, and Authelia's portal on `${AUTHELIA_HOST}`; their certificate comes from the DNS
+  challenge, and HTTP requests for those two names redirect to HTTPS.
+- [ ] Then every other router (fail2ban-ui, the Traefik dashboard if on) is on the HTTP entrypoint only, on a
+  name under `${HOME_DOMAIN}`, with the `home-only` middleware (an IP allowlist of `${HOME_SUBNETS}`) and
+  without Authelia; no router with the Authelia middleware is on the HTTP entrypoint (D12(a)).
+- [ ] Then the Traefik dashboard is off (`api.dashboard=false`) unless the maintainer's inventory turns it on.
+- [ ] Then no service but Traefik (80, 443) and wg-easy's WireGuard port (`${WG_PORT}`, UDP) publishes a port
+  on a non-loopback address: wg-easy's UI and fail2ban-ui bind `127.0.0.1` only, if at all (which holds on
+  Docker Engine 28.0 or later, D6).
+- [ ] Then the socket proxy (D13(a)) is the only service that mounts `${DOCKER_SOCKET}`; it allows only
   `GET` on `/_ping`, `/version`, `/info`, `/containers/json`, `/containers/{id}/json`, `/networks`,
   `/networks/{id}` and `/events`, filtered by method and exact path (the
   [design's allowlist](../docs/design/security-model.md#containers-with-host-access)), and nothing else: through it,
@@ -56,16 +62,18 @@ and every admin UI behind Authelia on HTTPS, reachable from the network only thr
   the stack's own `internal: true` network, which only it and Traefik join (never `proxy-net`,
   `media-net` or `monitoring-net`); Traefik's Docker endpoint is `${DOCKER_HOST}` and Traefik mounts no
   socket. The PRD's last section records that the proxy still lets Traefik read every container's
-  environment (`GET /containers/{id}/json`). If D13 accepts the risk, the PRD's last section says so.
+  environment (`GET /containers/{id}/json`).
 - [ ] Then every secret whose image reads it from a file is passed as a file, not an environment variable.
 - [ ] Then each service that keeps `privileged`, host networking or an added capability (`fail2ban`: host
-  network, `NET_ADMIN`, `NET_RAW`; `wg-easy`: `NET_ADMIN`, `SYS_MODULE`) is listed in this PRD, per D14.
+  network, `NET_ADMIN`, `NET_RAW`; `wg-easy`: `NET_ADMIN`, `SYS_MODULE`) is listed in this PRD as kept,
+  accepted debt per D14(a).
 - [ ] Then `proxy-net`, `media-net` and `monitoring-net` are `external: true`.
 - [ ] Given the `compose_stacks` scenario with the proxy stack enabled, then its `.env` holds exactly the
   variables above, mode `0600`.
-- [ ] The maintainer's apply: on the host, HTTPS on the public names gets a valid certificate, Authelia's
-  login appears for wg-easy, fail2ban-ui and the dashboard (if on), and `fail2ban-client status` lists the
-  three jails.
+- [ ] The maintainer's apply: from outside the home network without the VPN, wg-easy's public name gets a
+  valid certificate and shows Authelia's login, a WireGuard client connects on `${WG_PORT}`, and no other
+  name answers (a home-only name sent to 443 finds no router); at home and over the VPN, fail2ban-ui answers
+  on its home-only name without Authelia; `fail2ban-client status` lists the three jails.
 
 ## Milestones
 
@@ -75,9 +83,15 @@ and every admin UI behind Authelia on HTTPS, reachable from the network only thr
 
 ## Decisions and open questions
 
-- D12 (HTTPS on the LAN-only names, or plain HTTP as an accepted risk), D13 (the Docker socket) and D14
-  (privileged containers and capabilities) of the [design](../docs/design/decisions.md#decisions-for-the-maintainer).
-  This PRD does not start before they are decided.
+- Decided ([design](../docs/design/decisions.md#decisions-for-the-maintainer)): D12(a), plain HTTP for the
+  home-only names as an accepted risk ([security model](../docs/design/security-model.md#accepted-risk-plain-http-at-home-and-over-the-vpn));
+  D13(a), the socket proxy; D14(a), privileges carried over as accepted debt.
+- Authelia's forward-auth redirects the browser to its own portal, so the portal needs a public HTTPS name
+  too (`AUTHELIA_HOST`), or a path under wg-easy's name if Authelia's subpath setting allows it; this PRD's
+  first milestone picks one. The certificate covers those names only; a wildcard is D12(b)'s, later.
+- The router's two port forwards (the WireGuard port, UDP, and 443) are the
+  [security model's list](../docs/design/security-model.md#the-routers-port-forwards); the cut-over (#16)
+  puts them in place and removes every other.
 - fail2ban reads the host's auth log through `${AUTH_LOG}`, which needs `rsyslog` (#6).
 - fail2ban (host network) calls back to its UI on `127.0.0.1`, so fail2ban-ui keeps a loopback-only port.
 - The socket proxy's path rules are anchored at both ends, allow the optional `/v1.NN` prefix and match the

@@ -34,9 +34,12 @@ In `stacks/<stack>/compose.yaml`:
 - `TZ=${TZ}`, and every other per-host value or secret as `${VARIABLE}`; no domain, address or secret in the
   file.
 - Join the shared networks it needs (`proxy-net` to be routed by Traefik), declared `external: true`.
-- Traefik labels for its router, on HTTPS, with the Authelia middleware if it has an admin UI; publish no
-  port except on `127.0.0.1` ([security model](../design/security-model.md#the-lan-only-names); this holds only on Docker
-  Engine 28.0 or later, which the `docker` role pins).
+- Traefik labels for its router on a name reached only at home or over the VPN: the HTTP entrypoint `web`,
+  the host `<name>.${HOME_DOMAIN}` and the proxy stack's `home-only` IP allowlist middleware, no Authelia
+  ([exposure](../design/security-model.md#exposure)). A service that must be reached from the internet
+  without the VPN is a decision of its own: an HTTPS public name, Authelia, and a row in the exposure table,
+  in its PRD. Publish no port except on `127.0.0.1` (this holds only on Docker Engine 28.0 or later, which
+  the `docker` role pins).
 - No `privileged`, host network, added capability or Docker socket unless its PRD says why (decisions D13 and
   D14 of the [design](../design/decisions.md#decisions-for-the-maintainer)).
 - `depends_on` only on services of the same stack.
@@ -54,8 +57,9 @@ services:
       - proxy-net
     labels:
       - traefik.enable=true
-      - traefik.http.routers.uptime.rule=Host(`uptime.${DOMAIN}`)
-      - traefik.http.routers.uptime.entrypoints=websecure
+      - traefik.http.routers.uptime.rule=Host(`uptime.${HOME_DOMAIN}`)
+      - traefik.http.routers.uptime.entrypoints=web
+      - traefik.http.routers.uptime.middlewares=home-only@docker
     restart: unless-stopped
 
 networks:

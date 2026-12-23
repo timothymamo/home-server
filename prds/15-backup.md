@@ -22,7 +22,7 @@ stacks it quiesces are the Compose projects of [ADR 0011](../docs/adr/0011-deplo
 
 | | In scope | Out of scope |
 |---|---|---|
-| Copy | `rsync --archive --delete` of `backup_source` to `backup_destination`, a folder inside the backup share (in this host's own folder, a new one beside the old `<host folder>/config`, [below](#decisions-and-open-questions)), never the share's top; refusing to run when `backup_destination_mount` (the share's mount point, `/mnt/nas/backup`) is not a mount point (`mountpoint -q`), when the destination is missing or not strictly below that mount point (the [destination check](#destination-check) below), when the source is empty, or while `/etc/home-server/restore-pending` exists (`backup_restore_marker`) | Snapshots and versioning (restic, D10: a later PRD) |
+| Copy | `rsync --archive --delete` of `backup_source` to `backup_destination`, a folder inside the backup share (in this host's own folder, a new one beside the old `<host folder>/config`, [below](#decisions-and-open-questions)), never the share's top; refusing to run when `backup_destination_mount` (the share's mount point, `/mnt/nas/backup`) is not a mount point (`mountpoint -q`), when the destination is missing or not strictly below that mount point (the [destination check](#destination-check) below; the role does not create the destination, the maintainer does once, on the mounted share, [#16](16-cut-over-and-decommission.md#acceptance-criteria)), when the source is empty, or while `/etc/home-server/restore-pending` exists (`backup_restore_marker`) | Snapshots and versioning (restic, D10: a later PRD) |
 | Consistency | `backup_quiesce`: the services that write a database (by default InfluxDB, Grafana, the \*arr services, SABnzbd, Plex, Tautulli, Audiobookshelf, speedtest-tracker, Home Assistant and ESPHome), stopped with `docker compose -p <stack> stop <service>` before the copy and started after, also when the copy fails (D16 option a) | Every service's own export; `sqlite3 .backup` (D16 option c) |
 | Scheduling | A systemd service and timer, `OnFailure=` the same notification as the pull | cron |
 | Restore | `/usr/local/sbin/home-server-restore <source>`: refuses unless the restore marker exists, copies the source into `/srv/appdata` with `rsync --archive --no-devices --no-specials`, resets `/srv/appdata` itself to root, `backup_restore_group`, `0750` (rsync gives it the source top folder's owner and mode), sets the owners below it with `find /srv/appdata -mindepth 1 -exec chown -h ... {} +` (never following a symlink) to `backup_restore_owner`:`backup_restore_group`, sets every folder to `2750` and takes group and other write from every file, applies `backup_restore_ownership_exceptions` (checking `mode` against an allow-list and refusing any other: comma-separated clauses each matching `^[ugo]+=[rwX]*$`, none giving `o` write, so no octal, `a`, `+`, `-`, `s` or `t` ([restore](../docs/design/ownership.md#restore), step 5); refusing an exception path that is or passes through a symlink, or whose `realpath` is not under `/srv/appdata`; `find -P` with `chown -h` and `chmod`, never `chown -R` or `chmod -R`), then clears setuid and setgid on every regular file ([ownership plan](../docs/design/ownership.md#restore)) | Removing the marker or starting the stacks (the maintainer, [bootstrap guide](../docs/guides/bootstrap-a-host.md)); the real exception list (the maintainer, #16) |
@@ -34,8 +34,12 @@ exits non-zero, deleting and copying nothing, at the first that fails:
 
 1. `backup_destination_mount` is a mount point (`mountpoint -q`).
 2. Both paths resolve: `mount=$(realpath -e -- "$backup_destination_mount")` and
-   `dest=$(realpath -e -- "$backup_destination")` (a missing path, a dangling symlink or a loop fails here);
-   `rsync` is then given the resolved `"$dest/"`, never the variable as written.
+   `dest=$(realpath -e -- "$backup_destination")` (a missing path, a dangling symlink or a loop fails here).
+   Neither the role nor the script creates the destination: a missing destination stays a refusal on
+   purpose, since a folder created on an unmounted or wrong path would turn a mistake into a copy, and the
+   maintainer creates it once on the mounted share
+   ([#16](16-cut-over-and-decommission.md#acceptance-criteria)).
+   `rsync` is given the resolved `"$dest/"`, never the variable as written.
 3. `dest` is strictly below `mount`: it starts with `"$mount/"` and differs from `mount` (a plain string
    prefix test on the resolved paths, so `<mount>X` and `<mount>/<folder>/..` both fail).
 4. `dest` is on the share itself: `findmnt -n -o TARGET -T "$dest"` (or `stat -c %m -- "$dest"`) equals

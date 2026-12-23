@@ -140,11 +140,16 @@ and NAT-PMP stay off, so no service adds one.
 The list covers IPv4, where the router's NAT keeps every other port out. It holds for IPv6 only because the
 uplink has no global IPv6 address: the `packages` role
 ([#6](../../prds/6-base-host-users-ssh-packages.md#decisions-and-open-questions)) sets `accept_ra=0` for
-`all` and `default`, leaves the uplink no `inet6` stanza and keeps the DHCP client from doing IPv6, so the
+`all`, `default` and the uplink itself (systemd's udev rule applies a per-interface key from
+`/etc/sysctl.d` whenever the device appears, `default` reaches only interfaces created after it is written,
+and `all` does not reach interfaces that already exist, so the three together cover the uplink whichever
+comes first), leaves the uplink no `inet6` stanza and keeps the DHCP client from doing IPv6, so the
 uplink takes no address by SLAAC or DHCPv6. (Docker's `wg` bridge carries a global address from
 `WG_SUBNET_V6` by design; it is not on the uplink.) Should the maintainer give the uplink a global IPv6
 address later, the router must first drop unsolicited inbound IPv6 to the host. The cut-over's runbook
-checks the assumption (`ip -6 addr show dev "$packages_uplink_interface" scope global` prints nothing) and,
+checks the assumption (`ip -6 addr show dev <uplink> scope global`, with `<uplink>` typed as the value of
+`packages_uplink_interface`, exits with status 0 and prints nothing; a non-zero status is a failure, not a
+pass) and,
 where it does not hold, stops until the address is removed or the maintainer confirms the router drops
 unsolicited inbound IPv6 ([#16](../../prds/16-cut-over-and-decommission.md#acceptance-criteria)).
 

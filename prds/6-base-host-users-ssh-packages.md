@@ -51,8 +51,9 @@ that accepts only keys and only the listed users, and the base packages with una
   (D7), every package in it is installed, `rsyslog` is
   enabled, `/etc/localtime` points at `packages_timezone`, and unattended upgrades are configured for
   security updates.
-- [ ] Then `/etc/sysctl.d/60-home-server-ipv6.conf` sets `accept_ra = 0` for `all` and `default` (no
-  per-interface key), and `/etc/network/interfaces` holds no `inet6` stanza for
+- [ ] Then `/etc/sysctl.d/60-home-server-ipv6.conf` sets `accept_ra = 0` for `all`, `default` and
+  `packages_uplink_interface` (the scenario asserts all three keys), and `/etc/network/interfaces` holds no
+  `inet6` stanza for
   `packages_uplink_interface`; if the first milestone finds the preseed installs `dhcpcd` as the DHCP
   client, `/etc/dhcpcd.conf` holds `noipv6rs` and `noipv6` (or the client runs with `-4`, and the scenario
   asserts that instead).
@@ -61,8 +62,12 @@ that accepts only keys and only the listed users, and the base packages with una
   with an assert message naming it.
 - [ ] The maintainer's apply: SSH as the admin user with a key works, as root and with a password it is
   refused, `sudo` asks for the password, `/var/log/auth.log` is written, and the uplink has no global IPv6
-  address (`ip -6 addr show dev "$packages_uplink_interface" scope global` prints nothing; Docker's `wg`
-  bridge has one by design once #11 runs).
+  address: `ip -6 addr show dev <uplink> scope global`, with `<uplink>` typed as the value of
+  `packages_uplink_interface` (not a shell variable, which would be empty on the host), exits with status 0
+  and prints nothing (a non-zero status, such as an unknown device, is a failure, not a pass; Docker's `wg`
+  bridge has a global address by design once #11 runs).
+- [ ] The maintainer's apply, after a reboot: `sysctl net.ipv6.conf.<uplink>.accept_ra`, with `<uplink>`
+  as above, exits with status 0 and prints `net.ipv6.conf.<uplink>.accept_ra = 0`.
 
 ## Milestones
 
@@ -122,8 +127,13 @@ that accepts only keys and only the listed users, and the base packages with una
   (`bootstrap/preseed.cfg`) and keeps Debian's default `vm.swappiness`, and the rest are DietPi's choices,
   not the services' needs.
 - The uplink takes no global IPv6 address: the `packages` role writes a sysctl drop-in
-  (`/etc/sysctl.d/60-home-server-ipv6.conf`) with `accept_ra=0` for `all` and `default` only (a
-  per-interface key may not exist yet when `systemd-sysctl` runs), and removes any `inet6` stanza the
+  (`/etc/sysctl.d/60-home-server-ipv6.conf`) with `accept_ra=0` for `all`, `default` and the uplink
+  (`net.ipv6.conf.<packages_uplink_interface>.accept_ra`). All three are needed: `all` does not reach
+  interfaces that already exist, `default` reaches only interfaces created after it is written, and
+  systemd's udev rule (`99-systemd.rules`) re-runs `systemd-sysctl --prefix=/net/ipv6/conf/<name>` when each
+  network device is added, so the uplink's own key is applied whenever the NIC appears. A NIC probed before
+  `systemd-sysctl` runs would otherwise keep `accept_ra=1` and take a SLAAC address; with the three keys the
+  uplink is covered whichever comes first. The role also removes any `inet6` stanza the
   installer wrote for the uplink (`packages_uplink_interface`) in `/etc/network/interfaces` (no SLAAC, no
   DHCPv6). The first milestone records which DHCP client the preseed installs: Debian 13 may use
   `dhcpcd-base`, which does SLAAC in user space and ignores `accept_ra`. If it is dhcpcd, the role also

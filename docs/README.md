@@ -12,8 +12,8 @@ how to add a service or a secret. The project is in planning: the guides describ
 ## Design
 
 [Design](design/README.md): the migration from the old setup to Ansible roles, Compose stacks and ansible-pull; the
-target layout, the secrets options, the testing approach, the mapping from the old repository, the decisions
-left to the maintainer and the milestones ([migration PRDs](../prds/README.md#migration-plan)).
+target layout, the secrets backend (SOPS and age), the testing approach, the mapping from the old repository,
+the decisions the maintainer recorded and the milestones ([migration PRDs](../prds/README.md#migration-plan)).
 
 ## Contributor guide
 

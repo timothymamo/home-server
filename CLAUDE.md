@@ -101,7 +101,7 @@ The project's own rules, which the general rules below do not cover:
   not one of its own containers. Never read or use an SSH key, a vault password or an inventory of real
   machines. Applying to real machines is the maintainer's alone, outside the VM.
 - **Never decrypt, and never hold a secret's value.** Secrets and real host values reach the host only through
-  the secrets backend (ADR 0012). Agents never hold or read its age identity or 1Password token, never run
+  the secrets backend (ADR 0012). Agents never hold or read its age identity, never run
   `sops` to decrypt, and never write a real value: a change that needs a new secret names the variable, gives
   it a made-up value in `inventories/example/`, and leaves the real value to the maintainer.
 - **Roles take secrets as variables.** A role never reads the secrets backend itself, never puts a secret in a

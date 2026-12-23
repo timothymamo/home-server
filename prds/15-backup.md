@@ -1,14 +1,13 @@
-# PRD plan-11: Backup of the services' config data
+# PRD #15: Backup of the services' config data
 
 **Status:** Draft. Depends on decisions D10 and D16.
-**Issue:** none yet. Opened when the maintainer accepts the plan (issue #2); the file is then renamed
-`<n>-backup.md` ([prds/README.md](README.md#migration-plan)).
+**Issue:** [#15](https://github.com/timothymamo/home-server/issues/15)
 
 ## Problem
 
 The old daily backup (`/etc/cron.daily/rsync-nas`) copies the services' config data to the NAS while their
 databases are being written, passes options that do nothing (`--rsh` to a local copy, a stray `file.txt`), and
-reports failure only in a log on the NAS. The cut-over (plan-12) depends on a good copy.
+reports failure only in a log on the NAS. The cut-over (#16) depends on a good copy.
 
 ## Outcome
 
@@ -59,14 +58,14 @@ says that SQLite copies may be inconsistent, and the design's defect 6 is marked
 ## Decisions and open questions
 
 - D10 (rsync first) and D16 (backup consistency: stop the database writers, recommended) of the
-  [design](../docs/design.md#decisions-for-the-maintainer).
+  [design](../docs/design/decisions.md#decisions-for-the-maintainer).
 - The destination keeps the old layout, and `/srv/appdata` keeps the old relative paths
-  ([appdata layout](../docs/design.md#appdata-layout)), so the copy the old setup made is the one the cut-over
+  ([appdata layout](../docs/design/compose-stacks.md#appdata-layout)), so the copy the old setup made is the one the cut-over
   restores.
 - During a reinstall the restore marker, not the empty-source refusal, protects the NAS's copy: once the
   restore has started `/srv/appdata` is no longer empty, and an `rsync --delete` then would remove from the
   NAS every file not yet restored. `bootstrap.sh --host-only` creates the marker and the maintainer removes it
-  only after the restore ([design: bootstrap](../docs/design.md#bootstrap-once-per-install-by-the-maintainer)).
+  only after the restore ([design: bootstrap](../docs/design/ansible-pull-flow.md#bootstrap-once-per-install-by-the-maintainer)).
 - The old setup's appdata, and so the NAS's copy, belongs to uid 1000. A restore, and the cut-over's first one
-  (plan-12), `chown`s it to the services' account (plan-02) before the stacks start, or the services cannot
+  (#16), `chown`s it to the services' account (#6) before the stacks start, or the services cannot
   write to it after the switch.

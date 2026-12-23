@@ -1,9 +1,8 @@
-# PRD plan-08: The monitoring stack
+# PRD #12: The monitoring stack
 
 **Status:** Draft. Depends on decisions D12 and D13 (D14 does not cover Telegraf, which this PRD narrows
 whatever D14 decides).
-**Issue:** none yet. Opened when the maintainer accepts the plan (issue #2); the file is then renamed
-`<n>-monitoring-stack.md` ([prds/README.md](README.md#migration-plan)).
+**Issue:** [#12](https://github.com/timothymamo/home-server/issues/12)
 
 ## Problem
 
@@ -26,7 +25,7 @@ Authelia.
 |---|---|---|
 | Services | `influxdb`, `telegraf`, `grafana`, `speedtest-tracker` at the old pinned tags, now with digests; under D13(a), the stack's own filtering Docker socket proxy for Telegraf | Grafana dashboards (config data) |
 | Files | `stacks/monitoring/telegraf/telegraf.conf` (the old one, output URL changed, `HOST_PROC`/`HOST_SYS` paths, one input for the last-success stamp) | |
-| Mounts | `${APPDATA}/<path>` per the design's [appdata layout](../docs/design.md#appdata-layout) (`influxdb2`, `grafana`, `speedtest`); host paths only from the [allowlist](../docs/design.md#host-path-allowlist): `HOST_PROC`, `HOST_SYS`, `HOST_OS_RELEASE`, `LAST_SUCCESS_FILE`, `HOST_ROOTFS` only if the disk input needs it (this PRD says why), and `DOCKER_SOCKET` (mounted by the socket proxy under D13(a), by Telegraf under D13(b)) | Telegraf's `privileged` (dropped) |
+| Mounts | `${APPDATA}/<path>` per the design's [appdata layout](../docs/design/compose-stacks.md#appdata-layout) (`influxdb2`, `grafana`, `speedtest`); host paths only from the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist): `HOST_PROC`, `HOST_SYS`, `HOST_OS_RELEASE`, `LAST_SUCCESS_FILE`, `HOST_ROOTFS` only if the disk input needs it (this PRD says why), and `DOCKER_SOCKET` (mounted by the socket proxy under D13(a), by Telegraf under D13(b)) | Telegraf's `privileged` (dropped) |
 | Networks | `monitoring-net` and `proxy-net` (speedtest-tracker) as external; under D13(a), the stack's own `internal: true` network that only the socket proxy and Telegraf join | A network shared with the proxy stack's socket proxy (no cross-stack dependency, ADR 0011) |
 | Variables | `.env`: `TZ`, `APPDATA`, `PUID`, `PGID`, `TELEGRAF_UID` and `TELEGRAF_GID` (unless the image's own `telegraf` user is used), `DOCKER_GID` (under D13(b) only), `HOST_PROC`, `HOST_SYS`, `HOST_OS_RELEASE`, `HOST_ROOTFS` (if kept), `DOCKER_SOCKET`, `DOCKER_HOST` (under D13(a): the stack's socket proxy's `tcp://` address), `LAST_SUCCESS_FILE`, `INFLUXDB_USER`, `INFLUXDB_PASSWORD` (secret), `TELEGRAF_INFLUXDB_TOKEN` (secret), `TELEGRAF_INFLUXDB_ORG`, `TELEGRAF_INFLUXDB_BUCKET`, the `SPEEDTEST_MAIL_*` values (password secret), `SPEEDTEST_APP_KEY` (secret) | The unused `TELEGRAF_DB_PASSWORD` and `PIHOLE_PASSWORD` |
 
@@ -59,7 +58,7 @@ Authelia.
 - [ ] Then, if D13 chooses the socket proxy, the stack has its own socket proxy, the only service that
   mounts `${DOCKER_SOCKET}`, allowing only `GET` on `/_ping`, `/version`, `/info`, `/containers/json`,
   `/containers/{id}/json`, `/containers/{id}/stats`, `/networks`, `/networks/{id}` and `/events`, filtered
-  by method and exact path (the [design's allowlist](../docs/design.md#containers-with-host-access)), and
+  by method and exact path (the [design's allowlist](../docs/design/security-model.md#containers-with-host-access)), and
   nothing else: through it, `GET /containers/{id}/archive?path=/` and `GET /containers/{id}/export` are
   refused, as are `logs`, `attach` (including `/attach/ws`), `top`, `changes` and anything that writes; it
   and Telegraf alone join the stack's `internal: true` network; Telegraf's
@@ -76,7 +75,7 @@ Authelia.
 ## Decisions and open questions
 
 - D12 (HTTPS for the admin UIs) and D13 (the Docker socket) of the
-  [design](../docs/design.md#decisions-for-the-maintainer). Telegraf's `privileged` and its `/` mount are not
+  [design](../docs/design/decisions.md#decisions-for-the-maintainer). Telegraf's `privileged` and its `/` mount are not
   left to D14: a privileged container is root on the host, and a uid-0 one with `/` mounted reads the
   backend's key and every `.env`, so this PRD removes both. Telegraf's inputs need only read access to
   `/proc`, `/sys` and the filesystems' usage.
@@ -90,4 +89,4 @@ Authelia.
 - The last-success stamp is a single-file bind mount, which keeps the old inode if the file is replaced by a
   rename: the backup writes it in place, or the scenario asserts the metric updates.
 - Whether Home Assistant's InfluxDB variables (`HA_INFLUXDB_*` in the old `.env-example`) are still used by
-  Home Assistant's own config: the maintainer checks during plan-10.
+  Home Assistant's own config: the maintainer checks during #14.

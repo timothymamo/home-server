@@ -1,8 +1,7 @@
-# PRD plan-02: Base host: users, SSH and packages
+# PRD #6: Base host: users, SSH and packages
 
 **Status:** Draft
-**Issue:** none yet. Opened when the maintainer accepts the plan (issue #2); the file is then renamed
-`<n>-base-host-users-ssh-packages.md` ([prds/README.md](README.md#migration-plan)).
+**Issue:** [#6](https://github.com/timothymamo/home-server/issues/6)
 
 ## Problem
 
@@ -20,9 +19,9 @@ that accepts only keys and only the listed users, and the base packages with una
 
 | | In scope | Out of scope |
 |---|---|---|
-| `users` | Admin user, groups, login shell, sudoers drop-in requiring a password, password hash variable; the services' account for `PUID`/`PGID` (no login, no `sudo`, not in `docker`) | The shell's dotfiles (plan-03); the hash's real value (plan-04) |
+| `users` | Admin user, groups, login shell, sudoers drop-in requiring a password, password hash variable; the services' account for `PUID`/`PGID` (no login, no `sudo`, not in `docker`) | The shell's dotfiles (#7); the hash's real value (#8) |
 | `ssh` | `sshd_config.d` drop-in (no root login, no password login, `AllowUsers`), authorized keys | Port knocking, 2FA |
-| `packages` | Base list (decision D7), unattended upgrades, `rsyslog` enabled, time zone, locale | Docker (plan-06); starship and vim plugins (plan-03) |
+| `packages` | Base list (decision D7), unattended upgrades, `rsyslog` enabled, time zone, locale | Docker (#10); starship and vim plugins (#7) |
 
 ## Acceptance criteria
 
@@ -55,13 +54,13 @@ that accepts only keys and only the listed users, and the base packages with una
 
 - D7 (trim the package list), D8 (no SSH key pair generated on the host) and D2 (whether SSH public keys and
   the user name are real data, [ADR 0015](../docs/adr/0015-keep-the-real-host-values-with-the-secrets.md)) of
-  the [design](../docs/design.md#decisions-for-the-maintainer).
+  the [design](../docs/design/decisions.md#decisions-for-the-maintainer).
 - The scenarios pass a made-up password hash and a made-up public key. On the host, the password hash comes
-  from the secrets backend (plan-04); the public keys, without their comments, are plain text in
+  from the secrets backend (#8); the public keys, without their comments, are plain text in
   `inventories/home/` where review sees them (recommended), or encrypted if D2 decides they are real data.
 - `sudo` with a password fixes defect 3 only while the admin user is not in the `docker` group (D15,
-  plan-06).
-- The old setup's appdata belongs to uid 1000. The migration (plan-12) and every restore (plan-11) `chown` it
+  #10).
+- The old setup's appdata belongs to uid 1000. The migration (#16) and every restore (#15) `chown` it
   to the services' account, or the services cannot write to it after the switch.
 - Lock-out guard: the `ssh` role asserts `ssh_authorized_keys` is not empty before it disables password
   login.

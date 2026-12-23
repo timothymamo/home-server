@@ -25,7 +25,7 @@ roles do everything DietPi's scripts did.**
 
 ## Consequences
 
-- The cut-over ([plan-12](../../prds/plan-12-cut-over-and-decommission.md)) is a reinstall, not an in-place
+- The cut-over ([#16](../../prds/16-cut-over-and-decommission.md)) is a reinstall, not an in-place
   conversion; the services' data comes back from the NAS.
 - The dotfiles lose DietPi's login banner and paths.
 - If the maintainer keeps DietPi, this record is rewritten to that choice before it is accepted, and the

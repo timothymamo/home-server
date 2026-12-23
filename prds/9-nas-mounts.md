@@ -1,8 +1,7 @@
-# PRD plan-05: The NAS's shares as systemd mounts
+# PRD #9: The NAS's shares as systemd mounts
 
 **Status:** Draft
-**Issue:** none yet. Opened when the maintainer accepts the plan (issue #2); the file is then renamed
-`<n>-nas-mounts.md` ([prds/README.md](README.md#migration-plan)).
+**Issue:** [#9](https://github.com/timothymamo/home-server/issues/9)
 
 ## Problem
 
@@ -13,8 +12,8 @@ empty folders.
 ## Outcome
 
 The `mounts` role mounts the NAS's data share and backup share through systemd mount and automount units,
-with a root-only credentials file, and the units are what the `docker` role (plan-06) and the `backup` role
-(plan-11) depend on.
+with a root-only credentials file, and the units are what the `docker` role (#10) and the `backup` role
+(#15) depend on.
 
 ## Scope
 
@@ -22,7 +21,7 @@ with a root-only credentials file, and the units are what the `docker` role (pla
 |---|---|---|
 | Shares | A list, `mounts_shares` (remote, local path, options), default empty; the host's two shares from the backend | NFS (D7 drops `nfs-common`) |
 | Credentials | `/etc/home-server/smb-credentials`, mode `0600`, root, from `mounts_smb_username` and `mounts_smb_password` | The NAS's own accounts |
-| Units | `<path>.mount` and `<path>.automount` per share, `_netdev`, `uid`/`gid` of the admin user from facts | Removing the old `/etc/fstab` lines (plan-12) |
+| Units | `<path>.mount` and `<path>.automount` per share, `_netdev`, `uid`/`gid` of the admin user from facts | Removing the old `/etc/fstab` lines (#16) |
 
 ## Acceptance criteria
 

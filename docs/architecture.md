@@ -2,7 +2,7 @@
 
 How `home-server` is built: its layers, what each may depend on, and what enforces it. **Everything on this
 page is planned**: no role, playbook or stack exists yet (the project is in planning, issue #2). The
-[design](design.md) has the detail; this page is the summary CLAUDE.md's Architecture section points at, and
+[design](design/README.md) has the detail; this page is the summary CLAUDE.md's Architecture section points at, and
 each layer's PRD makes its part real.
 
 ## Layers
@@ -31,7 +31,7 @@ On the host, two systemd services and their timers run `ansible-pull`, which app
   tests run without the backend.
 - **Stacks never depend on Ansible.** A stack's files are plain Compose that `docker compose` can run with a
   `.env`; no Jinja and no literal host path in `stacks/` (data under `${APPDATA}` or `${MEDIA_ROOT}`, other
-  host paths only from the design's [allowlist](design.md#host-path-allowlist)). Only `compose_stacks` reads
+  host paths only from the design's [allowlist](design/compose-stacks.md#host-path-allowlist)). Only `compose_stacks` reads
   `stacks/`. Checked by `docker compose config` in
   the `compose_stacks` scenario.
 - **Stacks never depend on each other.** No `depends_on` across stacks; shared networks are external and
@@ -52,6 +52,6 @@ The ADRs behind this design, linked from the [index](README.md#architecture-deci
 - [0015](adr/0015-keep-the-real-host-values-with-the-secrets.md): the real host values with the secrets
   (Proposed).
 
-The design's [security model](design.md#security-model) states what the host trusts (anyone who can merge to
+The design's [security model](design/security-model.md#security-model) states what the host trusts (anyone who can merge to
 `main` has root on it, so `main`'s protection is a precondition) and the risks left to the maintainer's
 decisions (D12 to D17).

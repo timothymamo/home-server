@@ -1,0 +1,74 @@
+# Roles, playbooks and inventories
+
+## Roles
+
+Each role configures one thing, takes every value as a variable with a documented default (or asserts it is
+set), and has a molecule scenario of its own. The table gives each role's job, its main variables and what its
+scenario proves. Variable names follow the `ansible-implement` skill: they start with the role's name.
+
+| Role | What it does | Main variables | What molecule verifies |
+|---|---|---|---|
+| `pull` | Installs `home-server-pull.service` and `.timer`, `home-server-pull-full.service` and `.timer` (the daily full run), both services behind one `flock` in `/run/home-server`, the `OnFailure` hook and the log rotation; writes `/etc/home-server/pull.env`; owns the checkout's and `/opt/home-server`'s modes | `pull_repo_url`, `pull_ref`, `pull_playbook`, `pull_interval`, `pull_full_run_time`, `pull_notify_command` | The unit files' content and modes, the lock and the default `HOME_SERVER_PLAYBOOK` in both services; `systemd-analyze verify` on them where the image allows; the env file; the owners and modes of `/etc/home-server`, the checkout and `/opt/home-server` |
+| `users` | Creates the admin user and its groups, sets its shell, gives it `sudo` with a password, locks the default DietPi or installer account if asked; creates the services' account (`PUID`/`PGID`): no login shell, no `sudo`, not in `docker`, never the admin user's uid or gids | `users_admin_name`, `users_admin_shell`, `users_admin_groups`, `users_admin_password_hash` (secret), `users_service_name` | The user, its groups and shell, the sudoers drop-in passes `visudo -c`; the service account's shell is `nologin`, it has no sudoers entry and no `docker` membership, and its uid and gid differ from the admin user's uid and groups |
+| `ssh` | Writes an `sshd_config.d` drop-in: no root login, no password login, only listed users; installs authorized keys | `ssh_authorized_keys`, `ssh_allow_users`, `ssh_port` | The drop-in's content, `sshd -t` passes, the keys file's content and mode |
+| `packages` | Installs the base package list, enables unattended upgrades and `rsyslog` (fail2ban's sshd jail reads `/var/log/auth.log`), sets the time zone and locale | `packages_base`, `packages_extra`, `packages_timezone` | Each package installed; the unattended-upgrades config; the time zone link |
+| `dotfiles` | Deploys `.zshrc`, `.zlogout`, `.aliases`, starship's config, `.vimrc` with pinned vim plugins, and `.gitconfig` from variables | `dotfiles_user`, `dotfiles_git_name`, `dotfiles_git_email`, `dotfiles_vim_plugins` (name and commit) | Each file's content, owner and mode; plugins at their pinned commit |
+| `mounts` | Writes `/etc/home-server/smb-credentials` (0600, from the secrets backend) and a systemd `.mount` and `.automount` per share | `mounts_shares` (list: remote, path, options), `mounts_smb_username`, `mounts_smb_password` (secret) | The credentials file's mode and the unit files' content; mounting itself cannot run in a container |
+| `backup` | Installs a script and a systemd timer that copies `/srv/appdata` to the NAS with `rsync`, stopping the services that write a database first (D16) and starting them after, refusing an unmounted destination, an empty source or a pending restore (`/etc/home-server/restore-pending`), keeping dated logs and pruning old ones | `backup_source`, `backup_destination`, `backup_schedule`, `backup_log_retention_days`, `backup_quiesce`, `backup_restore_marker` | The script and units' content; the script's logic run against folders inside the container, including the refusals |
+| `docker` | Installs Docker Engine and the Compose plugin at pinned versions, writes `daemon.json` (log rotation), adds a drop-in so Docker starts after the NAS's mounts (`RequiresMountsFor=`); adds `docker_users` to the `docker` group, empty by default (D15) | `docker_version` (Engine 28.0 or later, D6), `docker_compose_version`, `docker_daemon_options`, `docker_users`, `docker_requires_mounts` | Packages and versions, `daemon.json`, the drop-in's content; the daemon is not started in the container |
+| `compose_stacks` | Creates the shared networks and the allowlist's writable folder, copies each enabled stack's folder to `/opt/home-server/stacks/<stack>`, renders its `.env` from variables and secrets and, where a stack asks for one, each secret as a file beside it, runs `docker compose up` for each stack, in order, only when something changed, and takes down the stacks listed as absent | `compose_stacks_enabled` (ordered list), `compose_stacks_absent`, `compose_stacks_networks`, `compose_stacks_env` (per stack, may hold secrets; the writable folder is `compose_stacks_env.media.PLEX_TRANSCODE_DIR`), `compose_stacks_secret_files` (per stack, secrets rendered as files), `compose_stacks_appdata_root` | The files and `.env` modes; `docker compose config` passes for each stack with the example values; each `.env`'s `PUID`/`PGID` is the `users` role's service account, never the admin user's uid or gids |
+
+The order in `playbooks/site.yml` follows the dependencies: `pull` first (so a broken later role never leaves
+the host without its timer), then `users`, `ssh`, `packages`, `dotfiles`, `mounts`, `backup`, `docker` and
+last `compose_stacks`.
+
+## Playbooks and inventories
+
+Playbooks are thin (the `ansible-implement` skill): they name hosts and roles and nothing else.
+
+```yaml
+# playbooks/site.yml (planned)
+- name: Configure the host
+  ansible.builtin.import_playbook: host.yml
+
+- name: Deploy the services
+  ansible.builtin.import_playbook: services.yml
+```
+
+There are two inventories, and neither holds real data:
+
+- `inventories/example/` holds documentation values, used by the docs and by the molecule scenarios that
+  apply the whole site playbook:
+
+  ```yaml
+  # inventories/example/host_vars/homeserver.yml (planned)
+  users_admin_name: admin
+  packages_timezone: Etc/UTC
+  mounts_shares:
+    - remote: //192.0.2.10/data
+      path: /mnt/nas/data
+    - remote: //192.0.2.10/backup
+      path: /mnt/nas/backup
+  compose_stacks_env:
+    proxy:
+      DOMAIN: example.com
+  ```
+
+- `inventories/home/` is the inventory `ansible-pull` uses on the host. It names one logical host,
+  `homeserver`, with `ansible_connection: local`, and holds only values that are not real data (the stacks
+  to enable, the schedule, versions). The real values (the domain, the NAS's address, the user name, the
+  e-mail addresses) and the secrets come from the secrets backend; where exactly is decision
+  [D2](decisions.md#decisions-for-the-maintainer), [ADR 0015](../adr/0015-keep-the-real-host-values-with-the-secrets.md)
+  (Proposed).
+
+  ```yaml
+  # inventories/home/hosts.yml (planned)
+  all:
+    hosts:
+      homeserver:
+        ansible_connection: local
+  ```
+
+`group_vars/all/` holds what every host shares (the time zone variable's default, the base packages);
+`host_vars/homeserver/` holds the host's own choices. When there is a second host one day, it gets its own
+`host_vars` folder and its own `--limit`.

@@ -1,8 +1,7 @@
-# PRD plan-10: The home automation stack
+# PRD #14: The home automation stack
 
 **Status:** Draft. Depends on decision D14.
-**Issue:** none yet. Opened when the maintainer accepts the plan (issue #2); the file is then renamed
-`<n>-home-automation-stack.md` ([prds/README.md](README.md#migration-plan)).
+**Issue:** [#14](https://github.com/timothymamo/home-server/issues/14)
 
 ## Problem
 
@@ -21,7 +20,7 @@ them through the host gateway.
 | | In scope | Out of scope |
 |---|---|---|
 | Services | `homeassistant`, `esphome` at the old pinned tags, now with digests | `zigbee2mqtt` and `mosquitto` (commented out in the old file) |
-| Mounts | `${APPDATA}/homeassistant` and `${APPDATA}/esphome/config` per the design's [appdata layout](../docs/design.md#appdata-layout); host paths only from the [allowlist](../docs/design.md#host-path-allowlist): `HOST_DBUS_DIR` (read-only, as the old `/run/dbus` mount) | |
+| Mounts | `${APPDATA}/homeassistant` and `${APPDATA}/esphome/config` per the design's [appdata layout](../docs/design/compose-stacks.md#appdata-layout); host paths only from the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist): `HOST_DBUS_DIR` (read-only, as the old `/run/dbus` mount) | |
 | Devices | `HA_SERIAL_DEVICE` (default `/dev/ttyACM0`) | Bluetooth beyond the old `dbus` mount |
 | Variables | `.env`: `TZ`, `APPDATA`, `HA_SERIAL_DEVICE`, `HOST_DBUS_DIR` | Home Assistant's own secrets (its `secrets.yaml`, in its config data) |
 
@@ -44,8 +43,8 @@ them through the host gateway.
 
 ## Decisions and open questions
 
-- D14 of the [design](../docs/design.md#decisions-for-the-maintainer): the recommendation keeps
+- D14 of the [design](../docs/design/decisions.md#decisions-for-the-maintainer): the recommendation keeps
   `privileged: true` and host networking for both services as today, as accepted debt, and narrows them to
   the device and capabilities needed in a later hardening PRD; the other option narrows them here. A
   privileged container on the host network is as good as root on the host
-  ([security model](../docs/design.md#containers-with-host-access)).
+  ([security model](../docs/design/security-model.md#containers-with-host-access)).

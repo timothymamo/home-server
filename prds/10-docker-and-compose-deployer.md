@@ -1,13 +1,12 @@
-# PRD plan-06: Docker and the Compose stack deployer
+# PRD #10: Docker and the Compose stack deployer
 
 **Status:** Draft. Depends on decisions D6, D13 and D15.
-**Issue:** none yet. Opened when the maintainer accepts the plan (issue #2); the file is then renamed
-`<n>-docker-and-compose-deployer.md` ([prds/README.md](README.md#migration-plan)).
+**Issue:** [#10](https://github.com/timothymamo/home-server/issues/10)
 
 ## Problem
 
 Docker comes from DietPi's installer, its start delay "did not work", and the services are started by hand
-with `docker compose up` from one file. The stacks (plan-07 to plan-10) need an engine and a deployer first
+with `docker compose up` from one file. The stacks (#11 to #14) need an engine and a deployer first
 ([ADR 0011](../docs/adr/0011-deploy-one-compose-project-per-stack-with-ansible.md)).
 
 ## Outcome
@@ -20,8 +19,8 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
 
 | | In scope | Out of scope |
 |---|---|---|
-| `docker` | Packages at pinned versions, Engine 28.0 or later (source per D6, with a Renovate comment), `daemon.json` (log rotation), a drop-in with `RequiresMountsFor=` the shares, `docker_users` in the `docker` group, empty by default (D15) | Rootless Docker; the socket proxy itself (a service of the proxy stack, plan-07, if D13 chooses it) |
-| `compose_stacks` | Shared networks, copying stacks, rendering `.env` (`0600`), rendering stack secrets as files beside it where a stack asks for one (`compose_stacks_secret_files`), creating the allowlist's writable folder (`PLEX_TRANSCODE_DIR`: owner and mode per the [allowlist](../docs/design.md#host-path-allowlist), failing on a symlink), `docker_compose_v2` per stack in order, `compose_stacks_absent` | Any real stack (plan-07 onwards); a `hello` test stack lives under `molecule/` only |
+| `docker` | Packages at pinned versions, Engine 28.0 or later (source per D6, with a Renovate comment), `daemon.json` (log rotation), a drop-in with `RequiresMountsFor=` the shares, `docker_users` in the `docker` group, empty by default (D15) | Rootless Docker; the socket proxy itself (a service of the proxy stack, #11, if D13 chooses it) |
+| `compose_stacks` | Shared networks, copying stacks, rendering `.env` (`0600`), rendering stack secrets as files beside it where a stack asks for one (`compose_stacks_secret_files`), creating the allowlist's writable folder (`PLEX_TRANSCODE_DIR`: owner and mode per the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist), failing on a symlink), `docker_compose_v2` per stack in order, `compose_stacks_absent` | Any real stack (#11 onwards); a `hello` test stack lives under `molecule/` only |
 | Dependency | `community.docker` in `requirements.yml`, with the reason in the commit | Other collections |
 
 ## Acceptance criteria
@@ -45,7 +44,7 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
   owner root and readable only by root and the service's own uid.
 - [ ] Then, with `PLEX_TRANSCODE_DIR` set, `/var/cache/home-server` is root, mode `0755`, and the folder is
   the media stack's `PUID`:`PGID` (the `users` role's service account, never the admin user's uid or gids,
-  plan-02), mode `0700`; when the path is a symlink the role fails and changes
+  #6), mode `0700`; when the path is a symlink the role fails and changes
   nothing.
 - [ ] Converged twice, the second run reports no change.
 - [ ] Given a stack listed in neither `compose_stacks_enabled` nor `compose_stacks_absent`, then the role
@@ -64,8 +63,8 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
 - D6 (Docker packages, Engine 28.0 or later), D13 (the Docker socket: a filtering proxy or the accepted risk) and D15 (the admin
   user in the `docker` group, which is root without a password and undoes defect 3's fix and the root-only
   `.env` modes: recommended none, with `sudo docker`) of the
-  [design](../docs/design.md#decisions-for-the-maintainer), and its
-  [security model](../docs/design.md#security-model).
+  [design](../docs/design/decisions.md#decisions-for-the-maintainer), and its
+  [security model](../docs/design/security-model.md#security-model).
 - The container cannot run the Docker daemon ([ADR 0013](../docs/adr/0013-test-the-roles-with-molecule-in-containers.md)):
   the `docker_compose_v2` task is tested for its arguments only, or skipped in molecule by a variable, which
   the PRD's first milestone settles.

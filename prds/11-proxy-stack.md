@@ -1,8 +1,7 @@
-# PRD plan-07: The proxy stack
+# PRD #11: The proxy stack
 
 **Status:** Draft. Depends on decisions D12, D13 and D14.
-**Issue:** none yet. Opened when the maintainer accepts the plan (issue #2); the file is then renamed
-`<n>-proxy-stack.md` ([prds/README.md](README.md#migration-plan)).
+**Issue:** [#11](https://github.com/timothymamo/home-server/issues/11)
 
 ## Problem
 
@@ -24,7 +23,7 @@ and every admin UI behind Authelia on HTTPS, reachable from the network only thr
 |---|---|---|
 | Services | `web` (Traefik), `authelia`, `fail2ban`, `fail2ban-ui`, `wg-easy`, at the old repository's pinned image tags, now with digests; a filtering Docker socket proxy if D13 chooses it | New services; Authelia's own configuration and Traefik's own config, dynamic config and `acme.json` (appdata, `${APPDATA}/traefik`) |
 | Files | `stacks/proxy/fail2ban/` (seed script, jails, filter) | |
-| Mounts | `${APPDATA}/<path>` per the design's [appdata layout](../docs/design.md#appdata-layout) (`traefik`, `traefik-logs`, `authelia`, `fail2ban-lsio`, `fail2ban-ui`, `wireguard`); a named volume for fail2ban's socket folder (the old `config/fail2ban-run`); host paths only from the [allowlist](../docs/design.md#host-path-allowlist): `AUTH_LOG`, `HOST_MODULES_DIR`, `DOCKER_SOCKET` | |
+| Mounts | `${APPDATA}/<path>` per the design's [appdata layout](../docs/design/compose-stacks.md#appdata-layout) (`traefik`, `traefik-logs`, `authelia`, `fail2ban-lsio`, `fail2ban-ui`, `wireguard`); a named volume for fail2ban's socket folder (the old `config/fail2ban-run`); host paths only from the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist): `AUTH_LOG`, `HOST_MODULES_DIR`, `DOCKER_SOCKET` | |
 | Networks | `proxy-net`, `media-net`, `monitoring-net` as external; `wg` as the stack's own, with its IPv4 and IPv6 subnets and wg-easy's static addresses in them as variables; under D13(a), the stack's own `internal: true` network that only the socket proxy and Traefik join | |
 | Variables | `.env`: `TZ`, `APPDATA`, `DOMAIN`, `ACME_EMAIL`, `DUCKDNS_TOKEN` (secret), `WG_HOST`, `WG_ALLOWED_IPS`, `WG_DEFAULT_DNS`, `WG_SUBNET_V4`, `WG_SUBNET_V6`, `WG_ADDRESS_V4`, `WG_ADDRESS_V6`, `AUTH_LOG`, `HOST_MODULES_DIR`, `DOCKER_SOCKET`, and under D13(a) `DOCKER_HOST` (the socket proxy's `tcp://` address on its internal network, Traefik's Docker endpoint). Secrets passed as files (Compose `secrets:` or `*_FILE`) where an image supports it, listed here | |
 | Renovate | `pinDigests` for the Compose manager in `.github/renovate.json5` | Other Renovate changes |
@@ -51,7 +50,7 @@ and every admin UI behind Authelia on HTTPS, reachable from the network only thr
 - [ ] Then, if D13 chooses the socket proxy, only the socket proxy mounts `${DOCKER_SOCKET}`; it allows only
   `GET` on `/_ping`, `/version`, `/info`, `/containers/json`, `/containers/{id}/json`, `/networks`,
   `/networks/{id}` and `/events`, filtered by method and exact path (the
-  [design's allowlist](../docs/design.md#containers-with-host-access)), and nothing else: through it,
+  [design's allowlist](../docs/design/security-model.md#containers-with-host-access)), and nothing else: through it,
   `GET /containers/{id}/archive?path=/` and `GET /containers/{id}/export` are refused, as are `logs`,
   `attach` (including `/attach/ws`), `top`, `changes` and anything that writes; it joins only
   the stack's own `internal: true` network, which only it and Traefik join (never `proxy-net`,
@@ -77,9 +76,9 @@ and every admin UI behind Authelia on HTTPS, reachable from the network only thr
 ## Decisions and open questions
 
 - D12 (HTTPS on the LAN-only names, or plain HTTP as an accepted risk), D13 (the Docker socket) and D14
-  (privileged containers and capabilities) of the [design](../docs/design.md#decisions-for-the-maintainer).
+  (privileged containers and capabilities) of the [design](../docs/design/decisions.md#decisions-for-the-maintainer).
   This PRD does not start before they are decided.
-- fail2ban reads the host's auth log through `${AUTH_LOG}`, which needs `rsyslog` (plan-02).
+- fail2ban reads the host's auth log through `${AUTH_LOG}`, which needs `rsyslog` (#6).
 - fail2ban (host network) calls back to its UI on `127.0.0.1`, so fail2ban-ui keeps a loopback-only port.
 - The socket proxy's path rules are anchored at both ends, allow the optional `/v1.NN` prefix and match the
   path after normalisation (no `..` or `//` route to `archive`); the refusal checks include the versioned

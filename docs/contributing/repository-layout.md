@@ -3,7 +3,7 @@
 Where everything lives in the repository: the code, the documentation, and the files that set up the
 agents' environment. [Architecture](../architecture.md) explains why the code is laid out as it is.
 
-The folders marked "planned" come with the migration PRDs ([design](../design.md#target-layout)).
+The folders marked "planned" come with the migration PRDs ([design](../design/target-layout.md#target-layout)).
 
 ```
 bootstrap/                    Planned: the one-time bootstrap script and the host's pinned ansible-core

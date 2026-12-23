@@ -9,7 +9,8 @@ host (users, SSH, packages, dotfiles, NAS mounts, backup, Docker), Ansible deplo
 stacks (proxy, monitoring, media, home automation), and the host applies the repository to itself with
 `ansible-pull` from two systemd services and their timers, with no control machine. It replaces the old setup, two shell scripts and one
 Compose file in `timothymamo/nuc-dietpi-install`. It is for the maintainer, who alone applies it to the host.
-The plan is `docs/design.md`; its milestones are the PRDs `prds/plan-01-*.md` to `plan-12-*.md`.
+The plan is `docs/design/` (index `docs/design/README.md`); its milestones are the PRDs `prds/5-*.md` to
+`prds/16-*.md`, each named after its issue.
 
 **Status: planning.** The design, the ADRs (0009 to 0015; 0012, 0014 and 0015 Proposed, for the maintainer to
 decide; the design's other decisions, D1 to D17, are listed in its table)
@@ -39,11 +40,11 @@ Use these words, in code and prose, with exactly these meanings.
 | secret | A value that grants access (password, token, private key); only in the secrets backend, never in plain text in git, a default, a test or a task's output. |
 | real data | A value from the maintainer's systems (domain, address, user name, e-mail, hostname); kept out of git in plain text, like a secret. |
 | apply | Running the playbook against the host. Only the maintainer, or the host's own timer, ever applies. |
-| cut-over | The move of the host from the old setup to this repository (`prds/plan-12-*`). |
+| cut-over | The move of the host from the old setup to this repository (`prds/16-*`). |
 
 ## Architecture
 
-**Planned: nothing below exists yet.** `docs/architecture.md` is the summary and `docs/design.md` the detail; the
+**Planned: nothing below exists yet.** `docs/architecture.md` is the summary and `docs/design/` the detail; the
 decisions are ADRs 0009 to 0015.
 
 - `bootstrap/`: the one-time script and the host's pinned ansible-core.
@@ -114,7 +115,7 @@ The project's own rules, which the general rules below do not cover:
   1Password instead, an agent's PR adds an `op://` reference only to an item its PRD names.
 - **Stacks are plain Compose.** `stacks/<stack>/compose.yaml` holds no Jinja and no literal host path: data
   paths start with `${APPDATA}` or `${MEDIA_ROOT}`, and any other host path or device is a variable of the
-  host-path allowlist in `docs/design.md`, mounted read-only unless the allowlist says otherwise. It holds no
+  host-path allowlist in `docs/design/compose-stacks.md`, mounted read-only unless the allowlist says otherwise. It holds no
   domain, address or secret, pins every image by tag and digest (`<name>:<tag>@sha256:<digest>`), and has no
   `depends_on` on another stack's service (ADR 0011).
 

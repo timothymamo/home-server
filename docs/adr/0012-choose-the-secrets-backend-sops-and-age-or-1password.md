@@ -12,7 +12,7 @@ for ACME, Authelia's secrets, the VPN client's WireGuard private key, InfluxDB's
 account speedtest-tracker sends with, the notifiarr key, and the like. Today they are in a plain `.env` on the
 host, made by hand. The design also needs the host's real, non-secret values (the domain, the NAS's address,
 the user name), which the project rule "Never commit real data" keeps out of git in plain text (decision D2 of
-the [design](../design.md#decisions-for-the-maintainer)).
+the [design](../design/decisions.md#decisions-for-the-maintainer)).
 
 Constraints:
 
@@ -82,7 +82,7 @@ has no network dependency and no rate limit) and reviewability (the secret's key
 service that uses it). The detail, if accepted:
 
 - One age identity for the host, post-quantum if the pinned `sops` release accepts age's post-quantum
-  recipients (to be confirmed before plan-04 relies on it; otherwise an X25519 identity first, rotated to a
+  recipients (to be confirmed before #8 relies on it; otherwise an X25519 identity first, rotated to a
   post-quantum one once `sops` supports it). It is generated on the host by `bootstrap.sh`'s first step,
   which prints its public key and stops before any run that decrypts; the maintainer adds that key to
   `.sops.yaml` and re-encrypts (`sops updatekeys`) in a commit of their own, merges it, and only then runs
@@ -93,14 +93,14 @@ service that uses it). The detail, if accepted:
   Project rules; CODEOWNERS). An agent's PR names a new variable in `inventories/example/` and in its PRD,
   and the maintainer adds the encrypted value; an agent cannot add even a placeholder to an encrypted file
   without the data key. How those commits reach `main` is decision D17 of the
-  [design](../design.md#decisions-for-the-maintainer).
+  [design](../design/decisions.md#decisions-for-the-maintainer).
 - The real non-secret values are encrypted in the same files if [ADR 0015](0015-keep-the-real-host-values-with-the-secrets.md)
   (Proposed) is accepted as recommended; SSH public keys stay in plain text, without comments, so review
   sees them.
 - Roles never call `sops` themselves: they take variables, and only the inventory's vars plugin decrypts.
 
 The maintainer makes the final choice. If Option B is chosen, this record is rewritten to it before it is
-accepted, keeping these sections, and [plan-04](../../prds/plan-04-secrets-backend.md) follows Option B.
+accepted, keeping these sections, and [#8](../../prds/8-secrets-backend.md) follows Option B.
 
 ## Alternatives considered
 

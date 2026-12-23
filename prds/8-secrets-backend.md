@@ -1,9 +1,8 @@
-# PRD plan-04: The secrets backend
+# PRD #8: The secrets backend
 
 **Status:** Draft. Blocked on the maintainer's choice in
 [ADR 0012](../docs/adr/0012-choose-the-secrets-backend-sops-and-age-or-1password.md) (Proposed).
-**Issue:** none yet. Opened when the maintainer accepts the plan (issue #2); the file is then renamed
-`<n>-secrets-backend.md` ([prds/README.md](README.md#migration-plan)).
+**Issue:** [#8](https://github.com/timothymamo/home-server/issues/8)
 
 ## Problem
 
@@ -21,7 +20,7 @@ change and rotate one; the agents and the tests never need the backend.
 
 | | In scope | Out of scope |
 |---|---|---|
-| Option A (SOPS and age) | `community.sops` in `requirements.yml`, the vars plugin enabled in `ansible.cfg`, the variable names plan-02 and plan-03 need in `inventories/example/`, `bootstrap.sh`'s first step generating the host's age identity (post-quantum if the pinned `sops` accepts it, else X25519), printing its public key and stopping, and installing a pinned `sops`; by the maintainer, in commits of their own: `.sops.yaml` with the recipients and `inventories/home/host_vars/homeserver/secrets.sops.yaml` with the values | Encrypting the stacks' secrets (each stack's PRD names its own; the maintainer encrypts them) |
+| Option A (SOPS and age) | `community.sops` in `requirements.yml`, the vars plugin enabled in `ansible.cfg`, the variable names #6 and #7 need in `inventories/example/`, `bootstrap.sh`'s first step generating the host's age identity (post-quantum if the pinned `sops` accepts it, else X25519), printing its public key and stopping, and installing a pinned `sops`; by the maintainer, in commits of their own: `.sops.yaml` with the recipients and `inventories/home/host_vars/homeserver/secrets.sops.yaml` with the values | Encrypting the stacks' secrets (each stack's PRD names its own; the maintainer encrypts them) |
 | Option B (1Password) | The `op` CLI on the host via `bootstrap.sh`, the token file `/etc/home-server/op-token` delivered to both pull services by `LoadCredential=` (never `EnvironmentFile=`), lookups in `inventories/home/` that alone read it, caching within a run | A 1Password Connect server |
 | CI (Option A) | A workflow under `.github/workflows/` (a later `.github` change, in this PRD's wiring milestone) with two checks made required on `main`: every value in every `*.sops.yaml` is encrypted; a PR that changes `.sops.yaml` or a `*.sops.yaml` fails unless the maintainer opened it and signed every commit that touches one (the one exception: a web-flow merge commit by the maintainer that brings `main`'s version of each encrypted file in unchanged), checked from the base branch's copy of the workflow. The workflow file added to CODEOWNERS. The guide recommends a pre-commit hook on the maintainer's machine running the same encrypted-values check | Checks on the maintainer's machine beyond that hook |
 | Both | The [Add a secret](../docs/guides/add-a-secret.md) guide made exact; the bootstrap guide's key step; `bootstrap.sh --pull` running its first run through `systemd-run` with the backend's property | Rotating the agents' own secrets ([ADR 0006](../docs/adr/0006-keep-the-host-secrets-for-one-command-and-the-1password-token-out-of-what-it-starts.md)) |
@@ -86,14 +85,14 @@ change and rotate one; the agents and the tests never need the backend.
    guide (an agent's PR); with Option A, the CI workflow under `.github/workflows/` with its two checks
    (encrypted values, and the author of changes to encrypted files), the workflow file added to CODEOWNERS;
    the maintainer then makes both checks required on `main`.
-3. [ ] The plan-02 and plan-03 values put in the backend: `.sops.yaml` and the encrypted files, or the vault
+3. [ ] The #6 and #7 values put in the backend: `.sops.yaml` and the encrypted files, or the vault
    (the maintainer, in commits of their own).
 
 ## Decisions and open questions
 
 - D1, D2 ([ADR 0015](../docs/adr/0015-keep-the-real-host-values-with-the-secrets.md)) and D17 (how the
   maintainer's own commits reach `main`: recommended, a bypass "for pull requests only", so CI runs and the
-  merge commit is web-flow-signed for D5) of the [design](../docs/design.md#decisions-for-the-maintainer).
+  merge commit is web-flow-signed for D5) of the [design](../docs/design/decisions.md#decisions-for-the-maintainer).
 - `LoadCredential=` keeps the token out of environments and accidental dumps, not out of reach of a task
   running as root; review of what reaches `main` remains the control.
 - The maintainer alone creates the key, edits `.sops.yaml` and the encrypted files, or fills the vault, in
@@ -103,7 +102,7 @@ change and rotate one; the agents and the tests never need the backend.
 - The bootstrap has two steps with SOPS: a new host's identity is registered in `.sops.yaml` (the maintainer's
   merge) between `bootstrap.sh` and `bootstrap.sh --pull`; a reinstall pastes the backed-up identity, already a
   recipient.
-- SSH public keys stay in plain text, without comments, unless D2 decides otherwise (plan-02); the password
+- SSH public keys stay in plain text, without comments, unless D2 decides otherwise (#6); the password
   hash is encrypted.
 - Option A adds `sops` to the host and the maintainer's machine; testing the vars plugin in molecule would add
   `sops` and `age` to the VM (CLAUDE.md, rule 11: the maintainer adds them) and is optional.

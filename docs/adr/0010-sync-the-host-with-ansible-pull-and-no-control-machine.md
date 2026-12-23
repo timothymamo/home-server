@@ -1,7 +1,7 @@
 # 0010. Sync the host with ansible-pull on a systemd timer, with no control machine
 
 - Status: Accepted (the maintainer chose ansible-pull in issue #2); implementation planned, in
-  [plan-01](../../prds/plan-01-bootstrap-and-ansible-pull.md)
+  [#5](../../prds/5-bootstrap-and-ansible-pull.md)
 - Date: 2026-12-23
 
 ## Context
@@ -34,10 +34,10 @@ control machine.**
 - Secrets are decrypted on the host during the run, in memory, and written only to the files that need them
   (mode `0600`).
 - Verifying commit signatures with `--verify-commit` is planned hardening, decision D5 of the
-  [design](../design.md#decisions-for-the-maintainer). With GitHub's web-flow key it proves a commit was
+  [design](../design/decisions.md#decisions-for-the-maintainer). With GitHub's web-flow key it proves a commit was
   created on github.com, not that it was approved, so it does not replace branch protection.
 
-Details: [design: the ansible-pull flow](../design.md#the-ansible-pull-flow).
+Details: [design: the ansible-pull flow](../design/ansible-pull-flow.md#the-ansible-pull-flow).
 
 ## Alternatives considered
 
@@ -58,7 +58,7 @@ Details: [design: the ansible-pull flow](../design.md#the-ansible-pull-flow).
   writers are the maintainer and, only through PRs the maintainer approves, the agents' bot account and the
   GitHub Apps (Renovate, the release App). Preconditions the maintainer checks before the first
   `bootstrap.sh --pull` and after any change to the repository's settings
-  ([design: trust boundary](../design.md#trust-boundary-and-its-preconditions)):
+  ([design: trust boundary](../design/security-model.md#trust-boundary-and-its-preconditions)):
   - `main` is protected: a PR with an approving review is required, `require_last_push_approval` is on,
     force-pushes and deletions are blocked, and no App, bot or agent account may bypass the rule or push to
     `main` directly (the only bypass, if any, is the maintainer's own account in the mode "for pull requests

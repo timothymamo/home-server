@@ -2,13 +2,13 @@
 
 How the maintainer brings a freshly installed machine under management, so that it applies this repository to
 itself from then on. Planned: `bootstrap/bootstrap.sh` arrives with
-[plan-01](../../prds/plan-01-bootstrap-and-ansible-pull.md), and the key step with
-[plan-04](../../prds/plan-04-secrets-backend.md). Only the maintainer does this, on the host; no agent runs it.
+[#5](../../prds/5-bootstrap-and-ansible-pull.md), and the key step with
+[#8](../../prds/8-secrets-backend.md). Only the maintainer does this, on the host; no agent runs it.
 
 ## Before you start
 
 - **`main` is protected, because the host will run it as root.** Check on GitHub, as the design's
-  [trust boundary](../design.md#trust-boundary-and-its-preconditions) lists: a pull request with an approving
+  [trust boundary](../design/security-model.md#trust-boundary-and-its-preconditions) lists: a pull request with an approving
   review is required, `require_last_push_approval` is on, force-pushes and deletions are blocked, no App, bot
   or agent account can bypass the rule or push to `main` (your own bypass, if any, is "for pull requests
   only", D17), `.github/CODEOWNERS` names you for `bootstrap/`,
@@ -70,8 +70,8 @@ itself from then on. Planned: `bootstrap/bootstrap.sh` arrives with
    all while the marker exists: a backup during a part-done restore would delete from the NAS every file not
    yet restored.
 8. A reinstall only: restore `/srv/appdata` from your snapshot or copy of the backup share, path for path, as
-   the design's [appdata layout](../design.md#appdata-layout) and the cut-over guide of
-   [plan-12](../../prds/plan-12-cut-over-and-decommission.md) say. Then switch to the whole playbook, remove
+   the design's [appdata layout](../design/compose-stacks.md#appdata-layout) and the cut-over guide of
+   [#16](../../prds/16-cut-over-and-decommission.md) say. Then switch to the whole playbook, remove
    the marker, and start a full run, which deploys the stacks on the restored data:
 
    ```bash

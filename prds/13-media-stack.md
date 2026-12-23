@@ -1,8 +1,7 @@
-# PRD plan-09: The media stack
+# PRD #13: The media stack
 
 **Status:** Draft. Depends on decision D14.
-**Issue:** none yet. Opened when the maintainer accepts the plan (issue #2); the file is then renamed
-`<n>-media-stack.md` ([prds/README.md](README.md#migration-plan)).
+**Issue:** [#13](https://github.com/timothymamo/home-server/issues/13)
 
 ## Problem
 
@@ -21,7 +20,7 @@ gluetun, the media paths from `.env`, and Renovate keeps the nightly prowlarr an
 | | In scope | Out of scope |
 |---|---|---|
 | Services | `gluetun`, `transmission`, `sabnzbd`, `sonarr`, `sonarr-4k`, `radarr`, `radarr-4k`, `lidarr`, `chaptarr`, `prowlarr`, `flaresolverr`, `bazarr`, `plex`, `tautulli`, `audiobookshelf`, `notifiarr`, at the old pinned tags, now with digests | The services' own settings (config data) |
-| Mounts | `${APPDATA}/<path>` per the design's [appdata layout](../docs/design.md#appdata-layout) (including `bazarr/config`); media under `${MEDIA_ROOT}`; host paths only from the [allowlist](../docs/design.md#host-path-allowlist): `HOST_MACHINE_ID` (notifiarr, now read-only), `PLEX_TRANSCODE_DIR` (plex, the one writable exception), `TUN_DEVICE` (gluetun's device) | Notifiarr's `/var/run/utmp` mount (dropped: it only shows logged-in users) |
+| Mounts | `${APPDATA}/<path>` per the design's [appdata layout](../docs/design/compose-stacks.md#appdata-layout) (including `bazarr/config`); media under `${MEDIA_ROOT}`; host paths only from the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist): `HOST_MACHINE_ID` (notifiarr, now read-only), `PLEX_TRANSCODE_DIR` (plex, the one writable exception), `TUN_DEVICE` (gluetun's device) | Notifiarr's `/var/run/utmp` mount (dropped: it only shows logged-in users) |
 | Networks | `media-net` (external, created by `compose_stacks` with its pinned subnet in `compose_stacks_networks`) and `monitoring-net` (tautulli) | |
 | Variables | `.env`: `TZ`, `APPDATA`, `MEDIA_ROOT`, `PUID`, `PGID`, `HOST_MACHINE_ID`, `PLEX_TRANSCODE_DIR`, `TUN_DEVICE`, `VPN_WIREGUARD_PRIVATE_KEY` (secret), `VPN_SERVER_COUNTRIES`, `VPN_SERVER_CITIES`, `TRANSMISSION_USERNAME`, `TRANSMISSION_PASSWORD` (secret), `NOTIFIARR_API_KEY` (secret), `NOTIFIARR_UI_PASSWORD` (secret) | |
 | Renovate | The two `packageRules` (regex versioning for the nightly prowlarr and lidarr tags) in `.github/renovate.json5` | Other Renovate changes |
@@ -57,6 +56,6 @@ gluetun, the media paths from `.env`, and Renovate keeps the nightly prowlarr an
 
 ## Decisions and open questions
 
-- D14 (privileges carried over or narrowed) of the [design](../docs/design.md#decisions-for-the-maintainer):
+- D14 (privileges carried over or narrowed) of the [design](../docs/design/decisions.md#decisions-for-the-maintainer):
   Plex keeps host networking, as today, unless D14 decides otherwise.
 - `sonarr-4k` and `radarr-4k` stay as separate services, as today.

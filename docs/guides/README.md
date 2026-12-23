@@ -2,7 +2,7 @@
 
 How the maintainer uses `home-server` to run the home server: bringing a host under management, how the host
 keeps itself in sync, and how to change what runs on it. These guides describe the planned design
-([design](../design.md)); each says what is not built yet. Applying anything to a real host is the
+([design](../design/README.md)); each says what is not built yet. Applying anything to a real host is the
 maintainer's alone: the agents never run Ansible against one.
 
 1. [Bootstrap a host](bootstrap-a-host.md): from a fresh install to a host that applies the repository to

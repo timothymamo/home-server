@@ -1,7 +1,7 @@
 # 0015. Keep the host's real, non-secret values with the secrets, in the secrets backend
 
 - Status: **Proposed. This is a decision for the maintainer** (decision D2 of the
-  [design](../design.md#decisions-for-the-maintainer)); the recommendation is to keep them in the secrets
+  [design](../design/decisions.md#decisions-for-the-maintainer)); the recommendation is to keep them in the secrets
   backend. Until it is accepted, roles take these values as plain variables and the inventories hold only
   made-up ones, so any option fits them.
 - Date: 2026-12-23
@@ -12,7 +12,7 @@ The host needs values that grant no access but are real data from the maintainer
 domain, the NAS's address and share names, the admin user's name, the e-mail addresses (ACME, git identity,
 notifications), the WireGuard endpoint. The project rule "Never commit real data" keeps them out of git in
 plain text, and the repository is public. Yet the design's goal is that the host is rebuilt from the
-repository, one key and the NAS ([design: goals](../design.md#goals-and-non-goals)), and
+repository, one key and the NAS ([design: goals](../design/README.md#goals-and-non-goals)), and
 [ADR 0010](0010-sync-the-host-with-ansible-pull-and-no-control-machine.md)'s ansible-pull run needs every
 value, unattended.
 
@@ -22,7 +22,7 @@ Two questions the rule does not answer by itself:
   its plain text is not.
 - Is an SSH **public** key real data? It grants nothing, but its comment usually names a user and a machine,
   and the key identifies the maintainer across services. Keeping it encrypted hides from review which key a
-  PR adds, which is the attack the [security model](../design.md#security-model) worries about.
+  PR adds, which is the attack the [security model](../design/security-model.md#security-model) worries about.
 
 The secrets backend itself is [ADR 0012](0012-choose-the-secrets-backend-sops-and-age-or-1password.md)'s
 (Proposed).
@@ -57,6 +57,6 @@ host's vault. SSH public keys, with their comments removed, are not real data: t
 - With SOPS, the public repository holds the real values' ciphertext forever; a later leak of the host's
   identity exposes them with the secrets (ADR 0012's same risk).
 - The maintainer edits the encrypted files for every real value a PRD needs; agents name the variable only.
-- [plan-01](../../prds/plan-01-bootstrap-and-ansible-pull.md) (inventory shape),
-  [plan-02](../../prds/plan-02-base-host-users-ssh-packages.md) (public keys, user name) and
-  [plan-04](../../prds/plan-04-secrets-backend.md) (where the values are moved) depend on this decision.
+- [#5](../../prds/5-bootstrap-and-ansible-pull.md) (inventory shape),
+  [#6](../../prds/6-base-host-users-ssh-packages.md) (public keys, user name) and
+  [#8](../../prds/8-secrets-backend.md) (where the values are moved) depend on this decision.

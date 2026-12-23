@@ -10,21 +10,21 @@ moves it to `done/` and closes its issue.
 
 ## Migration plan
 
-The PRDs of the migration from the old setup ([design](../docs/design.md)) were written together, before any
-of them had an issue, so they are named by their order instead: `plan-<NN>-<slug>.md`, where `<NN>` is the
-order they build in. Each one's **Issue** line says "none yet". When the maintainer accepts the plan, each
-gets its issue (`gh issue create --label prd`), and the PR that adds the issue's number renames the file to
-`<issue-number>-<slug>.md` and updates the links to it. Until then each is a Draft.
+The PRDs of the migration from the old setup ([design](../docs/design/README.md)) were written together, and
+each has its GitHub issue, named in its **Issue** line and in its file name, `<issue-number>-<slug>.md`. They
+build in this order (the dispatcher's queue is issue
+[#17](https://github.com/timothymamo/home-server/issues/17)): the secrets backend comes before the dotfiles,
+and the home automation stack before the media and monitoring stacks.
 
-1. [plan-01](plan-01-bootstrap-and-ansible-pull.md): repository skeleton, bootstrap and the ansible-pull services and timers
-2. [plan-02](plan-02-base-host-users-ssh-packages.md): base host: users, SSH and packages
-3. [plan-03](plan-03-dotfiles.md): dotfiles for the admin user
-4. [plan-04](plan-04-secrets-backend.md): the secrets backend (blocked on ADR 0012)
-5. [plan-05](plan-05-nas-mounts.md): the NAS's shares as systemd mounts
-6. [plan-06](plan-06-docker-and-compose-deployer.md): Docker and the Compose stack deployer
-7. [plan-07](plan-07-proxy-stack.md): the proxy stack
-8. [plan-08](plan-08-monitoring-stack.md): the monitoring stack
-9. [plan-09](plan-09-media-stack.md): the media stack
-10. [plan-10](plan-10-home-automation-stack.md): the home automation stack
-11. [plan-11](plan-11-backup.md): backup of the services' config data
-12. [plan-12](plan-12-cut-over-and-decommission.md): cut-over and decommissioning of the old setup
+1. [#5](5-bootstrap-and-ansible-pull.md): repository skeleton, bootstrap and the ansible-pull services and timers
+2. [#6](6-base-host-users-ssh-packages.md): base host: users, SSH and packages
+3. [#8](8-secrets-backend.md): the secrets backend (blocked on ADR 0012)
+4. [#7](7-dotfiles.md): dotfiles for the admin user
+5. [#9](9-nas-mounts.md): the NAS's shares as systemd mounts
+6. [#10](10-docker-and-compose-deployer.md): Docker and the Compose stack deployer
+7. [#11](11-proxy-stack.md): the proxy stack
+8. [#14](14-home-automation-stack.md): the home automation stack
+9. [#13](13-media-stack.md): the media stack
+10. [#12](12-monitoring-stack.md): the monitoring stack
+11. [#15](15-backup.md): backup of the services' config data
+12. [#16](16-cut-over-and-decommission.md): cut-over and decommissioning of the old setup

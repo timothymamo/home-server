@@ -1,8 +1,7 @@
-# PRD plan-12: Cut-over to the new setup and decommissioning of the old one
+# PRD #16: Cut-over to the new setup and decommissioning of the old one
 
 **Status:** Draft
-**Issue:** none yet. Opened when the maintainer accepts the plan (issue #2); the file is then renamed
-`<n>-cut-over-and-decommission.md` ([prds/README.md](README.md#migration-plan)).
+**Issue:** [#16](https://github.com/timothymamo/home-server/issues/16)
 
 ## Problem
 
@@ -31,7 +30,7 @@ here, and every credential that was ever in it or on the old host is rotated.
 
 Every volume source under the old `config/` folder, and where it is restored. Each relative path is kept, so
 the restore is a copy with no renames; each stack PRD mounts `${APPDATA}/<path>` with the same `<path>`. The
-design's [appdata layout](../docs/design.md#appdata-layout) is the same table with the services that mount
+design's [appdata layout](../docs/design/compose-stacks.md#appdata-layout) is the same table with the services that mount
 each path; the two must stay equal.
 
 | Old volume source (`config/...`) | Restored to | Note |
@@ -68,7 +67,7 @@ each path; the two must stay equal.
   that shows it works, and a rollback (re-run the old scripts from the last NAS copy) for each step before
   the old disk is wiped.
 - [ ] Then the guide's restore step has one row for every `config/<path>` volume source of the old Compose
-  file, as in the restore mapping above, and every `${APPDATA}/<path>` mount of plan-07 to plan-10 is one of
+  file, as in the restore mapping above, and every `${APPDATA}/<path>` mount of #11 to #14 is one of
   its rows.
 - [ ] Then the guide starts no stack before the restore: the first run is host-only (`--host-only`), and the
   stacks start only with the full run after the restore, which the guide starts by setting
@@ -92,9 +91,9 @@ each path; the two must stay equal.
 
 - A maintenance window: the services are down from the final backup until the full run after the restore.
 - The order (host play, restore, services play) keeps the stacks from initialising empty folders. The restore
-  marker keeps the backup from running at all meanwhile (plan-11): the empty-source refusal alone would not
+  marker keeps the backup from running at all meanwhile (#15): the empty-source refusal alone would not
   stop a backup during a part-done restore, whose `rsync --delete` would remove from the NAS every file not
   yet restored.
 - Before the first `bootstrap.sh --pull`, the maintainer checks the trust-boundary preconditions of
-  [ADR 0010](../docs/adr/0010-sync-the-host-with-ansible-pull-and-no-control-machine.md) (plan-01).
+  [ADR 0010](../docs/adr/0010-sync-the-host-with-ansible-pull-and-no-control-machine.md) (#5).
 - The credential rotation checklist is given to the maintainer outside the repository; it is not committed.

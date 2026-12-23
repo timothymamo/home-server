@@ -1,8 +1,7 @@
-# PRD plan-01: Repository skeleton, bootstrap and the ansible-pull services and timers
+# PRD #5: Repository skeleton, bootstrap and the ansible-pull services and timers
 
 **Status:** Draft
-**Issue:** none yet. Opened when the maintainer accepts the plan (issue #2); the file is then renamed
-`<n>-bootstrap-and-ansible-pull.md` ([prds/README.md](README.md#migration-plan)).
+**Issue:** [#5](https://github.com/timothymamo/home-server/issues/5)
 
 ## Problem
 
@@ -23,7 +22,7 @@ logs to the journal, and tells the maintainer when a run fails. At this point th
 | | In scope | Out of scope |
 |---|---|---|
 | Repository | `ansible.cfg`, `requirements.yml`, `playbooks/site.yml`, `host.yml`, `services.yml` (empty plays), `inventories/example/`, `inventories/home/` (logical host only), `.github/CODEOWNERS` (the maintainer for `bootstrap/`, `roles/pull/`, `ansible.cfg`, `requirements.yml`, `inventories/home/`, `.sops.yaml`, `*.sops.yaml`) | Any role but `pull`; removing `roles/example` happens here, with its scenario; the branch protection itself (the maintainer, on GitHub) |
-| Bootstrap | `bootstrap/bootstrap.sh` in two steps (prepare and stop; `--pull`, with `--host-only` for a reinstall), `bootstrap/requirements-host.txt` (hash-pinned ansible-core), the [Bootstrap a host](../docs/guides/bootstrap-a-host.md) guide brought in line, the script's SHA-256 published in its PR | Installing the OS; the secrets backend's key (plan-04 adds that step) |
+| Bootstrap | `bootstrap/bootstrap.sh` in two steps (prepare and stop; `--pull`, with `--host-only` for a reinstall), `bootstrap/requirements-host.txt` (hash-pinned ansible-core), the [Bootstrap a host](../docs/guides/bootstrap-a-host.md) guide brought in line, the script's SHA-256 published in its PR | Installing the OS; the secrets backend's key (#8 adds that step) |
 | `pull` role | `home-server-pull.service` and `.timer`, `home-server-pull-full.service` and `.timer`, the shared `flock`, `OnFailure=` hook, `pull.env` (with `HOME_SERVER_PLAYBOOK`), last-success stamp, the owners and modes of `/etc/home-server`, the checkout and `/opt/home-server` | Commit signature verification (milestone 4, after D5) |
 | Tests | `molecule/pull/`, `molecule/site/` with the example inventory | Running ansible-pull against GitHub |
 
@@ -56,7 +55,7 @@ logs to the journal, and tells the maintainer when a run fails. At this point th
   owned by root, mode `0755` or tighter, with nothing under them writable by group or others.
 - [ ] Then the failure unit runs `pull_notify_command` with the failed unit's name and the end of its journal,
   and each service writes `/var/lib/home-server/last-success` on success only, owner root, mode `0644`, so
-  Telegraf's dedicated non-root uid (plan-08) can read it; `/var/lib/home-server` itself is mode `0755`.
+  Telegraf's dedicated non-root uid (#12) can read it; `/var/lib/home-server` itself is mode `0755`.
 - [ ] Given `bootstrap/bootstrap.sh`, then `shellcheck` passes (`make lint-core`); it refuses to run as a
   user other than root; it never pipes a download into a shell; it sets `umask 077` before it writes a key and
   reads a pasted key with `read -rs`; without `--pull` it stops after writing `pull.env`, before any
@@ -122,9 +121,9 @@ logs to the journal, and tells the maintainer when a run fails. At this point th
 - D2 (where real host values live, [ADR 0015](../docs/adr/0015-keep-the-real-host-values-with-the-secrets.md)),
   D3 (Debian, [ADR 0014](../docs/adr/0014-run-the-host-on-debian-rather-than-dietpi.md)), D4 (`main`), D5
   (commit verification), D11 (notification by mail) and D17 (how the maintainer's own commits reach `main`,
-  which the preconditions depend on) of the [design](../docs/design.md#decisions-for-the-maintainer) are
+  which the preconditions depend on) of the [design](../docs/design/decisions.md#decisions-for-the-maintainer) are
   needed before milestone 1.
-- The trust boundary ([design: security model](../docs/design.md#trust-boundary-and-its-preconditions)):
+- The trust boundary ([design: security model](../docs/design/security-model.md#trust-boundary-and-its-preconditions)):
   anyone who can put a commit on `main` has root on the host, so the preconditions above are part of this
   PRD's acceptance, not an afterthought.
 - `--only-if-changed` compares the checkout's commit; a change only to `pull.env` needs a manual run.

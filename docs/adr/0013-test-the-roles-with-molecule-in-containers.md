@@ -1,7 +1,7 @@
 # 0013. Test the host roles with molecule in containers, and leave what a container cannot show to the first apply
 
 - Status: Accepted (the practice is already CLAUDE.md's); its use for the host roles is planned, from
-  [plan-01](../../prds/plan-01-bootstrap-and-ansible-pull.md)
+  [#5](../../prds/5-bootstrap-and-ansible-pull.md)
 - Date: 2026-12-23
 
 ## Context

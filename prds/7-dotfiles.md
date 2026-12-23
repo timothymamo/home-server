@@ -1,8 +1,7 @@
-# PRD plan-03: Dotfiles for the admin user
+# PRD #7: Dotfiles for the admin user
 
 **Status:** Draft
-**Issue:** none yet. Opened when the maintainer accepts the plan (issue #2); the file is then renamed
-`<n>-dotfiles.md` ([prds/README.md](README.md#migration-plan)).
+**Issue:** [#7](https://github.com/timothymamo/home-server/issues/7)
 
 ## Problem
 
@@ -42,6 +41,6 @@ autosuggestion plugins, starship and its config, the aliases, vim with pinned pl
 
 ## Decisions and open questions
 
-- D9 (the `dclean` alias) of the [design](../docs/design.md#decisions-for-the-maintainer).
+- D9 (the `dclean` alias) of the [design](../docs/design/decisions.md#decisions-for-the-maintainer).
 - The git identity is real data: its values come from the secrets backend (D2); the scenario uses
   `admin@example.com`.

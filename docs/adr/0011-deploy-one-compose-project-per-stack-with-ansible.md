@@ -1,7 +1,7 @@
 # 0011. Deploy the services as one Compose project per stack, with Ansible, ready for GitOps later
 
 - Status: Accepted (the maintainer chose Compose per stack in issue #2); implementation planned, from
-  [plan-06](../../prds/plan-06-docker-and-compose-deployer.md)
+  [#10](../../prds/10-docker-and-compose-deployer.md)
 - Date: 2026-12-23
 
 ## Context
@@ -28,7 +28,7 @@ copies each enabled stack to `/opt/home-server/stacks/<stack>/`, renders its `.e
   the host only through a PR; Renovate's Compose manager moves both, with `pinDigests`.
 - No literal host path: data under `${APPDATA}` or `${MEDIA_ROOT}`, and any other host path or device one
   of the named variables of the design's
-  [host-path allowlist](../design.md#host-path-allowlist).
+  [host-path allowlist](../design/compose-stacks.md#host-path-allowlist).
 
 ## Alternatives considered
 
@@ -47,11 +47,11 @@ copies each enabled stack to `/opt/home-server/stacks/<stack>/`, renders its `.e
 - `community.docker` becomes a dependency, pinned in `requirements.yml`, with its reason in the commit that
   adds it.
 - A later GitOps tool can deploy a stack's folder as it is; the move is a later PRD and an ADR that supersedes
-  this one's deployer part ([design: later, GitOps for Compose](../design.md#later-gitops-for-compose)).
+  this one's deployer part ([design: later, GitOps for Compose](../design/compose-stacks.md#later-gitops-for-compose)).
 - molecule can check each stack with `docker compose config` (no daemon), but cannot start it; that is the
   maintainer's first apply.
 - Every stack's PRD lists its `.env` variables and which are secret, and its implementing PRDs are
-  [plan-07](../../prds/plan-07-proxy-stack.md) to [plan-10](../../prds/plan-10-home-automation-stack.md).
+  [#11](../../prds/11-proxy-stack.md) to [#14](../../prds/14-home-automation-stack.md).
 - The stacks keep the host access the old file gives some services (the Docker socket, privileged
   containers, host networking); decisions D13 and D14 of the
-  [design](../design.md#decisions-for-the-maintainer) say whether that is narrowed or accepted.
+  [design](../design/decisions.md#decisions-for-the-maintainer) say whether that is narrowed or accepted.

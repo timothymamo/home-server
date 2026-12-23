@@ -3,7 +3,7 @@
 How the maintainer gives the host a new secret, or a real value that must not be in git in plain text.
 Planned: the backend is [ADR 0012](../adr/0012-choose-the-secrets-backend-sops-and-age-or-1password.md)'s,
 which is Proposed (the maintainer decides; SOPS and age recommended), and its wiring arrives with
-[plan-04](../../prds/plan-04-secrets-backend.md). Both procedures are here until the choice is made; the other
+[#8](../../prds/8-secrets-backend.md). Both procedures are here until the choice is made; the other
 one is removed then.
 
 Only the maintainer handles secret values and real values, and only the maintainer changes `.sops.yaml` and
@@ -36,7 +36,7 @@ sops inventories/home/host_vars/homeserver/secrets.sops.yaml
 Add the key and its value in the editor that opens, save, and commit the file in a signed commit of your own
 on a branch (`git commit -S`, with a signing key registered on your GitHub account: the author check fails an
 unsigned commit that touches an encrypted file); a pre-commit hook that checks every value is encrypted stops a plain file here. How it reaches `main`
-is decision D17 of the [design](../design.md#decisions-for-the-maintainer); the recommendation is a ruleset
+is decision D17 of the [design](../design/decisions.md#decisions-for-the-maintainer); the recommendation is a ruleset
 bypass for your account alone in the mode "for pull requests only": push the branch, open a PR, let CI run
 (gitleaks, the encrypted-values check and the author check), and merge it on GitHub yourself once the checks
 pass, without a second review. Never push to `main` directly: CI would not run first, and the commit would

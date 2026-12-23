@@ -35,13 +35,13 @@ Rules that follow from splitting one Compose file into four projects:
 - **No time zone in each service.** `TZ=${TZ}` from `.env`, set from `packages_timezone`.
 - **Files a service mounts from the repository** (fail2ban's `seed-config.sh`, jails and filters,
   `telegraf.conf`) live beside the stack's `compose.yaml` and are mounted by relative path, as today.
-- **IDs from the host.** Telegraf's hard-coded Docker group ID (under D13(b) only) and the `PUID`/`PGID` of
-  1000 become `.env` values the role reads from the host's facts. `PUID`/`PGID` is a dedicated service
-  account the `users` role creates: no login shell, no `sudo`, not in `docker`, and never the admin user's
-  uid or one of its gids (today's 1000 is the admin user). Whoever runs as `PUID` can read
+- **IDs from the host.** Telegraf's hard-coded Docker group ID goes (it reaches Docker through its socket
+  proxy, D13(a)), and the `PUID`/`PGID` of 1000 become `.env` values. `PUID`/`PGID` is a dedicated service
+  account the `users` role creates with a fixed uid and gid (`users_service_uid`, `users_service_gid`): no
+  login shell, no `sudo`, not in `docker`, and never the admin user's uid or one of its gids (today's 1000 is
+  the admin user); the [ownership plan](ownership.md#service-account-and-file-ownership) moves the files to it. Whoever runs as `PUID` can read
   `/proc/<pid>/environ` and `/proc/<pid>/root` of every `PUID` container and the secret files readable by
-  `PUID`, so the admin user must not share it. Keeping 1000 is possible only as an accepted risk, recorded
-  beside D15, not chosen here.
+  `PUID`, so the admin user must not share it. Keeping 1000 was the option D15 did not take.
 - **Secrets as files where the image allows.** A secret a service reads from `.env` is in its container's
   environment, which `docker inspect` (and so anything that can read the Docker API) shows. Where an image
   reads a secret from a file (Compose `secrets:`, or a `*_FILE` variable), the stack uses that, with the
@@ -62,11 +62,11 @@ here in the same PR. Device paths under `devices:` are variables in the same way
 |---|---|---|---|---|
 | `AUTH_LOG` | `/var/log/auth.log` | proxy: `fail2ban`, `fail2ban-ui` | read-only | The sshd jail reads it |
 | `HOST_MODULES_DIR` | `/lib/modules` | proxy: `wg-easy` | read-only | Loads the WireGuard module, as today |
-| `DOCKER_SOCKET` | `/var/run/docker.sock` | Under D13(a): proxy: the socket proxy only; monitoring: the stack's own socket proxy only. Under D13(b): proxy: Traefik; monitoring: `telegraf` | read-only mount; the API stays read-write, see D13 | Traefik's Docker provider; Telegraf's Docker input |
+| `DOCKER_SOCKET` | `/var/run/docker.sock` | proxy: the socket proxy only; monitoring: the stack's own socket proxy only (D13(a)) | read-only mount; the API stays read-write, see D13 | Traefik's Docker provider; Telegraf's Docker input |
 | `HOST_PROC` | `/proc` | monitoring: `telegraf` | read-only | Host CPU, memory, network and process metrics (`HOST_PROC` in Telegraf) |
 | `HOST_SYS` | `/sys` | monitoring: `telegraf` | read-only | Host hardware and disk I/O metrics (`HOST_SYS` in Telegraf) |
 | `HOST_OS_RELEASE` | `/etc/os-release` | monitoring: `telegraf` | read-only | The host's OS in the metrics' tags |
-| `HOST_ROOTFS` | `/` | monitoring: `telegraf`, only if #12 shows the disk input needs it | read-only; uid 0 in the container would read root-only files (`age.key`, `op-token`, every `.env`), so Telegraf runs as a dedicated non-root uid:gid that no other service uses and that owns no host file, never `PUID` or the admin user's (#12) | Disk usage of the host's filesystems (`/hostfs` today); #12 prefers the narrower mounts above |
+| `HOST_ROOTFS` | `/` | monitoring: `telegraf`, only if #12 shows the disk input needs it | read-only; uid 0 in the container would read root-only files (`age.key`, every `.env`), so Telegraf runs as a dedicated non-root uid:gid that no other service uses and that owns no host file, never `PUID` or the admin user's (#12) | Disk usage of the host's filesystems (`/hostfs` today); #12 prefers the narrower mounts above |
 | `LAST_SUCCESS_FILE` | `/var/lib/home-server/last-success` | monitoring: `telegraf` | read-only | The age of the last good ansible-pull run |
 | `HOST_MACHINE_ID` | `/etc/machine-id` | media: `notifiarr` | read-only (read-write today) | Notifiarr's stable client ID |
 | `TUN_DEVICE` | `/dev/net/tun` | media: `gluetun` (device) | device | The VPN tunnel |
@@ -133,7 +133,7 @@ The design leaves room for a GitOps tool to take over the stacks later, without 
   pointing the tool at its folder.
 - Ansible keeps the host (Docker, networks, mounts, backup) and could deploy the GitOps agent itself as one
   more stack.
-- The secrets backend decides how the tool gets `.env`: with SOPS, the tool decrypts with the same age key;
-  with 1Password, the tool needs its own token or Ansible keeps rendering the `.env`.
+- With SOPS, the tool can decrypt the stack's values with the same age key, or Ansible keeps rendering the
+  `.env`.
 
 That move is a later PRD and an ADR that supersedes part of ADR 0011; nothing in this plan depends on it.

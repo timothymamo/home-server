@@ -1,6 +1,6 @@
 # PRD #15: Backup of the services' config data
 
-**Status:** Draft. Depends on decisions D10 and D16.
+**Status:** Draft
 **Issue:** [#15](https://github.com/timothymamo/home-server/issues/15)
 
 ## Problem
@@ -25,9 +25,7 @@ stacks it quiesces are the Compose projects of [ADR 0011](../docs/adr/0011-deplo
 | Copy | `rsync --archive --delete` of `backup_source` to `backup_destination`, refusing to run when the destination is missing or is not a mount point (`mountpoint -q`), when the source is empty, or while `/etc/home-server/restore-pending` exists (`backup_restore_marker`) | Snapshots and versioning (restic, D10: a later PRD) |
 | Consistency | `backup_quiesce`: the services that write a database (by default InfluxDB, Grafana, the \*arr services, SABnzbd, Plex, Tautulli, Audiobookshelf, speedtest-tracker, Home Assistant and ESPHome), stopped with `docker compose -p <stack> stop <service>` before the copy and started after, also when the copy fails (D16 option a) | Every service's own export; `sqlite3 .backup` (D16 option c) |
 | Scheduling | A systemd service and timer, `OnFailure=` the same notification as the pull | cron |
-
-If the maintainer picks D16's option (b) instead, `backup_quiesce` holds only InfluxDB, this PRD's outcome
-says that SQLite copies may be inconsistent, and the design's defect 6 is marked fixed only in part.
+| Restore | `/usr/local/sbin/home-server-restore <source>`: refuses unless the restore marker exists, copies the source into `/srv/appdata` with `rsync --archive`, sets the owners with `chown -R -h -P` (never following a symlink) to `backup_restore_owner`:`backup_restore_group`, sets the setgid bit on every folder, then applies `backup_restore_ownership_exceptions` ([ownership plan](../docs/design/ownership.md#restore)) | Removing the marker or starting the stacks (the maintainer, [bootstrap guide](../docs/guides/bootstrap-a-host.md)); the real exception list (the maintainer, #16) |
 
 ## Acceptance criteria
 
@@ -45,7 +43,14 @@ says that SQLite copies may be inconsistent, and the design's defect 6 is marked
 - [ ] Given `backup_quiesce` with services, then the script stops each listed service before `rsync` and starts
   it after, and starts it again when `rsync` fails (checked with a stub `docker` command on the `PATH` in the
   container that records its calls).
-- [ ] Then `shellcheck` passes on the script.
+- [ ] Given the restore script run inside the container with the marker present, a source folder holding a
+  file, a nested folder and a symlink to a file outside the destination, `backup_restore_owner` and
+  `backup_restore_group` set to a test uid and gid, and one exception (`path: traefik`, owner `0`, group `0`),
+  then every restored file and folder is owned by the test uid and gid except `traefik` and what is under it
+  (root), every folder has the setgid bit, the symlink itself is owned by the test uid and its target outside
+  the destination keeps its owner.
+- [ ] Given the restore script without the marker, then it exits non-zero and copies nothing.
+- [ ] Then `shellcheck` passes on both scripts.
 - [ ] Converged twice, the second run reports no change.
 - [ ] The maintainer's apply: a run started by hand writes a copy and a log on the NAS, the quiesced services
   are back up after it, and a run with the share unmounted fails, notifies, and writes nothing under the
@@ -57,8 +62,8 @@ says that SQLite copies may be inconsistent, and the design's defect 6 is marked
 
 ## Decisions and open questions
 
-- D10 (rsync first) and D16 (backup consistency: stop the database writers, recommended) of the
-  [design](../docs/design/decisions.md#decisions-for-the-maintainer).
+- Decided ([design](../docs/design/decisions.md#decisions-for-the-maintainer)): D10 (rsync first, restic a
+  later PRD) and D16(a) (stop the database writers for the copy).
 - The destination keeps the old layout, and `/srv/appdata` keeps the old relative paths
   ([appdata layout](../docs/design/compose-stacks.md#appdata-layout)), so the copy the old setup made is the one the cut-over
   restores.
@@ -66,6 +71,10 @@ says that SQLite copies may be inconsistent, and the design's defect 6 is marked
   restore has started `/srv/appdata` is no longer empty, and an `rsync --delete` then would remove from the
   NAS every file not yet restored. `bootstrap.sh --host-only` creates the marker and the maintainer removes it
   only after the restore ([design: bootstrap](../docs/design/ansible-pull-flow.md#bootstrap-once-per-install-by-the-maintainer)).
-- The old setup's appdata, and so the NAS's copy, belongs to uid 1000. A restore, and the cut-over's first one
-  (#16), `chown`s it to the services' account (#6) before the stacks start, or the services cannot
-  write to it after the switch.
+- The old setup's appdata, and so the NAS's copy, belongs to uid 1000 (DietPi's default user, the admin user
+  on the new host), `root` or the maintainer's own user. A restore, and the cut-over's first one (#16), sets
+  its owners with the restore script before the stacks start, or the services cannot write to it after the
+  switch ([ownership plan](../docs/design/ownership.md#service-account-and-file-ownership)). The exception
+  list's real entries are **to confirm against the mini-PC inventory**.
+- The backup itself copies as root and keeps owners and modes (`rsync --archive`), so a later restore of a
+  copy the new host made needs only the same script.

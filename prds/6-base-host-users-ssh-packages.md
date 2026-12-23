@@ -19,23 +19,27 @@ that accepts only keys and only the listed users, and the base packages with una
 
 | | In scope | Out of scope |
 |---|---|---|
-| `users` | Admin user, groups, login shell, sudoers drop-in requiring a password, password hash variable; the services' account for `PUID`/`PGID` (no login, no `sudo`, not in `docker`) | The shell's dotfiles (#7); the hash's real value (#8) |
-| `ssh` | `sshd_config.d` drop-in (no root login, no password login, `AllowUsers`), authorized keys | Port knocking, 2FA |
-| `packages` | Base list (decision D7), unattended upgrades, `rsyslog` enabled, time zone, locale | Docker (#10); starship and vim plugins (#7) |
+| `users` | Admin user (taken over from the installer), groups, login shell, sudoers drop-in requiring a password, password hash variable; the services' account for `PUID`/`PGID` with a fixed uid and gid (no login, no `sudo`, not in `docker`); the appdata group, with the admin user in it ([ownership plan](../docs/design/ownership.md#accounts-and-groups)) | The shell's dotfiles (#7); the hash's real value (#8); the real uid and gid numbers (the maintainer, #16) |
+| `ssh` | `sshd_config.d` drop-in `10-home-server.conf` (no root login, no password login, `AllowUsers`), the file the preseed first writes; authorized keys | Port knocking, 2FA |
+| `packages` | The old package list as it is (decision D7: `nfs-common`, `cifs-utils`, `rsync`, `mailutils`, `build-essential`, `vim`, `zsh` and its plugins, the font, `rsyslog`), unattended upgrades, `rsyslog` enabled, time zone, locale | Docker (#10); starship and vim plugins (#7) |
 
 ## Acceptance criteria
 
 - [ ] Given the `users` scenario with `users_admin_name: admin`, then the user exists with the listed groups
   and shell, and `/etc/sudoers.d/` holds a drop-in for it without `NOPASSWD`, which `visudo -c` accepts.
-- [ ] Then the services' account (`users_service_name`, the stacks' `PUID`/`PGID`) exists with a `nologin`
-  shell, no sudoers entry and no `docker` membership, its uid differs from the admin user's uid and its gid
-  from every group of the admin user's. Whoever runs as `PUID` reads `/proc/<pid>/environ` and
+- [ ] Then the services' account (`users_service_name`, the stacks' `PUID`/`PGID`) exists with the uid
+  `users_service_uid` and primary gid `users_service_gid`, a `nologin` shell, no sudoers entry and no
+  `docker` membership, its uid differs from the admin user's uid and its gid from every group of the admin
+  user's; the group `users_appdata_group` exists with gid `users_appdata_gid`, different from
+  `users_service_gid`, the admin user is a member and the service account is not; the role fails with an
+  assert message if a fixed uid or gid is already taken by another account or group. Whoever runs as `PUID` reads `/proc/<pid>/environ` and
   `/proc/<pid>/root` of every `PUID` container and the secret files readable by `PUID`, so the admin user
-  must not be that account (keeping 1000 is only the accepted-risk option beside D15).
+  must not be that account (keeping 1000 was the option D15 did not take).
 - [ ] Given the `ssh` scenario, then `/etc/ssh/sshd_config.d/10-home-server.conf` sets `PermitRootLogin no`,
   `PasswordAuthentication no` and `AllowUsers` to the listed users, `sshd -t` passes, and the admin user's
   `authorized_keys` holds exactly `ssh_authorized_keys`, mode `0600`.
-- [ ] Given the `packages` scenario, then every package in `packages_base` is installed, `rsyslog` is
+- [ ] Given the `packages` scenario, then `packages_base` defaults to the old setup's list, nothing trimmed
+  (D7), every package in it is installed, `rsyslog` is
   enabled, `/etc/localtime` points at `packages_timezone`, and unattended upgrades are configured for
   security updates.
 - [ ] Given any of the three, when converged twice, the second run reports no change.
@@ -52,15 +56,24 @@ that accepts only keys and only the listed users, and the base packages with una
 
 ## Decisions and open questions
 
-- D7 (trim the package list), D8 (no SSH key pair generated on the host) and D2 (whether SSH public keys and
-  the user name are real data, [ADR 0015](../docs/adr/0015-keep-the-real-host-values-with-the-secrets.md)) of
-  the [design](../docs/design/decisions.md#decisions-for-the-maintainer).
+- Decided ([design](../docs/design/decisions.md#decisions-for-the-maintainer)): D7 (keep the old package list
+  as it is, nothing trimmed), D8 (no SSH key pair generated on the host), D2 (the user name is real data,
+  encrypted with the secrets; SSH public keys are not,
+  [ADR 0015](../docs/adr/0015-keep-the-real-host-values-with-the-secrets.md)) and D15 (a dedicated service
+  account, the admin user not in `docker`).
 - The scenarios pass a made-up password hash and a made-up public key. On the host, the password hash comes
   from the secrets backend (#8); the public keys, without their comments, are plain text in
-  `inventories/home/` where review sees them (recommended), or encrypted if D2 decides they are real data.
+  `inventories/home/` where review sees them.
+- The installer creates the admin user from `bootstrap/preseed.cfg` with the same password hash and key
+  ([Install Debian on the host](../docs/guides/install-debian.md)); the roles take it over and change nothing
+  when the values match.
 - `sudo` with a password fixes defect 3 only while the admin user is not in the `docker` group (D15,
   #10).
-- The old setup's appdata belongs to uid 1000. The migration (#16) and every restore (#15) `chown` it
-  to the services' account, or the services cannot write to it after the switch.
+- The old setup's appdata belongs to uid 1000 (DietPi's default user), `root` or the maintainer's own user,
+  and uid 1000 is the admin user on the new host. The migration (#16) and every restore (#15) set its owners
+  per the [ownership plan](../docs/design/ownership.md#restore), or the services cannot write to it after the
+  switch. The uid and gid numbers are fixed, so a reinstall gives the same owners; their real values come
+  from the maintainer's inventory of the mini-PC (#16), and the example inventory uses `2000`, `2000` and
+  `2001`.
 - Lock-out guard: the `ssh` role asserts `ssh_authorized_keys` is not empty before it disables password
   login.

@@ -1,6 +1,6 @@
 # PRD #10: Docker and the Compose stack deployer
 
-**Status:** Draft. Depends on decisions D6, D13 and D15.
+**Status:** Draft
 **Issue:** [#10](https://github.com/timothymamo/home-server/issues/10)
 
 ## Problem
@@ -19,13 +19,13 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
 
 | | In scope | Out of scope |
 |---|---|---|
-| `docker` | Packages at pinned versions, Engine 28.0 or later (source per D6, with a Renovate comment), `daemon.json` (log rotation), a drop-in with `RequiresMountsFor=` the shares, `docker_users` in the `docker` group, empty by default (D15) | Rootless Docker; the socket proxy itself (a service of the proxy stack, #11, if D13 chooses it) |
-| `compose_stacks` | Shared networks, copying stacks, rendering `.env` (`0600`), rendering stack secrets as files beside it where a stack asks for one (`compose_stacks_secret_files`), creating the allowlist's writable folder (`PLEX_TRANSCODE_DIR`: owner and mode per the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist), failing on a symlink), `docker_compose_v2` per stack in order, `compose_stacks_absent` | Any real stack (#11 onwards); a `hello` test stack lives under `molecule/` only |
+| `docker` | Packages at pinned versions, Engine 28.0 or later from Docker's own apt repository (D6, with a Renovate comment), `daemon.json` (log rotation), a drop-in with `RequiresMountsFor=` the shares, `docker_users` in the `docker` group, empty by default (D15) | Rootless Docker; the socket proxy itself (a service of the proxy stack, #11, per D13(a)) |
+| `compose_stacks` | Shared networks, copying stacks, rendering `.env` (`0600`), rendering stack secrets as files beside it where a stack asks for one (`compose_stacks_secret_files`), creating the allowlist's writable folder (`PLEX_TRANSCODE_DIR`: owner and mode per the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist), failing on a symlink), `docker_compose_v2` per stack in order, `compose_stacks_absent`; `/srv/appdata` itself (`compose_stacks_appdata_root`: root, the appdata group, `0750`, per the [ownership plan](../docs/design/ownership.md#appdata)) | Any real stack (#11 onwards); a `hello` test stack lives under `molecule/` only |
 | Dependency | `community.docker` in `requirements.yml`, with the reason in the commit | Other collections |
 
 ## Acceptance criteria
 
-- [ ] Given the `docker` scenario, then `docker-ce` (or the D6 equivalent) and the Compose plugin are
+- [ ] Given the `docker` scenario, then `docker-ce` (from Docker's apt repository, D6) and the Compose plugin are
   installed at `docker_version` and `docker_compose_version`, `docker compose version` runs, and
   `/etc/docker/daemon.json` holds `docker_daemon_options`; the role asserts `docker_version` is 28.0 or later
   (before 28.0, a port published on `127.0.0.1` is reachable from the LAN segment, which the design's
@@ -39,6 +39,9 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
 - [ ] Given the `compose_stacks` scenario with a test stack, then `/opt/home-server/stacks/<stack>/` holds its
   `compose.yaml` and a `.env` of mode `0600`, owner root, with each variable of `compose_stacks_env[<stack>]`,
   and `docker compose config` in that folder passes.
+- [ ] Then `compose_stacks_appdata_root` (`/srv/appdata`) is owner root, group the appdata gid, mode `0750`,
+  and each stack's `.env` sets `PUID` and `PGID` to the service account's fixed uid and gid from the
+  inventory, which the scenario asserts differ from the admin user's uid and groups and from the appdata gid.
 - [ ] Then a variable marked secret never appears in the converge output (`no_log`).
 - [ ] Then each secret file of `compose_stacks_secret_files[<stack>]` is rendered beside the stack's `.env`,
   owner root and readable only by root and the service's own uid.
@@ -60,11 +63,11 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
 
 ## Decisions and open questions
 
-- D6 (Docker packages, Engine 28.0 or later), D13 (the Docker socket: a filtering proxy or the accepted risk) and D15 (the admin
-  user in the `docker` group, which is root without a password and undoes defect 3's fix and the root-only
-  `.env` modes: recommended none, with `sudo docker`) of the
-  [design](../docs/design/decisions.md#decisions-for-the-maintainer), and its
-  [security model](../docs/design/security-model.md#security-model).
+- Decided ([design](../docs/design/decisions.md#decisions-for-the-maintainer)): D6 (Docker's apt repository,
+  Engine 28.0 or later), D13(a) (a filtering socket proxy per stack that needs one) and D15(a) (no member of
+  the `docker` group, the maintainer uses `sudo docker`; `PUID`/`PGID` the service account's fixed uid and
+  gid, per the [ownership plan](../docs/design/ownership.md#service-account-and-file-ownership)), with the
+  design's [security model](../docs/design/security-model.md#security-model).
 - The container cannot run the Docker daemon ([ADR 0013](../docs/adr/0013-test-the-roles-with-molecule-in-containers.md)):
   the `docker_compose_v2` task is tested for its arguments only, or skipped in molecule by a variable, which
   the PRD's first milestone settles.

@@ -5,8 +5,9 @@ repository `timothymamo/nuc-dietpi-install`) to this project: Ansible roles conf
 project per **stack** runs the services, Ansible deploys the stacks, and the host applies the repository to
 itself with `ansible-pull`, with no control machine. This page is the design; the
 [PRDs](../../prds/README.md#migration-plan) are the milestones that build it, and the ADRs from
-[0009](../adr/0009-configure-the-host-with-ansible-roles.md) on record the decisions. Nothing here is built yet:
-the status of the project is **planning**.
+[0009](../adr/0009-configure-the-host-with-ansible-roles.md) on record the decisions; the maintainer's answers to the open decisions are
+[recorded](decisions.md#decisions-for-the-maintainer). Nothing here is built yet: the status of the project is
+**planning**.
 
 ## Contents
 
@@ -18,13 +19,14 @@ the status of the project is **planning**.
 6. [Compose stacks](compose-stacks.md#compose-stacks)
 7. [The ansible-pull flow](ansible-pull-flow.md#the-ansible-pull-flow)
 8. [Secrets](secrets.md#secrets)
-9. [Security model](security-model.md#security-model)
-10. [Testing](testing.md#testing)
-11. [Later: GitOps for Compose](compose-stacks.md#later-gitops-for-compose)
-12. [Mapping from the old setup](old-setup.md#mapping-from-the-old-setup)
-13. [Defects of the old setup that the migration fixes](old-setup.md#defects-of-the-old-setup-that-the-migration-fixes)
-14. [Decisions for the maintainer](decisions.md#decisions-for-the-maintainer)
-15. [Milestones](#milestones)
+9. [Security model](security-model.md#security-model), including [what is exposed](security-model.md#exposure)
+10. [Service account and file ownership](ownership.md#service-account-and-file-ownership)
+11. [Testing](testing.md#testing)
+12. [Later: GitOps for Compose](compose-stacks.md#later-gitops-for-compose)
+13. [Mapping from the old setup](old-setup.md#mapping-from-the-old-setup)
+14. [Defects of the old setup that the migration fixes](old-setup.md#defects-of-the-old-setup-that-the-migration-fixes)
+15. [Decisions for the maintainer](decisions.md#decisions-for-the-maintainer): what the maintainer decided
+16. [Milestones](#milestones)
 
 ## Goals and non-goals
 
@@ -36,9 +38,12 @@ Goals:
 - Every role is idempotent and tested in molecule containers before it reaches the host.
 - Services are grouped into four stacks (proxy, monitoring, media, home automation), each its own Compose
   project, deployed by Ansible.
-- Secrets are never in plain text in git, in a role default or in a test; the backend is
-  [ADR 0012](../adr/0012-choose-the-secrets-backend-sops-and-age-or-1password.md)'s (Proposed, the maintainer
-  decides).
+- Secrets are never in plain text in git, in a role default or in a test; the backend is SOPS and age
+  ([ADR 0012](../adr/0012-choose-the-secrets-backend-sops-and-age-or-1password.md)).
+- Only wg-easy is reachable from the internet; every other service is reached at home or over its VPN
+  ([security model](security-model.md#exposure)).
+- Every service keeps working after the migration under its new owner, a dedicated service account
+  ([ownership plan](ownership.md#service-account-and-file-ownership)).
 - The host keeps itself in sync with `main` through two systemd services and their timers that run
   `ansible-pull`.
 - The stacks' Compose files are plain files a GitOps tool could deploy later without rewriting them.
@@ -60,7 +65,7 @@ ship as one PR each.
 1. [#5](../../prds/5-bootstrap-and-ansible-pull.md): repository skeleton, bootstrap script and the
    `pull` role.
 2. [#6](../../prds/6-base-host-users-ssh-packages.md): `users`, `ssh` and `packages`.
-3. [#8](../../prds/8-secrets-backend.md): the secrets backend, once ADR 0012 is accepted.
+3. [#8](../../prds/8-secrets-backend.md): the secrets backend, SOPS and age.
 4. [#7](../../prds/7-dotfiles.md): `dotfiles`.
 5. [#9](../../prds/9-nas-mounts.md): `mounts`.
 6. [#10](../../prds/10-docker-and-compose-deployer.md): `docker` and `compose_stacks`.

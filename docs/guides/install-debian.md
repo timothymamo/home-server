@@ -17,8 +17,8 @@ written by hand to the mini-PC's disk; FAI or a PXE server is more than one host
 every question, so after the boot menu the install needs no keyboard.
 
 The preseed deliberately stops short of the bootstrap: it **downloads** `bootstrap.sh` by commit and never
-runs it, so the maintainer checks the script's checksum and reads it before it runs as root, as the old
-setup's `wget ... | bash` never allowed.
+runs it, so the maintainer checks it against their own clone of the repository and reads it before it runs
+as root, as the old setup's `wget ... | bash` never allowed.
 
 ## What is automated and what stays manual
 
@@ -33,8 +33,9 @@ setup's `wget ... | bash` never allowed.
 | Language, network, mirror, accounts, partitioning, packages, boot loader | **Automated** by the preseed | |
 | The SSH key in `authorized_keys`, root locked, SSH password logins refused | **Automated** by the preseed's late command | |
 | Downloading `bootstrap.sh` by commit to `/root/bootstrap.sh` | **Automated** by the preseed | |
-| Copying the age identity to the host (a reinstall) | **Manual**: one `scp` | It must never be on the USB stick or the LAN server |
-| Checking `bootstrap.sh`'s checksum and reading it | **Manual** | The point of not piping it into a shell |
+| Checking the host's SSH key fingerprint on the console before the first `ssh` | **Manual** | Nothing else proves the first connection reaches the host |
+| Copying the age identity to the host (a reinstall) | **Manual**: one copy, streamed over `ssh` into memory (`/dev/shm`) | It must never be on the USB stick, the LAN server or a disk on the way |
+| Checking `bootstrap.sh` against your own clone and reading it | **Manual** | The point of not piping it into a shell |
 | Running `bootstrap.sh`, registering a new age identity, `bootstrap.sh --pull` | **Manual** ([Bootstrap a host](bootstrap-a-host.md)) | The trust step: the host will run `main` as root from here on |
 | The router's port forwards | **Manual**, at the cut-over ([#16](../../prds/16-cut-over-and-decommission.md)) | The [security model's list](../design/security-model.md#the-routers-port-forwards) |
 | Users, SSH, packages, dotfiles, mounts, backup, Docker, the stacks | **Automated** by ansible-pull | Everything after the bootstrap |
@@ -46,10 +47,13 @@ header marks FILL IN. The filled-in copy holds a password hash and real data: ne
 (and wipe the stick, or stop the web server) once the install is done.
 
 - **`sha=`**: the full 40-character SHA of a commit on `main` you have reviewed, whose `bootstrap/bootstrap.sh`
-  you will run. Never a tag (it can be moved) or a short SHA.
+  you will run. Never a tag (it can be moved) or a short SHA. Take it from your own clone, and check that it is
+  on `main`: GitHub serves a fork's commit from the same `raw.githubusercontent.com` URL, so a SHA alone does
+  not prove the commit was reviewed.
 
   ```bash
   git fetch origin && git rev-parse origin/main     # or the SHA of the reviewed commit you want
+  git merge-base --is-ancestor <sha> origin/main && echo on-main   # must print on-main
   ```
 
 - **`key=`**: your SSH public key, one line, without its comment (the part after the key), the same key as
@@ -63,11 +67,15 @@ header marks FILL IN. The filled-in copy holds a password hash and real data: ne
   Use the same hash as `users_admin_password_hash` in the secrets, so the `users` role changes nothing.
 - **Host name and domain**: `netcfg/get_hostname`, `netcfg/get_domain` and `netcfg/hostname`.
 - **The disk**: `partman-auto/disk`, by its stable name under `/dev/disk/by-id/` (from `ls -l /dev/disk/by-id/`
-  in a live system, or the disk's model and serial). **Everything on that disk is erased.**
+  in a live system, or the disk's model and serial). **Everything on that disk is erased.** Put the same path in
+  `grub-installer/bootdev`, so the boot loader goes on that disk and never on the USB stick.
 - **Time zone and locale**: `time/zone`, `debian-installer/locale`, `keyboard-configuration/xkb-keymap`.
 
-The late command refuses to finish the install while `sha`, `key` or the password hash is still a
-placeholder; an unfilled disk stops partitioning before anything is written.
+The late command first writes the sshd drop-in that refuses password and root logins, then stops the install
+with an error while `sha`, `key` or the password hash is still a placeholder; an unfilled disk stops
+partitioning before anything is written. After such an error, **reinstall** with a corrected preseed: never
+choose to continue from the installer's menu, which would leave a host without its key or its bootstrap
+script.
 
 ### How the admin user's password is handled
 
@@ -129,12 +137,13 @@ Boot the host from the stick and choose **Install** (or **Graphical install**). 
 ### (b) Served over HTTP on the LAN
 
 The stick holds the plain netinst image, and the installer fetches the preseed from a machine on the LAN,
-here `192.0.2.10`. Serve only the folder that holds the filled-in `preseed.cfg`, only for the install, and stop
-the server right after: the file holds a password hash, and plain HTTP shows it to the LAN.
+here `192.0.2.10`. Serve a folder that holds **only** the filled-in `preseed.cfg`, only for the install, as
+your own user (no `sudo`: port 8000 needs no root), and stop the server right after: the file holds a password
+hash, and plain HTTP shows it to the LAN.
 
 ```bash
-md5sum preseed.cfg                                  # note it for the boot line
-sudo python3 -m http.server 80 --bind 192.0.2.10    # in the folder with preseed.cfg; Ctrl-C when done
+md5sum preseed-only/preseed.cfg                     # note it for the boot line
+python3 -m http.server 8000 --bind 192.0.2.10 --directory preseed-only   # Ctrl-C when done
 sudo cp debian-13.x.y-amd64-netinst.iso /dev/sdX && sync
 ```
 
@@ -142,7 +151,7 @@ Boot the host from the stick, choose **Advanced options → Automated install**,
 (`e` in the UEFI menu, `Tab` in the BIOS one) and add to its kernel line:
 
 ```text
-auto=true priority=critical url=http://192.0.2.10/preseed.cfg preseed/url/checksum=<md5 from above> hostname=homeserver domain=home.arpa
+auto=true priority=critical url=http://192.0.2.10:8000/preseed.cfg preseed/url/checksum=<md5 from above> hostname=homeserver domain=home.arpa
 ```
 
 The network comes up before the preseed is read, so the host name and domain are on the boot line too, and
@@ -151,38 +160,74 @@ makes the installer refuse a file changed on the way.
 
 ## 4. After the install
 
-The host reboots into Debian. From your own machine:
+The host reboots into Debian.
+
+### Check the host key before the first connection
+
+A freshly installed host has new SSH host keys, and nothing yet vouches for them: never accept the first
+fingerprint `ssh` shows without checking it. Log in **on the host's console** as the admin user and read the
+fingerprint:
 
 ```bash
-ssh admin@homeserver                  # the admin user, with your key; a password login is refused
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+```
+
+Then, from your own machine (on a reinstall, first drop the old host's key, which no longer matches):
+
+```bash
+ssh-keygen -R homeserver              # a reinstall only
+ssh admin@homeserver                  # compare the ED25519 fingerprint with the console's; answer yes only if equal
 sudo ls -l /root/bootstrap.sh         # downloaded, not run
+```
+
+If the fingerprints differ, answer no and find out why before anything else reaches the host.
+
+### Check the installer's logs for the password hash
+
+The installer keeps its logs in `/var/log/installer`, and the preseed's answers can end up there with the
+admin user's password hash. Look, and remove any file that holds it (or make it `0600`, root's alone):
+
+```bash
+sudo grep -rl 'user-password-crypted' /var/log/installer
+sudo grep -rlF '$y$' /var/log/installer
+# for each file listed:
+sudo rm <file>                        # or: sudo chmod 0600 <file>
 ```
 
 ### Copy the age identity
 
 On a **reinstall**, the host's age identity already exists, backed up in your 1Password: put it on the host
-with one `scp`, before `bootstrap.sh`, and never on the USB stick or the LAN server. The target is
-`/etc/home-server/age.key`, owner root, mode `0400`, in `/etc/home-server`, owner root, mode `0700`
-([#8](../../prds/8-secrets-backend.md)). With root SSH refused, it goes through the admin user's home for a
-moment:
+with one copy, streamed over `ssh` into memory, before `bootstrap.sh`; never on the USB stick, the LAN server
+or a disk on the way (not your own machine's, not the host's). The target is `/etc/home-server/age.key`, owner
+root, mode `0400`, in `/etc/home-server`, owner root, mode `0700` ([#8](../../prds/8-secrets-backend.md)). With
+root SSH refused, it goes through `/dev/shm` (memory, not disk) for a moment:
 
 ```bash
-# on your own machine, with the identity in a file only you can read:
-scp age.key admin@homeserver:age.key
+# on your own machine: from 1Password straight into the host's memory, never into a file or the terminal
+op document get '<age identity item>' --vault '<vault>' \
+  | ssh admin@homeserver 'umask 077; cat > /dev/shm/age.key'
 # on the host:
 sudo install -d -o root -g root -m 0700 /etc/home-server
-sudo install -o root -g root -m 0400 ~/age.key /etc/home-server/age.key
-shred -u ~/age.key
+sudo install -o root -g root -m 0400 /dev/shm/age.key /etc/home-server/age.key
+rm /dev/shm/age.key
 ```
 
-Then delete the copy on your own machine. On a **new host**, skip this: `bootstrap.sh` creates the identity
-and prints its public key for `.sops.yaml`.
+On a **new host**, skip this: `bootstrap.sh` creates the identity and prints its public key for `.sops.yaml`;
+[Bootstrap a host](bootstrap-a-host.md#steps) (step 6) says how to back the private key up.
 
 ## 5. Run the bootstrap
 
-The last step here, and the first of [Bootstrap a host](bootstrap-a-host.md): check `/root/bootstrap.sh`'s
-SHA-256 against the value published in the PR or release notes of the commit you put in the preseed, read it,
-and run it as root. From then on, everything comes from ansible-pull.
+The last step here, and the first of [Bootstrap a host](bootstrap-a-host.md): check `/root/bootstrap.sh`
+against your own clone, read it, and run it as root. From then on, everything comes from ansible-pull.
+
+```bash
+# on your own machine, in your clone of the repository:
+git fetch origin
+git merge-base --is-ancestor <sha> origin/main && echo on-main   # the preseed's SHA; must print on-main
+git show <sha>:bootstrap/bootstrap.sh | sha256sum
+# on the host; must print the same value:
+sudo sha256sum /root/bootstrap.sh
+```
 
 ## Afterwards
 

@@ -20,9 +20,11 @@ itself from then on. It starts where [Install Debian on the host](install-debian
   ([ADR 0014](../adr/0014-run-the-host-on-debian-rather-than-dietpi.md)).
 - It reaches GitHub over HTTPS.
 - The host's age identity ([ADR 0012](../adr/0012-choose-the-secrets-backend-sops-and-age-or-1password.md)):
-  on a reinstall, you have copied it from its backup to `/etc/home-server/age.key` with one `scp`
-  ([install guide](install-debian.md#copy-the-age-identity)); on a new host, there is none, and the script
-  creates one.
+  on a reinstall, you have copied it from its backup to `/etc/home-server/age.key` with one copy, streamed
+  over `ssh` into the host's memory ([install guide](install-debian.md#copy-the-age-identity)); on a new
+  host, there is none, and the script creates one.
+- You have checked the host's SSH key fingerprint on its console before your first `ssh`
+  ([install guide](install-debian.md#check-the-host-key-before-the-first-connection)).
 - For a reinstall of the existing host, the last backup on the NAS is recent, and you have taken a snapshot or
   copy of the backup share on the NAS: you restore from that before any stack starts (step 8), not from the
   share the backup writes to.
@@ -32,15 +34,25 @@ itself from then on. It starts where [Install Debian on the host](install-debian
 1. Log in over SSH as the admin user and become root (`sudo -i`, with the password whose hash you put in the
    preseed).
 2. The preseed has downloaded the bootstrap script, by the **full commit SHA** of a commit you have reviewed
-   on `main` (a tag can be moved), to `/root/bootstrap.sh`; it did not run it. Check its checksum against the
-   SHA-256 published in the PR or release notes that introduced it, and read it before running it. Never pipe
-   it into a shell. Without the preseed, download it the same way first:
+   on `main` (a tag can be moved), to `/root/bootstrap.sh`; it did not run it. Check it against your own
+   clone of the repository, and read it before running it. Never pipe it into a shell. GitHub serves a fork's
+   commit from the same `raw.githubusercontent.com` URL, so check that the SHA is on `main`, not only that it
+   exists:
+
+   ```bash
+   # on your own machine, in your clone:
+   git fetch origin
+   git merge-base --is-ancestor <full-commit-sha> origin/main && echo on-main   # must print on-main
+   git show <full-commit-sha>:bootstrap/bootstrap.sh | sha256sum
+   ```
+
+   On the host, as root (without the preseed, download it the same way first):
 
    ```bash
    # only if the preseed did not download it:
    curl -fsSLo /root/bootstrap.sh \
      https://raw.githubusercontent.com/timothymamo/home-server/<full-commit-sha>/bootstrap/bootstrap.sh
-   sha256sum /root/bootstrap.sh     # must equal the published value
+   sha256sum /root/bootstrap.sh     # must equal the value from your clone
    less /root/bootstrap.sh
    bash /root/bootstrap.sh
    ```
@@ -48,14 +60,27 @@ itself from then on. It starts where [Install Debian on the host](install-debian
 3. The script installs `git`, `python3-venv`, `age`, a pinned `sops` and a pinned ansible-core in
    `/opt/home-server/venv`.
 4. It sets `umask 077` before it writes anything secret, so no key file ever exists with wider permissions.
-   If `/etc/home-server/age.key` is there (your `scp` of a reinstall), it checks the file is owned by root
+   If `/etc/home-server/age.key` is there (your copy of a reinstall), it checks the file is owned by root
    with mode `0400` and uses it; it never overwrites it. If not, it creates the host's age identity and
    prints its **public** key. It never asks you to paste a key.
 5. It writes `/etc/home-server/pull.env` and **stops**. Nothing has decrypted yet.
 6. With a newly created age identity only: on your own machine, add its public key to `.sops.yaml` and run
    `sops updatekeys` on every `*.sops.yaml`, in a commit of your own, and merge it
-   ([Add a secret](add-a-secret.md)); back the private key up in your 1Password. A copied identity that is
-   already a recipient needs nothing here.
+   ([Add a secret](add-a-secret.md)); back the private key up in your 1Password without it ever reaching
+   your terminal, scrollback, clipboard or a file on your own machine: copy it into the host's memory, stream
+   it from there into 1Password, and remove the copy.
+
+   ```bash
+   # on the host:
+   sudo install -o admin -g admin -m 0400 /etc/home-server/age.key /dev/shm/age.key   # your admin user
+   # on your own machine:
+   ssh admin@homeserver 'cat /dev/shm/age.key' \
+     | op document create - --file-name age.key --title '<age identity item>' --vault '<vault>'
+   # on the host:
+   rm -f /dev/shm/age.key
+   ```
+
+   A copied identity that is already a recipient needs nothing here.
 7. Run the first `ansible-pull` in the foreground:
 
    ```bash

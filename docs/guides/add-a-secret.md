@@ -51,7 +51,9 @@ it on its next run with its own identity.
   `sops updatekeys` on every `*.sops.yaml` file, in one signed commit of your own. A new host's identity must be
   merged before `bootstrap.sh --pull` ([Bootstrap a host](bootstrap-a-host.md)).
 - **Back up** the host's age identity in your 1Password; it is the one secret the repository cannot rebuild.
-  On a reinstall it goes back to the host with one `scp`, never on the installer's USB stick
+  Back it up and put it back by streaming it over `ssh` ([Bootstrap a host](bootstrap-a-host.md#steps), step
+  6), never through your terminal or a file. On a reinstall it goes back to the host with one copy into the
+  host's memory, never on the installer's USB stick
   ([Install Debian on the host](install-debian.md#copy-the-age-identity)).
 
 ## After it is applied

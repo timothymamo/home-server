@@ -11,16 +11,18 @@ how it runs. The user guide [How ansible-pull runs](../guides/ansible-pull.md) i
    `bootstrap/preseed.cfg`, which installs an SSH server, `curl` and `ca-certificates`, puts the maintainer's
    key in the admin user's `authorized_keys` and downloads `bootstrap/bootstrap.sh` by the **full commit SHA**
    of a reviewed commit on `main` (a tag can be moved) to `/root/bootstrap.sh`, without running it
-   ([Install Debian on the host](../guides/install-debian.md)). On a reinstall, the maintainer then copies the
-   host's age identity from its backup to `/etc/home-server/age.key` with one `scp`.
-2. The maintainer compares the script's `sha256sum` with the value published in the PR or release notes that
-   introduced that commit, reads it, and runs it as root. Never pipe it from the network into a shell (the
-   old setup's `wget -O - ... | bash`).
+   ([Install Debian on the host](../guides/install-debian.md)). The maintainer compares the host's SSH key
+   fingerprint with the one on its console before the first `ssh`. On a reinstall, the maintainer then copies
+   the host's age identity from its backup to `/etc/home-server/age.key` once, streamed over `ssh` into the
+   host's memory, never to a disk on the way.
+2. The maintainer checks, in their own clone, that the commit is on `main` (`git merge-base --is-ancestor`)
+   and that the script's `sha256sum` equals that of `git show <sha>:bootstrap/bootstrap.sh`, reads it, and
+   runs it as root. Never pipe it from the network into a shell (the old setup's `wget -O - ... | bash`).
 3. **First step, `bootstrap.sh`:** it installs `git`, `python3-venv`, `age` and `sops` (at a pinned version
    and checksum), creates `/opt/home-server/venv` from `bootstrap/requirements-host.txt` (ansible-core pinned
    by hash, the version CI tests with), and installs the collections of `requirements.yml` into it.
 4. It sets `umask 077` before it writes anything secret. If `/etc/home-server/age.key` is already there (the
-   `scp` of a reinstall), it checks that the file is owned by root with mode `0400` in `/etc/home-server`
+   copy of a reinstall), it checks that the file is owned by root with mode `0400` in `/etc/home-server`
    (mode `0700`), refusing otherwise, and never overwrites it. If not, on a new host, it creates the host's
    age identity there with those modes and prints its **public** key. The key never passes through a file in
    the repository, the terminal or a command line.

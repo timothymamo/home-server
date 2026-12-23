@@ -19,7 +19,7 @@ change and rotate one; the agents and the tests never need the backend.
 
 | | In scope | Out of scope |
 |---|---|---|
-| SOPS and age | `community.sops` in `requirements.yml`, the vars plugin enabled in `ansible.cfg`, the variable names of the roles built before it (#5 and #6; the admin password hash is the first secret) in `inventories/example/`, since #7 and every later PRD name their own; `bootstrap.sh`'s key step: it uses `/etc/home-server/age.key` when the maintainer has copied it there with `scp` (a reinstall, [install guide](../docs/guides/install-debian.md#copy-the-age-identity)), checking owner root and mode `0400` and never overwriting it, or else generates the host's age identity (post-quantum if the pinned `sops` accepts it, else X25519), prints its public key and stops; installing `age` and a pinned `sops`; CLAUDE.md's "Never commit real data" rule reworded for encrypted values ([ADR 0015](../docs/adr/0015-keep-the-real-host-values-with-the-secrets.md)); by the maintainer, in commits of their own: `.sops.yaml` with the recipients and `inventories/home/host_vars/homeserver/secrets.sops.yaml` with the values | Encrypting the stacks' secrets (each stack's PRD names its own; the maintainer encrypts them); 1Password (rejected in ADR 0012) |
+| SOPS and age | `community.sops` in `requirements.yml`, the vars plugin enabled in `ansible.cfg`, the variable names of the roles built before it (#5 and #6; the admin password hash is the first secret) in `inventories/example/`, since #7 and every later PRD name their own; `bootstrap.sh`'s key step: it uses `/etc/home-server/age.key` when the maintainer has copied it there, streamed over `ssh` (a reinstall, [install guide](../docs/guides/install-debian.md#copy-the-age-identity)), checking owner root and mode `0400` and never overwriting it, or else generates the host's age identity (post-quantum if the pinned `sops` accepts it, else X25519), prints its public key and stops; installing `age` and a pinned `sops`; CLAUDE.md's "Never commit real data" rule reworded for encrypted values ([ADR 0015](../docs/adr/0015-keep-the-real-host-values-with-the-secrets.md)); by the maintainer, in commits of their own: `.sops.yaml` with the recipients and `inventories/home/host_vars/homeserver/secrets.sops.yaml` with the values | Encrypting the stacks' secrets (each stack's PRD names its own; the maintainer encrypts them); 1Password (rejected in ADR 0012) |
 | CI | A workflow under `.github/workflows/` (a later `.github` change, in this PRD's wiring milestone) with two checks made required on `main`: every value in every `*.sops.yaml` is encrypted; a PR that changes `.sops.yaml` or a `*.sops.yaml` fails unless the maintainer opened it and signed every commit that touches one (the one exception: a web-flow merge commit by the maintainer that brings `main`'s version of each encrypted file in unchanged), checked from the base branch's copy of the workflow. The workflow file added to CODEOWNERS. The guide recommends a pre-commit hook on the maintainer's machine running the same encrypted-values check | Checks on the maintainer's machine beyond that hook |
 | Guides and bootstrap | The [Add a secret](../docs/guides/add-a-secret.md) guide made exact; the bootstrap guide's key step; `bootstrap.sh --pull` running its first run through `systemd-run` with `SOPS_AGE_KEY_FILE` | Rotating the agents' own secrets ([ADR 0006](../docs/adr/0006-keep-the-host-secrets-for-one-command-and-the-1password-token-out-of-what-it-starts.md)) |
 
@@ -64,7 +64,7 @@ change and rotate one; the agents and the tests never need the backend.
   (a path, never the key), and `/etc/home-server` is root-owned, mode `0700`, and
   `/etc/home-server/age.key`, when present, root-owned, mode `0400`.
 - [ ] Given the `site` scenario, then it still converges with plain made-up values and no backend.
-- [ ] Given `bootstrap.sh`, then: when `/etc/home-server/age.key` exists (copied by `scp`), the script checks it
+- [ ] Given `bootstrap.sh`, then: when `/etc/home-server/age.key` exists (copied by the maintainer), the script checks it
   is a regular file owned by root, mode `0400`, in `/etc/home-server` (root, `0700`), fails with a message
   saying what to fix when it is not, and never overwrites it; when it does not exist, the script generates
   the identity under `umask 077` with mode `0400`, owner root, prints the public key and stops before any
@@ -101,7 +101,8 @@ change and rotate one; the agents and the tests never need the backend.
   and in its PRD; it cannot add a placeholder to an encrypted file, since that needs the data key.
 - The bootstrap has two steps for a new host identity: it is registered in `.sops.yaml` (the maintainer's
   merge) between `bootstrap.sh` and `bootstrap.sh --pull`. A reinstall copies the backed-up identity, already
-  a recipient, with one `scp` before `bootstrap.sh`, never on the installer's USB stick
+  a recipient, with one copy streamed over `ssh` into the host's memory before `bootstrap.sh`, never on the
+  installer's USB stick or a disk on the way
   ([install guide](../docs/guides/install-debian.md#copy-the-age-identity)).
 - SSH public keys stay in plain text, without comments (D2, #6); the password hash is encrypted.
 - SOPS adds `sops` and `age` to the host and the maintainer's machine; testing the vars plugin in molecule

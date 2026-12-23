@@ -18,7 +18,7 @@ holds (Consequences).
 against `main` every 30 minutes (only when a new commit arrived) and once a day in full, with `ansible_connection: local`. There is no
 control machine.**
 
-- A one-time `bootstrap/bootstrap.sh`, downloaded by commit SHA, checked against its published checksum, read
+- A one-time `bootstrap/bootstrap.sh`, downloaded by commit SHA, checked against the maintainer's own clone, read
   and run by the maintainer as root, installs git and a hash-pinned ansible-core in `/opt/home-server/venv`,
   places or creates the secrets backend's key and writes `/etc/home-server/pull.env`, then stops; its second
   step, `bootstrap.sh --pull`, starts the first run, once a new key is registered.

@@ -87,7 +87,7 @@ Found while reading the old repository. Each is fixed by the role or stack named
 
 1. Scripts are not idempotent: a second run appends the NAS lines to `/etc/fstab` again. (Every role.)
 2. Installation is piped from the network into a root shell (`wget ... | bash`, `curl ... | sh`).
-   (`bootstrap.sh` is downloaded by commit, checked against its published checksum and read first; starship
+   (`bootstrap.sh` is downloaded by commit, checked against the maintainer's own clone and read first; starship
    from a package or a pinned checksum.)
 3. The admin user has passwordless `sudo` until the very last step sets a password. (`users`; the fix holds
    only if the admin user is not in the `docker` group, D15.)

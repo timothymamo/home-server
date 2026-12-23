@@ -87,9 +87,11 @@ service that uses it). The detail:
   which prints its public key and stops before any run that decrypts; the maintainer adds that key to
   `.sops.yaml` and re-encrypts (`sops updatekeys`) in a commit of their own, merges it, and only then runs
   `bootstrap.sh --pull`. On a reinstall the maintainer copies the backed-up identity, already a recipient,
-  to `/etc/home-server/age.key` with one `scp` after the install and before `bootstrap.sh`, never on the
-  installer's USB stick ([Install Debian on the host](../guides/install-debian.md)); the script then uses it
-  and creates none. The host's private key never leaves the host except as a backup in the maintainer's
+  to `/etc/home-server/age.key` once after the install and before `bootstrap.sh`, streamed from 1Password
+  over `ssh` into the host's memory and never written to a disk on the way, never on the installer's USB
+  stick, and only after comparing the host's SSH key fingerprint with the one on its console
+  ([Install Debian on the host](../guides/install-debian.md)); the script then uses it and creates none. A
+  new host's private key is backed up the same way, streamed into 1Password, never printed to a terminal. The host's private key never leaves the host except as a backup in the maintainer's
   1Password. Recipients in `.sops.yaml` at the repository root: the host's and the maintainer's.
 - Only the maintainer changes `.sops.yaml` and the `*.sops.yaml` files, in commits of their own (CLAUDE.md,
   Project rules; CODEOWNERS). An agent's PR names a new variable in `inventories/example/` and in its PRD,

@@ -1,8 +1,10 @@
 # home-server
 
-_One sentence: what `home-server` does and for whom. The first PRD fills this in._
+The configuration of a single home server as code, for its maintainer: Ansible roles for the host, one Compose
+project per stack for the services, and `ansible-pull` on the host to keep it in step with `main`.
 
-> **Status:** _where the project stands; updated as PRDs land in `prds/done/`._
+> **Status:** planning. The [design](docs/design.md), the ADRs and the
+> [migration PRDs](prds/README.md#migration-plan) are written; no role, playbook or stack exists yet.
 
 ## Quick start
 
@@ -24,6 +26,8 @@ dependency, by version and SHA-256; the VM and CI install from that file, and no
 runs except the container image `molecule/driver/Containerfile` pins by digest.
 
 ## Documentation
+
+Running the home server with it: the [user guide](docs/guides/README.md) and the [design](docs/design.md).
 
 Working on `home-server`:
 

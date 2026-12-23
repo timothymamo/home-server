@@ -4,19 +4,59 @@ Guidance for every agent working in this repository. Claude Code and pi both loa
 
 ## What this project is
 
-_The first PRD fills this in: what `home-server` is and for whom, in one paragraph, and its status. Update the status
-as PRDs land in `prds/done/`._
+`home-server` is the configuration of the maintainer's single home server, as code: Ansible roles configure the
+host (users, SSH, packages, dotfiles, NAS mounts, backup, Docker), Ansible deploys the services as four Compose
+stacks (proxy, monitoring, media, home automation), and the host applies the repository to itself with
+`ansible-pull` from two systemd services and their timers, with no control machine. It replaces the old setup, two shell scripts and one
+Compose file in `timothymamo/nuc-dietpi-install`. It is for the maintainer, who alone applies it to the host.
+The plan is `docs/design.md`; its milestones are the PRDs `prds/plan-01-*.md` to `plan-12-*.md`.
+
+**Status: planning.** The design, the ADRs (0009 to 0015; 0012, 0014 and 0015 Proposed, for the maintainer to
+decide; the design's other decisions, D1 to D17, are listed in its table)
+and the PRDs are written; no role, playbook or stack exists yet.
 
 ## Ubiquitous language
 
 Use these words, in code and prose, with exactly these meanings.
 
-_The first PRD fills in the domain's terms, as a table with the columns Term and Meaning._
+| Term | Meaning |
+|---|---|
+| host | The one physical machine this repository configures, named `homeserver` in the inventories. Never a molecule container. |
+| instance | A molecule container a scenario converges; never the host. |
+| old setup | What runs the host before the cut-over: the scripts and Compose file of `timothymamo/nuc-dietpi-install`. |
+| role | An Ansible role under `roles/`, configuring one concern of the host; its variables start with its name. |
+| playbook | A file under `playbooks/` that names hosts and roles and holds no task logic; `site.yml` is the one ansible-pull runs. |
+| inventory | A folder under `inventories/`: `example` (documentation values, tests) or `home` (the logical host ansible-pull applies to). Neither holds real data in plain text. |
+| stack | A group of services run as one Compose project from `stacks/<stack>/compose.yaml`: `proxy`, `monitoring`, `media` or `home_automation`. |
+| service | One entry under `services:` in a stack's Compose file, a container on the host. |
+| shared network | A Docker network more than one stack joins (`proxy-net`, `media-net`, `monitoring-net`), created by `compose_stacks` and `external` in every stack. |
+| deployer | The `compose_stacks` role, which renders each stack's `.env` and runs Compose for it. |
+| appdata | The services' own config data, under `/srv/appdata/<path>` on the host, each `<path>` the old `config/<path>` (the design's appdata layout); restored from the NAS, backed up to it, never in git. |
+| ansible-pull run | One run of `ansible-pull` on the host by the `home-server-pull` or `home-server-pull-full` systemd service, under one lock so two never overlap: `site.yml` (or `host.yml` during a reinstall) from the tracked ref of this repository. A full run is the daily one that applies whether or not a commit arrived. |
+| bootstrap | The maintainer's one-time run of `bootstrap/bootstrap.sh` on a freshly installed host, ending in its first ansible-pull run. |
+| tracked ref | The branch or commit the host pulls: `main`, unless pinned to a full commit SHA (never a tag) in `/etc/home-server/pull.env`. |
+| secrets backend | Where secrets and real host values live: SOPS and age in the repository, or a 1Password service account ([ADR 0012](docs/adr/0012-choose-the-secrets-backend-sops-and-age-or-1password.md), Proposed). |
+| secret | A value that grants access (password, token, private key); only in the secrets backend, never in plain text in git, a default, a test or a task's output. |
+| real data | A value from the maintainer's systems (domain, address, user name, e-mail, hostname); kept out of git in plain text, like a secret. |
+| apply | Running the playbook against the host. Only the maintainer, or the host's own timer, ever applies. |
+| cut-over | The move of the host from the old setup to this repository (`prds/plan-12-*`). |
 
 ## Architecture
 
-_The first PRD that adds code fills this in: the layers, their paths and what each may import, and what enforces
-that rule. See `docs/architecture.md` and `docs/adr/`._
+**Planned: nothing below exists yet.** `docs/architecture.md` is the summary and `docs/design.md` the detail; the
+decisions are ADRs 0009 to 0015.
+
+- `bootstrap/`: the one-time script and the host's pinned ansible-core.
+- `playbooks/`: `site.yml` imports `host.yml` and `services.yml`; playbooks name hosts and roles only.
+- `inventories/`: `example/` and `home/`; real values and secrets come only from the secrets backend.
+- `roles/`: `pull`, `users`, `ssh`, `packages`, `dotfiles`, `mounts`, `backup`, `docker`, `compose_stacks`, in
+  that order in the play. A role reads only its own variables and facts, never another role's tasks, and never
+  the secrets backend.
+- `stacks/<stack>/`: plain Compose, no Jinja, no literal host path, domain or secret; values from the stack's
+  `.env`.
+  Only `compose_stacks` reads `stacks/`. No `depends_on` across stacks.
+- Enforced by ansible-lint and yamllint (`make lint`), molecule (`make test`, including `docker compose
+  config` on each stack), gitleaks (`make lint-core`) and review.
 
 ## Commands
 
@@ -50,8 +90,7 @@ runs except the container image `molecule/driver/Containerfile` pins by digest.
 
 ## Project rules
 
-The project's own rules, which the general rules below do not cover. The first PRD replaces, keeps or extends the
-example:
+The project's own rules, which the general rules below do not cover:
 
 - **Never commit real data.** Data from real systems stays out of git. Fixtures are sanitised (`192.0.2.0/24`,
   `example.com`).
@@ -60,6 +99,24 @@ example:
   `ansible-console` yourself, with any inventory, and never point molecule or an inventory at a machine that is
   not one of its own containers. Never read or use an SSH key, a vault password or an inventory of real
   machines. Applying to real machines is the maintainer's alone, outside the VM.
+- **Never decrypt, and never hold a secret's value.** Secrets and real host values reach the host only through
+  the secrets backend (ADR 0012). Agents never hold or read its age identity or 1Password token, never run
+  `sops` to decrypt, and never write a real value: a change that needs a new secret names the variable, gives
+  it a made-up value in `inventories/example/`, and leaves the real value to the maintainer.
+- **Roles take secrets as variables.** A role never reads the secrets backend itself, never puts a secret in a
+  default, a template's literal or a molecule scenario, and sets `no_log: true` on every task that handles one.
+  Tests use made-up values (`changeme`, `example.com`, `192.0.2.0/24`).
+- **Only the maintainer changes encrypted files.** `.sops.yaml` and every `*.sops.yaml` are created, edited,
+  re-encrypted or deleted only in the maintainer's own commits: a reviewer cannot read what such a file holds,
+  and anyone can encrypt to its recipients. An agent never touches them, even with values of its own, and a
+  PR that does is refused. An agent's PR names a new secret or real value in `inventories/example/` (with a
+  made-up value) and in its PRD; the maintainer adds the encrypted value in a commit of their own. With
+  1Password instead, an agent's PR adds an `op://` reference only to an item its PRD names.
+- **Stacks are plain Compose.** `stacks/<stack>/compose.yaml` holds no Jinja and no literal host path: data
+  paths start with `${APPDATA}` or `${MEDIA_ROOT}`, and any other host path or device is a variable of the
+  host-path allowlist in `docs/design.md`, mounted read-only unless the allowlist says otherwise. It holds no
+  domain, address or secret, pins every image by tag and digest (`<name>:<tag>@sha256:<digest>`), and has no
+  `depends_on` on another stack's service (ADR 0011).
 
 ## Rules
 

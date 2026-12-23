@@ -22,7 +22,7 @@ stacks it quiesces are the Compose projects of [ADR 0011](../docs/adr/0011-deplo
 
 | | In scope | Out of scope |
 |---|---|---|
-| Copy | `rsync --archive --delete` of `backup_source` to `backup_destination`, a folder inside the backup share (this host's own folder, as the old `<host folder>/config`), never the share's top; refusing to run when `backup_destination_mount` (the share's mount point, `/mnt/nas/backup`) is not a mount point (`mountpoint -q`), when the destination is missing or not strictly below that mount point (the [destination check](#destination-check) below), when the source is empty, or while `/etc/home-server/restore-pending` exists (`backup_restore_marker`) | Snapshots and versioning (restic, D10: a later PRD) |
+| Copy | `rsync --archive --delete` of `backup_source` to `backup_destination`, a folder inside the backup share (in this host's own folder, a new one beside the old `<host folder>/config`, [below](#decisions-and-open-questions)), never the share's top; refusing to run when `backup_destination_mount` (the share's mount point, `/mnt/nas/backup`) is not a mount point (`mountpoint -q`), when the destination is missing or not strictly below that mount point (the [destination check](#destination-check) below), when the source is empty, or while `/etc/home-server/restore-pending` exists (`backup_restore_marker`) | Snapshots and versioning (restic, D10: a later PRD) |
 | Consistency | `backup_quiesce`: the services that write a database (by default InfluxDB, Grafana, the \*arr services, SABnzbd, Plex, Tautulli, Audiobookshelf, speedtest-tracker, Home Assistant and ESPHome), stopped with `docker compose -p <stack> stop <service>` before the copy and started after, also when the copy fails (D16 option a) | Every service's own export; `sqlite3 .backup` (D16 option c) |
 | Scheduling | A systemd service and timer, `OnFailure=` the same notification as the pull | cron |
 | Restore | `/usr/local/sbin/home-server-restore <source>`: refuses unless the restore marker exists, copies the source into `/srv/appdata` with `rsync --archive --no-devices --no-specials`, resets `/srv/appdata` itself to root, `backup_restore_group`, `0750` (rsync gives it the source top folder's owner and mode), sets the owners below it with `find /srv/appdata -mindepth 1 -exec chown -h ... {} +` (never following a symlink) to `backup_restore_owner`:`backup_restore_group`, sets every folder to `2750` and takes group and other write from every file, applies `backup_restore_ownership_exceptions` (checking `mode` against an allow-list and refusing any other: comma-separated clauses each matching `^[ugo]+=[rwX]*$`, none giving `o` write, so no octal, `a`, `+`, `-`, `s` or `t` ([restore](../docs/design/ownership.md#restore), step 5); refusing an exception path that is or passes through a symlink, or whose `realpath` is not under `/srv/appdata`; `find -P` with `chown -h` and `chmod`, never `chown -R` or `chmod -R`), then clears setuid and setgid on every regular file ([ownership plan](../docs/design/ownership.md#restore)) | Removing the marker or starting the stacks (the maintainer, [bootstrap guide](../docs/guides/bootstrap-a-host.md)); the real exception list (the maintainer, #16) |
@@ -59,11 +59,13 @@ that passed the checks by mistake cannot empty the share.
 - [ ] Given a destination equal to `backup_destination_mount`, or not below it, then the script exits non-zero
   and copies nothing: the backup share holds other machines' backups, which `--delete` at its top would
   remove.
-- [ ] Given each of these destinations, then the script exits non-zero and deletes nothing under
-  `backup_destination_mount` (a file beside the destination, standing in for another machine's backup, is
-  still there): `<mount>/<folder>/..` (`..` back to the top), `<mount>/` (a trailing slash), a symlink below
-  the mount that points to `<mount>` itself, and `<mount>X` (a sibling whose path starts with the mount's
-  path).
+- [ ] Given each of these destinations, which resolve to the mount itself, then the script exits non-zero
+  and deletes nothing under `backup_destination_mount` (a file at the mount's top, standing in for another
+  machine's backup, is still there): `<mount>/<folder>/..` (`..` back to the top), `<mount>/` (a trailing
+  slash), and a symlink below the mount that points to `<mount>` itself.
+- [ ] Given `<mount>X` as the destination (a sibling folder whose path starts with the mount's path, holding
+  a file the source does not), then the script exits non-zero, and that file is still in `<mount>X` and
+  nothing under `backup_destination_mount` has changed.
 - [ ] Given a destination below the mount point whose resolved path lies on another file system than the
   mount (`findmnt -n -o TARGET -T <dest>` is not the resolved mount, such as a second tmpfs mounted below
   it), then the script exits non-zero and copies nothing.
@@ -130,7 +132,14 @@ that passed the checks by mistake cannot empty the share.
   `backup_destination`, and the refusal of a destination at or outside the share's top. `RequiresMountsFor=`
   names the destination, which systemd resolves to the share's mount.
 - The old backup is `/etc/cron.daily/rsync-nas`, the only job the old host schedules besides DietPi's and
-  Debian's own; the cut-over removes it with the reinstall. The copy it made keeps the old layout, so
-  `backup_destination` is the same folder and the new backup's first run replaces it in place.
+  Debian's own; the cut-over removes it with the reinstall. The copy it made keeps the old layout, which is
+  what the cut-over restores from.
+- **The first backup after the cut-over and `--max-delete`.** The old backup's folder still holds the
+  [unmapped folders](../docs/design/ownership.md#unmapped-folders), which the new host does not restore. A
+  first `rsync --delete` into that folder would start deleting them, stop at `backup_max_delete` and fail.
+  Decided: the cut-over (#16) points `backup_destination` at a new folder for the new host, inside this
+  host's part of the backup share (recommended), so the first backup deletes nothing and completes. If the
+  maintainer keeps the old folder instead, the first backup is expected to stop at the cap; the maintainer
+  confirms that the NAS snapshot holds the unmapped folders, then raises `backup_max_delete` for one run.
 - The backup itself copies as root and keeps owners and modes (`rsync --archive`), so a later restore of a
   copy the new host made needs only the same script.

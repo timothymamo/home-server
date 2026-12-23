@@ -50,7 +50,7 @@ WireGuard, through Traefik on plain HTTP with their own logins and no Authelia (
   input needs it, `${HOST_ROOTFS}`, each mounted `:ro`.
 - [ ] Then every image is pinned by tag and digest.
 - [ ] Then the `influxdb` service's `user:` is `${PUID}:${PGID}` (never the image's uid 1000, the admin
-  user's on the new host), and its folder takes the default owner: `influxdb` is not a path of
+  user's on the new host), and its folder takes the default owner: `influxdb2` is not a path of
   `backup_restore_ownership_exceptions` in `inventories/example/`.
 - [ ] Then every secret whose image reads it from a file is passed as a file, not an environment variable.
 - [ ] Then `telegraf.conf`'s InfluxDB output URL is `http://influxdb:8086`.

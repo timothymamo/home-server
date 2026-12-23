@@ -138,20 +138,23 @@ forwards are exactly these two and removes any other (port 80 included), which t
 and NAT-PMP stay off, so no service adds one.
 
 The list covers IPv4, where the router's NAT keeps every other port out. It holds for IPv6 only because the
-host has no global IPv6 address: the `packages` role ([#6](../../prds/6-base-host-users-ssh-packages.md#decisions-and-open-questions))
-sets `accept_ra=0` for `all`, `default` and the uplink and leaves the uplink no `inet6` stanza, so the host
-takes no address by SLAAC or DHCPv6. Should the maintainer give the host a global IPv6 address later, the
-router must first drop unsolicited inbound IPv6 to it. The cut-over's runbook checks the assumption:
-`ip -6 addr show scope global` on the host prints nothing, or a connection from outside to the host's IPv6
-address fails ([#16](../../prds/16-cut-over-and-decommission.md#acceptance-criteria)).
+uplink has no global IPv6 address: the `packages` role
+([#6](../../prds/6-base-host-users-ssh-packages.md#decisions-and-open-questions)) sets `accept_ra=0` for
+`all` and `default`, leaves the uplink no `inet6` stanza and keeps the DHCP client from doing IPv6, so the
+uplink takes no address by SLAAC or DHCPv6. (Docker's `wg` bridge carries a global address from
+`WG_SUBNET_V6` by design; it is not on the uplink.) Should the maintainer give the uplink a global IPv6
+address later, the router must first drop unsolicited inbound IPv6 to the host. The cut-over's runbook
+checks the assumption (`ip -6 addr show dev "$packages_uplink_interface" scope global` prints nothing) and,
+where it does not hold, stops until the address is removed or the maintainer confirms the router drops
+unsolicited inbound IPv6 ([#16](../../prds/16-cut-over-and-decommission.md#acceptance-criteria)).
 
 The maintainer's inventory of the mini-PC shows the router forwarding exactly these two today, to the host,
 and the old Compose file putting only wg-easy's UI and Authelia's portal on Traefik's HTTPS entrypoint: the
 exposure model holds as it is, and the cut-over's check of the forwards changes nothing. What the inventory
 adds is inside the home network: gluetun publishes several ports on every address of the host, against the
-loopback rule above, and fail2ban's bans for Traefik block nothing, since they sit on the `input` hook and the published ports
-pass `forward` ([defects 14 and 15](old-setup.md#defects-of-the-old-setup-that-the-migration-fixes)); #13
-and #11 fix them.
+loopback rule above, and fail2ban's bans for Traefik block nothing, since they sit on the `input` hook and
+the published ports pass `forward`
+([defects 14 and 15](old-setup.md#defects-of-the-old-setup-that-the-migration-fixes)); #13 and #11 fix them.
 
 ### Accepted risk: plain HTTP at home and over the VPN
 

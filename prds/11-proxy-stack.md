@@ -28,13 +28,14 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
 | Mounts | `${APPDATA}/<path>` per the design's [appdata layout](../docs/design/compose-stacks.md#appdata-layout) (`traefik`, `traefik-logs`, `authelia`, `fail2ban-lsio`, `fail2ban-ui`, `wireguard`); a named volume for fail2ban's socket folder (the old `config/fail2ban-run`); host paths only from the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist): `AUTH_LOG`, `HOST_MODULES_DIR`, `DOCKER_SOCKET` | |
 | Networks | `proxy-net`, `media-net`, `monitoring-net` as external; `wg` as the stack's own, with its IPv4 and IPv6 subnets and wg-easy's static addresses in them as variables; the stack's own `internal: true` network that only the socket proxy and Traefik join (D13(a)) | |
 | Exposure | The [exposure model](../docs/design/security-model.md#exposure): wg-easy's web UI (`WG_UI_HOST`) and Authelia's portal (`AUTHELIA_HOST`) on the HTTPS entrypoint with a DNS-challenge certificate for those names; every other router on the HTTP entrypoint with the `home-only` middleware; the router's port-forward list | HTTPS on the home-only names (D12(b), a possible later PRD) |
-| Variables | `.env`: `TZ`, `APPDATA`, `PUID`, `PGID` (Authelia's `user:`), `DOMAIN`, `HOME_DOMAIN` (the suffix of the names reached only at home or over the VPN), `HOME_SUBNETS` (the home network's and the WireGuard subnets, for `home-only`), `WG_UI_HOST`, `AUTHELIA_HOST`, `ACME_EMAIL`, `DUCKDNS_TOKEN` (secret), `WG_HOST`, `WG_PORT` (UDP, default `51820`), `WG_ALLOWED_IPS`, `WG_DEFAULT_DNS`, `WG_SUBNET_V4`, `WG_SUBNET_V6`, `WG_ADDRESS_V4`, `WG_ADDRESS_V6`, `AUTH_LOG`, `HOST_MODULES_DIR`, `DOCKER_SOCKET`, `DOCKER_HOST` (the socket proxy's `tcp://` address on its internal network, Traefik's Docker endpoint). Secrets passed as files (Compose `secrets:` or `*_FILE`) where an image supports it, listed here | |
+| Variables | `.env`: `TZ`, `APPDATA`, `PUID`, `PGID` (Authelia's `user:`), `APPDATA_GID` (the appdata gid, the `fail2ban` service's `PGID`; a dedicated uid for its `PUID`, if the first milestone chooses one, is a variable beside it), `DOMAIN`, `HOME_DOMAIN` (the suffix of the names reached only at home or over the VPN), `HOME_SUBNETS` (the home network's and the WireGuard subnets, for `home-only`), `WG_UI_HOST`, `AUTHELIA_HOST`, `ACME_EMAIL`, `DUCKDNS_TOKEN` (secret), `WG_HOST`, `WG_PORT` (UDP, default `51820`), `WG_ALLOWED_IPS`, `WG_DEFAULT_DNS`, `WG_SUBNET_V4`, `WG_SUBNET_V6`, `WG_ADDRESS_V4`, `WG_ADDRESS_V6`, `AUTH_LOG`, `HOST_MODULES_DIR`, `DOCKER_SOCKET`, `DOCKER_HOST` (the socket proxy's `tcp://` address on its internal network, Traefik's Docker endpoint). Secrets passed as files (Compose `secrets:` or `*_FILE`) where an image supports it, listed here | |
 | Renovate | `pinDigests` for the Compose manager in `.github/renovate.json5` | Other Renovate changes |
 
 ## Acceptance criteria
 
 - [ ] Given `stacks/proxy/compose.yaml`, then `docker compose config` passes with `inventories/example/`'s
-  values (documentation ranges only: `192.0.2.0/24` and `2001:db8::/64` for the `wg` subnets), and the file
+  values (documentation ranges only: `203.0.113.0/24` and `2001:db8::/64` for the `wg` subnets, never the
+  example home network's `192.0.2.0/24` or `media-net`'s `198.51.100.0/24`), and the file
   holds no literal host path (every volume source starts with `${APPDATA}`, is a named volume, a path relative
   to the stack's folder, or one of `${AUTH_LOG}`, `${HOST_MODULES_DIR}`, `${DOCKER_SOCKET}`, each mounted
   `:ro`), no domain, no address and no time zone literal.
@@ -56,10 +57,12 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
   `${APPDATA}/traefik` (out of this PRD's files) and is set and checked on the maintainer's apply (last
   criterion).
 - [ ] Then `${HOME_SUBNETS}` in `inventories/example/` holds only the home network's and the WireGuard
-  subnets (`192.0.2.0/24` and the example `WG_SUBNET_V4`/`WG_SUBNET_V6`), and the check fails if any of its
-  CIDRs overlaps (contains, or is contained in) `172.16.0.0/12`, the subnet of `proxy-net`, the default
-  bridge's or any other stack network's subnet; a negative test gives it a sub-range (`172.17.0.0/16`) and
-  the check fails.
+  subnets (`192.0.2.0/24` and the example `WG_SUBNET_V4`/`WG_SUBNET_V6`, `203.0.113.0/24` and
+  `2001:db8::/64`), and the check fails if any of its CIDRs overlaps (contains, or is contained in)
+  `172.16.0.0/12` (Docker's default address pool), the default bridge's subnet, the shared networks'
+  (`media-net`'s pinned `198.51.100.0/24` among them) or the stacks' internal networks'. The check skips the
+  `wg` network, whose subnets are by design the WireGuard ones in `HOME_SUBNETS`; a negative test gives
+  `HOME_SUBNETS` a sub-range (`172.17.0.0/16`) and the check fails.
 - [ ] Then `stacks/proxy/authelia/access-control.yml` parses as YAML as it is (its template action is a
   quoted string), and, rendered with the example values (a check in `make test` that replaces each
   `{{ env "NAME" }}` with the example value of `NAME`, as Authelia's `template` filter does with its
@@ -160,9 +163,12 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
   - **fail2ban's mounted folder, `fail2ban-lsio`, is never the service account's** (the old `fail2ban`
     folder is unmapped). Its linuxserver image runs without `PUID` today, so the folder belongs to the image's
     default user (`911`); its configuration names the commands fail2ban runs with `NET_ADMIN` on the host
-    network. The first milestone either keeps the image's own user or gives fail2ban a dedicated uid of its
-    own, never `PUID`, and the ownership plan's exception for `fail2ban-lsio` follows: `owner` that uid
-    (`911` by default), `group` the appdata gid, `mode: u=rwX,g=rX,o=`
+    network. Like every linuxserver image it runs `lsiown -R abc:abc /config` when it starts, so the folder
+    takes the service's `PUID` and `PGID` (`911` each when unset) at every start, whatever the restore set.
+    The first milestone confirms that behaviour on the pinned image, sets `PGID` on the `fail2ban` service to
+    the appdata gid (`${APPDATA_GID}`), and either leaves `PUID` unset (`911`) or sets it to a dedicated uid of its own, never the
+    service account's; the ownership plan's exception for `fail2ban-lsio` follows: `owner` that uid (`911`
+    by default), `group` the appdata gid (the service's `PGID`), `mode: u=rwX,g=rX,o=`
     ([exceptions](../docs/design/ownership.md#ownership-exceptions)).
   - **The live `.env`'s keys, by name**, beyond the old `.env-example`: `ZERO_SSL_EMAIL` (now `ACME_EMAIL`,
     real data), `WG_HOST`, `WG_ALLOWED_IPS` and `WG_DEFAULT_DNS` (same names, real data, not secret).

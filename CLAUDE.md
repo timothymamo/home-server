@@ -54,8 +54,7 @@ decisions are ADRs 0009 to 0015.
   that order in the play. A role reads only its own variables and facts, never another role's tasks, and never
   the secrets backend.
 - `stacks/<stack>/`: plain Compose, no Jinja, no literal host path, domain or secret; values from the stack's
-  `.env`.
-  Only `compose_stacks` reads `stacks/`. No `depends_on` across stacks.
+  `.env`. Only `compose_stacks` reads `stacks/`. No `depends_on` across stacks.
 - Enforced by ansible-lint and yamllint (`make lint`), molecule (`make test`, including `docker compose
   config` on each stack), gitleaks (`make lint-core`) and review.
 
@@ -101,9 +100,9 @@ The project's own rules, which the general rules below do not cover:
   not one of its own containers. Never read or use an SSH key, a vault password or an inventory of real
   machines. Applying to real machines is the maintainer's alone, outside the VM.
 - **Never decrypt, and never hold a secret's value.** Secrets and real host values reach the host only through
-  the secrets backend (ADR 0012). Agents never hold or read its age identity, never run
-  `sops` to decrypt, and never write a real value: a change that needs a new secret names the variable, gives
-  it a made-up value in `inventories/example/`, and leaves the real value to the maintainer.
+  the secrets backend (ADR 0012). Agents never hold or read its age identity, never run `sops` to decrypt,
+  and never write a real value: a change that needs a new secret names the variable, gives it a made-up value
+  in `inventories/example/`, and leaves the real value to the maintainer.
 - **Roles take secrets as variables.** A role never reads the secrets backend itself, never puts a secret in a
   default, a template's literal or a molecule scenario, and sets `no_log: true` on every task that handles one.
   Tests use made-up values (`changeme`, `example.com`, `192.0.2.0/24`).
@@ -114,9 +113,9 @@ The project's own rules, which the general rules below do not cover:
   made-up value) and in its PRD; the maintainer adds the encrypted value in a commit of their own.
 - **Stacks are plain Compose.** `stacks/<stack>/compose.yaml` holds no Jinja and no literal host path: data
   paths start with `${APPDATA}` or `${MEDIA_ROOT}`, and any other host path or device is a variable of the
-  host-path allowlist in `docs/design/compose-stacks.md`, mounted read-only unless the allowlist says otherwise. It holds no
-  domain, address or secret, pins every image by tag and digest (`<name>:<tag>@sha256:<digest>`), and has no
-  `depends_on` on another stack's service (ADR 0011).
+  host-path allowlist in `docs/design/compose-stacks.md`, mounted read-only unless the allowlist says
+  otherwise. It holds no domain, address or secret, pins every image by tag and digest
+  (`<name>:<tag>@sha256:<digest>`), and has no `depends_on` on another stack's service (ADR 0011).
 
 ## Rules
 

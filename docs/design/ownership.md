@@ -53,6 +53,12 @@ examples above satisfy every rule):
   images' default user), `1000` (InfluxDB's image user, DietPi's default user), `1883` (Mosquitto, whose
   appdata is on the NAS copy), and Telegraf's (#12). A service account that shared one of them would own, or
   be readable by, another image's files.
+- `472` and `911` lie in Debian's dynamic range for system accounts and groups (`100` to `999`), where a
+  package installed later could be given either as its own uid or gid and so own, or read, the image's
+  folder. The `users` role reserves both: it creates a locked system account with a `nologin` shell, and a
+  system group, for each (example names `img-grafana`, `472`, and `img-lsio`, `911`), so
+  `getent passwd 472 911` and `getent group 472 911` name only those
+  ([#6](../../prds/6-base-host-users-ssh-packages.md#acceptance-criteria)).
 - Not the uid or gid of an account the old host had: a file copied from it by hand keeps that number, and on
   the new host it must name nobody, so the restore's owners are the only ones that count.
 - `users_service_gid` and `users_appdata_gid` differ.
@@ -107,8 +113,9 @@ What the inventory shows of the shares' contents, and what follows:
   (`/mnt/nas/data/<folder>`, a value of the inventory), not the mount point itself.
 - **Backup share.** It is shared with other machines: its top holds this host's folder, another machine's
   backup and the NAS's recycle-bin folder. The backup writes only inside this host's folder
-  (`backup_destination`, the old `<host folder>/config`), never at the share's top, because its
-  `rsync --delete` would remove everything else there ([#15](../../prds/15-backup.md)).
+  (`backup_destination`), never at the share's top, because its `rsync --delete` would remove everything
+  else there ([#15](../../prds/15-backup.md)). The cut-over points `backup_destination` at a new folder for
+  the new host rather than the old `<host folder>/config` ([unmapped folders](#unmapped-folders)).
 
 ## Restore
 
@@ -136,7 +143,7 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
    `chmod -R`, which would follow a symlinked path given on the command line. The same mode reaches folders
    and files alike, so it must be symbolic and use `X` for the execute bit (`u=rwX,go=`), never octal (which
    would make every file executable or every folder unsearchable). The script checks every exception's
-   mode against an allow-list when it starts, before step 1 copies anything, and refuses (stops with an
+   mode against an allow-list when it starts, before it copies anything, and refuses (stops with an
    error) any other mode:
    - it is one or more comma-separated clauses, each matching `^[ugo]+=[rwX]*$` (no `a`, no `+` or `-`, no
      octal digit, no `s` or `t`);
@@ -168,10 +175,10 @@ backup_restore_ownership_exceptions:
     owner: 0
     group: 0
     mode: u=rwX,go=
-  - path: fail2ban-lsio    # the image's own non-PUID user (911, or the dedicated uid #11 picks)
+  - path: fail2ban-lsio    # the image's own user (911, or the dedicated uid #11 picks), never PUID
     owner: 911
-    group: 2001
-    mode: u=rwX,g=rX,o=
+    group: 2001            # the appdata gid: #11 sets the service's PGID to it, and the image
+    mode: u=rwX,g=rX,o=    # gives /config that group at every start
   - path: homeassistant    # privileged, host network: write access to its config is root on the host
     owner: 0
     group: 2001
@@ -187,19 +194,24 @@ backup_restore_ownership_exceptions:
 ```
 
 `2001` is the example `users_appdata_gid`. An image's fixed uid (`472`, `911`) is used only as an `owner`,
-never as a `group`: those numbers fall in Debian's dynamic range for system groups (100 to 999), where a
-package's group could later be created with the same gid and read the folder.
+never as a `group`: those numbers fall in Debian's dynamic range for system groups (100 to 999). The `users`
+role reserves them ([accounts](#accounts-and-groups)), but the group of an image's folder is the appdata
+group all the same, so the admin user reads it like every other folder.
 
 Why these and no others:
 
 - **A folder whose service is worth root on the host is never the service account's.** Home Assistant and
   ESPHome run privileged on the host network, fail2ban and its UI change the host's firewall and name the
   commands fail2ban runs. If `PUID` owned their configuration, anything running as `PUID` (every media
-  service, through a flaw in one of them) could become root on the host. Only Home Assistant, ESPHome and
-  fail2ban-ui run as root, so root's ownership costs them nothing. fail2ban itself (the linuxserver image,
-  whose mounted folder is `fail2ban-lsio`) keeps its own non-PUID user: the image changes its `/config` to
-  that user (`911`) when it starts, unless #11 runs it with a dedicated uid instead; #11 records which, and
-  the exception's `owner` follows it (never `PUID`), with the appdata group's read.
+  service, through a flaw in one of them) could become root on the host. Of these, Home Assistant, ESPHome
+  and fail2ban-ui run as root, so root's ownership costs them nothing. fail2ban itself (the linuxserver
+  image, whose mounted folder is `fail2ban-lsio`) keeps its own non-PUID user: like every linuxserver image
+  it runs `lsiown -R abc:abc /config` when it starts, which gives the folder the service's `PUID` and `PGID`
+  (`911` each when unset). #11 sets the service's `PGID` to the appdata gid and leaves its `PUID` at `911`
+  or sets it to a dedicated uid of its own (never the service account's); #11 records which, and the
+  exception's `owner` follows it, with the appdata gid as `group` because the service's `PGID` is that gid.
+  Otherwise each start would give the folder back to group `911`, and the admin user would lose its read.
+  The cut-over checks the owner, group and mode again after the first full run (#16).
 - **Traefik's folder** holds `acme.json`, the certificates' private keys, which Traefik refuses when other
   users can read it.
 - **An image's own fixed uid** owns its folder (Grafana's `472`), with the appdata group's read, never a
@@ -217,7 +229,7 @@ Where the admin user can read, and where it is kept out on purpose:
 |---|---|---|
 | `traefik` | root, root, `u=rwX,go=` | Kept out: `acme.json` holds the certificates' private keys |
 | `fail2ban-ui` | root, root, `u=rwX,go=` | Kept out: its database drives fail2ban's actions on the host |
-| `fail2ban-lsio` | `911` (or #11's uid), appdata group, `u=rwX,g=rX,o=` | Reads |
+| `fail2ban-lsio` | `911` (or #11's uid), appdata group (the service's `PGID`), `u=rwX,g=rX,o=` | Reads |
 | `homeassistant`, `esphome/config` | root, appdata group, `u=rwX,g=rX,o=` | Reads |
 | `grafana` | `472`, appdata group, `u=rwX,g=rX,o=` | Reads |
 | Everything else | `PUID`, appdata group, folders `2750`, files without group write | Reads |
@@ -237,6 +249,15 @@ whole source, so the cut-over prepares the source first: it restores from a copy
 only the layout's paths, and the unmapped folders stay in the snapshot on the NAS, where the maintainer can
 fetch any of them later. A folder that becomes a service again comes back with that service's PR (a row of
 the layout).
+
+The old backup's folder on the NAS (the old `<host folder>/config`) still holds the unmapped folders. Were
+`backup_destination` that folder, the new host's first backup would meet them as files its source lacks:
+its `rsync --delete` would start deleting them, stop at `--max-delete` (`backup_max_delete`, `1000`) and
+fail. So the cut-over ([#16](../../prds/16-cut-over-and-decommission.md)) points `backup_destination` at a
+new folder for the new host in this host's part of the backup share (recommended), and the old folder stays
+as it is until the maintainer drops it. If the maintainer keeps the old folder instead, the first backup is
+expected to stop at the cap; the maintainer confirms that the NAS snapshot holds the unmapped folders, then
+raises `backup_max_delete` for one run.
 
 ## Resolved against the mini-PC inventory
 

@@ -19,7 +19,7 @@ that accepts only keys and only the listed users, and the base packages with una
 
 | | In scope | Out of scope |
 |---|---|---|
-| `users` | Admin user (taken over from the installer), groups, login shell, sudoers drop-in requiring a password, password hash variable; the services' account for `PUID`/`PGID` with a fixed uid and gid (no login, no `sudo`, not in `docker`); the appdata group, with the admin user in it ([ownership plan](../docs/design/ownership.md#accounts-and-groups)) | The shell's dotfiles (#7); the hash's real value (#8); the real uid and gid numbers (the maintainer, #16) |
+| `users` | Admin user (taken over from the installer), groups, login shell, sudoers drop-in requiring a password, password hash variable; the services' account for `PUID`/`PGID` with a fixed uid and gid (no login, no `sudo`, not in `docker`); the appdata group, with the admin user in it; locked `nologin` system accounts and groups reserving the image uids `472` and `911` ([ownership plan](../docs/design/ownership.md#accounts-and-groups)) | The shell's dotfiles (#7); the hash's real value (#8); the real uid and gid numbers (the maintainer, #16) |
 | `ssh` | `sshd_config.d` drop-in `10-home-server.conf` (no root login, no password login, `AllowUsers`), the file the preseed first writes; authorized keys | Port knocking, 2FA |
 | `packages` | The old package list as it is (decision D7: `nfs-common`, `cifs-utils`, `rsync`, `mailutils`, `build-essential`, `vim`, `zsh` and its plugins, the font, `rsyslog`), unattended upgrades, `rsyslog` enabled, time zone, locale | Docker (#10); starship and vim plugins (#7) |
 
@@ -35,6 +35,10 @@ that accepts only keys and only the listed users, and the base packages with una
   assert message if a fixed uid or gid is already taken by another account or group. Whoever runs as `PUID` reads `/proc/<pid>/environ` and
   `/proc/<pid>/root` of every `PUID` container and the secret files readable by `PUID`, so the admin user
   must not be that account (keeping 1000 was the option D15 did not take).
+- [ ] Then the image uids `472` and `911`, in Debian's dynamic system range, are reserved: each is a locked
+  system account with a `nologin` shell and a system group of the same number (example names `img-grafana`
+  and `img-lsio`), and `getent passwd 472 911` and `getent group 472 911` name only those accounts and
+  groups ([ownership plan](../docs/design/ownership.md#accounts-and-groups)).
 - [ ] Then the appdata group gives the admin user read access and never write: no task of these roles makes
   a folder or file group-writable for `users_appdata_gid`, and, once `/srv/appdata` holds the restored data
   (#15, #16), `sudo find /srv/appdata -mindepth 1 -type d -perm -g+w` lists nothing but a listed exception
@@ -47,18 +51,22 @@ that accepts only keys and only the listed users, and the base packages with una
   (D7), every package in it is installed, `rsyslog` is
   enabled, `/etc/localtime` points at `packages_timezone`, and unattended upgrades are configured for
   security updates.
-- [ ] Then `/etc/sysctl.d/60-home-server-ipv6.conf` sets `accept_ra = 0` for `all`, `default` and
-  `packages_uplink_interface`, and `/etc/network/interfaces` holds no `inet6` stanza for that interface.
+- [ ] Then `/etc/sysctl.d/60-home-server-ipv6.conf` sets `accept_ra = 0` for `all` and `default` (no
+  per-interface key), and `/etc/network/interfaces` holds no `inet6` stanza for
+  `packages_uplink_interface`; if the first milestone finds the preseed installs `dhcpcd` as the DHCP
+  client, `/etc/dhcpcd.conf` holds `noipv6rs` and `noipv6` (or the client runs with `-4`, and the scenario
+  asserts that instead).
 - [ ] Given any of the three, when converged twice, the second run reports no change.
 - [ ] Given a missing required variable (`users_admin_name`, `ssh_authorized_keys`), then the role fails
   with an assert message naming it.
 - [ ] The maintainer's apply: SSH as the admin user with a key works, as root and with a password it is
-  refused, `sudo` asks for the password, `/var/log/auth.log` is written, and `ip -6 addr show scope global`
-  prints nothing.
+  refused, `sudo` asks for the password, `/var/log/auth.log` is written, and the uplink has no global IPv6
+  address (`ip -6 addr show dev "$packages_uplink_interface" scope global` prints nothing; Docker's `wg`
+  bridge has one by design once #11 runs).
 
 ## Milestones
 
-1. [ ] `packages` and `molecule/packages/`.
+1. [ ] `packages` and `molecule/packages/`; records which DHCP client the preseed installs (below).
 2. [ ] `users` and `molecule/users/`.
 3. [ ] `ssh` and `molecule/ssh/` (after `users`: `AllowUsers` names the admin user).
 
@@ -113,12 +121,17 @@ that accepts only keys and only the listed users, and the base packages with una
   had no swap, the new host has the swap volume the installer's `atomic` recipe creates
   (`bootstrap/preseed.cfg`) and keeps Debian's default `vm.swappiness`, and the rest are DietPi's choices,
   not the services' needs.
-- The host takes no global IPv6 address: the `packages` role writes a sysctl drop-in
-  (`/etc/sysctl.d/60-home-server-ipv6.conf`) with `accept_ra=0` for `all`, `default` and the uplink
-  (`packages_uplink_interface`, which exists before the drop-in is applied at boot), and removes any `inet6`
-  stanza the installer wrote for the uplink in `/etc/network/interfaces` (no SLAAC, no DHCPv6). IPv6 itself
-  stays on (loopback, Docker's `wg` network). The router's IPv4 NAT is what keeps the
-  internet out, and with no global address there is no IPv6 path around it
-  ([#16](16-cut-over-and-decommission.md#decisions-and-open-questions) checks it).
+- The uplink takes no global IPv6 address: the `packages` role writes a sysctl drop-in
+  (`/etc/sysctl.d/60-home-server-ipv6.conf`) with `accept_ra=0` for `all` and `default` only (a
+  per-interface key may not exist yet when `systemd-sysctl` runs), and removes any `inet6` stanza the
+  installer wrote for the uplink (`packages_uplink_interface`) in `/etc/network/interfaces` (no SLAAC, no
+  DHCPv6). The first milestone records which DHCP client the preseed installs: Debian 13 may use
+  `dhcpcd-base`, which does SLAAC in user space and ignores `accept_ra`. If it is dhcpcd, the role also
+  writes `noipv6rs` and `noipv6` to `/etc/dhcpcd.conf` (or makes it run with `-4`), and the scenario asserts
+  it. IPv6 itself stays on (loopback, Docker's `wg` network, whose bridge carries a global address from
+  `WG_SUBNET_V6` by design). The router's IPv4 NAT is what keeps the internet out, and with no global address
+  on the uplink there is no IPv6 path around it
+  ([#16](16-cut-over-and-decommission.md#acceptance-criteria) checks it, and stops the cut-over if one is
+  there).
 - Lock-out guard: the `ssh` role asserts `ssh_authorized_keys` is not empty before it disables password
   login.

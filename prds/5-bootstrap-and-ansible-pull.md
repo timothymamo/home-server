@@ -22,7 +22,7 @@ logs to the journal, and tells the maintainer when a run fails. At this point th
 | | In scope | Out of scope |
 |---|---|---|
 | Repository | `ansible.cfg`, `requirements.yml`, `playbooks/site.yml`, `host.yml`, `services.yml` (empty plays), `inventories/example/`, `inventories/home/` (logical host only), `.github/CODEOWNERS` (the maintainer for `bootstrap/`, `roles/pull/`, `ansible.cfg`, `requirements.yml`, `inventories/home/`, `.sops.yaml`, `*.sops.yaml`) | Any role but `pull`; removing `roles/example` happens here, with its scenario; the branch protection itself (the maintainer, on GitHub) |
-| Bootstrap | `bootstrap/bootstrap.sh` in two steps (prepare and stop; `--pull`, with `--host-only` for a reinstall), `bootstrap/requirements-host.txt` (hash-pinned ansible-core), the [Bootstrap a host](../docs/guides/bootstrap-a-host.md) guide brought in line, the script's SHA-256 published in its PR | Installing the OS; the secrets backend's key (#8 adds that step) |
+| Bootstrap | `bootstrap/bootstrap.sh` in two steps (prepare and stop; `--pull`, with `--host-only` for a reinstall), `bootstrap/requirements-host.txt` (hash-pinned ansible-core), the [Bootstrap a host](../docs/guides/bootstrap-a-host.md) guide brought in line, the script's SHA-256 published in its PR; `bootstrap/preseed.cfg` and the [Install Debian on the host](../docs/guides/install-debian.md) guide checked against the script (both written in issue #4) | Automating the BIOS, the USB stick or the router; the age identity (#8 adds that step) |
 | `pull` role | `home-server-pull.service` and `.timer`, `home-server-pull-full.service` and `.timer`, the shared `flock`, `OnFailure=` hook, `pull.env` (with `HOME_SERVER_PLAYBOOK`), last-success stamp, the owners and modes of `/etc/home-server`, the checkout and `/opt/home-server` | Commit signature verification (milestone 4, after D5) |
 | Tests | `molecule/pull/`, `molecule/site/` with the example inventory | Running ansible-pull against GitHub |
 
@@ -57,12 +57,13 @@ logs to the journal, and tells the maintainer when a run fails. At this point th
   and each service writes `/var/lib/home-server/last-success` on success only, owner root, mode `0644`, so
   Telegraf's dedicated non-root uid (#12) can read it; `/var/lib/home-server` itself is mode `0755`.
 - [ ] Given `bootstrap/bootstrap.sh`, then `shellcheck` passes (`make lint-core`); it refuses to run as a
-  user other than root; it never pipes a download into a shell; it sets `umask 077` before it writes a key and
-  reads a pasted key with `read -rs`; without `--pull` it stops after writing `pull.env`, before any
+  user other than root; it never pipes a download into a shell; it sets `umask 077` before it writes a key,
+  never reads a key from the terminal or its arguments, and never overwrites `/etc/home-server/age.key`
+  (#8 adds the key step); without `--pull` it stops after writing `pull.env`, before any
   `ansible-pull`; `--pull` runs the first `ansible-pull` through `systemd-run --wait --pipe --collect` with
-  the services' properties (`EnvironmentFile=`, the runtime directory, and `SOPS_AGE_KEY_FILE` or
-  `LoadCredential=op-token:/etc/home-server/op-token` per the backend) under `flock /run/home-server/pull.lock`,
-  never with the key or token in its own environment or on a command line; `--host-only` writes
+  the services' properties (`EnvironmentFile=`, the runtime directory, and
+  `Environment=SOPS_AGE_KEY_FILE=/etc/home-server/age.key`) under `flock /run/home-server/pull.lock`,
+  never with the key in its own environment or on a command line; `--host-only` writes
   `HOME_SERVER_PLAYBOOK=playbooks/host.yml` and creates `/etc/home-server/restore-pending` before the first
   `ansible-pull` run starts, so the backup timer that run installs never finds the marker missing.
 - [ ] Then no role creates or removes `/etc/home-server/restore-pending` (the `pull` role's handling of
@@ -71,8 +72,10 @@ logs to the journal, and tells the maintainer when a run fails. At this point th
 - [ ] Then in `bootstrap.sh` the `systemd-run` command's values (`'${HOME_SERVER_REPO}'`, `'${HOME_SERVER_REF}'`,
   `'${HOME_SERVER_PLAYBOOK}'`) are single-quoted, so systemd expands them from `EnvironmentFile=`, not the
   root shell; it passes `-p Environment=HOME_SERVER_PLAYBOOK=playbooks/site.yml` as the default, as the
-  units do (a value in the `EnvironmentFile=` overrides it whatever the order); and it passes only the chosen backend's property, never both, since
-  `LoadCredential=` of a missing file fails the unit.
+  units do (a value in the `EnvironmentFile=` overrides it whatever the order).
+- [ ] Given `bootstrap/preseed.cfg`, then the script it downloads is at the path the preseed writes
+  (`/root/bootstrap.sh`), the preseed runs nothing but the download, and the
+  [install guide](../docs/guides/install-debian.md)'s last step is the bootstrap guide's first.
 - [ ] Given the guides, then the reinstall step after the restore sets `HOME_SERVER_PLAYBOOK=playbooks/site.yml`
   in `pull.env` (it never deletes the line and relies on nothing else), removes
   `/etc/home-server/restore-pending`, and starts `home-server-pull-full`.
@@ -95,7 +98,7 @@ logs to the journal, and tells the maintainer when a run fails. At this point th
    `.github/CODEOWNERS`; `roles/example` and its scenario removed.
 2. [ ] The `pull` role and `molecule/pull/`.
 3. [ ] `bootstrap/` and the bootstrap guide updated to match.
-4. [ ] `--verify-commit` with GitHub's web-flow key, if the maintainer chooses it (D5):
+4. [ ] `--verify-commit` with GitHub's web-flow key (D5, decided: yes, once the first run works without it):
    - the `pull` role installs the key into a keyring of root's own (`/etc/home-server/gnupg`, owner root, mode
      `0700`, which the `pull` scenario asserts beside the other owners and modes) and checks it against a
      pinned fingerprint, `pull_verify_key_fingerprint`; a key that does not match fails the run before any
@@ -103,10 +106,9 @@ logs to the journal, and tells the maintainer when a run fails. At this point th
    - `git verify-commit` finds that keyring through `Environment=GNUPGHOME=/etc/home-server/gnupg` in both
      pull services and in `bootstrap.sh --pull`'s `systemd-run`, which the `pull` scenario asserts; nothing
      relies on root's default `~/.gnupg`;
-   - every commit on `main` is created on github.com, the maintainer's own included: under D17's
-     recommendation the maintainer's encrypted-value commits reach `main` through a PR merged on GitHub, so
-     the merge commit carries the web-flow signature. If D17 allows direct pushes instead, this milestone also
-     pins the maintainer's own signing key beside the web-flow key, with its rotation;
+   - every commit on `main` is created on github.com, the maintainer's own included: under D17(a) the
+     maintainer's encrypted-value commits reach `main` through a PR merged on GitHub, so the merge commit
+     carries the web-flow signature;
    - rotation: when GitHub announces a new web-flow key, a PR adds it beside the old one (both fingerprints
      pinned) before GitHub switches, and a later PR removes the old one; if a switch was missed, the
      maintainer pins `HOME_SERVER_REF` to the full SHA of the last verified commit and installs the new key by hand from the
@@ -118,11 +120,12 @@ logs to the journal, and tells the maintainer when a run fails. At this point th
 
 ## Decisions and open questions
 
-- D2 (where real host values live, [ADR 0015](../docs/adr/0015-keep-the-real-host-values-with-the-secrets.md)),
-  D3 (Debian, [ADR 0014](../docs/adr/0014-run-the-host-on-debian-rather-than-dietpi.md)), D4 (`main`), D5
-  (commit verification), D11 (notification by mail) and D17 (how the maintainer's own commits reach `main`,
-  which the preconditions depend on) of the [design](../docs/design/decisions.md#decisions-for-the-maintainer) are
-  needed before milestone 1.
+- Decided ([design](../docs/design/decisions.md#decisions-for-the-maintainer)): D1 (SOPS and age,
+  [ADR 0012](../docs/adr/0012-choose-the-secrets-backend-sops-and-age-or-1password.md)), D2 (real host values
+  encrypted with the secrets, [ADR 0015](../docs/adr/0015-keep-the-real-host-values-with-the-secrets.md)),
+  D3 (Debian 13, [ADR 0014](../docs/adr/0014-run-the-host-on-debian-rather-than-dietpi.md)), D4 (`main`), D5
+  (commit verification, milestone 4), D11 (notification by mail) and D17 (the maintainer's bypass "for pull
+  requests only", which the preconditions depend on).
 - The trust boundary ([design: security model](../docs/design/security-model.md#trust-boundary-and-its-preconditions)):
   anyone who can put a commit on `main` has root on the host, so the preconditions above are part of this
   PRD's acceptance, not an afterthought.

@@ -14,11 +14,13 @@ The PRDs of the migration from the old setup ([design](../docs/design/README.md)
 each has its GitHub issue, named in its **Issue** line and in its file name, `<issue-number>-<slug>.md`. They
 build in this order (the dispatcher's queue is issue
 [#17](https://github.com/timothymamo/home-server/issues/17)): the secrets backend comes before the dotfiles,
-and the home automation stack before the media and monitoring stacks.
+and the home automation stack before the media and monitoring stacks. Every decision they depended on is made
+([decisions](../docs/design/decisions.md#decisions-for-the-maintainer)), so none is blocked; each stays
+**Draft** until its first milestone starts.
 
 1. [#5](5-bootstrap-and-ansible-pull.md): repository skeleton, bootstrap and the ansible-pull services and timers
 2. [#6](6-base-host-users-ssh-packages.md): base host: users, SSH and packages
-3. [#8](8-secrets-backend.md): the secrets backend (blocked on ADR 0012)
+3. [#8](8-secrets-backend.md): the secrets backend, SOPS and age
 4. [#7](7-dotfiles.md): dotfiles for the admin user
 5. [#9](9-nas-mounts.md): the NAS's shares as systemd mounts
 6. [#10](10-docker-and-compose-deployer.md): Docker and the Compose stack deployer

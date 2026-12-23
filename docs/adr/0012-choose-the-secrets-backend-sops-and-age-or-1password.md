@@ -1,8 +1,8 @@
 # 0012. Keep the host's secrets in the repository encrypted with SOPS and age, rather than in 1Password
 
-- Status: **Proposed. This is a decision for the maintainer**, who chooses between the two options below;
-  the recommendation is SOPS and age. Until it is accepted, roles take secrets as plain variables, so either
-  option fits them.
+- Status: Accepted (the maintainer chose Option A, SOPS and age, on 2026-12-23, decision D1 of the
+  [design](../design/decisions.md#decisions-for-the-maintainer); Option B, 1Password, is kept below as the
+  option considered and rejected)
 - Date: 2026-12-23
 
 ## Context
@@ -77,33 +77,37 @@ repository holds only the references (`op://<vault>/<item>/<field>`).
 
 ## Decision
 
-**Recommended: Option A, SOPS and age.** The deciding forces are the unattended pull at boot (local decryption
-has no network dependency and no rate limit) and reviewability (the secret's key travels in the same PR as the
-service that uses it). The detail, if accepted:
+**Option A, SOPS and age.** The deciding forces are the unattended pull at boot (local decryption has no
+network dependency and no rate limit) and reviewability (the secret's key travels in the same PR as the
+service that uses it). The detail:
 
 - One age identity for the host, post-quantum if the pinned `sops` release accepts age's post-quantum
   recipients (to be confirmed before #8 relies on it; otherwise an X25519 identity first, rotated to a
   post-quantum one once `sops` supports it). It is generated on the host by `bootstrap.sh`'s first step,
   which prints its public key and stops before any run that decrypts; the maintainer adds that key to
   `.sops.yaml` and re-encrypts (`sops updatekeys`) in a commit of their own, merges it, and only then runs
-  `bootstrap.sh --pull`. On a reinstall the maintainer pastes the backed-up identity instead, which is
-  already a recipient. The host's private key never leaves the host except as a backup in the maintainer's
+  `bootstrap.sh --pull`. On a reinstall the maintainer copies the backed-up identity, already a recipient,
+  to `/etc/home-server/age.key` with one `scp` after the install and before `bootstrap.sh`, never on the
+  installer's USB stick ([Install Debian on the host](../guides/install-debian.md)); the script then uses it
+  and creates none. The host's private key never leaves the host except as a backup in the maintainer's
   1Password. Recipients in `.sops.yaml` at the repository root: the host's and the maintainer's.
 - Only the maintainer changes `.sops.yaml` and the `*.sops.yaml` files, in commits of their own (CLAUDE.md,
   Project rules; CODEOWNERS). An agent's PR names a new variable in `inventories/example/` and in its PRD,
   and the maintainer adds the encrypted value; an agent cannot add even a placeholder to an encrypted file
   without the data key. How those commits reach `main` is decision D17 of the
   [design](../design/decisions.md#decisions-for-the-maintainer).
-- The real non-secret values are encrypted in the same files if [ADR 0015](0015-keep-the-real-host-values-with-the-secrets.md)
-  (Proposed) is accepted as recommended; SSH public keys stay in plain text, without comments, so review
-  sees them.
+- The real non-secret values are encrypted in the same files ([ADR 0015](0015-keep-the-real-host-values-with-the-secrets.md),
+  Accepted); SSH public keys stay in plain text, without comments, so review sees them.
 - Roles never call `sops` themselves: they take variables, and only the inventory's vars plugin decrypts.
 
-The maintainer makes the final choice. If Option B is chosen, this record is rewritten to it before it is
-accepted, keeping these sections, and [#8](../../prds/8-secrets-backend.md) follows Option B.
+[#8](../../prds/8-secrets-backend.md) builds it.
 
 ## Alternatives considered
 
+- **Option B, a 1Password service account** (above). Rejected: every run would depend on 1Password's API
+  and its rate limits, including the run at boot; a value's change would be invisible to git, so a PR could
+  not show a service's secret arriving with the service; and every new `op://` reference would need its own
+  review rule. Its advantage, no ciphertext in the public repository, does not outweigh those for one host.
 - **Ansible Vault.** Built in, but one symmetric password for every secret, which must sit on the host in a
   file, and whole-file encryption that hides which key changed in a PR.
 - **A plain `.env` on the host, as today.** Not reproducible from the repository, no history, no review.
@@ -112,12 +116,11 @@ accepted, keeping these sections, and [#8](../../prds/8-secrets-backend.md) foll
 
 ## Consequences
 
-- Option A: `sops` (pinned by version and checksum) on the host, installed by `bootstrap.sh`, and on the
-  maintainer's machine; the `community.sops` collection in `requirements.yml`; `.sops.yaml` with the
-  recipients; the [Add a secret](../guides/add-a-secret.md) guide's SOPS procedure; a bootstrap in two steps.
-  Agents never touch the encrypted files and never decrypt.
-- Option B: the `op` CLI on the host; a dedicated vault and service account; the token delivered by
-  `LoadCredential=`; the `community.general.onepassword` lookup; caching to stay inside the rate limits; the
-  guide's 1Password procedure; a review rule for new `op://` references. The agents' existing `op` deny rules
-  stay as they are.
-- Either way, the molecule scenarios pass made-up values as plain variables and never touch the backend.
+- `sops` (pinned by version and checksum) on the host, installed by `bootstrap.sh`, and on the maintainer's
+  machine; the `community.sops` collection in `requirements.yml`; `.sops.yaml` with the recipients; the
+  [Add a secret](../guides/add-a-secret.md) guide's SOPS procedure; a bootstrap in two steps for a new host
+  identity. Agents never touch the encrypted files and never decrypt.
+- Nothing of Option B is built: no `op` CLI on the host, no token file, no `LoadCredential=` in the pull
+  units. The agents' existing `op` deny rules ([ADR 0006](0006-keep-the-host-secrets-for-one-command-and-the-1password-token-out-of-what-it-starts.md))
+  stay as they are; they protect the agents' own host, not this one.
+- The molecule scenarios pass made-up values as plain variables and never touch the backend.

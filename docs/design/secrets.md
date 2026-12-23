@@ -1,27 +1,30 @@
 # Secrets
 
-Two backends were asked for; [ADR 0012](../adr/0012-choose-the-secrets-backend-sops-and-age-or-1password.md)
-weighs them, recommends **SOPS with age**, and is **Proposed: the maintainer decides**. Until it is accepted,
-the PRDs that need a secret are written so either backend fits: roles take secrets as ordinary variables, and
-only the inventory layer (vars plugin or lookup) depends on the backend.
+The backend is **SOPS with age** ([ADR 0012](../adr/0012-choose-the-secrets-backend-sops-and-age-or-1password.md),
+Accepted, decision D1); a 1Password service account was considered and rejected there. Roles take secrets as
+ordinary variables, and only the inventory layer (the `community.sops.sops` vars plugin) depends on the
+backend. The real, non-secret host values are encrypted in the same files
+([ADR 0015](../adr/0015-keep-the-real-host-values-with-the-secrets.md), decision D2).
 
-| | SOPS and age | 1Password service account |
-|---|---|---|
-| Where the secrets live | In this repository, as `*.sops.yaml` files whose values are encrypted to the host's age public key and the maintainer's | In a 1Password vault the service account can read |
-| What the host holds | One age private key, `/etc/home-server/age.key` | One service account token, `/etc/home-server/op-token`, delivered to the run by `LoadCredential=` |
-| What a run needs | Nothing outside the host: decryption is local | 1Password's API, reached over the network, within the account's rate limits |
-| Adding a secret | An agent's PR names the variable; the maintainer runs `sops` on their machine and commits the encrypted value in a commit of their own | The maintainer adds an item in 1Password, and a PR adds the reference to it |
-| Review | The PR shows which key changed, never its value, so only the maintainer may change these files | The PR shows the reference; the value's change is invisible to git, so every new reference is checked against the PRD |
-| History | Every version of every secret is in git, encrypted, forever (the repository is public) | 1Password keeps the item's history, outside git |
-| Tooling | `sops` on the host and the maintainer's machine; the `community.sops` collection | The `op` CLI on the host; the `community.general.onepassword` lookup |
+| | SOPS and age |
+|---|---|
+| Where the secrets live | In this repository, as `*.sops.yaml` files whose values are encrypted to the host's age public key and the maintainer's |
+| What the host holds | One age private key, `/etc/home-server/age.key` (root, mode `0400`, in `/etc/home-server`, mode `0700`), backed up in the maintainer's 1Password |
+| What a run needs | Nothing outside the host: decryption is local |
+| Adding a secret | An agent's PR names the variable; the maintainer runs `sops` on their machine and commits the encrypted value in a commit of their own |
+| Review | The PR shows which key changed, never its value, so only the maintainer may change these files |
+| History | Every version of every secret is in git, encrypted, forever (the repository is public) |
+| Tooling | `sops` (and `age-keygen`) on the host and the maintainer's machine; the `community.sops` collection |
 
-Either way:
+Rules:
 
-- The agents never decrypt. They hold no age private key and no 1Password token (CLAUDE.md, rule 3, and the
-  deny rules of [ADR 0006](../adr/0006-keep-the-host-secrets-for-one-command-and-the-1password-token-out-of-what-it-starts.md)
-  already refuse `op`). A change that needs a new secret names the variable in `inventories/example/` (with a
-  made-up value) and in its PRD; the maintainer adds the value.
-- **Only the maintainer changes encrypted files** (CLAUDE.md, Project rules). With SOPS, anyone can encrypt
+- The agents never decrypt. They hold no age private key (CLAUDE.md, rule 3). A change that needs a new
+  secret names the variable in `inventories/example/` (with a made-up value) and in its PRD; the maintainer
+  adds the value.
+- **The host's identity never travels on the installer's USB stick.** It is created on the host by
+  `bootstrap.sh`, or, for a reinstall, copied to `/etc/home-server/age.key` with one `scp` after the install
+  and before `bootstrap.sh` ([Install Debian on the host](../guides/install-debian.md#copy-the-age-identity)).
+- **Only the maintainer changes encrypted files** (CLAUDE.md, Project rules). Anyone can encrypt
   to the public recipients, so a PR could replace `secrets.sops.yaml` with values of its author's choosing
   (an SSH key, a password hash) that the reviewer sees only as ciphertext and the host applies as root. So
   `.sops.yaml` and every `*.sops.yaml` are changed only in the maintainer's own commits; CODEOWNERS names
@@ -40,13 +43,10 @@ Either way:
   code, read-only permissions, no secrets; #8 has the details), and the workflow is in CODEOWNERS as the
   human layer. On the maintainer's machine, a
   pre-commit hook that runs the same encrypted-values check stops a plain file before it is ever committed.
-- **Option B's counterpart:** a PR could add an `op://` reference to any item the service account can read
-  and render it somewhere readable. The vault is the host's alone, and review checks that every new
-  reference names an item the PRD lists, rendered only into a `0600` file with `no_log`.
 - **Public keys are not secrets.** `ssh_authorized_keys` (public keys, without their comments) stays in plain
-  text where review can see it, so a PR cannot slip in a key unseen; it goes in an encrypted file only if the
-  maintainer decides a public key is real data ([ADR 0015](../adr/0015-keep-the-real-host-values-with-the-secrets.md),
-  D2). The admin password hash is a secret and lives in the backend.
+  text where review can see it, so a PR cannot slip in a key unseen
+  ([ADR 0015](../adr/0015-keep-the-real-host-values-with-the-secrets.md), D2). The admin password hash is a
+  secret and lives in the backend.
 - The molecule scenarios use made-up values passed as plain variables in `converge.yml` (`changeme`,
   `example.com`), never the backend.
-- The [Add a secret](../guides/add-a-secret.md) guide is the maintainer's procedure for both.
+- The [Add a secret](../guides/add-a-secret.md) guide is the maintainer's procedure.

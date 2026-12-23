@@ -12,9 +12,9 @@ Compose file in `timothymamo/nuc-dietpi-install`. It is for the maintainer, who 
 The plan is `docs/design/` (index `docs/design/README.md`); its milestones are the PRDs `prds/5-*.md` to
 `prds/16-*.md`, each named after its issue.
 
-**Status: planning.** The design, the ADRs (0009 to 0015; 0012, 0014 and 0015 Proposed, for the maintainer to
-decide; the design's other decisions, D1 to D17, are listed in its table)
-and the PRDs are written; no role, playbook or stack exists yet.
+**Status: planning.** The design, the ADRs (0009 to 0015, all Accepted; the maintainer's decisions D1 to D17
+are recorded in `docs/design/decisions.md`) and the PRDs are written, each PRD with its issue (#5 to #16, built
+in the order issue #17 holds); no role, playbook or stack exists yet.
 
 ## Ubiquitous language
 
@@ -36,7 +36,7 @@ Use these words, in code and prose, with exactly these meanings.
 | ansible-pull run | One run of `ansible-pull` on the host by the `home-server-pull` or `home-server-pull-full` systemd service, under one lock so two never overlap: `site.yml` (or `host.yml` during a reinstall) from the tracked ref of this repository. A full run is the daily one that applies whether or not a commit arrived. |
 | bootstrap | The maintainer's one-time run of `bootstrap/bootstrap.sh` on a freshly installed host, ending in its first ansible-pull run. |
 | tracked ref | The branch or commit the host pulls: `main`, unless pinned to a full commit SHA (never a tag) in `/etc/home-server/pull.env`. |
-| secrets backend | Where secrets and real host values live: SOPS and age in the repository, or a 1Password service account ([ADR 0012](docs/adr/0012-choose-the-secrets-backend-sops-and-age-or-1password.md), Proposed). |
+| secrets backend | Where secrets and real host values live: SOPS and age in the repository ([ADR 0012](docs/adr/0012-choose-the-secrets-backend-sops-and-age-or-1password.md)). |
 | secret | A value that grants access (password, token, private key); only in the secrets backend, never in plain text in git, a default, a test or a task's output. |
 | real data | A value from the maintainer's systems (domain, address, user name, e-mail, hostname); kept out of git in plain text, like a secret. |
 | apply | Running the playbook against the host. Only the maintainer, or the host's own timer, ever applies. |
@@ -111,8 +111,7 @@ The project's own rules, which the general rules below do not cover:
   re-encrypted or deleted only in the maintainer's own commits: a reviewer cannot read what such a file holds,
   and anyone can encrypt to its recipients. An agent never touches them, even with values of its own, and a
   PR that does is refused. An agent's PR names a new secret or real value in `inventories/example/` (with a
-  made-up value) and in its PRD; the maintainer adds the encrypted value in a commit of their own. With
-  1Password instead, an agent's PR adds an `op://` reference only to an item its PRD names.
+  made-up value) and in its PRD; the maintainer adds the encrypted value in a commit of their own.
 - **Stacks are plain Compose.** `stacks/<stack>/compose.yaml` holds no Jinja and no literal host path: data
   paths start with `${APPDATA}` or `${MEDIA_ROOT}`, and any other host path or device is a variable of the
   host-path allowlist in `docs/design/compose-stacks.md`, mounted read-only unless the allowlist says otherwise. It holds no

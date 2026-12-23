@@ -21,7 +21,7 @@ autosuggestion plugins, starship and its config, the aliases, vim with pinned pl
 |---|---|---|
 | Files | `.zshrc`, `.zlogout`, `.aliases`, `.config/starship.toml`, `.vimrc`, `.gitconfig` | Dotfiles for other users |
 | Tools | starship (Debian package, or a release pinned by version and checksum with a Renovate comment), vim-plug and five plugins at pinned commits | Any plugin not in the old `.vimrc` |
-| Content | The old files' settings, minus DietPi's paths and banner; aliases naming personal hosts become variables | The `dclean` alias, per D9 |
+| Content | The old files' settings, minus DietPi's paths and banner; aliases naming personal hosts become variables | The `dclean` alias, dropped (D9) |
 
 ## Acceptance criteria
 
@@ -41,6 +41,7 @@ autosuggestion plugins, starship and its config, the aliases, vim with pinned pl
 
 ## Decisions and open questions
 
-- D9 (the `dclean` alias) of the [design](../docs/design/decisions.md#decisions-for-the-maintainer).
+- D9 of the [design](../docs/design/decisions.md#decisions-for-the-maintainer), decided: the `dclean` alias is
+  dropped.
 - The git identity is real data: its values come from the secrets backend (D2); the scenario uses
   `admin@example.com`.

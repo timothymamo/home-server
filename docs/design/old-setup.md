@@ -41,10 +41,10 @@ and where it goes. Paths on the left are the old repository's; on the right, thi
 | Old path | What it does | New home |
 |---|---|---|
 | `README.md` | Manual install and setup steps | [Bootstrap a host](../guides/bootstrap-a-host.md) and `bootstrap/bootstrap.sh` |
-| `dietpi.txt` | DietPi unattended-install answers: locale, network, SSH server, software IDs, SSH public key | Debian's installer or a preseed (D3); the public key goes to `ssh_authorized_keys`, without its comment, in plain text (or encrypted, if D2 says so); locale and time zone to `packages`. Its `AUTO_SETUP_CUSTOM_SCRIPT_EXEC` points at a script no longer in the repository: dropped |
+| `dietpi.txt` | DietPi unattended-install answers: locale, network, SSH server, software IDs, SSH public key | `bootstrap/preseed.cfg` for Debian's installer (D3, [Install Debian on the host](../guides/install-debian.md)); the public key also goes to `ssh_authorized_keys`, without its comment, in plain text (D2); locale and time zone also to `packages`. Its `AUTO_SETUP_CUSTOM_SCRIPT_EXEC` points at a script no longer in the repository: dropped |
 | `root-install-script.sh`: create user, passwordless sudo | The admin user | `users` |
 | `root-install-script.sh`: write `authorized_keys`, `PermitRootLogin no` | SSH access | `ssh` (also disables password login, as DietPi's `SOFTWARE_DISABLE_SSH_PASSWORD_LOGINS=1` did) |
-| `root-install-script.sh`: `apt install ...`, `rsyslog` | Base packages | `packages` (`build-essential` only if still needed: D7) |
+| `root-install-script.sh`: `apt install ...`, `rsyslog` | Base packages | `packages`: the whole old list, as today (D7), apart from Docker's packages (`docker`) |
 | `root-install-script.sh`: starship `curl \| sh` | The prompt | `dotfiles` (Debian's `starship` package, or a release pinned by checksum) |
 | `root-install-script.sh`: append to `/etc/fstab`, `mount` | The NAS's two CIFS shares | `mounts` (systemd mount units, credentials file from the backend) |
 | `root-install-script.sh`: `cp -R /mnt/backup/.../config` | Restore the services' config data | Cut-over PRD (#16): a one-time restore into `/srv/appdata`, by the maintainer, path for path ([appdata layout](compose-stacks.md#appdata-layout)) |
@@ -53,7 +53,7 @@ and where it goes. Paths on the left are the old repository's; on the right, thi
 | `root-install-script.sh`: vim-plug and five plugins cloned at their default branch | Vim plugins | `dotfiles` (each plugin pinned to a commit) |
 | `root-install-script.sh`: `usermod -aG docker`, `systemctl enable docker` | Docker access | `docker` |
 | `root-install-script.sh`: `ExecStartPre=/bin/sleep 15` in Docker's unit ("DID NOT WORK") | Start Docker after the NAS | `docker` (a drop-in with `RequiresMountsFor=` the shares' paths) |
-| `root-install-script.sh`: `chown -R` of the home ("DOESN'T ALWAYS WORK") | Ownership | Each role sets owner, group and mode on what it writes |
+| `root-install-script.sh`: `chown -R` of the home ("DOESN'T ALWAYS WORK") | Ownership | Each role sets owner, group and mode on what it writes; the restored appdata gets its owners from the restore script ([ownership plan](ownership.md#service-account-and-file-ownership)) |
 | `user-install-script.sh`: `ssh-keygen` (ed25519 and RSA), `~/.ssh/config` for GitHub | Keys for the user to push to GitHub from the host | Dropped: the host only pulls over HTTPS; no private key is made on the host (D8) |
 | `user-install-script.sh`: docker zsh completion | Shell completion | `dotfiles` |
 | `user-install-script.sh`: `chsh` to zsh | Login shell | `users` (`users_admin_shell`) |
@@ -62,7 +62,7 @@ and where it goes. Paths on the left are the old repository's; on the right, thi
 | `user-install-script.sh`: `docker compose up` | Start the services | `compose_stacks` |
 | `user-install-script.sh`: iptables rules between two bridge networks ("UNSURE IF NEEDED") | Cross-network traffic | Dropped: services that must talk share an external network |
 | `user-install-script.sh`: `passwd`, `poweroff --reboot` | Set a password, reboot | `users` (`users_admin_password_hash` from the backend); reboots only when the maintainer chooses |
-| `.zshrc`, `.zlogout`, `.aliases`, `.vimrc`, `.config/starship.toml` | The admin user's shell environment | `roles/dotfiles/files/` or `templates/` (aliases with personal hosts become variables; `dclean`, which prunes volumes, is dropped or renamed so it is not typed by accident: D9) |
+| `.zshrc`, `.zlogout`, `.aliases`, `.vimrc`, `.config/starship.toml` | The admin user's shell environment | `roles/dotfiles/files/` or `templates/` (aliases with personal hosts become variables; `dclean`, which prunes volumes, is dropped: D9) |
 | `.gitconfig-example` | Git config template | `roles/dotfiles/templates/gitconfig.j2` |
 | `.smbcredentials-example` | SMB credentials template | `roles/mounts/templates/smb-credentials.j2` |
 | `fstab-example` | Reference fstab (LVM root, swap, tmpfs, NAS) | Only the NAS lines matter: `mounts`. The rest is the installer's |
@@ -96,8 +96,7 @@ Found while reading the old repository. Each is fixed by the role or stack named
    (Dropped; shared external networks.)
 6. The backup passes `--rsh` to a local copy, has a stray `file.txt` argument, `exit -1`, and copies the live
    InfluxDB and SQLite databases while they are written. (`backup`: it stops the services that write a
-   database for the copy and starts them after, per D16; with D16's other option, only InfluxDB is consistent
-   and this defect is fixed only in part, which #15 then says.)
+   database for the copy and starts them after, per D16(a).)
 7. The fstab comment says the SMB credentials file does not work and a username and password go in the line
    itself. (`mounts`: a root-only credentials file with systemd mount units.)
 8. Several variables the Compose file reads are missing from `.env-example` (the ACME e-mail, the WireGuard
@@ -106,6 +105,6 @@ Found while reading the old repository. Each is fixed by the role or stack named
 9. The gluetun WireGuard private key is read from a variable named for a token. (The media stack names it
    for what it is.)
 10. Telegraf runs with a hard-coded Docker group ID. (Read from the host's facts.)
-11. The Traefik dashboard is served without authentication on plain HTTP. (The proxy stack puts it behind
-    Authelia on HTTPS or drops it: D12.)
+11. The Traefik dashboard is served without authentication on plain HTTP. (The proxy stack turns it off; turned
+    on, it is a name reached only at home or over the VPN: [exposure](security-model.md#exposure).)
 12. The vim plugins and their manager are cloned at whatever their default branch holds. (`dotfiles`, pinned.)

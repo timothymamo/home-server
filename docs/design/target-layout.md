@@ -5,15 +5,17 @@ planned.
 
 ```
 ansible.cfg                   Settings for ansible-pull on the host: roles path, inventory, the vars plugins
-requirements.yml              The collections the playbooks use, pinned by version (community.docker and the
-                              secrets backend's collection)
-.sops.yaml                    With SOPS (D1): the age recipients; changed only by the maintainer
+requirements.yml              The collections the playbooks use, pinned by version (community.docker and
+                              community.sops)
+.sops.yaml                    The age recipients (D1); changed only by the maintainer
 .github/CODEOWNERS            The maintainer owns bootstrap/, roles/pull/, ansible.cfg, requirements.yml,
                               inventories/home/, .sops.yaml and *.sops.yaml (#5)
 bootstrap/
-  bootstrap.sh                Run by the maintainer on a fresh host, in two steps: installs git, sops or op
-                              and a pinned ansible-core, places or creates the backend's key and writes
-                              /etc/home-server/pull.env; then, with --pull, the first ansible-pull run
+  preseed.cfg                 The Debian 13 installer's answers, with placeholders the maintainer fills in
+                              before installing; downloads bootstrap.sh, never runs it
+  bootstrap.sh                Run by the maintainer on a fresh host, in two steps: installs git, age, sops
+                              and a pinned ansible-core, checks the copied age identity or creates one, and
+                              writes /etc/home-server/pull.env; then, with --pull, the first ansible-pull run
   requirements-host.txt       ansible-core and its dependencies for the host, pinned by version and SHA-256
 playbooks/
   site.yml                    The playbook ansible-pull runs: imports host.yml, then services.yml
@@ -48,7 +50,7 @@ On the host:
 /etc/home-server/                   Root only, mode 0700
 /etc/home-server/pull.env           Repository URL, ref, playbook, inventory and limit for ansible-pull (no
                                     secret), mode 0644
-/etc/home-server/<backend key>      age.key or op-token: root only, mode 0400
+/etc/home-server/age.key            The host's age identity: root only, mode 0400
 /etc/home-server/gnupg/             With commit verification (D5): root's keyring with GitHub's web-flow key,
                                     mode 0700
 /etc/home-server/restore-pending    Only during a reinstall: written by bootstrap.sh --host-only, removed by

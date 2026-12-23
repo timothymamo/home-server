@@ -1,6 +1,7 @@
 # 0014. Run the host on plain Debian 13 rather than DietPi
 
-- Status: **Proposed. This is a decision for the maintainer**; the recommendation is Debian 13.
+- Status: Accepted (the maintainer chose Debian 13 on 2026-12-23, decision D3 of the
+  [design](../design/decisions.md#decisions-for-the-maintainer))
 - Date: 2026-12-23
 
 ## Context
@@ -13,8 +14,9 @@ The host runs DietPi, a Debian derivative with its own installer (`dietpi.txt`),
 
 ## Decision
 
-**Recommended: reinstall the host with plain Debian 13 (trixie), minimal, with an SSH server, and let the
-roles do everything DietPi's scripts did.**
+**Reinstall the host with plain Debian 13 (trixie), minimal, with an SSH server, and let the roles do
+everything DietPi's scripts did.** The install itself is a preseeded Debian installer
+([Install Debian on the host](../guides/install-debian.md)), which replaces `dietpi.txt`.
 
 ## Alternatives considered
 
@@ -28,5 +30,5 @@ roles do everything DietPi's scripts did.**
 - The cut-over ([#16](../../prds/16-cut-over-and-decommission.md)) is a reinstall, not an in-place
   conversion; the services' data comes back from the NAS.
 - The dotfiles lose DietPi's login banner and paths.
-- If the maintainer keeps DietPi, this record is rewritten to that choice before it is accepted, and the
-  `packages` role must undo DietPi's logging default.
+- The files the old setup wrote as DietPi's default user, and the NAS mounts it owned, change owner in the
+  cut-over ([ownership plan](../design/ownership.md#service-account-and-file-ownership)).

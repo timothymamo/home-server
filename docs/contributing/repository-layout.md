@@ -6,7 +6,8 @@ agents' environment. [Architecture](../architecture.md) explains why the code is
 The folders marked "planned" come with the migration PRDs ([design](../design/target-layout.md#target-layout)).
 
 ```
-bootstrap/                    Planned: the one-time bootstrap script and the host's pinned ansible-core
+bootstrap/                    The Debian installer's preseed (preseed.cfg); planned: the one-time bootstrap
+                              script and the host's pinned ansible-core
 stacks/                       Planned: one Compose project per stack (proxy, monitoring, media, home_automation)
 roles/                        The roles; roles/example is the template's, to be replaced
 playbooks/, inventories/      Playbooks and inventories (when the project has them; never used by agents on real hosts)

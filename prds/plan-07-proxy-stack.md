@@ -49,7 +49,11 @@ and every admin UI behind Authelia on HTTPS, reachable from the network only thr
   non-loopback address: wg-easy's UI and fail2ban-ui bind `127.0.0.1` only, if at all (which holds on Docker
   Engine 28.0 or later, D6).
 - [ ] Then, if D13 chooses the socket proxy, only the socket proxy mounts `${DOCKER_SOCKET}`; it allows only
-  `_ping`, `version`, `info`, containers, networks and events, all read, and nothing that writes; it joins only
+  `GET` on `/_ping`, `/version`, `/info`, `/containers/json`, `/containers/{id}/json`, `/networks`,
+  `/networks/{id}` and `/events`, filtered by method and exact path (the
+  [design's allowlist](../docs/design.md#containers-with-host-access)), and nothing else: through it,
+  `GET /containers/{id}/archive?path=/` and `GET /containers/{id}/export` are refused, as are `logs`,
+  `attach` (including `/attach/ws`), `top`, `changes` and anything that writes; it joins only
   the stack's own `internal: true` network, which only it and Traefik join (never `proxy-net`,
   `media-net` or `monitoring-net`); Traefik's Docker endpoint is `${DOCKER_HOST}` and Traefik mounts no
   socket. The PRD's last section records that the proxy still lets Traefik read every container's

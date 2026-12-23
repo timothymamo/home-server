@@ -37,7 +37,12 @@ change and rotate one; the agents and the tests never need the backend.
 - [ ] Given Option A, then CI has two required checks on `main`: one fails when any value in a `*.sops.yaml`
   is not encrypted, the other fails a PR that changes `.sops.yaml` or a `*.sops.yaml` unless its author is the
   maintainer; a test PR from the agents' account that touches one fails, and CODEOWNERS names the maintainer
-  for the workflow that runs them.
+  for the workflow that runs them. The author check looks at the author of every commit in the PR, not only
+  the PR's author (a writer could push into an open maintainer PR). Since a `pull_request` workflow runs the
+  PR's own copy, the check runs from the base branch's copy (`pull_request_target` with no checkout of the
+  PR's code, `permissions: contents: read, pull-requests: read`, the changed files and the commits' authors
+  from the API), or else it also fails any PR that changes that workflow file unless the maintainer wrote
+  every commit.
 - [ ] Given D17's recommendation, then the ruleset's only bypass is the maintainer's account in the mode "for
   pull requests only", and the guide has the maintainer merge an encrypted-value PR on GitHub only once its
   checks pass.
@@ -61,7 +66,9 @@ change and rotate one; the agents and the tests never need the backend.
 
 1. [ ] The maintainer accepts ADR 0012 with one option (status Accepted), and decides D2 (ADR 0015) and D17.
 2. [ ] The backend's wiring: configuration, the variable names in `inventories/example/`, bootstrap step,
-   guide (an agent's PR).
+   guide (an agent's PR); with Option A, the CI workflow under `.github/workflows/` with its two checks
+   (encrypted values, and the author of changes to encrypted files), the workflow file added to CODEOWNERS;
+   the maintainer then makes both checks required on `main`.
 3. [ ] The plan-02 and plan-03 values put in the backend: `.sops.yaml` and the encrypted files, or the vault
    (the maintainer, in commits of their own).
 

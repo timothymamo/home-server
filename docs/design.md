@@ -143,10 +143,12 @@ On the host:
 /etc/home-server/restore-pending    Only during a reinstall: written by bootstrap.sh --host-only, removed by
                                     the maintainer after the restore; the backup refuses to run while it exists
 /var/lib/home-server/checkout/      ansible-pull's working copy of this repository: root, mode 0700
-/var/lib/home-server/last-success   Timestamp of the last successful run (read by monitoring)
+/var/lib/home-server/last-success   Timestamp of the last successful run: root, mode 0644, so Telegraf's own
+                                    uid can read it (read by monitoring)
 /run/home-server/                   Root only, mode 0700 (RuntimeDirectory= of the pull units)
 /run/home-server/pull.lock          The lock both pull services and bootstrap.sh --pull take, so two runs
                                     never overlap
+/var/cache/home-server/             Root, mode 0755
 /var/cache/home-server/plex-transcode/  Plex's transcoding scratch space: Plex's PUID:PGID, mode 0700
 /opt/home-server/                   Root-owned, mode 0755, nothing in it writable by the admin user
 /opt/home-server/venv/              The pinned ansible-core, root-owned
@@ -176,7 +178,7 @@ scenario proves. Variable names follow the `ansible-implement` skill: they start
 | `mounts` | Writes `/etc/home-server/smb-credentials` (0600, from the secrets backend) and a systemd `.mount` and `.automount` per share | `mounts_shares` (list: remote, path, options), `mounts_smb_username`, `mounts_smb_password` (secret) | The credentials file's mode and the unit files' content; mounting itself cannot run in a container |
 | `backup` | Installs a script and a systemd timer that copies `/srv/appdata` to the NAS with `rsync`, stopping the services that write a database first (D16) and starting them after, refusing an unmounted destination, an empty source or a pending restore (`/etc/home-server/restore-pending`), keeping dated logs and pruning old ones | `backup_source`, `backup_destination`, `backup_schedule`, `backup_log_retention_days`, `backup_quiesce`, `backup_restore_marker` | The script and units' content; the script's logic run against folders inside the container, including the refusals |
 | `docker` | Installs Docker Engine and the Compose plugin at pinned versions, writes `daemon.json` (log rotation), adds a drop-in so Docker starts after the NAS's mounts (`RequiresMountsFor=`); adds `docker_users` to the `docker` group, empty by default (D15) | `docker_version` (Engine 28.0 or later, D6), `docker_compose_version`, `docker_daemon_options`, `docker_users`, `docker_requires_mounts` | Packages and versions, `daemon.json`, the drop-in's content; the daemon is not started in the container |
-| `compose_stacks` | Creates the shared networks and the allowlist's writable folder, copies each enabled stack's folder to `/opt/home-server/stacks/<stack>`, renders its `.env` from variables and secrets, runs `docker compose up` for each stack, in order, only when something changed, and takes down the stacks listed as absent | `compose_stacks_enabled` (ordered list), `compose_stacks_absent`, `compose_stacks_networks`, `compose_stacks_env` (per stack, may hold secrets), `compose_stacks_appdata_root` | The files and `.env` modes; `docker compose config` passes for each stack with the example values |
+| `compose_stacks` | Creates the shared networks and the allowlist's writable folder, copies each enabled stack's folder to `/opt/home-server/stacks/<stack>`, renders its `.env` from variables and secrets and, where a stack asks for one, each secret as a file beside it, runs `docker compose up` for each stack, in order, only when something changed, and takes down the stacks listed as absent | `compose_stacks_enabled` (ordered list), `compose_stacks_absent`, `compose_stacks_networks`, `compose_stacks_env` (per stack, may hold secrets; the writable folder is `compose_stacks_env.media.PLEX_TRANSCODE_DIR`), `compose_stacks_secret_files` (per stack, secrets rendered as files), `compose_stacks_appdata_root` | The files and `.env` modes; `docker compose config` passes for each stack with the example values |
 
 The order in `playbooks/site.yml` follows the dependencies: `pull` first (so a broken later role never leaves
 the host without its timer), then `users`, `ssh`, `packages`, `dotfiles`, `mounts`, `backup`, `docker` and
@@ -270,8 +272,8 @@ Rules that follow from splitting one Compose file into four projects:
 - **No time zone in each service.** `TZ=${TZ}` from `.env`, set from `packages_timezone`.
 - **Files a service mounts from the repository** (fail2ban's `seed-config.sh`, jails and filters,
   `telegraf.conf`) live beside the stack's `compose.yaml` and are mounted by relative path, as today.
-- **IDs from the host.** Telegraf's hard-coded Docker group ID and the `PUID`/`PGID` of 1000 become `.env`
-  values the role reads from the host's facts.
+- **IDs from the host.** Telegraf's hard-coded Docker group ID (under D13(b) only) and the `PUID`/`PGID` of
+  1000 become `.env` values the role reads from the host's facts.
 - **Secrets as files where the image allows.** A secret a service reads from `.env` is in its container's
   environment, which `docker inspect` (and so anything that can read the Docker API) shows. Where an image
   reads a secret from a file (Compose `secrets:`, or a `*_FILE` variable), the stack uses that, with the
@@ -296,7 +298,7 @@ here in the same PR. Device paths under `devices:` are variables in the same way
 | `HOST_PROC` | `/proc` | monitoring: `telegraf` | read-only | Host CPU, memory, network and process metrics (`HOST_PROC` in Telegraf) |
 | `HOST_SYS` | `/sys` | monitoring: `telegraf` | read-only | Host hardware and disk I/O metrics (`HOST_SYS` in Telegraf) |
 | `HOST_OS_RELEASE` | `/etc/os-release` | monitoring: `telegraf` | read-only | The host's OS in the metrics' tags |
-| `HOST_ROOTFS` | `/` | monitoring: `telegraf`, only if plan-08 shows the disk input needs it | read-only; uid 0 in the container would read root-only files (`age.key`, `op-token`, every `.env`), so Telegraf runs as a non-root uid (plan-08) | Disk usage of the host's filesystems (`/hostfs` today); plan-08 prefers the narrower mounts above |
+| `HOST_ROOTFS` | `/` | monitoring: `telegraf`, only if plan-08 shows the disk input needs it | read-only; uid 0 in the container would read root-only files (`age.key`, `op-token`, every `.env`), so Telegraf runs as a dedicated non-root uid:gid that no other service uses and that owns no host file, never `PUID` or the admin user's (plan-08) | Disk usage of the host's filesystems (`/hostfs` today); plan-08 prefers the narrower mounts above |
 | `LAST_SUCCESS_FILE` | `/var/lib/home-server/last-success` | monitoring: `telegraf` | read-only | The age of the last good ansible-pull run |
 | `HOST_MACHINE_ID` | `/etc/machine-id` | media: `notifiarr` | read-only (read-write today) | Notifiarr's stable client ID |
 | `TUN_DEVICE` | `/dev/net/tun` | media: `gluetun` (device) | device | The VPN tunnel |
@@ -385,15 +387,18 @@ how it runs. The user guide [How ansible-pull runs](guides/ansible-pull.md) is t
 
    ```bash
    systemd-run --unit=home-server-pull-bootstrap --wait --pipe --collect \
+     -p Environment=HOME_SERVER_PLAYBOOK=playbooks/site.yml \
      -p EnvironmentFile=/etc/home-server/pull.env \
      -p RuntimeDirectory=home-server -p RuntimeDirectoryMode=0700 -p RuntimeDirectoryPreserve=yes \
      -p Environment=SOPS_AGE_KEY_FILE=/etc/home-server/age.key \
-     -p LoadCredential=op-token:/etc/home-server/op-token \
-     /usr/bin/flock /run/home-server/pull.lock /opt/home-server/venv/bin/ansible-pull ...
+     /usr/bin/flock /run/home-server/pull.lock /opt/home-server/venv/bin/ansible-pull \
+     --url '${HOME_SERVER_REPO}' --checkout '${HOME_SERVER_REF}' ... '${HOME_SERVER_PLAYBOOK}'
    ```
 
-   (the `SOPS_AGE_KEY_FILE` property with Option A, the `LoadCredential=` property with Option B; the
-   command is the services' command below). So the first run takes the same lock, and gets the backend's key
+   The `SOPS_AGE_KEY_FILE` property is Option A's; with Option B the script passes
+   `-p LoadCredential=op-token:/etc/home-server/op-token` in its place, never both, since `LoadCredential=`
+   of a missing file fails the unit. The values are single-quoted so that systemd expands them from
+   `EnvironmentFile=`, not the root shell; the command is the services' command below. So the first run takes the same lock, and gets the backend's key
    the same way, as every later run: the token is never exported into a shell or put on a command line. That
    run installs the `pull` role's units, and from then on the host keeps itself in sync.
 
@@ -575,9 +580,13 @@ Several services keep the host access they have today; each is a decision, not a
   mount does not limit the API: whoever controls either container controls Docker, which is root on the host,
   and the host holds the backend's key. Decision [D13](#decisions-for-the-maintainer): a filtering socket
   proxy that allows only the read endpoints each client calls, or the risk accepted as it is today.
-  - The proxy's allowlist is `_ping`, `version` and `info` (both clients call them first and fail without
-    them), containers (list, inspect and, for Telegraf, stats), networks and events, all read; nothing that
-    creates, changes or execs.
+  - The proxy's allowlist is by method and exact path, not by section: `GET` on `/_ping`, `/version` and
+    `/info` (both clients call them first and fail without them), `/containers/json`, `/containers/{id}/json`,
+    `/containers/{id}/stats` (Telegraf's proxy only), `/networks`, `/networks/{id}` and `/events`; nothing
+    else. A `GET` under `/containers/` is not therefore read-only in effect: `archive` (what `docker cp`
+    reads, mounted paths included), `export` (the whole filesystem), `logs`, `attach` (including
+    `/attach/ws`), `top` and `changes` are refused. So the proxy must filter by path (a regex allowlist, for
+    example); one that allows a whole section such as "containers, read" does not qualify.
   - It stops a compromised Traefik from being root on the host through the API, but not from reading
     secrets: `GET /containers/{id}/json`, which Traefik's provider needs, returns every container's
     `Config.Env`, so every secret a stack passes as an environment variable. Hence the rule to pass secrets as
@@ -595,11 +604,14 @@ Several services keep the host access they have today; each is a decision, not a
   network, `NET_ADMIN`, `NET_RAW`), `wg-easy` (`NET_ADMIN`, `SYS_MODULE`) and `gluetun` (`NET_ADMIN`, the tun
   device). Decision [D14](#decisions-for-the-maintainer): carry them over as accepted debt and narrow them in
   a later PRD, or narrow each in its stack's PRD now. `telegraf` (privileged today, with the host's root
-  filesystem) is not part of D14: whatever D14 decides, plan-08 drops its `privileged`, runs it as a non-root
-  uid, and gives it the narrow read-only mounts of the [allowlist](#host-path-allowlist) (`/proc`, `/sys`,
-  `/etc/os-release`) instead of `/` (kept read-only only if its disk input needs it, and then readable only
-  as that non-root uid): a privileged Telegraf is root on the host, and a uid-0 one with `/` mounted reads
-  the backend's key.
+  filesystem) is not part of D14: whatever D14 decides, plan-08 drops its `privileged`, runs it as a
+  dedicated uid:gid (the image's own `telegraf` user, or `TELEGRAF_UID`/`TELEGRAF_GID` in `.env`) that no
+  other service uses and that owns no host file, never `PUID`, the admin user's uid or gid 0, and gives it
+  the narrow read-only mounts of the [allowlist](#host-path-allowlist) (`/proc`, `/sys`, `/etc/os-release`)
+  instead of `/` (kept read-only only if its disk input needs it, and then readable only as that uid): a
+  privileged Telegraf is root on the host, a uid-0 one with `/` mounted reads the backend's key, and one
+  running as `PUID` with the host's `/proc` reads `/proc/<pid>/environ` and `/proc/<pid>/root` of every
+  media service, so their secrets.
 - **The admin user in the `docker` group** is root without a password (`docker run -v /:/host ...`): it
   could read the backend's key and every `.env`, and change what root runs next. It undoes the password on
   `sudo` (defect 3's fix) and the root-only modes above. Decision [D15](#decisions-for-the-maintainer): no
@@ -760,8 +772,8 @@ Each needs the maintainer's choice before the PRD it blocks starts. The recommen
 | D10 | Backup method | rsync of `/srv/appdata` to the NAS, as today, fixed; restic with snapshots | **rsync first** (parity, the cut-over relies on the NAS copy's layout), restic as a later PRD | plan-11 |
 | D11 | Failure notification | Mail through `mailutils`; a push service | **Mail** to start (the host already sends it), a push service later | plan-01 |
 | D12 | Transport of the LAN-only names (the old `.home` suffix) and their admin UIs ([security model](#the-lan-only-names)) | (a) plain HTTP on the LAN, recorded as an accepted risk: Authelia then protects nothing against the LAN; (b) HTTPS on the LAN-only names: names under the public domain resolved only on the LAN, with the certificate the DNS challenge already issues, nothing exposed; (c) HTTPS from an internal CA, its root installed on every client | **(b)**, with a **wildcard certificate** (`*.<domain>`, which the DNS challenge allows) rather than one per name, so the LAN-only names never appear in the public Certificate Transparency logs; Authelia in front of the Traefik dashboard and every admin UI, on HTTPS only; `home.arpa` for any name that stays LAN-only without HTTPS. Until it is built, (a) is the recorded risk and no doc claims Authelia protects an HTTP route | plan-07, plan-08 |
-| D13 | The Docker socket in Traefik (internet-facing) and Telegraf ([security model](#containers-with-host-access)) | (a) a filtering socket proxy per stack that needs one (the proxy stack for Traefik, a second instance in the monitoring stack for Telegraf), each on an `internal: true` network only it and its client join, allowing only `_ping`, `version`, `info`, containers, networks and events (read), with the client's `DOCKER_HOST` pointing at it; (b) the socket mounted as today, recorded as an accepted risk | **(a)**: a compromise of Traefik should not be root on the host, which holds the key to every secret. It does not stop the disclosure of every container's environment (`GET /containers/{id}/json` returns `Config.Env`), so stacks pass secrets as files where the image allows. It is the control for Traefik; Telegraf's host exposure is handled by plan-08 dropping its `privileged` and `/` mount (D14 row) | plan-06 (out of scope until decided), plan-07, plan-08 |
-| D14 | Privileged containers, host networking and added capabilities (Home Assistant, ESPHome, Plex, fail2ban, wg-easy, gluetun) | (a) carry them over as today, recorded as accepted debt, narrowed in a later PRD; (b) narrow each in its stack's PRD (devices and capabilities instead of `privileged`) | **(a)**: the migration keeps behaviour; each stack PRD lists what it keeps, and a hardening PRD follows plan-12. Telegraf is outside this decision: plan-08 drops its `privileged`, runs it as a non-root uid and replaces the `/` mount with `/proc`, `/sys` and `/etc/os-release` read-only (keeping `/` only if its disk input needs it), whatever D14 decides | plan-07, plan-09, plan-10 |
+| D13 | The Docker socket in Traefik (internet-facing) and Telegraf ([security model](#containers-with-host-access)) | (a) a filtering socket proxy per stack that needs one (the proxy stack for Traefik, a second instance in the monitoring stack for Telegraf), each on an `internal: true` network only it and its client join, filtering by method and exact path and allowing only `GET` on `/_ping`, `/version`, `/info`, `/containers/json`, `/containers/{id}/json`, `/containers/{id}/stats` (Telegraf's proxy only), `/networks`, `/networks/{id}` and `/events` (never `archive`, `export`, `logs`, `attach`, `top` or `changes`), with the client's `DOCKER_HOST` pointing at it; (b) the socket mounted as today, recorded as an accepted risk | **(a)**: a compromise of Traefik should not be root on the host, which holds the key to every secret. It does not stop the disclosure of every container's environment (`GET /containers/{id}/json` returns `Config.Env`), so stacks pass secrets as files where the image allows; that rule holds only while the proxy refuses `archive` and `export`, which would read those files. It is the control for Traefik; Telegraf's host exposure is handled by plan-08 dropping its `privileged` and `/` mount (D14 row) | plan-06 (out of scope until decided), plan-07, plan-08 |
+| D14 | Privileged containers, host networking and added capabilities (Home Assistant, ESPHome, Plex, fail2ban, wg-easy, gluetun) | (a) carry them over as today, recorded as accepted debt, narrowed in a later PRD; (b) narrow each in its stack's PRD (devices and capabilities instead of `privileged`) | **(a)**: the migration keeps behaviour; each stack PRD lists what it keeps, and a hardening PRD follows plan-12. Telegraf is outside this decision: plan-08 drops its `privileged`, runs it as a dedicated non-root uid (never `PUID`) and replaces the `/` mount with `/proc`, `/sys` and `/etc/os-release` read-only (keeping `/` only if its disk input needs it), whatever D14 decides | plan-07, plan-09, plan-10 |
 | D15 | The admin user in the `docker` group (root without a password) | (a) no member by default (`docker_users: []`), the maintainer uses `sudo docker`; (b) the admin user in `docker`, as today, recorded as an accepted risk that undoes defect 3's fix and the root-only modes | **(a)** | plan-06 |
 | D16 | Backup consistency for the services that write a database (InfluxDB, and the SQLite databases of the \*arr services, Grafana, Plex, Tautulli, Home Assistant and others) | (a) stop the listed services (`backup_quiesce`) for the copy and start them after: a few minutes' nightly downtime; (b) quiesce InfluxDB only and say SQLite copies may be inconsistent; (c) `sqlite3 .backup` of each database file first | **(a)**: simple, covers every database, and the copy is restorable as it is | plan-11 |
 | D17 | How the maintainer's own commits (the encrypted values, `.sops.yaml`) reach `main`, given a required review that nobody else can give | (a) a ruleset bypass for the maintainer's account alone, in the mode **"for pull requests only"**: the maintainer opens a PR from a branch and merges it on GitHub without a second review, so CI (gitleaks, the encrypted-values and author checks) runs on it and the merge commit is web-flow-signed, which keeps D5 working; (a') the same bypass in the mode "always", allowing a direct push: no CI before the commit is on `main` (a plain file saved by mistake is public at once, and the host runs it within 30 minutes), and D5 would need the maintainer's own signing key pinned beside the web-flow key, with its rotation; (b) a second human reviewer; (c) Option B (1Password), where values never pass through git. In (a) and (a') the bypass applies repository-wide to that account and every token of it, never to an App, the bot or an agent, so its use for those commits only is procedure; the account has 2FA and no classic personal access token with `repo` scope on a shared machine | **(a)** if D1 is SOPS; the maintainer merges such a PR only once its checks pass, since the bypass would also let a failing check through | plan-01 (the preconditions), plan-04 |

@@ -15,7 +15,8 @@ reports failure only in a log on the NAS. The cut-over (plan-12) depends on a go
 The `backup` role ([ADR 0009](../docs/adr/0009-configure-the-host-with-ansible-roles.md)) copies
 `/srv/appdata` to the NAS's backup share every night with `rsync`, after stopping the services that write a
 database (D16) and starting them again after, keeps a dated log there for `backup_log_retention_days`, refuses
-to copy into an unmounted destination or from an empty source, and notifies the maintainer when it fails. The
+to copy into an unmounted destination or from an empty source, or while a restore is pending
+(`/etc/home-server/restore-pending`), and notifies the maintainer when it fails. The
 stacks it quiesces are the Compose projects of [ADR 0011](../docs/adr/0011-deploy-one-compose-project-per-stack-with-ansible.md).
 
 ## Scope

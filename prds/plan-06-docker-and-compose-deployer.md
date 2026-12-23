@@ -21,7 +21,7 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
 | | In scope | Out of scope |
 |---|---|---|
 | `docker` | Packages at pinned versions, Engine 28.0 or later (source per D6, with a Renovate comment), `daemon.json` (log rotation), a drop-in with `RequiresMountsFor=` the shares, `docker_users` in the `docker` group, empty by default (D15) | Rootless Docker; the socket proxy itself (a service of the proxy stack, plan-07, if D13 chooses it) |
-| `compose_stacks` | Shared networks, copying stacks, rendering `.env` (`0600`), `docker_compose_v2` per stack in order, `compose_stacks_absent` | Any real stack (plan-07 onwards); a `hello` test stack lives under `molecule/` only |
+| `compose_stacks` | Shared networks, copying stacks, rendering `.env` (`0600`), rendering stack secrets as files beside it where a stack asks for one (`compose_stacks_secret_files`), creating the allowlist's writable folder (`PLEX_TRANSCODE_DIR`: owner and mode per the [allowlist](../docs/design.md#host-path-allowlist), failing on a symlink), `docker_compose_v2` per stack in order, `compose_stacks_absent` | Any real stack (plan-07 onwards); a `hello` test stack lives under `molecule/` only |
 | Dependency | `community.docker` in `requirements.yml`, with the reason in the commit | Other collections |
 
 ## Acceptance criteria
@@ -41,6 +41,11 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
   `compose.yaml` and a `.env` of mode `0600`, owner root, with each variable of `compose_stacks_env[<stack>]`,
   and `docker compose config` in that folder passes.
 - [ ] Then a variable marked secret never appears in the converge output (`no_log`).
+- [ ] Then each secret file of `compose_stacks_secret_files[<stack>]` is rendered beside the stack's `.env`,
+  owner root and readable only by root and the service's own uid.
+- [ ] Then, with `PLEX_TRANSCODE_DIR` set, `/var/cache/home-server` is root, mode `0755`, and the folder is
+  the media stack's `PUID`:`PGID`, mode `0700`; when the path is a symlink the role fails and changes
+  nothing.
 - [ ] Converged twice, the second run reports no change.
 - [ ] Given a stack listed in neither `compose_stacks_enabled` nor `compose_stacks_absent`, then the role
   leaves it alone.
@@ -50,7 +55,8 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
 ## Milestones
 
 1. [ ] The `docker` role and `molecule/docker/`.
-2. [ ] The `compose_stacks` role and `molecule/compose_stacks/`, with the shared networks.
+2. [ ] The `compose_stacks` role and `molecule/compose_stacks/`, with the shared networks, the secret files
+   and the allowlist's writable folder.
 
 ## Decisions and open questions
 

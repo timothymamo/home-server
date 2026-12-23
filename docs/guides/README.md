@@ -7,6 +7,6 @@ maintainer's alone: the agents never run Ansible against one.
 
 1. [Bootstrap a host](bootstrap-a-host.md): from a fresh install to a host that applies the repository to
    itself.
-2. [How ansible-pull runs](ansible-pull.md): the timer, the logs, failures, pinning and rolling back.
+2. [How ansible-pull runs](ansible-pull.md): the services and timers, the logs, failures, pinning and rolling back.
 3. [Add a service to a stack](add-a-service.md): the change, its test and its rollout.
 4. [Add a secret](add-a-secret.md): with SOPS and age, or with 1Password, whichever ADR 0012 settles on.

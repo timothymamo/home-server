@@ -1,4 +1,4 @@
-# PRD plan-01: Repository skeleton, bootstrap and the ansible-pull timer
+# PRD plan-01: Repository skeleton, bootstrap and the ansible-pull services and timers
 
 **Status:** Draft
 **Issue:** none yet. Opened when the maintainer accepts the plan (issue #2); the file is then renamed
@@ -8,8 +8,8 @@
 
 The host is configured by hand-run scripts and nothing keeps it in step with the repository. Before any role
 can configure the host, the repository needs the skeleton every later PRD builds on (a playbook, inventories,
-`ansible.cfg`, pinned collections), a way to bring a fresh host under management, and the timer that keeps
-applying `main` ([ADR 0010](../docs/adr/0010-sync-the-host-with-ansible-pull-and-no-control-machine.md)).
+`ansible.cfg`, pinned collections), a way to bring a fresh host under management, and the ansible-pull
+services and timers that keep applying `main` ([ADR 0010](../docs/adr/0010-sync-the-host-with-ansible-pull-and-no-control-machine.md)).
 
 ## Outcome
 
@@ -55,7 +55,8 @@ logs to the journal, and tells the maintainer when a run fails. At this point th
 - [ ] Then `/var/lib/home-server/checkout` is mode `0700`, and `/opt/home-server`, its `venv` and `stacks` are
   owned by root, mode `0755` or tighter, with nothing under them writable by group or others.
 - [ ] Then the failure unit runs `pull_notify_command` with the failed unit's name and the end of its journal,
-  and each service writes `/var/lib/home-server/last-success` on success only.
+  and each service writes `/var/lib/home-server/last-success` on success only, owner root, mode `0644`, so
+  Telegraf's dedicated non-root uid (plan-08) can read it; `/var/lib/home-server` itself is mode `0755`.
 - [ ] Given `bootstrap/bootstrap.sh`, then `shellcheck` passes (`make lint-core`); it refuses to run as a
   user other than root; it never pipes a download into a shell; it sets `umask 077` before it writes a key and
   reads a pasted key with `read -rs`; without `--pull` it stops after writing `pull.env`, before any
@@ -63,7 +64,16 @@ logs to the journal, and tells the maintainer when a run fails. At this point th
   the services' properties (`EnvironmentFile=`, the runtime directory, and `SOPS_AGE_KEY_FILE` or
   `LoadCredential=op-token:/etc/home-server/op-token` per the backend) under `flock /run/home-server/pull.lock`,
   never with the key or token in its own environment or on a command line; `--host-only` writes
-  `HOME_SERVER_PLAYBOOK=playbooks/host.yml` and creates `/etc/home-server/restore-pending`.
+  `HOME_SERVER_PLAYBOOK=playbooks/host.yml` and creates `/etc/home-server/restore-pending` before the first
+  `ansible-pull` run starts, so the backup timer that run installs never finds the marker missing.
+- [ ] Then no role creates or removes `/etc/home-server/restore-pending` (the `pull` role's handling of
+  `/etc/home-server` leaves it alone, which the `pull` scenario checks with the marker present): only
+  `bootstrap.sh --host-only` and the maintainer do.
+- [ ] Then in `bootstrap.sh` the `systemd-run` command's values (`'${HOME_SERVER_REPO}'`, `'${HOME_SERVER_REF}'`,
+  `'${HOME_SERVER_PLAYBOOK}'`) are single-quoted, so systemd expands them from `EnvironmentFile=`, not the
+  root shell; it passes `-p Environment=HOME_SERVER_PLAYBOOK=playbooks/site.yml` before the
+  `EnvironmentFile=`, as the units do; and it passes only the chosen backend's property, never both, since
+  `LoadCredential=` of a missing file fails the unit.
 - [ ] Given the guides, then the reinstall step after the restore sets `HOME_SERVER_PLAYBOOK=playbooks/site.yml`
   in `pull.env` (it never deletes the line and relies on nothing else), removes
   `/etc/home-server/restore-pending`, and starts `home-server-pull-full`.
@@ -91,6 +101,9 @@ logs to the journal, and tells the maintainer when a run fails. At this point th
      `0700`, which the `pull` scenario asserts beside the other owners and modes) and checks it against a
      pinned fingerprint, `pull_verify_key_fingerprint`; a key that does not match fails the run before any
      checkout is applied;
+   - `git verify-commit` finds that keyring through `Environment=GNUPGHOME=/etc/home-server/gnupg` in both
+     pull services and in `bootstrap.sh --pull`'s `systemd-run`, which the `pull` scenario asserts; nothing
+     relies on root's default `~/.gnupg`;
    - every commit on `main` is created on github.com, the maintainer's own included: under D17's
      recommendation the maintainer's encrypted-value commits reach `main` through a PR merged on GitHub, so
      the merge commit carries the web-flow signature. If D17 allows direct pushes instead, this milestone also

@@ -16,7 +16,7 @@ order they build in. Each one's **Issue** line says "none yet". When the maintai
 gets its issue (`gh issue create --label prd`), and the PR that adds the issue's number renames the file to
 `<issue-number>-<slug>.md` and updates the links to it. Until then each is a Draft.
 
-1. [plan-01](plan-01-bootstrap-and-ansible-pull.md): repository skeleton, bootstrap and the ansible-pull timer
+1. [plan-01](plan-01-bootstrap-and-ansible-pull.md): repository skeleton, bootstrap and the ansible-pull services and timers
 2. [plan-02](plan-02-base-host-users-ssh-packages.md): base host: users, SSH and packages
 3. [plan-03](plan-03-dotfiles.md): dotfiles for the admin user
 4. [plan-04](plan-04-secrets-backend.md): the secrets backend (blocked on ADR 0012)

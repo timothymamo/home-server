@@ -33,10 +33,16 @@ machine, with `sops` installed and your age identity:
 sops inventories/home/host_vars/homeserver/secrets.sops.yaml
 ```
 
-Add the key and its value in the editor that opens, save, and commit the file in a commit of your own; how it
-reaches `main` is decision D17 of the [design](../design.md#decisions-for-the-maintainer) (a ruleset bypass
-for your account alone is recommended). The diff shows the key you added and an encrypted value. The host
-decrypts it on its next run with its own identity.
+Add the key and its value in the editor that opens, save, and commit the file in a commit of your own on a
+branch; a pre-commit hook that checks every value is encrypted stops a plain file here. How it reaches `main`
+is decision D17 of the [design](../design.md#decisions-for-the-maintainer); the recommendation is a ruleset
+bypass for your account alone in the mode "for pull requests only": push the branch, open a PR, let CI run
+(gitleaks, the encrypted-values check and the author check), and merge it on GitHub yourself once the checks
+pass, without a second review. Never push to `main` directly: CI would not run first, and the commit would
+not carry GitHub's web-flow signature that commit verification (D5) expects. The bypass covers your account
+everywhere in the repository and every token of it, so keep 2FA on and no classic personal access token with
+`repo` scope on a shared machine. The diff shows the key you added and an encrypted value. The host decrypts
+it on its next run with its own identity.
 
 - **Rotate a value:** edit it the same way; the old value stays in git history, encrypted, so rotate it at its
   source too if it may have leaked.
@@ -58,8 +64,9 @@ decrypts it on its next run with its own identity.
 - **Rotate a value:** change it in 1Password; the host picks it up on its next full run
   (`systemctl start home-server-pull-full` to apply it now).
 - **Rotate the token:** create a new one for the service account, write it to `/etc/home-server/op-token` on
-  the host (root, mode `0400`, with `umask 077`), and revoke the old one. The pull services read it with
-  `LoadCredential=`, never from their environment.
+  the host (root, mode `0400`, with `umask 077`), and revoke the old one. The pull services, and
+  `bootstrap.sh --pull` through `systemd-run`, read it with `LoadCredential=`, never from their environment;
+  never export it in a shell to start a run by hand: use `systemctl start home-server-pull-full`.
 
 ## After it is applied
 

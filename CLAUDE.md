@@ -7,7 +7,7 @@ Guidance for every agent working in this repository. Claude Code and pi both loa
 `home-server` is the configuration of the maintainer's single home server, as code: Ansible roles configure the
 host (users, SSH, packages, dotfiles, NAS mounts, backup, Docker), Ansible deploys the services as four Compose
 stacks (proxy, monitoring, media, home automation), and the host applies the repository to itself with
-`ansible-pull` on a systemd timer, with no control machine. It replaces the old setup, two shell scripts and one
+`ansible-pull` from two systemd services and their timers, with no control machine. It replaces the old setup, two shell scripts and one
 Compose file in `timothymamo/nuc-dietpi-install`. It is for the maintainer, who alone applies it to the host.
 The plan is `docs/design.md`; its milestones are the PRDs `prds/plan-01-*.md` to `plan-12-*.md`.
 
@@ -34,7 +34,7 @@ Use these words, in code and prose, with exactly these meanings.
 | appdata | The services' own config data, under `/srv/appdata/<path>` on the host, each `<path>` the old `config/<path>` (the design's appdata layout); restored from the NAS, backed up to it, never in git. |
 | ansible-pull run | One run of `ansible-pull` on the host by the `home-server-pull` or `home-server-pull-full` systemd service, under one lock so two never overlap: `site.yml` (or `host.yml` during a reinstall) from the tracked ref of this repository. A full run is the daily one that applies whether or not a commit arrived. |
 | bootstrap | The maintainer's one-time run of `bootstrap/bootstrap.sh` on a freshly installed host, ending in its first ansible-pull run. |
-| tracked ref | The branch, tag or commit the host pulls: `main`, unless pinned in `/etc/home-server/pull.env`. |
+| tracked ref | The branch or commit the host pulls: `main`, unless pinned to a full commit SHA (never a tag) in `/etc/home-server/pull.env`. |
 | secrets backend | Where secrets and real host values live: SOPS and age in the repository, or a 1Password service account ([ADR 0012](docs/adr/0012-choose-the-secrets-backend-sops-and-age-or-1password.md), Proposed). |
 | secret | A value that grants access (password, token, private key); only in the secrets backend, never in plain text in git, a default, a test or a task's output. |
 | real data | A value from the maintainer's systems (domain, address, user name, e-mail, hostname); kept out of git in plain text, like a secret. |

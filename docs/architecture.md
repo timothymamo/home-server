@@ -18,7 +18,7 @@ From the host's boot to a running service, each layer built on the one above it:
 | Stacks | `stacks/<stack>/` | Plain Compose files and the files their services mount: `proxy`, `monitoring`, `media`, `home_automation` |
 | Tests | `molecule/<scenario>/` | One scenario per role and a `site` scenario, in containers ([ADR 0013](adr/0013-test-the-roles-with-molecule-in-containers.md)) |
 
-On the host, a systemd timer runs `ansible-pull`, which applies `playbooks/site.yml` from `main`; the
+On the host, two systemd services and their timers run `ansible-pull`, which applies `playbooks/site.yml` from `main`; the
 `compose_stacks` role deploys each stack as its own Compose project.
 
 ## Dependency rules

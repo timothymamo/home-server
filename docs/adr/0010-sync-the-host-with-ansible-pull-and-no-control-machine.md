@@ -14,8 +14,8 @@ holds (Consequences).
 
 ## Decision
 
-**The host applies this repository to itself: a systemd timer runs `ansible-pull` against `main` every 30
-minutes (only when a new commit arrived) and once a day in full, with `ansible_connection: local`. There is no
+**The host applies this repository to itself: two systemd services and their timers run `ansible-pull`
+against `main` every 30 minutes (only when a new commit arrived) and once a day in full, with `ansible_connection: local`. There is no
 control machine.**
 
 - A one-time `bootstrap/bootstrap.sh`, downloaded by commit SHA, checked against its published checksum, read
@@ -26,8 +26,11 @@ control machine.**
   `home-server-pull` (every 30 minutes, `--only-if-changed`) and `home-server-pull-full` (daily), and an
   `OnFailure=` hook that notifies the maintainer. systemd does not stop two different units running at once,
   so both wrap `ansible-pull` in `flock` on one lock file, and two runs never overlap.
-- The ref is `main` by default; `HOME_SERVER_REF` in `pull.env` pins a tag or commit for a rollback, and the
-  role never overwrites it.
+- The ref is `main` by default; `HOME_SERVER_REF` in `pull.env` pins a full commit SHA for a rollback, never a
+  tag (tags are outside `main`'s protection, and any writer can move one), and the role never overwrites it.
+- The lock is `/run/home-server/pull.lock`, in a runtime directory only root can write
+  (`RuntimeDirectory=home-server`, mode `0700`), not the world-writable `/run/lock`; the first run,
+  `bootstrap.sh --pull`, runs as a transient unit (`systemd-run`) with the services' properties and lock.
 - Secrets are decrypted on the host during the run, in memory, and written only to the files that need them
   (mode `0600`).
 - Verifying commit signatures with `--verify-commit` is planned hardening, decision D5 of the
@@ -58,13 +61,16 @@ Details: [design: the ansible-pull flow](../design.md#the-ansible-pull-flow).
   ([design: trust boundary](../design.md#trust-boundary-and-its-preconditions)):
   - `main` is protected: a PR with an approving review is required, `require_last_push_approval` is on,
     force-pushes and deletions are blocked, and no App, bot or agent account may bypass the rule or push to
-    `main` directly (the only bypass, if any, is the maintainer's own account, decision D17);
+    `main` directly (the only bypass, if any, is the maintainer's own account in the mode "for pull requests
+    only", decision D17);
   - `.github/CODEOWNERS` names the maintainer for `bootstrap/`, `roles/pull/`, `ansible.cfg`,
     `requirements.yml`, `inventories/home/`, `.sops.yaml` and `*.sops.yaml`, and a code owner's review is
     required;
-  - Renovate never automerges.
-- To cut the host off at once, the maintainer pins `HOME_SERVER_REF` in `pull.env` to the last commit known
-  good, or stops both timers (`systemctl disable --now home-server-pull.timer home-server-pull-full.timer`).
+  - Renovate never automerges;
+  - if D4 ever chooses release tags, a tag ruleset on `refs/tags/*` blocks update and deletion and restricts
+    creation to the maintainer and the release App.
+- To cut the host off at once, the maintainer pins `HOME_SERVER_REF` in `pull.env` to the full SHA of the last
+  commit known good, or stops both timers (`systemctl disable --now home-server-pull.timer home-server-pull-full.timer`).
 - The host needs outbound HTTPS to GitHub only; nothing reaches into it.
 - A change reaches the host within about 30 minutes of its merge; the maintainer can start a run at once with
   `systemctl start home-server-pull`.

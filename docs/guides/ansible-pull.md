@@ -16,8 +16,8 @@ design is in [the design](../design.md#the-ansible-pull-flow).
 | `home-server-pull-failure.service` | When either run fails | Notifies you (mail by default) with the failed unit and the end of its journal |
 
 A merged PR reaches the host within about half an hour. Both services take the same lock
-(`flock /run/lock/home-server-pull.lock`), so when one fires while the other runs, it waits: two runs never
-overlap.
+(`flock /run/home-server/pull.lock`, in a folder only root can write), so when one fires while the other
+runs, it waits: two runs never overlap.
 
 ## Everyday commands (on the host, as root)
 
@@ -39,11 +39,12 @@ cat /var/lib/home-server/last-success    # when a run last succeeded
 
 ## Pin a commit, and roll back
 
-Set the ref in `/etc/home-server/pull.env` to a tag or a commit, then run:
+Set the ref in `/etc/home-server/pull.env` to a **full commit SHA**, never a tag: tags are outside `main`'s
+protection, and any writer can create or move one without review. Then run:
 
 ```bash
 # /etc/home-server/pull.env
-HOME_SERVER_REF=<tag-or-commit>
+HOME_SERVER_REF=<full-commit-sha>
 ```
 
 ```bash

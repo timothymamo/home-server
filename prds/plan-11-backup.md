@@ -22,7 +22,7 @@ stacks it quiesces are the Compose projects of [ADR 0011](../docs/adr/0011-deplo
 
 | | In scope | Out of scope |
 |---|---|---|
-| Copy | `rsync --archive --delete` of `backup_source` to `backup_destination`, refusing to run when the destination is missing or is not a mount point (`mountpoint -q`), or when the source is empty | Snapshots and versioning (restic, D10: a later PRD) |
+| Copy | `rsync --archive --delete` of `backup_source` to `backup_destination`, refusing to run when the destination is missing or is not a mount point (`mountpoint -q`), when the source is empty, or while `/etc/home-server/restore-pending` exists (`backup_restore_marker`) | Snapshots and versioning (restic, D10: a later PRD) |
 | Consistency | `backup_quiesce`: the services that write a database (by default InfluxDB, Grafana, the \*arr services, SABnzbd, Plex, Tautulli, Audiobookshelf, speedtest-tracker, Home Assistant and ESPHome), stopped with `docker compose -p <stack> stop <service>` before the copy and started after, also when the copy fails (D16 option a) | Every service's own export; `sqlite3 .backup` (D16 option c) |
 | Scheduling | A systemd service and timer, `OnFailure=` the same notification as the pull | cron |
 
@@ -40,6 +40,8 @@ says that SQLite copies may be inconsistent, and the design's defect 6 is marked
 - [ ] Given a destination that exists but is not a mount point, then the script exits non-zero and copies
   nothing (nothing is written under it).
 - [ ] Given an empty source, then the script exits non-zero and the destination is unchanged.
+- [ ] Given a non-empty source and the restore marker present, then the script exits non-zero, logs that a
+  restore is pending, and the destination is unchanged.
 - [ ] Given `backup_quiesce` with services, then the script stops each listed service before `rsync` and starts
   it after, and starts it again when `rsync` fails (checked with a stub `docker` command on the `PATH` in the
   container that records its calls).
@@ -60,5 +62,7 @@ says that SQLite copies may be inconsistent, and the design's defect 6 is marked
 - The destination keeps the old layout, and `/srv/appdata` keeps the old relative paths
   ([appdata layout](../docs/design.md#appdata-layout)), so the copy the old setup made is the one the cut-over
   restores.
-- The empty-source refusal also protects the NAS's copy during a reinstall, between the host-only first run
-  and the restore ([design: bootstrap](../docs/design.md#bootstrap-once-per-install-by-the-maintainer)).
+- During a reinstall the restore marker, not the empty-source refusal, protects the NAS's copy: once the
+  restore has started `/srv/appdata` is no longer empty, and an `rsync --delete` then would remove from the
+  NAS every file not yet restored. `bootstrap.sh --host-only` creates the marker and the maintainer removes it
+  only after the restore ([design: bootstrap](../docs/design.md#bootstrap-once-per-install-by-the-maintainer)).

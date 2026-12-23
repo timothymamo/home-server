@@ -32,6 +32,12 @@ gluetun, the media paths from `.env`, and Renovate keeps the nightly prowlarr an
   data path starts with `${MEDIA_ROOT}` or `${APPDATA}` (each `${APPDATA}` source a row of the appdata
   layout), the only other host paths are `${HOST_MACHINE_ID}` (`:ro`) and `${PLEX_TRANSCODE_DIR}`, the only
   device is `${TUN_DEVICE}`, and `transmission` has `network_mode: service:gluetun`.
+- [ ] Then `PLEX_TRANSCODE_DIR` defaults to `/var/cache/home-server/plex-transcode` (never under `/tmp` or
+  `/var/tmp`), and the `compose_stacks` scenario with the stack enabled shows it created by the role as a
+  directory owned by the stack's `PUID`:`PGID`, mode `0700`, its parent `/var/cache/home-server` root-owned,
+  mode `0755`; given a symlink at that path, the role fails instead of following it. (If this PRD chooses a
+  `tmpfs` mount for Plex's transcoding instead, the variable and its allowlist row are removed.)
+- [ ] Then every secret whose image reads it from a file is passed as a file, not an environment variable.
 - [ ] Then every image is pinned by tag and digest.
 - [ ] Then the services that keep host networking or a capability (`plex`: host network; `gluetun`:
   `NET_ADMIN`) are listed in this PRD, per D14, and every port the stack publishes (gluetun's, as today) is

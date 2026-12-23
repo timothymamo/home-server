@@ -37,15 +37,21 @@ logs to the journal, and tells the maintainer when a run fails. At this point th
   `OnFailure=home-server-pull-failure.service`.
 - [ ] Then `/etc/systemd/system/home-server-pull-full.service` runs the same command without
   `--only-if-changed`, with the same `OnFailure=`.
-- [ ] Then both services' `ExecStart=` start with `/usr/bin/flock /run/lock/home-server-pull.lock`, the same
-  lock file, so the two can never run at once; `bootstrap.sh --pull` takes the same lock.
+- [ ] Then both services' `ExecStart=` start with `/usr/bin/flock /run/home-server/pull.lock`, the same
+  lock file, so the two can never run at once, and both have `RuntimeDirectory=home-server`,
+  `RuntimeDirectoryMode=0700` and `RuntimeDirectoryPreserve=yes`, so the lock's folder is root's alone (not
+  the world-writable `/run/lock`); `bootstrap.sh --pull` takes the same lock.
+- [ ] Then both services set `Environment=HOME_SERVER_PLAYBOOK=playbooks/site.yml` before
+  `EnvironmentFile=/etc/home-server/pull.env`, so a `pull.env` without the line runs the site playbook and
+  one with it overrides the default.
 - [ ] Then `home-server-pull.timer` has `OnBootSec=5min`, `OnUnitActiveSec` equal to `pull_interval`
   (default `30min`) and `RandomizedDelaySec=5min`, and starts `home-server-pull.service`;
   `home-server-pull-full.timer` starts `home-server-pull-full.service` daily at `pull_full_run_time`.
 - [ ] Then `/etc/home-server` is mode `0700` and `/etc/home-server/pull.env` mode `0644`, both owner root, and
   the file holds `HOME_SERVER_REPO`, `HOME_SERVER_REF` and `HOME_SERVER_PLAYBOOK` (default
   `playbooks/site.yml`); when the file already holds a `HOME_SERVER_REF` or `HOME_SERVER_PLAYBOOK` different
-  from the role's, a converge keeps it.
+  from the role's, a converge keeps it. The role's default ref is `main`, and the docs pin only a full commit
+  SHA, never a tag (D4).
 - [ ] Then `/var/lib/home-server/checkout` is mode `0700`, and `/opt/home-server`, its `venv` and `stacks` are
   owned by root, mode `0755` or tighter, with nothing under them writable by group or others.
 - [ ] Then the failure unit runs `pull_notify_command` with the failed unit's name and the end of its journal,
@@ -53,13 +59,22 @@ logs to the journal, and tells the maintainer when a run fails. At this point th
 - [ ] Given `bootstrap/bootstrap.sh`, then `shellcheck` passes (`make lint-core`); it refuses to run as a
   user other than root; it never pipes a download into a shell; it sets `umask 077` before it writes a key and
   reads a pasted key with `read -rs`; without `--pull` it stops after writing `pull.env`, before any
-  `ansible-pull`; `--host-only` writes `HOME_SERVER_PLAYBOOK=playbooks/host.yml`.
+  `ansible-pull`; `--pull` runs the first `ansible-pull` through `systemd-run --wait --pipe --collect` with
+  the services' properties (`EnvironmentFile=`, the runtime directory, and `SOPS_AGE_KEY_FILE` or
+  `LoadCredential=op-token:/etc/home-server/op-token` per the backend) under `flock /run/home-server/pull.lock`,
+  never with the key or token in its own environment or on a command line; `--host-only` writes
+  `HOME_SERVER_PLAYBOOK=playbooks/host.yml` and creates `/etc/home-server/restore-pending`.
+- [ ] Given the guides, then the reinstall step after the restore sets `HOME_SERVER_PLAYBOOK=playbooks/site.yml`
+  in `pull.env` (it never deletes the line and relies on nothing else), removes
+  `/etc/home-server/restore-pending`, and starts `home-server-pull-full`.
 - [ ] Given `bootstrap/requirements-host.txt`, then every line pins a version and a `--hash=sha256:`.
 - [ ] The maintainer's preconditions, checked on GitHub before the first `bootstrap.sh --pull` (ADR 0010,
   Consequences): `main` requires a PR with an approving review and a code owner's review,
   `require_last_push_approval` is on, force-pushes and deletions are blocked, no App, bot or agent account
-  can bypass the rule or push to `main` (the only bypass, if any, is the maintainer's own, D17), and Renovate
-  does not automerge.
+  can bypass the rule or push to `main` (the only bypass, if any, is the maintainer's own, in the mode "for
+  pull requests only", D17; the account has 2FA and no classic `repo`-scope token on a shared machine),
+  Renovate does not automerge, and no tag is tracked or pinned (a tag ruleset on `refs/tags/*` first, if D4
+  ever chooses release tags).
 - [ ] The maintainer's apply: on the host, `bootstrap.sh` then `bootstrap.sh --pull` complete,
   `systemctl list-timers` shows both timers, `journalctl -u home-server-pull` shows a successful run, a forced
   failure (a bad `HOME_SERVER_REF`) produces a notification, and starting both services at once shows the
@@ -72,12 +87,17 @@ logs to the journal, and tells the maintainer when a run fails. At this point th
 2. [ ] The `pull` role and `molecule/pull/`.
 3. [ ] `bootstrap/` and the bootstrap guide updated to match.
 4. [ ] `--verify-commit` with GitHub's web-flow key, if the maintainer chooses it (D5):
-   - the `pull` role installs the key into a keyring of root's own (`/etc/home-server/gnupg`, mode `0700`) and
-     checks it against a pinned fingerprint, `pull_verify_key_fingerprint`; a key that does not match fails
-     the run before any checkout is applied;
+   - the `pull` role installs the key into a keyring of root's own (`/etc/home-server/gnupg`, owner root, mode
+     `0700`, which the `pull` scenario asserts beside the other owners and modes) and checks it against a
+     pinned fingerprint, `pull_verify_key_fingerprint`; a key that does not match fails the run before any
+     checkout is applied;
+   - every commit on `main` is created on github.com, the maintainer's own included: under D17's
+     recommendation the maintainer's encrypted-value commits reach `main` through a PR merged on GitHub, so
+     the merge commit carries the web-flow signature. If D17 allows direct pushes instead, this milestone also
+     pins the maintainer's own signing key beside the web-flow key, with its rotation;
    - rotation: when GitHub announces a new web-flow key, a PR adds it beside the old one (both fingerprints
      pinned) before GitHub switches, and a later PR removes the old one; if a switch was missed, the
-     maintainer pins `HOME_SERVER_REF` to the last verified commit and installs the new key by hand from the
+     maintainer pins `HOME_SERVER_REF` to the full SHA of the last verified commit and installs the new key by hand from the
      merged PR;
    - when verification fails, the failure hook's notification names the commit that failed, the fingerprint
      expected, and says that the host stays at its last applied commit;

@@ -74,7 +74,8 @@ Goals:
 - Secrets are never in plain text in git, in a role default or in a test; the backend is
   [ADR 0012](adr/0012-choose-the-secrets-backend-sops-and-age-or-1password.md)'s (Proposed, the maintainer
   decides).
-- The host keeps itself in sync with `main` through a systemd timer that runs `ansible-pull`.
+- The host keeps itself in sync with `main` through two systemd services and their timers that run
+  `ansible-pull`.
 - The stacks' Compose files are plain files a GitOps tool could deploy later without rewriting them.
 
 Non-goals (for this plan):
@@ -112,7 +113,7 @@ inventories/
   home/                       The inventory ansible-pull uses: one logical host, homeserver, reached with
                               ansible_connection: local; no address, no real name (see Decisions, D2)
 roles/                        (exists: roles/example, the template's, removed by the first role)
-  pull/                       The systemd service and timer that run ansible-pull, and its failure hook
+  pull/                       The systemd services and timers that run ansible-pull, and their failure hook
   users/                      The admin user, groups, sudo
   ssh/                        sshd hardening and authorized keys
   packages/                   Base packages, unattended upgrades, rsyslog, time zone
@@ -137,9 +138,16 @@ On the host:
 /etc/home-server/pull.env           Repository URL, ref, playbook, inventory and limit for ansible-pull (no
                                     secret), mode 0644
 /etc/home-server/<backend key>      age.key or op-token: root only, mode 0400
+/etc/home-server/gnupg/             With commit verification (D5): root's keyring with GitHub's web-flow key,
+                                    mode 0700
+/etc/home-server/restore-pending    Only during a reinstall: written by bootstrap.sh --host-only, removed by
+                                    the maintainer after the restore; the backup refuses to run while it exists
 /var/lib/home-server/checkout/      ansible-pull's working copy of this repository: root, mode 0700
 /var/lib/home-server/last-success   Timestamp of the last successful run (read by monitoring)
-/run/lock/home-server-pull.lock     The lock both pull services take, so two runs never overlap
+/run/home-server/                   Root only, mode 0700 (RuntimeDirectory= of the pull units)
+/run/home-server/pull.lock          The lock both pull services and bootstrap.sh --pull take, so two runs
+                                    never overlap
+/var/cache/home-server/plex-transcode/  Plex's transcoding scratch space: Plex's PUID:PGID, mode 0700
 /opt/home-server/                   Root-owned, mode 0755, nothing in it writable by the admin user
 /opt/home-server/venv/              The pinned ansible-core, root-owned
 /opt/home-server/stacks/<stack>/    Each stack's compose.yaml, its files and its rendered .env (mode 0600)
@@ -160,15 +168,15 @@ scenario proves. Variable names follow the `ansible-implement` skill: they start
 
 | Role | What it does | Main variables | What molecule verifies |
 |---|---|---|---|
-| `pull` | Installs `home-server-pull.service` and `.timer`, `home-server-pull-full.service` and `.timer` (the daily full run), both services behind one `flock`, the `OnFailure` hook and the log rotation; writes `/etc/home-server/pull.env`; owns the checkout's and `/opt/home-server`'s modes | `pull_repo_url`, `pull_ref`, `pull_playbook`, `pull_interval`, `pull_full_run_time`, `pull_notify_command` | The unit files' content and modes, the lock in both `ExecStart=`; `systemd-analyze verify` on them where the image allows; the env file; the owners and modes of `/etc/home-server`, the checkout and `/opt/home-server` |
+| `pull` | Installs `home-server-pull.service` and `.timer`, `home-server-pull-full.service` and `.timer` (the daily full run), both services behind one `flock` in `/run/home-server`, the `OnFailure` hook and the log rotation; writes `/etc/home-server/pull.env`; owns the checkout's and `/opt/home-server`'s modes | `pull_repo_url`, `pull_ref`, `pull_playbook`, `pull_interval`, `pull_full_run_time`, `pull_notify_command` | The unit files' content and modes, the lock and the default `HOME_SERVER_PLAYBOOK` in both services; `systemd-analyze verify` on them where the image allows; the env file; the owners and modes of `/etc/home-server`, the checkout and `/opt/home-server` |
 | `users` | Creates the admin user and its groups, sets its shell, gives it `sudo` with a password, locks the default DietPi or installer account if asked | `users_admin_name`, `users_admin_shell`, `users_admin_groups`, `users_admin_password_hash` (secret) | The user, its groups and shell, the sudoers drop-in passes `visudo -c` |
 | `ssh` | Writes an `sshd_config.d` drop-in: no root login, no password login, only listed users; installs authorized keys | `ssh_authorized_keys`, `ssh_allow_users`, `ssh_port` | The drop-in's content, `sshd -t` passes, the keys file's content and mode |
 | `packages` | Installs the base package list, enables unattended upgrades and `rsyslog` (fail2ban's sshd jail reads `/var/log/auth.log`), sets the time zone and locale | `packages_base`, `packages_extra`, `packages_timezone` | Each package installed; the unattended-upgrades config; the time zone link |
 | `dotfiles` | Deploys `.zshrc`, `.zlogout`, `.aliases`, starship's config, `.vimrc` with pinned vim plugins, and `.gitconfig` from variables | `dotfiles_user`, `dotfiles_git_name`, `dotfiles_git_email`, `dotfiles_vim_plugins` (name and commit) | Each file's content, owner and mode; plugins at their pinned commit |
 | `mounts` | Writes `/etc/home-server/smb-credentials` (0600, from the secrets backend) and a systemd `.mount` and `.automount` per share | `mounts_shares` (list: remote, path, options), `mounts_smb_username`, `mounts_smb_password` (secret) | The credentials file's mode and the unit files' content; mounting itself cannot run in a container |
-| `backup` | Installs a script and a systemd timer that copies `/srv/appdata` to the NAS with `rsync`, stopping the services that write a database first (D16) and starting them after, refusing an unmounted destination or an empty source, keeping dated logs and pruning old ones | `backup_source`, `backup_destination`, `backup_schedule`, `backup_log_retention_days`, `backup_quiesce` | The script and units' content; the script's logic run against folders inside the container, including the refusals |
-| `docker` | Installs Docker Engine and the Compose plugin at pinned versions, writes `daemon.json` (log rotation), adds a drop-in so Docker starts after the NAS's mounts (`RequiresMountsFor=`); adds `docker_users` to the `docker` group, empty by default (D15) | `docker_version`, `docker_compose_version`, `docker_daemon_options`, `docker_users`, `docker_requires_mounts` | Packages and versions, `daemon.json`, the drop-in's content; the daemon is not started in the container |
-| `compose_stacks` | Creates the shared networks, copies each enabled stack's folder to `/opt/home-server/stacks/<stack>`, renders its `.env` from variables and secrets, and runs `docker compose up` for each stack, in order, only when something changed | `compose_stacks_enabled` (ordered list), `compose_stacks_networks`, `compose_stacks_env` (per stack, may hold secrets), `compose_stacks_appdata_root` | The files and `.env` modes; `docker compose config` passes for each stack with the example values |
+| `backup` | Installs a script and a systemd timer that copies `/srv/appdata` to the NAS with `rsync`, stopping the services that write a database first (D16) and starting them after, refusing an unmounted destination, an empty source or a pending restore (`/etc/home-server/restore-pending`), keeping dated logs and pruning old ones | `backup_source`, `backup_destination`, `backup_schedule`, `backup_log_retention_days`, `backup_quiesce`, `backup_restore_marker` | The script and units' content; the script's logic run against folders inside the container, including the refusals |
+| `docker` | Installs Docker Engine and the Compose plugin at pinned versions, writes `daemon.json` (log rotation), adds a drop-in so Docker starts after the NAS's mounts (`RequiresMountsFor=`); adds `docker_users` to the `docker` group, empty by default (D15) | `docker_version` (Engine 28.0 or later, D6), `docker_compose_version`, `docker_daemon_options`, `docker_users`, `docker_requires_mounts` | Packages and versions, `daemon.json`, the drop-in's content; the daemon is not started in the container |
+| `compose_stacks` | Creates the shared networks and the allowlist's writable folder, copies each enabled stack's folder to `/opt/home-server/stacks/<stack>`, renders its `.env` from variables and secrets, runs `docker compose up` for each stack, in order, only when something changed, and takes down the stacks listed as absent | `compose_stacks_enabled` (ordered list), `compose_stacks_absent`, `compose_stacks_networks`, `compose_stacks_env` (per stack, may hold secrets), `compose_stacks_appdata_root` | The files and `.env` modes; `docker compose config` passes for each stack with the example values |
 
 The order in `playbooks/site.yml` follows the dependencies: `pull` first (so a broken later role never leaves
 the host without its timer), then `users`, `ssh`, `packages`, `dotfiles`, `mounts`, `backup`, `docker` and
@@ -201,7 +209,9 @@ There are two inventories, and neither holds real data:
       path: /mnt/nas/data
     - remote: //192.0.2.10/backup
       path: /mnt/nas/backup
-  compose_stacks_domain: example.com
+  compose_stacks_env:
+    proxy:
+      DOMAIN: example.com
   ```
 
 - `inventories/home/` is the inventory `ansible-pull` uses on the host. It names one logical host,
@@ -262,6 +272,11 @@ Rules that follow from splitting one Compose file into four projects:
   `telegraf.conf`) live beside the stack's `compose.yaml` and are mounted by relative path, as today.
 - **IDs from the host.** Telegraf's hard-coded Docker group ID and the `PUID`/`PGID` of 1000 become `.env`
   values the role reads from the host's facts.
+- **Secrets as files where the image allows.** A secret a service reads from `.env` is in its container's
+  environment, which `docker inspect` (and so anything that can read the Docker API) shows. Where an image
+  reads a secret from a file (Compose `secrets:`, or a `*_FILE` variable), the stack uses that, with the
+  file rendered by `compose_stacks` beside `.env`, readable only by root and the service's own uid; each
+  stack's PRD lists which of its secrets can be files.
 
 `.env` per stack, rendered by the role with mode `0600` and owner root, holds the stack's variables; only the
 stack that needs a secret gets it (the media stack never sees Authelia's settings). The list of each stack's
@@ -277,12 +292,15 @@ here in the same PR. Device paths under `devices:` are variables in the same way
 |---|---|---|---|---|
 | `AUTH_LOG` | `/var/log/auth.log` | proxy: `fail2ban`, `fail2ban-ui` | read-only | The sshd jail reads it |
 | `HOST_MODULES_DIR` | `/lib/modules` | proxy: `wg-easy` | read-only | Loads the WireGuard module, as today |
-| `DOCKER_SOCKET` | `/var/run/docker.sock` | proxy: Traefik (or the socket proxy, D13); monitoring: `telegraf` (D13) | read-only mount; the API stays read-write, see D13 | Traefik's Docker provider; Telegraf's Docker input |
-| `HOST_ROOTFS` | `/` | monitoring: `telegraf` | read-only | Host disk and system metrics, as today (`/hostfs`) |
+| `DOCKER_SOCKET` | `/var/run/docker.sock` | Under D13(a): proxy: the socket proxy only; monitoring: the stack's own socket proxy only. Under D13(b): proxy: Traefik; monitoring: `telegraf` | read-only mount; the API stays read-write, see D13 | Traefik's Docker provider; Telegraf's Docker input |
+| `HOST_PROC` | `/proc` | monitoring: `telegraf` | read-only | Host CPU, memory, network and process metrics (`HOST_PROC` in Telegraf) |
+| `HOST_SYS` | `/sys` | monitoring: `telegraf` | read-only | Host hardware and disk I/O metrics (`HOST_SYS` in Telegraf) |
+| `HOST_OS_RELEASE` | `/etc/os-release` | monitoring: `telegraf` | read-only | The host's OS in the metrics' tags |
+| `HOST_ROOTFS` | `/` | monitoring: `telegraf`, only if plan-08 shows the disk input needs it | read-only; uid 0 in the container would read root-only files (`age.key`, `op-token`, every `.env`), so Telegraf runs as a non-root uid (plan-08) | Disk usage of the host's filesystems (`/hostfs` today); plan-08 prefers the narrower mounts above |
 | `LAST_SUCCESS_FILE` | `/var/lib/home-server/last-success` | monitoring: `telegraf` | read-only | The age of the last good ansible-pull run |
 | `HOST_MACHINE_ID` | `/etc/machine-id` | media: `notifiarr` | read-only (read-write today) | Notifiarr's stable client ID |
 | `TUN_DEVICE` | `/dev/net/tun` | media: `gluetun` (device) | device | The VPN tunnel |
-| `PLEX_TRANSCODE_DIR` | `/var/tmp/plex-transcoding` | media: `plex` | **read-write**, the one writable exception | Scratch space for transcoding (`/tmp/transcoding` today); not appdata, not backed up |
+| `PLEX_TRANSCODE_DIR` | `/var/cache/home-server/plex-transcode` | media: `plex` | **read-write**, the one writable exception. `compose_stacks` creates it (parent `/var/cache/home-server` root, `0755`) owned by the media stack's `PUID`:`PGID`, mode `0700`, and fails if the path is a symlink; never under a sticky world-writable folder (`/tmp`, `/var/tmp`), where another local user could create it first. A `tmpfs` mount with no host path is the alternative plan-09 may choose | Scratch space for transcoding (`/tmp/transcoding` today); not appdata, not backed up |
 | `HOST_DBUS_DIR` | `/run/dbus` | home_automation: `homeassistant` | read-only | Bluetooth, as today |
 | `HA_SERIAL_DEVICE` | `/dev/ttyACM0` | home_automation: `homeassistant` (device) | device | The Zigbee stick |
 
@@ -361,23 +379,45 @@ how it runs. The user guide [How ansible-pull runs](guides/ansible-pull.md) is t
    before any run that decrypts. With a new age identity the maintainer now adds its public key to
    `.sops.yaml` and re-encrypts (`sops updatekeys`) in a commit of their own, and merges it; with a pasted
    key that is already a recipient, or with 1Password, there is nothing to merge.
-6. **Second step, `bootstrap.sh --pull`:** it runs the first `ansible-pull` in the foreground, under the same
-   lock as the timers, so the maintainer sees its output. That run installs the `pull` role's units, and from
-   then on the host keeps itself in sync.
+6. **Second step, `bootstrap.sh --pull`:** it runs the first `ansible-pull` in the foreground, so the
+   maintainer sees its output, but as a transient systemd unit with the same properties as the pull
+   services, not as a child of the maintainer's shell:
 
-**On a reinstall** of a host whose data is on the NAS, the stacks must not start on empty folders, and the
-nightly backup must not copy empty folders over the NAS's copy. So step 6 is `bootstrap.sh --pull
---host-only`, which writes `HOME_SERVER_PLAYBOOK=playbooks/host.yml` into `pull.env`: the first run, and
-every timer run after it, applies only the host play (no Docker, no stack). The maintainer then restores
-`/srv/appdata` from the NAS ([appdata layout](#appdata-layout), plan-12), removes the line from `pull.env`
-(the default playbook is `playbooks/site.yml`) and runs `systemctl start home-server-pull-full`, which
-deploys the stacks on the restored data. The `pull` role never overwrites a `HOME_SERVER_PLAYBOOK` set
-there, as with the ref, and the backup script refuses an empty source, so a night between the two steps
-copies nothing.
+   ```bash
+   systemd-run --unit=home-server-pull-bootstrap --wait --pipe --collect \
+     -p EnvironmentFile=/etc/home-server/pull.env \
+     -p RuntimeDirectory=home-server -p RuntimeDirectoryMode=0700 -p RuntimeDirectoryPreserve=yes \
+     -p Environment=SOPS_AGE_KEY_FILE=/etc/home-server/age.key \
+     -p LoadCredential=op-token:/etc/home-server/op-token \
+     /usr/bin/flock /run/home-server/pull.lock /opt/home-server/venv/bin/ansible-pull ...
+   ```
+
+   (the `SOPS_AGE_KEY_FILE` property with Option A, the `LoadCredential=` property with Option B; the
+   command is the services' command below). So the first run takes the same lock, and gets the backend's key
+   the same way, as every later run: the token is never exported into a shell or put on a command line. That
+   run installs the `pull` role's units, and from then on the host keeps itself in sync.
+
+**On a reinstall** of a host whose data is on the NAS, the stacks must not start on empty folders, and no
+backup may run until the restore is complete: the nightly `rsync --delete` to the NAS's backup share, run
+while `/srv/appdata` is only part restored, would delete from the NAS every file not yet restored, and that
+copy may be the only one of the old host's data. So step 6 is `bootstrap.sh --pull --host-only`, which
+writes `HOME_SERVER_PLAYBOOK=playbooks/host.yml` into `pull.env` and creates
+`/etc/home-server/restore-pending`: the first run, and every timer run after it, applies only the host play
+(no Docker, no stack), and the backup script refuses to run, and says so in its log, while the marker
+exists. The maintainer then restores `/srv/appdata` ([appdata layout](#appdata-layout), plan-12),
+preferably from a snapshot or copy of the backup share taken on the NAS before the reinstall rather than from
+the share the backup writes to; sets `HOME_SERVER_PLAYBOOK=playbooks/site.yml` in `pull.env`, removes the
+marker, and runs `systemctl start home-server-pull-full`, which deploys the stacks on the restored data. The
+`pull` role never overwrites a `HOME_SERVER_PLAYBOOK` set there, as with the ref; both services also set
+`Environment=HOME_SERVER_PLAYBOOK=playbooks/site.yml` before their `EnvironmentFile=`, so a `pull.env`
+without the line still runs the whole site playbook.
 
 ### Every run
 
-Two `Type=oneshot` services, each started by its own timer, run the same command as root, through one lock:
+Two `Type=oneshot` services, each started by its own timer, run the same command as root, through one lock.
+Both set `Environment=HOME_SERVER_PLAYBOOK=playbooks/site.yml`, then `EnvironmentFile=/etc/home-server/pull.env`
+(which overrides it), and `RuntimeDirectory=home-server` with `RuntimeDirectoryMode=0700` and
+`RuntimeDirectoryPreserve=yes`, so the lock is in a folder only root can write:
 
 | Unit | Timer | Command |
 |---|---|---|
@@ -385,7 +425,7 @@ Two `Type=oneshot` services, each started by its own timer, run the same command
 | `home-server-pull-full.service` | `home-server-pull-full.timer`: once a day at `pull_full_run_time` | The same command without `--only-if-changed` |
 
 ```bash
-/usr/bin/flock /run/lock/home-server-pull.lock \
+/usr/bin/flock /run/home-server/pull.lock \
   /opt/home-server/venv/bin/ansible-pull \
   --url "$HOME_SERVER_REPO" --checkout "$HOME_SERVER_REF" \
   --directory /var/lib/home-server/checkout \
@@ -399,15 +439,18 @@ Two `Type=oneshot` services, each started by its own timer, run the same command
   is put back within a day.
 - **No overlap.** systemd never starts one `oneshot` unit twice at once, but it does start two different units
   together: a full run can fire while a 30-minute run is still going. Both services therefore wrap
-  `ansible-pull` in `flock` on `/run/lock/home-server-pull.lock`, and so does `bootstrap.sh --pull`: the
-  second run waits for the first to finish (each unit's `TimeoutStartSec=` bounds the wait), so two runs never
-  share the checkout, a stack's `.env` or `docker compose up` at once. The `pull` scenario checks the lock in
-  both units' `ExecStart=`.
+  `ansible-pull` in `flock` on `/run/home-server/pull.lock`, and so does `bootstrap.sh --pull`: the second
+  run waits for the first to finish (each unit's `TimeoutStartSec=` bounds the wait), so two runs never
+  share the checkout, a stack's `.env` or `docker compose up` at once. The lock is not in the world-writable
+  `/run/lock`, where any local user could create it first and hold it, stopping every run. The `pull`
+  scenario checks the lock and the runtime directory in both units.
 - **Ref.** The host tracks `main` (decision [D4](#decisions-for-the-maintainer)), which is the reviewed state
   only while the [preconditions](#trust-boundary-and-its-preconditions) hold. To hold the host at a known
   commit, for a rollback or during a risky change, the maintainer sets `HOME_SERVER_REF` in
-  `/etc/home-server/pull.env` to a tag or commit; the `pull` role never overwrites a ref (or a
-  `HOME_SERVER_PLAYBOOK`) set there by hand.
+  `/etc/home-server/pull.env` to a **full commit SHA**, never a tag: the preconditions protect `main` only,
+  and any writer with `contents: write` (the agents' App and the release App included) can create or move a
+  tag without review. The `pull` role never overwrites a ref (or a `HOME_SERVER_PLAYBOOK`) set there by
+  hand.
 - **Commit verification (planned hardening).** `ansible-pull --verify-commit` refuses a checked-out commit
   whose signature does not verify against the keys in root's keyring. With GitHub's web-flow key there, it
   proves that the commit was **created on github.com**, not that it came through an approved merge: GitHub
@@ -419,9 +462,13 @@ Two `Type=oneshot` services, each started by its own timer, run the same command
   the `community.sops.sops` vars plugin reads `*.sops.yaml` files in the inventory with the age key at
   `/etc/home-server/age.key` (the unit sets `SOPS_AGE_KEY_FILE`); with 1Password, the unit loads the service
   account token with `LoadCredential=op-token:/etc/home-server/op-token`, so it is a file in the unit's
-  `$CREDENTIALS_DIRECTORY` and never in the environment that every module and child process of the run
+  `$CREDENTIALS_DIRECTORY` and not in the environment that every module and child process of the run
   inherits; only the lookup reads it (as the lookup's token option, or through a small wrapper that sets it
-  for `op` alone). Decrypted values reach only the files that need them (a stack's `.env`, the SMB
+  for `op` alone). That keeps the token out of environments, process listings and accidental dumps (a
+  module's debug output, a crash report); it does not keep it from a malicious task, which runs as root and
+  can read the credentials directory like the key file. Against that, review of what reaches `main` remains
+  the control. The first run, `bootstrap.sh --pull`, gets the key the same way (Bootstrap, step 6).
+  Decrypted values reach only the files that need them (a stack's `.env`, the SMB
   credentials file), each mode `0600`; every task that handles one sets `no_log: true`.
 - **Logs.** Output goes to the journal (`journalctl -u home-server-pull`). Ansible's `no_log` keeps secrets out
   of it.
@@ -469,6 +516,11 @@ Either way:
   the maintainer for them, and an agent's PR that touches one is refused. An agent cannot add a placeholder
   to an existing SOPS file anyway: that needs the data key, which means decrypting. How the maintainer's own
   commits reach `main` is decision [D17](#decisions-for-the-maintainer).
+- **Checks, not only review.** Two required CI checks back that rule (a later `.github` change, plan-04):
+  every value in every `*.sops.yaml` is encrypted (`sops` metadata present, no plain value), and a PR that
+  changes `.sops.yaml` or a `*.sops.yaml` fails unless its author is the maintainer. The workflow that runs
+  them is itself in CODEOWNERS, since a PR runs its own copy of a workflow. On the maintainer's machine, a
+  pre-commit hook that runs the same encrypted-values check stops a plain file before it is ever committed.
 - **Option B's counterpart:** a PR could add an `op://` reference to any item the service account can read
   and render it somewhere readable. The vault is the host's alone, and review checks that every new
   reference names an item the PRD lists, rendered only into a `0600` file with `no_log`.
@@ -496,15 +548,22 @@ GitHub Apps (Renovate, the release App). The maintainer checks these preconditio
 - `main` is protected (a branch protection rule or ruleset): a pull request with at least one approving
   review is required, `require_last_push_approval` is on, force-pushes and deletions are blocked, and no
   App, bot or agent account may bypass the rule or push to `main` directly. The only bypass, if any, is the
-  maintainer's own account, for the maintainer's own commits (decision D17).
+  maintainer's own account, in the mode "for pull requests only", so even the maintainer's commits reach
+  `main` through a PR on which CI runs (decision D17). A bypass actor applies to the whole repository, not to
+  some files, so keeping it to the maintainer's own encrypted-value PRs is procedure, not a rule GitHub
+  enforces; the account has 2FA, and no classic personal access token with `repo` scope sits on a shared
+  machine.
 - `.github/CODEOWNERS` (plan-01) names the maintainer for `bootstrap/`, `roles/pull/`, `ansible.cfg`,
   `requirements.yml`, `inventories/home/`, `.sops.yaml` and `*.sops.yaml`, and the rule requires a code
   owner's review.
 - Renovate never automerges (`automerge: false` in `.github/renovate.json5`, as today).
+- The host never tracks or pins a tag (`HOME_SERVER_REF` is `main` or a full commit SHA): tags are outside
+  `main`'s protection. If D4 ever chooses release tags, a tag ruleset on `refs/tags/*` that blocks update and
+  deletion and restricts creation to the maintainer and the release App becomes a precondition too.
 
 To cut the host off from the repository at once (a suspected compromise of `main` or of a writer), on the host
-as root: pin `HOME_SERVER_REF` in `/etc/home-server/pull.env` to the last commit known good, or stop the
-timers with `systemctl disable --now home-server-pull.timer home-server-pull-full.timer`. Commit
+as root: pin `HOME_SERVER_REF` in `/etc/home-server/pull.env` to the full SHA of the last commit known good,
+or stop the timers with `systemctl disable --now home-server-pull.timer home-server-pull-full.timer`. Commit
 verification (D5) narrows what reaches the host to commits created on github.com; it does not replace these
 preconditions.
 
@@ -515,13 +574,32 @@ Several services keep the host access they have today; each is a decision, not a
 - **The Docker socket** is mounted into Traefik, which serves the internet, and into Telegraf. `:ro` on the
   mount does not limit the API: whoever controls either container controls Docker, which is root on the host,
   and the host holds the backend's key. Decision [D13](#decisions-for-the-maintainer): a filtering socket
-  proxy that allows only the read endpoints Traefik and Telegraf use (containers, networks, events), or the
-  risk accepted as it is today.
+  proxy that allows only the read endpoints each client calls, or the risk accepted as it is today.
+  - The proxy's allowlist is `_ping`, `version` and `info` (both clients call them first and fail without
+    them), containers (list, inspect and, for Telegraf, stats), networks and events, all read; nothing that
+    creates, changes or execs.
+  - It stops a compromised Traefik from being root on the host through the API, but not from reading
+    secrets: `GET /containers/{id}/json`, which Traefik's provider needs, returns every container's
+    `Config.Env`, so every secret a stack passes as an environment variable. Hence the rule to pass secrets as
+    files where the image allows ([Compose stacks](#compose-stacks)).
+  - The proxy is reachable only on a network of its own: in the proxy stack, an `internal: true` network
+    that only the socket proxy and Traefik join, never `proxy-net` or `monitoring-net`, where every routed
+    or monitoring service would reach the API. Telegraf gets a second proxy instance in the monitoring stack,
+    on that stack's own `internal: true` network, so no stack depends on another's service (ADR 0011).
+  - Each client finds its proxy through a `.env` variable, `DOCKER_HOST` (the proxy's `tcp://` address on
+    that network), and no longer mounts the socket.
+  - The socket proxy is the control for Traefik. Telegraf's host exposure comes mostly from `privileged` and
+    the host's root filesystem, which plan-08 removes (next item).
 - **Privileged containers, host networking and capabilities:** `homeassistant` (privileged, host network,
-  `NET_ADMIN`, `NET_RAW`), `esphome` (privileged, host network), `telegraf` (privileged, the host's root
-  filesystem read-only), `plex` (host network), `fail2ban` (host network, `NET_ADMIN`, `NET_RAW`), `wg-easy`
-  (`NET_ADMIN`, `SYS_MODULE`) and `gluetun` (`NET_ADMIN`, the tun device). Decision [D14](#decisions-for-the-maintainer): carry them over as accepted debt and narrow
-  them in a later PRD, or narrow each in its stack's PRD now.
+  `NET_ADMIN`, `NET_RAW`), `esphome` (privileged, host network), `plex` (host network), `fail2ban` (host
+  network, `NET_ADMIN`, `NET_RAW`), `wg-easy` (`NET_ADMIN`, `SYS_MODULE`) and `gluetun` (`NET_ADMIN`, the tun
+  device). Decision [D14](#decisions-for-the-maintainer): carry them over as accepted debt and narrow them in
+  a later PRD, or narrow each in its stack's PRD now. `telegraf` (privileged today, with the host's root
+  filesystem) is not part of D14: whatever D14 decides, plan-08 drops its `privileged`, runs it as a non-root
+  uid, and gives it the narrow read-only mounts of the [allowlist](#host-path-allowlist) (`/proc`, `/sys`,
+  `/etc/os-release`) instead of `/` (kept read-only only if its disk input needs it, and then readable only
+  as that non-root uid): a privileged Telegraf is root on the host, and a uid-0 one with `/` mounted reads
+  the backend's key.
 - **The admin user in the `docker` group** is root without a password (`docker run -v /:/host ...`): it
   could read the backend's key and every `.env`, and change what root runs next. It undoes the password on
   `sudo` (defect 3's fix) and the root-only modes above. Decision [D15](#decisions-for-the-maintainer): no
@@ -536,7 +614,9 @@ routes. Decision [D12](#decisions-for-the-maintainer): HTTPS on the LAN-only nam
 recorded as an accepted risk. Either way the admin UIs (the Traefik dashboard, wg-easy, fail2ban-ui, Grafana,
 InfluxDB) are reached from the network only through Traefik with Authelia, and any port they publish binds
 `127.0.0.1` only (fail2ban calls back to its UI there; Home Assistant, on the host network, reaches InfluxDB
-there).
+there). That binding holds only on Docker Engine 28.0 or later: before 28.0, a machine on the same LAN
+segment could reach a port published on `127.0.0.1` by sending packets for it to the host's MAC address. So
+D6 pins Engine 28.0 or later, and plan-06 checks it.
 
 ## Testing
 
@@ -671,20 +751,20 @@ Each needs the maintainer's choice before the PRD it blocks starts. The recommen
 | D1 | Secrets backend ([ADR 0012](adr/0012-choose-the-secrets-backend-sops-and-age-or-1password.md), Proposed) | SOPS and age in the repository; 1Password service account | **SOPS and age**, with a post-quantum age identity and the private key backed up in the maintainer's 1Password. Before plan-04 relies on it, confirm the pinned `sops` release accepts age's post-quantum recipients; if not, start with an X25519 identity and rotate to post-quantum when it does | plan-04 onwards |
 | D2 | Where the real, non-secret host values live (domain, NAS address, user name, e-mail addresses), whether an encrypted real value satisfies "Never commit real data", and whether SSH public keys are real data ([ADR 0015](adr/0015-keep-the-real-host-values-with-the-secrets.md), Proposed) | (a) encrypted in the repository with the secrets (SOPS); (b) in 1Password with the secrets; (c) a host-local file `/etc/home-server/host.yml` written at bootstrap | **(a) with SOPS, or (b) with 1Password**: the same place as the secrets, so the host is rebuilt from the repository and one key. Public keys, without comments, in plain text so review sees them | plan-01 (inventory shape), plan-02, plan-04 |
 | D3 | Base OS ([ADR 0014](adr/0014-run-the-host-on-debian-rather-than-dietpi.md), Proposed) | Keep DietPi; plain Debian 13 | **Debian 13**: the molecule image is Debian trixie, and DietPi's own tools rewrite files the roles manage | plan-01 |
-| D4 | The ref the host tracks | `main`; release tags; a `production` branch | **`main`**, with `HOME_SERVER_REF` in `pull.env` to pin a tag or commit by hand | plan-01 |
-| D5 | Verify commit signatures in ansible-pull | Yes, trusting GitHub's web-flow key, pinned by fingerprint; no | **Yes**, once the first run works without it. It proves a commit was created on github.com (which includes web edits and API commits by any token holder or App), so it stops a commit made elsewhere and pushed; it does not prove an approved merge, does not replace branch protection, and checks the tip commit only. Cost: a rotation of GitHub's key stops every run until the new key is installed (plan-01, milestone 4) | plan-01 (as a follow-up milestone) |
-| D6 | Docker packages | Debian's `docker.io` and Compose plugin; Docker's own apt repository | **Docker's apt repository**, pinned by version: the Compose v2 plugin and current Engine, and Renovate can follow the pins with a custom manager | plan-06 |
+| D4 | The ref the host tracks | `main`; release tags; a `production` branch | **`main`**, with `HOME_SERVER_REF` in `pull.env` to pin a full commit SHA by hand, never a tag. Release tags would need a tag ruleset on `refs/tags/*` (update and deletion blocked, creation only by the maintainer and the release App) as one more precondition, since any writer can otherwise create or move a tag without review; a `production` branch would need the same protection as `main` | plan-01 |
+| D5 | Verify commit signatures in ansible-pull | Yes, trusting GitHub's web-flow key, pinned by fingerprint; no | **Yes**, once the first run works without it. It proves a commit was created on github.com (which includes web edits and API commits by any token holder or App), so it stops a commit made elsewhere and pushed; it does not prove an approved merge, does not replace branch protection, and checks the tip commit only. Cost: a rotation of GitHub's key stops every run until the new key is installed (plan-01, milestone 4). It relies on every commit reaching `main` through a merge on github.com, which D17's recommendation keeps true; a direct push by the maintainer would need the maintainer's own signing key pinned beside the web-flow key | plan-01 (as a follow-up milestone) |
+| D6 | Docker packages | Debian's `docker.io` and Compose plugin; Docker's own apt repository | **Docker's apt repository**, pinned by version, **Engine 28.0 or later** (a port published on `127.0.0.1` is reachable from the LAN segment on earlier Engines, which the loopback-only rule of the [security model](#the-lan-only-names) relies on): the Compose v2 plugin and current Engine, and Renovate can follow the pins with a custom manager | plan-06 |
 | D7 | Package list | Keep the old list; trim it | **Trim**: drop `build-essential`, `nfs-common` (only CIFS is mounted) and the font (no desktop) unless the maintainer uses them | plan-02 |
 | D8 | SSH keys on the host | Generate a key pair for the user, as today; none | **None**: the host pulls over HTTPS and pushes nothing | plan-02 |
 | D9 | The `dclean` alias, which prunes all images and volumes | Keep; rename; drop | **Drop** (or rename to something not typed by accident): a volume prune deletes named volumes' data | plan-03 |
 | D10 | Backup method | rsync of `/srv/appdata` to the NAS, as today, fixed; restic with snapshots | **rsync first** (parity, the cut-over relies on the NAS copy's layout), restic as a later PRD | plan-11 |
 | D11 | Failure notification | Mail through `mailutils`; a push service | **Mail** to start (the host already sends it), a push service later | plan-01 |
-| D12 | Transport of the LAN-only names (the old `.home` suffix) and their admin UIs ([security model](#the-lan-only-names)) | (a) plain HTTP on the LAN, recorded as an accepted risk: Authelia then protects nothing against the LAN; (b) HTTPS on the LAN-only names: names under the public domain resolved only on the LAN, with the certificate the DNS challenge already issues, nothing exposed; (c) HTTPS from an internal CA, its root installed on every client | **(b)**, with Authelia in front of the Traefik dashboard and every admin UI, on HTTPS only; `home.arpa` for any name that stays LAN-only without HTTPS. Until it is built, (a) is the recorded risk and no doc claims Authelia protects an HTTP route | plan-07, plan-08 |
-| D13 | The Docker socket in Traefik (internet-facing) and Telegraf ([security model](#containers-with-host-access)) | (a) a filtering socket proxy in the proxy stack that allows only containers, networks and events (read), which Traefik and Telegraf reach over a network; (b) the socket mounted as today, recorded as an accepted risk | **(a)**: a compromise of Traefik should not be root on the host, which holds the key to every secret | plan-06 (out of scope until decided), plan-07, plan-08 |
-| D14 | Privileged containers, host networking and added capabilities (Home Assistant, ESPHome, Telegraf, Plex, fail2ban, wg-easy, gluetun) | (a) carry them over as today, recorded as accepted debt, narrowed in a later PRD; (b) narrow each in its stack's PRD (devices and capabilities instead of `privileged`) | **(a)**: the migration keeps behaviour; each stack PRD lists what it keeps, and a hardening PRD follows plan-12 | plan-07, plan-08, plan-09, plan-10 |
+| D12 | Transport of the LAN-only names (the old `.home` suffix) and their admin UIs ([security model](#the-lan-only-names)) | (a) plain HTTP on the LAN, recorded as an accepted risk: Authelia then protects nothing against the LAN; (b) HTTPS on the LAN-only names: names under the public domain resolved only on the LAN, with the certificate the DNS challenge already issues, nothing exposed; (c) HTTPS from an internal CA, its root installed on every client | **(b)**, with a **wildcard certificate** (`*.<domain>`, which the DNS challenge allows) rather than one per name, so the LAN-only names never appear in the public Certificate Transparency logs; Authelia in front of the Traefik dashboard and every admin UI, on HTTPS only; `home.arpa` for any name that stays LAN-only without HTTPS. Until it is built, (a) is the recorded risk and no doc claims Authelia protects an HTTP route | plan-07, plan-08 |
+| D13 | The Docker socket in Traefik (internet-facing) and Telegraf ([security model](#containers-with-host-access)) | (a) a filtering socket proxy per stack that needs one (the proxy stack for Traefik, a second instance in the monitoring stack for Telegraf), each on an `internal: true` network only it and its client join, allowing only `_ping`, `version`, `info`, containers, networks and events (read), with the client's `DOCKER_HOST` pointing at it; (b) the socket mounted as today, recorded as an accepted risk | **(a)**: a compromise of Traefik should not be root on the host, which holds the key to every secret. It does not stop the disclosure of every container's environment (`GET /containers/{id}/json` returns `Config.Env`), so stacks pass secrets as files where the image allows. It is the control for Traefik; Telegraf's host exposure is handled by plan-08 dropping its `privileged` and `/` mount (D14 row) | plan-06 (out of scope until decided), plan-07, plan-08 |
+| D14 | Privileged containers, host networking and added capabilities (Home Assistant, ESPHome, Plex, fail2ban, wg-easy, gluetun) | (a) carry them over as today, recorded as accepted debt, narrowed in a later PRD; (b) narrow each in its stack's PRD (devices and capabilities instead of `privileged`) | **(a)**: the migration keeps behaviour; each stack PRD lists what it keeps, and a hardening PRD follows plan-12. Telegraf is outside this decision: plan-08 drops its `privileged`, runs it as a non-root uid and replaces the `/` mount with `/proc`, `/sys` and `/etc/os-release` read-only (keeping `/` only if its disk input needs it), whatever D14 decides | plan-07, plan-09, plan-10 |
 | D15 | The admin user in the `docker` group (root without a password) | (a) no member by default (`docker_users: []`), the maintainer uses `sudo docker`; (b) the admin user in `docker`, as today, recorded as an accepted risk that undoes defect 3's fix and the root-only modes | **(a)** | plan-06 |
 | D16 | Backup consistency for the services that write a database (InfluxDB, and the SQLite databases of the \*arr services, Grafana, Plex, Tautulli, Home Assistant and others) | (a) stop the listed services (`backup_quiesce`) for the copy and start them after: a few minutes' nightly downtime; (b) quiesce InfluxDB only and say SQLite copies may be inconsistent; (c) `sqlite3 .backup` of each database file first | **(a)**: simple, covers every database, and the copy is restorable as it is | plan-11 |
-| D17 | How the maintainer's own commits (the encrypted values, `.sops.yaml`) reach `main`, given a required review that nobody else can give | (a) a ruleset bypass for the maintainer's account alone (2FA), used only for those commits; never for an App, the bot or an agent; (b) a second human reviewer; (c) Option B (1Password), where values never pass through git | **(a)** if D1 is SOPS | plan-01 (the preconditions), plan-04 |
+| D17 | How the maintainer's own commits (the encrypted values, `.sops.yaml`) reach `main`, given a required review that nobody else can give | (a) a ruleset bypass for the maintainer's account alone, in the mode **"for pull requests only"**: the maintainer opens a PR from a branch and merges it on GitHub without a second review, so CI (gitleaks, the encrypted-values and author checks) runs on it and the merge commit is web-flow-signed, which keeps D5 working; (a') the same bypass in the mode "always", allowing a direct push: no CI before the commit is on `main` (a plain file saved by mistake is public at once, and the host runs it within 30 minutes), and D5 would need the maintainer's own signing key pinned beside the web-flow key, with its rotation; (b) a second human reviewer; (c) Option B (1Password), where values never pass through git. In (a) and (a') the bypass applies repository-wide to that account and every token of it, never to an App, the bot or an agent, so its use for those commits only is procedure; the account has 2FA and no classic personal access token with `repo` scope on a shared machine | **(a)** if D1 is SOPS; the maintainer merges such a PR only once its checks pass, since the bypass would also let a failing check through | plan-01 (the preconditions), plan-04 |
 
 ## Milestones
 

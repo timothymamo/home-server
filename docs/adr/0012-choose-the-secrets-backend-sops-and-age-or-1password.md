@@ -51,11 +51,17 @@ commits them through a PR.
 
 Secrets live in a 1Password vault that one service account can read. The host holds the token in
 `/etc/home-server/op-token` (mode `0400`, root, in `/etc/home-server`, mode `0700`), which the pull services
-load with systemd's `LoadCredential=`, so the token is a file in the unit's credentials directory and never in
+load with systemd's `LoadCredential=`, so the token is a file in the unit's credentials directory and not in
 the environment every module and child process of the run would inherit (as it would with
 `EnvironmentFile=`); only a lookup (`community.general.onepassword` given the token, or `op read` through a
-wrapper that sets it for `op` alone) reads it, for each item during the run. The repository holds only the
-references (`op://<vault>/<item>/<field>`).
+wrapper that sets it for `op` alone) reads it, for each item during the run. That keeps the token out of
+environments, process listings and accidental dumps; it does not keep it from a malicious task, which runs as
+root and can read the credentials directory, so review of what reaches `main` remains the control. The first
+run, `bootstrap.sh --pull`, runs before the units exist, so it starts `ansible-pull` as a transient unit,
+`systemd-run --wait --pipe --collect -p LoadCredential=op-token:/etc/home-server/op-token ...`, with the
+services' other properties and lock: the token is never exported into a shell or put on a command line. (With
+Option A the same `systemd-run` sets `-p Environment=SOPS_AGE_KEY_FILE=/etc/home-server/age.key`.) The
+repository holds only the references (`op://<vault>/<item>/<field>`).
 
 - For: no secret, even encrypted, is ever in git; rotation and history are 1Password's; the maintainer already
   uses 1Password and service accounts for the agents' host ([ADR 0006](0006-keep-the-host-secrets-for-one-command-and-the-1password-token-out-of-what-it-starts.md));

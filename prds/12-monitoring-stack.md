@@ -49,6 +49,9 @@ WireGuard, through Traefik on plain HTTP with their own logins and no Authelia (
   `${HOST_OS_RELEASE}`, `${LAST_SUCCESS_FILE}`, `${DOCKER_SOCKET}` or, only if this PRD says why the disk
   input needs it, `${HOST_ROOTFS}`, each mounted `:ro`.
 - [ ] Then every image is pinned by tag and digest.
+- [ ] Then the `influxdb` service's `user:` is `${PUID}:${PGID}` (never the image's uid 1000, the admin
+  user's on the new host), and its folder takes the default owner: `influxdb` is not a path of
+  `backup_restore_ownership_exceptions` in `inventories/example/`.
 - [ ] Then every secret whose image reads it from a file is passed as a file, not an environment variable.
 - [ ] Then `telegraf.conf`'s InfluxDB output URL is `http://influxdb:8086`.
 - [ ] Then `telegraf.conf` has a file-age input on the last-success stamp, mounted read-only from
@@ -98,8 +101,8 @@ WireGuard, through Traefik on plain HTTP with their own logins and no Authelia (
   on `127.0.0.1`, as above.
 - **InfluxDB runs as `${PUID}:${PGID}`.** Its image runs as its own `influxdb` user, uid 1000, which owns its
   folder today and is the admin user's uid on the new host
-  ([ownership plan](../docs/design/ownership.md#accounts-and-groups)). An acceptance criterion: the `influxdb`
-  service's `user:` is `${PUID}:${PGID}` and its folder takes the default owner. The image also declares
+  ([ownership plan](../docs/design/ownership.md#accounts-and-groups)); see the
+  [acceptance criterion](#acceptance-criteria) on its `user:` and folder owner. The image also declares
   `/etc/influxdb2` (its CLI configuration) as a volume the old file does not mount, which may be one of the
   old host's two anonymous volumes; the cut-over checks (#16). It holds the `influx` CLI's saved connection,
   which can be made again, not the server's data (`/var/lib/influxdb2`).

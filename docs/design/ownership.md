@@ -19,7 +19,8 @@ facts are written here):
   InfluxDB, whose image runs as its own `influxdb` user, also uid 1000. Others belong to `root` (the images
   that run as root: Traefik, Home Assistant, ESPHome, fail2ban-ui, part of Audiobookshelf and Notifiarr),
   to an image's own fixed uid (Grafana's `472`, set by its `user:`; `911`, the linuxserver images' default
-  user, in the fail2ban folder, since that service sets no `PUID`), or to the maintainer's own account (part
+  user, in the `fail2ban-lsio` folder the fail2ban service mounts, since that service sets no `PUID`; the
+  `fail2ban` folder is unmapped), or to the maintainer's own account (part
   of Home Assistant's folder, copied by hand). Authelia runs with `user: "1000:1000"` written into the
   Compose file.
 - The folder also holds data of services that are not in the old Compose file (about a dozen: tools tried and
@@ -133,9 +134,14 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
    Then `find -P /srv/appdata/<path> -exec chown -h <owner>:<group> {} +` and, where the entry gives a mode,
    `find -P /srv/appdata/<path> \( -type d -o -type f \) -exec chmod <mode> {} +`. Never `chown -R` or
    `chmod -R`, which would follow a symlinked path given on the command line. The same mode reaches folders
-   and files alike, so it must be symbolic and use `X` for the execute bit (`u=rwX,go=`), never octal: the
-   script refuses (and stops with an error) a mode matching `^[0-7]+$`, which would make every file
-   executable or every folder unsearchable.
+   and files alike, so it must be symbolic and use `X` for the execute bit (`u=rwX,go=`), never octal (which
+   would make every file executable or every folder unsearchable). The script checks every exception's
+   mode against an allow-list when it starts, before step 1 copies anything, and refuses (stops with an
+   error) any other mode:
+   - it is one or more comma-separated clauses, each matching `^[ugo]+=[rwX]*$` (no `a`, no `+` or `-`, no
+     octal digit, no `s` or `t`);
+   - no clause whose who-part holds `o` grants `w` (so `o=w` and `go=rwX` are refused; `o+w` and `a+w` are
+     already refused by the clause pattern).
 6. Clear setuid and setgid on every regular file (`find /srv/appdata -type f -perm /6000 -exec chmod ug-s {} +`),
    so no file from the NAS copy runs with another user's rights. Folders keep their setgid bit.
 
@@ -162,8 +168,8 @@ backup_restore_ownership_exceptions:
     owner: 0
     group: 0
     mode: u=rwX,go=
-  - path: fail2ban-lsio    # fail2ban's live config names the commands its actions run with NET_ADMIN
-    owner: 0
+  - path: fail2ban-lsio    # the image's own non-PUID user (911, or the dedicated uid #11 picks)
+    owner: 911
     group: 2001
     mode: u=rwX,g=rX,o=
   - path: homeassistant    # privileged, host network: write access to its config is root on the host
@@ -176,27 +182,47 @@ backup_restore_ownership_exceptions:
     mode: u=rwX,g=rX,o=
   - path: grafana          # the image runs as its own uid (`user: "472:472"` today)
     owner: 472
-    group: 472
+    group: 2001            # the appdata gid, never 472 (Debian's dynamic system range)
+    mode: u=rwX,g=rX,o=
 ```
+
+`2001` is the example `users_appdata_gid`. An image's fixed uid (`472`, `911`) is used only as an `owner`,
+never as a `group`: those numbers fall in Debian's dynamic range for system groups (100 to 999), where a
+package's group could later be created with the same gid and read the folder.
 
 Why these and no others:
 
-- **A folder whose service is worth root on the host stays root's**, never the service account's: Home
-  Assistant and ESPHome run privileged on the host network, fail2ban and its UI change the host's firewall
-  and name the commands fail2ban runs. If `PUID` owned their configuration, anything running as `PUID` (every
-  media service, through a flaw in one of them) could become root on the host. They run as root, so root's
-  ownership costs them nothing; the appdata group keeps the admin user's read access. fail2ban's linuxserver
-  image changes its `/config` to its own user when it starts, unless #11 stops that or runs it with a
-  dedicated uid; #11 records which, and the exception follows it (never `PUID`).
+- **A folder whose service is worth root on the host is never the service account's.** Home Assistant and
+  ESPHome run privileged on the host network, fail2ban and its UI change the host's firewall and name the
+  commands fail2ban runs. If `PUID` owned their configuration, anything running as `PUID` (every media
+  service, through a flaw in one of them) could become root on the host. Only Home Assistant, ESPHome and
+  fail2ban-ui run as root, so root's ownership costs them nothing. fail2ban itself (the linuxserver image,
+  whose mounted folder is `fail2ban-lsio`) keeps its own non-PUID user: the image changes its `/config` to
+  that user (`911`) when it starts, unless #11 runs it with a dedicated uid instead; #11 records which, and
+  the exception's `owner` follows it (never `PUID`), with the appdata group's read.
 - **Traefik's folder** holds `acme.json`, the certificates' private keys, which Traefik refuses when other
   users can read it.
-- **An image's own fixed uid** keeps its folder (Grafana). An image that runs as uid 1000 (InfluxDB) or a
+- **An image's own fixed uid** owns its folder (Grafana's `472`), with the appdata group's read, never a
+  group of the image's own. An image that runs as uid 1000 (InfluxDB) or a
   service whose `user:` says 1000 (Authelia) is not an exception: it runs as `PUID` on the new host
   ([accounts](#accounts-and-groups)).
 - The other services that run as root (wg-easy, gluetun, Audiobookshelf, Notifiarr) take the default owner.
   Today's root-owned files in their folders, and the part of Home Assistant's folder owned by the
   maintainer's own account, need no entry: the restore sets every owner.
 - `fail2ban-run` is not restored (a named volume), so it needs no entry.
+
+Where the admin user can read, and where it is kept out on purpose:
+
+| Path | Owner, group, mode | Admin user (through the appdata group) |
+|---|---|---|
+| `traefik` | root, root, `u=rwX,go=` | Kept out: `acme.json` holds the certificates' private keys |
+| `fail2ban-ui` | root, root, `u=rwX,go=` | Kept out: its database drives fail2ban's actions on the host |
+| `fail2ban-lsio` | `911` (or #11's uid), appdata group, `u=rwX,g=rX,o=` | Reads |
+| `homeassistant`, `esphome/config` | root, appdata group, `u=rwX,g=rX,o=` | Reads |
+| `grafana` | `472`, appdata group, `u=rwX,g=rX,o=` | Reads |
+| Everything else | `PUID`, appdata group, folders `2750`, files without group write | Reads |
+
+The admin user reaches the two kept-out folders only through `sudo`.
 
 The real list is the maintainer's: the same paths, with `group` the real `users_appdata_gid`, filled in with
 the uid and gid numbers in the cut-over ([#16](../../prds/16-cut-over-and-decommission.md)).

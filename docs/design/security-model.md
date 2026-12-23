@@ -67,12 +67,13 @@ Several services keep the host access they have today; each is a decision, not a
   in its stack's PRD, and narrowed in a hardening PRD after #16. `telegraf` (privileged today, with the
   host's root filesystem) is not part of D14: D14(a) carries the others over as accepted debt, but not
   Telegraf: #12 drops its `privileged`, runs it as a dedicated uid:gid (the image's own `telegraf` user,
-  or `TELEGRAF_UID`/`TELEGRAF_GID` in `.env`) that no other service uses and that owns no host file, never `PUID`, the admin user's uid or gid 0, and gives it
-  the narrow read-only mounts of the [allowlist](compose-stacks.md#host-path-allowlist) (`/proc`, `/sys`, `/etc/os-release`)
-  instead of `/` (kept read-only only if its disk input needs it, and then readable only as that uid): a
-  privileged Telegraf is root on the host, a uid-0 one with `/` mounted reads the backend's key, and one
-  running as `PUID` with the host's `/proc` reads `/proc/<pid>/environ` and `/proc/<pid>/root` of every
-  media service, so their secrets.
+  or `TELEGRAF_UID`/`TELEGRAF_GID` in `.env`) that no other service uses and that owns no host file, never
+  `PUID`, the admin user's uid or gid 0, and gives it the narrow read-only mounts of the
+  [allowlist](compose-stacks.md#host-path-allowlist) (`/proc`, `/sys`, `/etc/os-release`) instead of `/`
+  (kept read-only only if its disk input needs it, and then readable only as that uid): a privileged
+  Telegraf is root on the host, a uid-0 one with `/` mounted reads the backend's key, and one running as
+  `PUID` with the host's `/proc` reads `/proc/<pid>/environ` and `/proc/<pid>/root` of every media service,
+  so their secrets.
 - **The admin user in the `docker` group** is root without a password (`docker run -v /:/host ...`): it
   could read the backend's key and every `.env`, and change what root runs next. It undoes the password on
   `sudo` (defect 3's fix) and the root-only modes above. Decided
@@ -132,14 +133,23 @@ router and nothing else:
 | The WireGuard port (`WG_PORT`, 51820 by default) | UDP | The host, the same port | wg-easy's WireGuard server |
 | 443 | TCP | The host, port 443 | Traefik's HTTPS entrypoint: wg-easy's web UI and Authelia's portal only |
 
-Port 80 is not forwarded (the certificates come from the DNS challenge), and every forward the old setup
-needed beyond these two is removed in the cut-over. UPnP and NAT-PMP stay off, so no service adds one.
+Port 80 is not forwarded (the certificates come from the DNS challenge). The cut-over checks the router's
+forwards are exactly these two and removes any other (port 80 included), which today means no change. UPnP
+and NAT-PMP stay off, so no service adds one.
+
+The list covers IPv4, where the router's NAT keeps every other port out. It holds for IPv6 only because the
+host has no global IPv6 address: the `packages` role ([#6](../../prds/6-base-host-users-ssh-packages.md#decisions-and-open-questions))
+sets `accept_ra=0` for `all`, `default` and the uplink and leaves the uplink no `inet6` stanza, so the host
+takes no address by SLAAC or DHCPv6. Should the maintainer give the host a global IPv6 address later, the
+router must first drop unsolicited inbound IPv6 to it. The cut-over's runbook checks the assumption:
+`ip -6 addr show scope global` on the host prints nothing, or a connection from outside to the host's IPv6
+address fails ([#16](../../prds/16-cut-over-and-decommission.md#acceptance-criteria)).
 
 The maintainer's inventory of the mini-PC shows the router forwarding exactly these two today, to the host,
 and the old Compose file putting only wg-easy's UI and Authelia's portal on Traefik's HTTPS entrypoint: the
-exposure model holds as it is, and the cut-over removes no forward. What the inventory adds is inside the
-home network: gluetun publishes several ports on every address of the host, against the loopback rule above,
-and fail2ban's bans for Traefik block nothing, since they sit on the `input` hook and the published ports
+exposure model holds as it is, and the cut-over's check of the forwards changes nothing. What the inventory
+adds is inside the home network: gluetun publishes several ports on every address of the host, against the
+loopback rule above, and fail2ban's bans for Traefik block nothing, since they sit on the `input` hook and the published ports
 pass `forward` ([defects 14 and 15](old-setup.md#defects-of-the-old-setup-that-the-migration-fixes)); #13
 and #11 fix them.
 

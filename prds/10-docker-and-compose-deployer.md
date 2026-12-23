@@ -87,4 +87,7 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
   rotates the logs itself, so the role's "log rotation" is journald's own limits. Choosing `json-file` with
   `max-size`/`max-file` instead is this PRD's first milestone's to record, with the reason.
 - The shared networks keep today's names and `media-net`'s pinned subnet, the one subnet SABnzbd's
-  trusted-proxy setting relies on. The other networks take Docker's automatic subnets, as today.
+  trusted-proxy setting relies on. The other networks take Docker's automatic subnets, as today. In
+  `inventories/example/` that pinned subnet is `198.51.100.0/24`, a documentation range other than the home
+  network's `192.0.2.0/24`, so the example values pass #11's check that no `HOME_SUBNETS` CIDR overlaps a
+  stack network; the real subnet is the maintainer's.

@@ -100,7 +100,7 @@ networks and environment: the mapping above holds. The rest:
 | `iperf3` server, enabled | A network speed test server listening on the home network | Not carried over as a service (#6) |
 | `rpcbind` and `nfs-client.target`, enabled | Pulled in by `nfs-common` (D7), with no NFS mount | `nfs-common` stays (D7); #6 says whether `rpcbind` stays enabled |
 | Packages installed by hand beyond the old list | Admin tools, firmware, a speed test CLI from a vendor repository | Listed in #6 for the maintainer to keep or drop (D7 keeps the old list) |
-| `vm.swappiness=1`, a `ping_group_range` and a `kernel.printk` setting | DietPi's defaults (no swap on the host) | Not carried over; wg-easy's sysctls stay per container in its service, as today |
+| `vm.swappiness=1`, a `ping_group_range` and a `kernel.printk` setting | DietPi's defaults (no swap on the old host) | Not carried over (the new host has the installer's swap volume and Debian's default `vm.swappiness`, #6); wg-easy's sysctls stay per container in its service, as today |
 | `/etc/docker/daemon.json`: Docker's data on DietPi's userdata folder, `journald` log driver, `log-level` `warn` | Docker's settings | Debian's default data root (`/var/lib/docker`, nothing restored from it); the log driver and level in `docker_daemon_options` (#10) |
 | Two anonymous Docker volumes | Paths an image declares as a volume that the old file does not bind-mount | Not backed up today and lost with the reinstall; the cut-over checks which container uses each before the final backup (#16) |
 | sshd: port 22, keys only, **root login permitted** | SSH | `ssh` (#6) forbids root login ([defect 13](#defects-of-the-old-setup-that-the-migration-fixes)) |

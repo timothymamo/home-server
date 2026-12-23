@@ -1,13 +1,13 @@
 # Compose stacks
 
 Each stack is a folder under `stacks/` with a `compose.yaml`, the files its services mount read-only (fail2ban's
-jails, `telegraf.conf`, Authelia's access policy `proxy/authelia/access-control.yml`), and nothing else. Those
-files are mounted by a path relative to the stack's folder, beside a service's `${APPDATA}/<path>` and never
-copied into appdata, and the deployer copies them verbatim: they may use only the service's own templating
-(Authelia's `template` filter, `{{ env "NAME" }}`), never Jinja. The Compose files are plain Compose, not
-Jinja templates: every value that differs per host or is secret is a `${VARIABLE}` that Compose reads from the stack's `.env`, which
-the `compose_stacks` role renders. This keeps the files deployable by `docker compose` alone, by Ansible today
-and by a GitOps tool later ([ADR 0011](../adr/0011-deploy-one-compose-project-per-stack-with-ansible.md)).
+jails, `telegraf.conf`, Authelia's access policy `stacks/proxy/authelia/access-control.yml`), and nothing
+else. Those files are mounted by a path relative to the stack's folder, beside a service's
+`${APPDATA}/<path>` and never copied into appdata, and the deployer copies them verbatim: they may use only
+the service's own templating (Authelia's `template` filter, `{{ env "NAME" }}`), never Jinja. The Compose
+files are plain Compose, not Jinja templates: every value that differs per host or is secret is a
+`${VARIABLE}` that Compose reads from the stack's `.env`, which the `compose_stacks` role renders. This
+keeps the files deployable by `docker compose` alone, by Ansible today and by a GitOps tool later ([ADR 0011](../adr/0011-deploy-one-compose-project-per-stack-with-ansible.md)).
 Every image is pinned by tag and digest (`image: <name>:<tag>@sha256:<digest>`), so a tag re-pushed upstream
 never reaches the host without a PR: Renovate's Compose manager finds `stacks/*/compose.yaml` and, with
 `pinDigests` (added to `.github/renovate.json5` by #11, the first stack), moves both together.

@@ -72,6 +72,8 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
   `X_AUTHELIA_CONFIG_FILTERS=template` and an `X_AUTHELIA_CONFIG` that names
   `/policy/access-control.yml`, and the file is mounted
   `./authelia/access-control.yml:/policy/access-control.yml:ro`.
+- [ ] Then the `authelia` service's `user:` is `${PUID}:${PGID}` (never `1000:1000`, the admin user's uid on
+  the new host).
 - [ ] Then the Traefik dashboard is off (`api.dashboard=false`) unless the maintainer's inventory turns it on.
 - [ ] Then no service but Traefik (80, 443) and wg-easy's WireGuard port (`${WG_PORT}`, UDP) publishes a port
   on a non-loopback address: wg-easy's UI and fail2ban-ui bind `127.0.0.1` only, if at all (which holds on
@@ -97,9 +99,11 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
   valid certificate and shows Authelia's login, a WireGuard client connects on `${WG_PORT}`, and no other
   name answers (a home-only name sent to 443 finds no router); at home and over the VPN, fail2ban-ui answers
   on its home-only name without Authelia; `fail2ban-client status` lists the three jails. Authelia asks for
-  the second factor on wg-easy's name, and `authelia config validate` passes on the host. The maintainer sets
-  `home-only` on the HTTP entrypoint in Traefik's static configuration in `${APPDATA}/traefik` (YAML
-  `entryPoints: web: http: middlewares: [home-only@docker]`, or the CLI flag
+  the second factor on wg-easy's name; `authelia config validate` passes on the host with both configuration
+  files (`--config` the restored `configuration.yml` and the policy file, the filter on), the restored file
+  holds no `access_control` or `regulation` key, and the effective rules are the policy file's. The
+  maintainer sets `home-only` on the HTTP entrypoint in Traefik's static configuration in
+  `${APPDATA}/traefik` (YAML `entryPoints: web: http: middlewares: [home-only@docker]`, or the CLI flag
   `--entrypoints.web.http.middlewares=home-only@docker`) and checks that a home-only router without its own
   `home-only` label answers from `HOME_SUBNETS` and is refused (403) from any other address. The maintainer
   confirms, from Traefik's access log, the source address Traefik sees for a request from a VPN client (the
@@ -110,7 +114,7 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
 ## Milestones
 
 1. [ ] `stacks/proxy/`, `pinDigests`, and the stack's entries in `inventories/example/` and the
-   `compose_stacks` scenario.
+   `compose_stacks` scenario; the pinned Authelia tag checked against 4.38 (the `template` filter).
 2. [ ] Its secrets and real values in the backend (the maintainer, in commits of their own).
 
 ## Decisions and open questions
@@ -122,12 +126,19 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
   too (`AUTHELIA_HOST`), or a path under wg-easy's name if Authelia's subpath setting allows it; this PRD's
   first milestone picks one. The certificate covers those names only; a wildcard is D12(b)'s, later.
 - Authelia's access policy lives in the stack folder so that review and `make test` see it; it needs an
-  Authelia release with configuration filters (`X_AUTHELIA_CONFIG_FILTERS=template`) and several
-  configuration files. If the old pinned tag lacks them, this PRD's first milestone records the upgrade (a
-  Renovate PR) or another way to keep the policy checked; the policy itself does not change.
+  Authelia release with configuration filters and the `template` filter (`X_AUTHELIA_CONFIG_FILTERS=template`)
+  and several configuration files: Authelia 4.38 or later. The first milestone checks the old pinned tag
+  against that minimum and, if it is older, records the upgrade (a Renovate PR) before the stack uses the
+  policy file; the policy itself does not change.
+- The policy file is the only source of `access_control` and `regulation`. The restored
+  `${APPDATA}/authelia/configuration.yml` holds both today, and Authelia merges its configuration files, so
+  before the stack's first start the maintainer removes both keys from it (the cut-over's restore step, #16).
+  The maintainer's apply runs `authelia config validate` with both files, as the service loads them, and
+  checks the effective rules are the policy file's (`default_policy: deny`, the one `two_factor` rule).
 - The router's two port forwards (the WireGuard port, UDP, and 443) are the
-  [security model's list](../docs/design/security-model.md#the-routers-port-forwards); the cut-over (#16)
-  puts them in place and removes every other.
+  [security model's list](../docs/design/security-model.md#the-routers-port-forwards). Those two are already
+  the only ones today; the cut-over (#16) checks the router's forwards are exactly those two and removes any
+  other (port 80 included), which today means no change.
 - fail2ban reads the host's auth log through `${AUTH_LOG}`, which needs `rsyslog` (#6).
 - fail2ban (host network) calls back to its UI on `127.0.0.1`, so fail2ban-ui keeps a loopback-only port.
 - The socket proxy's path rules are anchored at both ends, allow the optional `/v1.NN` prefix and match the
@@ -138,7 +149,7 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
 - From the maintainer's inventory of the mini-PC (read-only input; generic facts only):
   - **Authelia runs as `${PUID}:${PGID}`.** The old file sets `user: "1000:1000"`, the admin user's uid on the
     new host ([ownership plan](../docs/design/ownership.md#accounts-and-groups)); its folder takes the
-    default owner. An acceptance criterion: the `authelia` service's `user:` is `${PUID}:${PGID}`.
+    default owner ([acceptance criterion](#acceptance-criteria): the `authelia` service's `user:`).
   - **fail2ban's bans must reach Docker's published ports.** Today its Traefik jails reject banned addresses
     in a chain on the `input` hook, which the packets for Traefik's published ports never pass (they are
     translated to the container and pass `forward`): the bans block nothing
@@ -146,11 +157,13 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
     jails' action works on Docker's `DOCKER-USER` chain (or an nftables chain on the `forward` hook) and
     matches the original destination port; the sshd jail stays on `input`. The maintainer's apply bans a test
     address and checks that it gets no answer on 443 (`fail2ban-client set <jail> banip`, then `unbanip`).
-  - **fail2ban's folder is never the service account's.** Its linuxserver image runs without `PUID` today, so
-    the folder belongs to the image's default user (`911`); its configuration names the commands fail2ban
-    runs with `NET_ADMIN` on the host network. The first milestone either keeps the image's own user or
-    gives fail2ban a dedicated uid of its own, never `PUID`, and the ownership plan's exception for
-    `fail2ban-lsio` follows ([exceptions](../docs/design/ownership.md#ownership-exceptions)).
+  - **fail2ban's mounted folder, `fail2ban-lsio`, is never the service account's** (the old `fail2ban`
+    folder is unmapped). Its linuxserver image runs without `PUID` today, so the folder belongs to the image's
+    default user (`911`); its configuration names the commands fail2ban runs with `NET_ADMIN` on the host
+    network. The first milestone either keeps the image's own user or gives fail2ban a dedicated uid of its
+    own, never `PUID`, and the ownership plan's exception for `fail2ban-lsio` follows: `owner` that uid
+    (`911` by default), `group` the appdata gid, `mode: u=rwX,g=rX,o=`
+    ([exceptions](../docs/design/ownership.md#ownership-exceptions)).
   - **The live `.env`'s keys, by name**, beyond the old `.env-example`: `ZERO_SSL_EMAIL` (now `ACME_EMAIL`,
     real data), `WG_HOST`, `WG_ALLOWED_IPS` and `WG_DEFAULT_DNS` (same names, real data, not secret).
     `WG_PASSWORD` is in the live `.env` but the Compose file passes it to no service, and `WG_DEVICE` is

@@ -47,11 +47,14 @@ that accepts only keys and only the listed users, and the base packages with una
   (D7), every package in it is installed, `rsyslog` is
   enabled, `/etc/localtime` points at `packages_timezone`, and unattended upgrades are configured for
   security updates.
+- [ ] Then `/etc/sysctl.d/60-home-server-ipv6.conf` sets `accept_ra = 0` for `all`, `default` and
+  `packages_uplink_interface`, and `/etc/network/interfaces` holds no `inet6` stanza for that interface.
 - [ ] Given any of the three, when converged twice, the second run reports no change.
 - [ ] Given a missing required variable (`users_admin_name`, `ssh_authorized_keys`), then the role fails
   with an assert message naming it.
 - [ ] The maintainer's apply: SSH as the admin user with a key works, as root and with a password it is
-  refused, `sudo` asks for the password, and `/var/log/auth.log` is written.
+  refused, `sudo` asks for the password, `/var/log/auth.log` is written, and `ip -6 addr show scope global`
+  prints nothing.
 
 ## Milestones
 
@@ -106,7 +109,16 @@ that accepts only keys and only the listed users, and the base packages with una
 - `nfs-common` (D7) brings `rpcbind`, enabled on the old host with no NFS mount. Recommended: keep the
   package (D7) and disable `rpcbind` and its socket, so nothing listens on port 111 at home; the role does it
   only if the maintainer agrees in the first milestone.
-- DietPi's sysctls (`vm.swappiness`, `ping_group_range`, `kernel.printk`) are not carried over: the host has
-  no swap, and the rest are DietPi's choices, not the services' needs.
+- DietPi's sysctls (`vm.swappiness`, `ping_group_range`, `kernel.printk`) are not carried over: the old host
+  had no swap, the new host has the swap volume the installer's `atomic` recipe creates
+  (`bootstrap/preseed.cfg`) and keeps Debian's default `vm.swappiness`, and the rest are DietPi's choices,
+  not the services' needs.
+- The host takes no global IPv6 address: the `packages` role writes a sysctl drop-in
+  (`/etc/sysctl.d/60-home-server-ipv6.conf`) with `accept_ra=0` for `all`, `default` and the uplink
+  (`packages_uplink_interface`, which exists before the drop-in is applied at boot), and removes any `inet6`
+  stanza the installer wrote for the uplink in `/etc/network/interfaces` (no SLAAC, no DHCPv6). IPv6 itself
+  stays on (loopback, Docker's `wg` network). The router's IPv4 NAT is what keeps the
+  internet out, and with no global address there is no IPv6 path around it
+  ([#16](16-cut-over-and-decommission.md#decisions-and-open-questions) checks it).
 - Lock-out guard: the `ssh` role asserts `ssh_authorized_keys` is not empty before it disables password
   login.

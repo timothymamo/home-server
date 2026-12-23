@@ -27,6 +27,8 @@ __pycache__/
 /.scratch/
 # Pinned tools dev/*.sh download and check by SHA-256 (dev/actionlint.sh, dev/gitleaks.sh).
 /.cache/
+# The maintainer's notes (CLAUDE.md, Dispatcher table: maintainer notes directory).
+/.notes/
 # Personal Claude Code overrides; the shared .claude/settings.json is committed.
 .claude/settings.local.json
 CLAUDE.local.md

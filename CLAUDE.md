@@ -270,7 +270,7 @@ holds, decisions and the unit branches of waiting PRs). The skill refers to thes
 | Unit limit | 3 running units (2 when the VM has 8 GiB or less): a unit is closed once its PR is verified and reported ready |
 | Review limit | 10 PRs waiting for the maintainer's review or merge from 09:30 until 20:00, 20 from 20:00 until 09:30 (the local clock of the machine the deck runs on; counted as the sentence below the table says), not counting Renovate's PRs (author `app/renovate`; their label `dependencies` alone excludes nothing) or, with the release App, release-please's release PR (author `app/home-server-release`, head branch `release-please--branches--*` and label `autorelease: pending`, never the label alone) |
 | Checks on a merged scratch tree | `make check` |
-| Maintainer notes directory | `.idea/` in the repository root (git-ignored) |
+| Maintainer notes directory | `.notes/` in the repository root (git-ignored) |
 | Release flow | With the release App, the release-please PR, reviewed with the `release-tag` skill; without it, the maintainer releases by hand (`gh release create`) |
 
 The review limit that counts is the one in force when a unit is dispatched, against the waiting PRs plus

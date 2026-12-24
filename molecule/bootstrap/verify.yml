@@ -1,0 +1,640 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars:
+    verify_snapshot_paths:
+      - /opt/bootstrap-test/results/nonroot/rc
+      - /opt/bootstrap-test/results/nonroot/out
+      - /opt/bootstrap-test/results/nonroot/pull-env.exists
+      - /opt/bootstrap-test/results/no-key/age-key.exists
+      - /opt/bootstrap-test/results/no-key/modes/etc-home-server
+      - /opt/bootstrap-test/results/no-key/modes/var-lib-home-server
+      - /opt/bootstrap-test/results/no-key/modes/checkout
+      - /opt/bootstrap-test/results/no-key/modes/opt-home-server
+      - /opt/bootstrap-test/results/no-pull/pull.env
+      - /opt/bootstrap-test/results/no-pull/age.key
+      - /opt/bootstrap-test/results/no-pull/age-key.sha256.before
+      - /opt/bootstrap-test/results/no-pull/age-key.sha256.after
+      - /opt/bootstrap-test/results/no-pull/cmd.log
+      - /opt/bootstrap-test/results/no-pull/systemd-run.log
+      - /opt/bootstrap-test/results/no-pull/ansible-pull.log
+      - /opt/bootstrap-test/results/no-pull/restore-pending.exists
+      - /opt/bootstrap-test/results/host-only/pull.env
+      - /opt/bootstrap-test/results/host-only/pull.env.at-run
+      - /opt/bootstrap-test/results/host-only/restore-pending
+      - /opt/bootstrap-test/results/host-only/systemd-run.log
+      - /opt/bootstrap-test/results/host-only/systemd-run.marker
+      - /opt/bootstrap-test/results/host-only/ansible-pull.log
+      - /opt/bootstrap-test/results/pull/pull.env
+      - /opt/bootstrap-test/results/pull/pull.env.at-run
+      - /opt/bootstrap-test/results/pull/cmd.log
+      - /opt/bootstrap-test/results/pull/systemd-run.log
+      - /opt/bootstrap-test/results/pull/systemd-run.marker
+      - /opt/bootstrap-test/results/pull/ansible-pull.log
+      - /opt/bootstrap-test/results/tag-ref/rc
+      - /opt/bootstrap-test/results/tag-ref/out
+      - /opt/bootstrap-test/results/tag-ref/cmd.log
+      - /opt/bootstrap-test/results/tag-ref/systemd-run.log
+      - /opt/bootstrap-test/results/short-ref/rc
+      - /opt/bootstrap-test/results/short-ref/out
+      - /opt/bootstrap-test/results/short-ref/cmd.log
+      - /opt/bootstrap-test/results/noncanonical-ref/rc
+      - /opt/bootstrap-test/results/noncanonical-ref/out
+      - /opt/bootstrap-test/results/noncanonical-ref/cmd.log
+      - /opt/bootstrap-test/results/noncanonical-ref/systemd-run.log
+      - /opt/bootstrap-test/results/empty-ref/rc
+      - /opt/bootstrap-test/results/empty-ref/out
+      - /opt/bootstrap-test/results/empty-ref/cmd.log
+      - /opt/bootstrap-test/results/empty-ref/systemd-run.log
+      - /opt/bootstrap-test/results/empty-ref-first-step/rc
+      - /opt/bootstrap-test/results/empty-ref-first-step/out
+      - /opt/bootstrap-test/results/empty-ref-first-step/cmd.log
+      - /opt/bootstrap-test/results/empty-ref-first-step/systemd-run.log
+      - /opt/bootstrap-test/results/comment-blank/rc
+      - /opt/bootstrap-test/results/comment-blank/out
+      - /opt/bootstrap-test/results/comment-blank/pull.env
+      - /opt/bootstrap-test/results/comment-blank/cmd.log
+      - /opt/bootstrap-test/results/comment-blank/systemd-run.log
+      - /opt/bootstrap-test/results/no-final-lf/rc
+      - /opt/bootstrap-test/results/no-final-lf/out
+      - /opt/bootstrap-test/results/no-final-lf/cmd.log
+      - /opt/bootstrap-test/results/no-key/cmd.log
+      - /opt/bootstrap-test/results/max-size/cmd.log
+      - /opt/bootstrap-test/results/pinned/pull.env
+      - /opt/bootstrap-test/results/pinned/cmd.log
+      - /opt/bootstrap-test/fixtures/requirements-host.txt
+    verify_grammar_cases:
+      - name: continuation
+        line_token: "HOME_SERVER_REPO=https://example.com/x\\"
+      - name: unterminated-quote
+        line_token: "HOME_SERVER_REPO=\"x"
+      - name: leading-tab
+        line_token: "\tHOME_SERVER_REF=main"
+      - name: export
+        line_token: "export HOME_SERVER_REF=main"
+      - name: quoted
+        line_token: "HOME_SERVER_REF=\"main\""
+      - name: trailing-space
+        line_token: "HOME_SERVER_REF=main "
+      - name: playbook-space
+        line_token: "HOME_SERVER_PLAYBOOK = playbooks/host.yml"
+      - name: comment-backslash
+        line_token: "# note \\"
+      - name: comment-cr
+        line_token: "# note\\rHOME_SERVER_REF=v1.2.3"
+      - name: playbook-bare
+        line_token: "HOME_SERVER_PLAYBOOK=site.yml"
+      - name: playbook-traversal
+        line_token: "HOME_SERVER_PLAYBOOK=playbooks/../host.yml"
+      - name: single-quote-open
+        line_token: "HOME_SERVER_REPO='x"
+      - name: single-quote-in-value
+        line_token: "HOME_SERVER_REPO=a'b"
+      - name: space-in-value
+        line_token: "HOME_SERVER_REPO=bar baz"
+      - name: tab-in-value
+        line_token: "HOME_SERVER_REPO=bar\tbaz"
+      - name: unknown-key-lc-all
+        line_token: "LC_ALL=C"
+      - name: unknown-key-path
+        line_token: "PATH=/tmp"
+      - name: unknown-key-foo
+        line_token: "FOO=bar"
+    verify_byte_cases:
+      - name: byte-latin1
+        line_token: '# caf\xe9'
+      - name: byte-nul
+        line_token: '# note\x00'
+      - name: byte-del
+        line_token: '# note\x7f'
+      - name: byte-c0
+        line_token: '# note\x01'
+    verify_size_cases:
+      - name: oversize
+      - name: max-size
+    verify_missing_env_cases:
+      - name: missing-ref
+        token: HOME_SERVER_REF
+      - name: missing-repo
+        token: HOME_SERVER_REPO
+  tasks:
+    - name: Read the bootstrap scenario's snapshots
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop: "{{ verify_snapshot_paths }}"
+      register: verify_snapshot_slurps
+
+    - name: Build the map of snapshot contents
+      ansible.builtin.set_fact:
+        verify_bootstrap_files: >-
+          {{ verify_bootstrap_files | default({})
+             | combine({item.item: item.content | b64decode}) }}
+      loop: "{{ verify_snapshot_slurps.results }}"
+
+    - name: Decode the requirements host file's logical lines
+      ansible.builtin.set_fact:
+        verify_requirements_host: >-
+          {{ verify_bootstrap_files['/opt/bootstrap-test/fixtures/requirements-host.txt']
+             | regex_replace("\\\n\s*", " ") }}
+
+    - name: Every requirements-host line pins a version and a sha256 hash
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_requirements_host.splitlines() | map('trim') | select | list | length > 0
+          - >-
+            verify_requirements_host.splitlines() | map('trim') | select
+            | reject('match', '^#')
+            | reject('match', '^[A-Za-z0-9_.-]+(\[[^]]*\])?==\S+.*--hash=sha256:[0-9a-f]{64}')
+            | list | length == 0
+
+    - name: The bootstrap script refuses to run as a non-root user
+      ansible.builtin.assert:
+        that:
+          - (verify_bootstrap_files['/opt/bootstrap-test/results/nonroot/rc'] | trim | int) != 0
+          - verify_bootstrap_files['/opt/bootstrap-test/results/nonroot/out'] is search('(?i)root')
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/nonroot/pull-env.exists']
+            | trim == 'False'
+
+    - name: Without --pull the script writes pull.env, keeps the age key and runs nothing
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/pull.env']
+            is search('(?m)^HOME_SERVER_REPO=\S+\s*$')
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/pull.env']
+            is search('(?m)^HOME_SERVER_REF=main\s*$')
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/pull.env']
+            is search('(?m)^HOME_SERVER_PLAYBOOK=playbooks/site\.yml\s*$')
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/systemd-run.log']
+            | trim == ''
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/ansible-pull.log']
+            | trim == ''
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/restore-pending.exists']
+            | trim == 'False'
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/age-key.sha256.before']
+            | trim ==
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/age-key.sha256.after'] | trim
+          - verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/age.key'] == "changeme\n"
+
+    - name: Without an age key the script creates the root-only folders and no age key
+      ansible.builtin.assert:
+        that:
+          - verify_bootstrap_files['/opt/bootstrap-test/results/no-key/age-key.exists'] | trim == 'False'
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-key/modes/etc-home-server'].split()
+            == ['True', 'True', '0', '0', '0700']
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-key/modes/var-lib-home-server'].split()
+            == ['True', 'True', '0', '0', '0755']
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-key/modes/checkout'].split()
+            == ['True', 'True', '0', '0', '0700']
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-key/modes/opt-home-server'].split()
+            == ['True', 'True', '0', '0', '0755']
+
+    - name: A tag HOME_SERVER_REF in pull.env is refused before any command runs (D4)
+      ansible.builtin.assert:
+        that:
+          - (verify_bootstrap_files['/opt/bootstrap-test/results/tag-ref/rc'] | trim | int) != 0
+          - >-
+            'HOME_SERVER_REF' in
+            verify_bootstrap_files['/opt/bootstrap-test/results/tag-ref/out']
+          - >-
+            'v1.2.3' in
+            verify_bootstrap_files['/opt/bootstrap-test/results/tag-ref/out']
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/tag-ref/cmd.log']
+            | trim == ''
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/tag-ref/systemd-run.log']
+            | trim == ''
+
+    - name: A short SHA HOME_SERVER_REF in pull.env is refused before any command runs (D4)
+      ansible.builtin.assert:
+        that:
+          - (verify_bootstrap_files['/opt/bootstrap-test/results/short-ref/rc'] | trim | int) != 0
+          - >-
+            'HOME_SERVER_REF' in
+            verify_bootstrap_files['/opt/bootstrap-test/results/short-ref/out']
+          - >-
+            '0123456' in
+            verify_bootstrap_files['/opt/bootstrap-test/results/short-ref/out']
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/short-ref/cmd.log']
+            | trim == ''
+
+    - name: A non-canonical HOME_SERVER_REF line after a canonical one is refused before any command runs
+      ansible.builtin.assert:
+        that:
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/noncanonical-ref/rc']
+            | trim | int) != 0
+          - >-
+            'HOME_SERVER_REF' in
+            verify_bootstrap_files['/opt/bootstrap-test/results/noncanonical-ref/out']
+          - >-
+            'v1.2.3' in
+            verify_bootstrap_files['/opt/bootstrap-test/results/noncanonical-ref/out']
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/noncanonical-ref/cmd.log']
+            | trim == ''
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/noncanonical-ref/systemd-run.log']
+            | trim == ''
+
+    - name: An empty HOME_SERVER_REF in pull.env is refused by --pull before any command runs
+      ansible.builtin.assert:
+        that:
+          - (verify_bootstrap_files['/opt/bootstrap-test/results/empty-ref/rc'] | trim | int) != 0
+          - >-
+            'HOME_SERVER_REF=' in
+            verify_bootstrap_files['/opt/bootstrap-test/results/empty-ref/out']
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/empty-ref/cmd.log']
+            | trim == ''
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/empty-ref/systemd-run.log']
+            | trim == ''
+
+    - name: An empty HOME_SERVER_REF in pull.env is refused by the first step before any command runs (D4)
+      ansible.builtin.assert:
+        that:
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/empty-ref-first-step/rc']
+            | trim | int) != 0
+          - >-
+            'HOME_SERVER_REF=' in
+            verify_bootstrap_files['/opt/bootstrap-test/results/empty-ref-first-step/out']
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/empty-ref-first-step/cmd.log']
+            | trim == ''
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/empty-ref-first-step/systemd-run.log']
+            | trim == ''
+
+    - name: Every first-step stub call saw LC_ALL=C and ansible-galaxy saw LC_ALL=C.UTF-8
+      ansible.builtin.assert:
+        that:
+          - item.log | trim != ''
+          - >-
+            (item.log).splitlines()
+            | reject('match', '^ansible(-galaxy|-pull|-playbook)? ')
+            | reject('search', '\\bLC_ALL=C(?: |$)') | list | length == 0
+          - >-
+            (item.log).splitlines()
+            | select('match', '^ansible-galaxy ') | list | length > 0
+          - >-
+            (item.log).splitlines()
+            | select('match', '^ansible-galaxy ')
+            | reject('search', '\\bLC_ALL=C\\.UTF-8(?: |$)') | list | length == 0
+        fail_msg: >-
+          bootstrap.sh must keep LC_ALL=C for its own commands and run ansible-galaxy with a UTF-8 locale
+          (LC_ALL=C.UTF-8), since ansible-core refuses to start on the C locale
+      loop:
+        - name: no-pull
+          log: >-
+            {{ verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/cmd.log'] }}
+        - name: comment-blank
+          log: >-
+            {{ verify_bootstrap_files['/opt/bootstrap-test/results/comment-blank/cmd.log'] }}
+        - name: no-final-lf
+          log: >-
+            {{ verify_bootstrap_files['/opt/bootstrap-test/results/no-final-lf/cmd.log'] }}
+        - name: no-key
+          log: >-
+            {{ verify_bootstrap_files['/opt/bootstrap-test/results/no-key/cmd.log'] }}
+        - name: pinned
+          log: >-
+            {{ verify_bootstrap_files['/opt/bootstrap-test/results/pinned/cmd.log'] }}
+        - name: max-size
+          log: >-
+            {{ verify_bootstrap_files['/opt/bootstrap-test/results/max-size/cmd.log'] }}
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Every first-step apt-get call saw umask 022 and git, pip and ansible-galaxy saw umask 077
+      ansible.builtin.assert:
+        that:
+          - item.log | trim != ''
+          - (item.log).splitlines() | select('match', '^apt-get ') | list | length > 0
+          - (item.log).splitlines() | select('match', '^git ') | list | length > 0
+          - (item.log).splitlines() | select('match', '^pip ') | list | length > 0
+          - (item.log).splitlines() | select('match', '^ansible-galaxy ') | list | length > 0
+          - >-
+            (item.log).splitlines()
+            | select('match', '^apt-get ')
+            | reject('search', '\\bumask=0022(?: |$)') | list | length == 0
+          - >-
+            (item.log).splitlines()
+            | select('match', '^(git|pip|ansible-galaxy) ')
+            | reject('search', '\\bumask=0077(?: |$)') | list | length == 0
+        fail_msg: >-
+          bootstrap.sh must run apt-get under umask 022 so packages' maintainer scripts create world-readable
+          files, while git, pip and ansible-galaxy keep umask 077 for what the script writes
+      loop:
+        - name: no-pull
+          log: >-
+            {{ verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/cmd.log'] }}
+        - name: comment-blank
+          log: >-
+            {{ verify_bootstrap_files['/opt/bootstrap-test/results/comment-blank/cmd.log'] }}
+        - name: no-final-lf
+          log: >-
+            {{ verify_bootstrap_files['/opt/bootstrap-test/results/no-final-lf/cmd.log'] }}
+        - name: no-key
+          log: >-
+            {{ verify_bootstrap_files['/opt/bootstrap-test/results/no-key/cmd.log'] }}
+        - name: pinned
+          log: >-
+            {{ verify_bootstrap_files['/opt/bootstrap-test/results/pinned/cmd.log'] }}
+        - name: max-size
+          log: >-
+            {{ verify_bootstrap_files['/opt/bootstrap-test/results/max-size/cmd.log'] }}
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: The --pull run's stub call saw LC_ALL=C and ran systemd-run
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/pull/cmd.log']
+            | trim != ''
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/pull/cmd.log']).splitlines()
+            | reject('match', '^ansible(-galaxy|-pull|-playbook)? ')
+            | reject('search', '\\bLC_ALL=C(?: |$)') | list | length == 0
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/pull/cmd.log']
+            is search('(?m)^systemd-run\\b')
+
+    - name: A valid pull.env with no final line feed is accepted by the first step
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-final-lf/rc'] | trim | int == 0
+        fail_msg: >-
+          bootstrap.sh must accept a valid pull.env with no final line feed
+
+    - name: A pull.env with a valid comment line and an empty line is accepted and kept by the first step
+      ansible.builtin.assert:
+        that:
+          - (verify_bootstrap_files['/opt/bootstrap-test/results/comment-blank/rc'] | trim | int) == 0
+          - >-
+            '# a comment line' in
+            verify_bootstrap_files['/opt/bootstrap-test/results/comment-blank/pull.env'].splitlines()
+          - >-
+            '' in
+            verify_bootstrap_files['/opt/bootstrap-test/results/comment-blank/pull.env'].splitlines()
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/comment-blank/pull.env']
+            is search('(?m)^HOME_SERVER_REF=main\s*$')
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/comment-blank/pull.env']
+            is search('(?m)^HOME_SERVER_PLAYBOOK=playbooks/site\.yml\s*$')
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/comment-blank/systemd-run.log']
+            | trim == ''
+
+    - name: Read the whole-file pull.env grammar case snapshots
+      ansible.builtin.slurp:
+        src: "/opt/bootstrap-test/results/{{ item.0 }}/{{ item.1 }}"
+      loop: >-
+        {{ verify_grammar_cases | map(attribute='name') | list
+           | product(['rc', 'out', 'cmd.log', 'systemd-run.log',
+                      'pull-env.sha256.before', 'pull-env.sha256.after']) | list }}
+      register: verify_grammar_slurps
+
+    - name: Build the map of whole-file pull.env grammar case contents
+      ansible.builtin.set_fact:
+        verify_grammar_files: >-
+          {{ verify_grammar_files | default({})
+             | combine({item.item.0 ~ '/' ~ item.item.1: item.content | b64decode}) }}
+      loop: "{{ verify_grammar_slurps.results }}"
+
+    - name: Every non-canonical whole-file pull.env form is refused before any command runs
+      ansible.builtin.assert:
+        that:
+          - (verify_grammar_files[item.name ~ '/rc'] | trim | int) != 0
+          - item.line_token in verify_grammar_files[item.name ~ '/out']
+          - verify_grammar_files[item.name ~ '/cmd.log'] | trim == ''
+          - verify_grammar_files[item.name ~ '/systemd-run.log'] | trim == ''
+          - >-
+            verify_grammar_files[item.name ~ '/pull-env.sha256.before'] | trim
+            == verify_grammar_files[item.name ~ '/pull-env.sha256.after'] | trim
+        fail_msg: >-
+          bootstrap.sh must refuse the {{ item.name }} pull.env form before any command runs, naming the
+          offending line and leaving pull.env byte-identical
+      loop: "{{ verify_grammar_cases }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Read the byte allowlist case snapshots
+      ansible.builtin.slurp:
+        src: "/opt/bootstrap-test/results/{{ item.0 }}/{{ item.1 }}"
+      loop: >-
+        {{ verify_byte_cases | map(attribute='name') | list
+           | product(['rc', 'out', 'cmd.log', 'systemd-run.log',
+                      'pull-env.sha256.before', 'pull-env.sha256.after']) | list }}
+      register: verify_byte_slurps
+
+    - name: Build the map of byte allowlist case contents
+      ansible.builtin.set_fact:
+        verify_byte_files: >-
+          {{ verify_byte_files | default({})
+             | combine({item.item.0 ~ '/' ~ item.item.1: item.content | b64decode}) }}
+      loop: "{{ verify_byte_slurps.results }}"
+
+    - name: Every pull.env with a byte outside the allowlist is refused and left byte-identical
+      ansible.builtin.assert:
+        that:
+          - (verify_byte_files[item.name ~ '/rc'] | trim | int) != 0
+          - item.line_token in verify_byte_files[item.name ~ '/out']
+          - >-
+            'line 2 of /etc/home-server/pull.env'
+            in verify_byte_files[item.name ~ '/out']
+          - verify_byte_files[item.name ~ '/cmd.log'] | trim == ''
+          - verify_byte_files[item.name ~ '/systemd-run.log'] | trim == ''
+          - >-
+            verify_byte_files[item.name ~ '/pull-env.sha256.before'] | trim
+            == verify_byte_files[item.name ~ '/pull-env.sha256.after'] | trim
+        fail_msg: >-
+          bootstrap.sh must refuse the {{ item.name }} pull.env before any command runs, naming line 2 and
+          its rendered offending line, and leave it byte-identical
+      loop: "{{ verify_byte_cases }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Read the pull.env size case snapshots
+      ansible.builtin.slurp:
+        src: "/opt/bootstrap-test/results/{{ item.0 }}/{{ item.1 }}"
+      loop: >-
+        {{ verify_size_cases | map(attribute='name') | list
+           | product(['rc', 'out', 'cmd.log', 'systemd-run.log',
+                      'pull-env.sha256.before', 'pull-env.sha256.after']) | list }}
+      register: verify_size_slurps
+
+    - name: Build the map of pull.env size case contents
+      ansible.builtin.set_fact:
+        verify_size_files: >-
+          {{ verify_size_files | default({})
+             | combine({item.item.0 ~ '/' ~ item.item.1: item.content | b64decode}) }}
+      loop: "{{ verify_size_slurps.results }}"
+
+    - name: A pull.env padded past 64 KiB is refused before any command runs, naming its size
+      ansible.builtin.assert:
+        that:
+          - >-
+            (verify_size_files['oversize/rc'] | trim | int) != 0
+          - "'65537 bytes' in verify_size_files['oversize/out']"
+          - verify_size_files['oversize/cmd.log'] | trim == ''
+          - verify_size_files['oversize/systemd-run.log'] | trim == ''
+          - >-
+            verify_size_files['oversize/pull-env.sha256.before'] | trim
+            == verify_size_files['oversize/pull-env.sha256.after'] | trim
+        fail_msg: >-
+          bootstrap.sh must refuse a pull.env over 65536 bytes before any command runs, naming its size,
+          and leave it byte-identical
+
+    - name: A pull.env of exactly 65536 bytes is accepted by the first step
+      ansible.builtin.assert:
+        that:
+          - verify_size_files['max-size/rc'] | trim | int == 0
+          - verify_size_files['max-size/systemd-run.log'] | trim == ''
+        fail_msg: >-
+          bootstrap.sh must accept a pull.env of exactly 65536 bytes
+
+    - name: Read the missing required pull.env line case snapshots
+      ansible.builtin.slurp:
+        src: "/opt/bootstrap-test/results/{{ item.0 }}/{{ item.1 }}"
+      loop: >-
+        {{ verify_missing_env_cases | map(attribute='name') | list
+           | product(['rc', 'out', 'cmd.log', 'systemd-run.log',
+                      'pull-env.sha256.before', 'pull-env.sha256.after']) | list }}
+      register: verify_missing_env_slurps
+
+    - name: Build the map of missing required pull.env line case contents
+      ansible.builtin.set_fact:
+        verify_missing_env_files: >-
+          {{ verify_missing_env_files | default({})
+             | combine({item.item.0 ~ '/' ~ item.item.1: item.content | b64decode}) }}
+      loop: "{{ verify_missing_env_slurps.results }}"
+
+    - name: --pull refuses a missing required pull.env line before any command runs
+      ansible.builtin.assert:
+        that:
+          - (verify_missing_env_files[item.name ~ '/rc'] | trim | int) != 0
+          - item.token in verify_missing_env_files[item.name ~ '/out']
+          - verify_missing_env_files[item.name ~ '/cmd.log'] | trim == ''
+          - verify_missing_env_files[item.name ~ '/systemd-run.log'] | trim == ''
+          - >-
+            verify_missing_env_files[item.name ~ '/pull-env.sha256.before'] | trim
+            == verify_missing_env_files[item.name ~ '/pull-env.sha256.after'] | trim
+        fail_msg: >-
+          bootstrap.sh --pull must refuse a missing {{ item.token }} line before any command runs and leave
+          pull.env byte-identical
+      loop: "{{ verify_missing_env_cases }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: A pinned full SHA ref and the host playbook survive the first step and the SHA is checked out
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/pinned/pull.env']
+            is search('(?m)^HOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\s*$')
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/pinned/pull.env']
+            is search('(?m)^HOME_SERVER_PLAYBOOK=playbooks/host\.yml\s*$')
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/pinned/pull.env']
+            | regex_findall('(?m)^HOME_SERVER_REF=') | length == 1
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/pinned/pull.env']
+            | regex_findall('(?m)^HOME_SERVER_PLAYBOOK=') | length == 1
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/pinned/cmd.log']
+            is search('(?m)^git\\b.*\\bcheckout\\b.*\s0123456789abcdef0123456789abcdef01234567\s*$')
+
+    - name: With --host-only the script writes the host playbook and marker before the pull runs
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/host-only/pull.env']
+            is search('(?m)^HOME_SERVER_PLAYBOOK=playbooks/host\.yml\s*$')
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/host-only/pull.env.at-run']
+            is search('(?m)^HOME_SERVER_PLAYBOOK=playbooks/host\.yml\s*$')
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/host-only/systemd-run.marker']
+            | trim == 'present'
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/host-only/ansible-pull.log']
+            | trim == ''
+
+    - name: With --pull the script writes the default pull.env and leaves no restore marker
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/pull/pull.env']
+            is search('(?m)^HOME_SERVER_REF=main\s*$')
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/pull/pull.env']
+            is search('(?m)^HOME_SERVER_PLAYBOOK=playbooks/site\.yml\s*$')
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/pull/pull.env.at-run']
+            is search('(?m)^HOME_SERVER_PLAYBOOK=playbooks/site\.yml\s*$')
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/pull/systemd-run.marker']
+            | trim == 'absent'
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/pull/ansible-pull.log']
+            | trim == ''
+
+    - name: --pull runs systemd-run with the services' properties, the lock and literal environment values
+      ansible.builtin.assert:
+        that:
+          - item.args | select('equalto', 'BEGIN') | list | length == 1
+          - item.args | select('equalto', 'END') | list | length == 1
+          - "'--wait' in item.args"
+          - "'--pipe' in item.args"
+          - "'--collect' in item.args"
+          - item.log is search('(?m)^-p\\nEnvironmentFile=/etc/home-server/pull\.env\s*$')
+          - item.log is search('(?m)^-p\\nEnvironment=HOME_SERVER_PLAYBOOK=playbooks/site\.yml\s*$')
+          - item.log is search('(?m)^-p\\nEnvironment=SOPS_AGE_KEY_FILE=/etc/home-server/age\.key\s*$')
+          - item.log is search('(?m)^-p\\nEnvironment=LC_ALL=C\\.UTF-8\s*$')
+          - item.log is search('(?m)^-p\\nRuntimeDirectory=home-server\s*$')
+          - item.log is search('(?m)^-p\\nRuntimeDirectoryMode=0700\s*$')
+          - item.log is search('(?m)^-p\\nRuntimeDirectoryPreserve=yes\s*$')
+          - "'${HOME_SERVER_REPO}' in item.args"
+          - "'${HOME_SERVER_REF}' in item.args"
+          - "'${HOME_SERVER_PLAYBOOK}' in item.args"
+          - item.log is search('(?m)^--url\\n\$\{HOME_SERVER_REPO\}\s*$')
+          - item.log is search('(?m)^--checkout\\n\$\{HOME_SERVER_REF\}\s*$')
+          - item.log is search('(?m)^--directory\\n/var/lib/home-server/checkout\s*$')
+          - item.log is search('(?m)^(--inventory|-i)\\ninventories/home/hosts\.yml\s*$')
+          - item.log is search('(?m)^--limit\\nhomeserver\s*$')
+          - "'--full' in item.args"
+          - >-
+            '/opt/home-server/venv/bin/ansible-pull' in item.args
+            and item.args.index('/opt/home-server/venv/bin/ansible-pull') >= 2
+            and item.args[item.args.index('/opt/home-server/venv/bin/ansible-pull') - 1]
+            == '/run/home-server/pull.lock'
+            and item.args[item.args.index('/opt/home-server/venv/bin/ansible-pull') - 2]
+            in ['/usr/bin/flock', 'flock']
+      loop:
+        - log: "{{ verify_bootstrap_files['/opt/bootstrap-test/results/pull/systemd-run.log'] }}"
+          args: >-
+            {{ verify_bootstrap_files['/opt/bootstrap-test/results/pull/systemd-run.log'].splitlines() }}
+        - log: "{{ verify_bootstrap_files['/opt/bootstrap-test/results/host-only/systemd-run.log'] }}"
+          args: >-
+            {{ verify_bootstrap_files['/opt/bootstrap-test/results/host-only/systemd-run.log'].splitlines() }}

@@ -1,0 +1,134 @@
+---
+# One missing-line case for bootstrap.sh --pull: run a good first step, delete one required line from pull.env,
+# clear the stub logs and run --pull; the script must refuse before any command runs and leave pull.env as it is.
+# Called in a loop from converge.yml with bootstrap_missing_env_case set.
+- name: Clean the missing-line case's home-server directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/home-server
+    - /var/lib/home-server
+    - /opt/home-server
+    - /run/home-server
+  changed_when: false
+
+- name: Create the configuration directory for the missing-line case
+  ansible.builtin.file:
+    path: /etc/home-server
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  changed_when: false
+
+- name: Create the missing-line case's results directory
+  ansible.builtin.file:
+    path: "{{ bootstrap_results_dir }}/{{ bootstrap_missing_env_case.name }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  changed_when: false
+
+- name: Run the bootstrap script's first step for the missing-line case
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ bootstrap_test_dir }}/bootstrap.sh"
+  environment:
+    PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+  changed_when: false
+
+- name: Delete the required line from pull.env for the missing-line case
+  ansible.builtin.lineinfile:
+    path: /etc/home-server/pull.env
+    regexp: "^{{ bootstrap_missing_env_case.env_name }}="
+    state: absent
+  changed_when: false
+
+- name: Record the missing-line pull.env checksum before the run
+  ansible.builtin.stat:
+    path: /etc/home-server/pull.env
+    get_checksum: true
+  register: bootstrap_missing_env_checksum_before
+  changed_when: false
+
+- name: Clear the stub's logs before the missing-line run
+  ansible.builtin.copy:
+    content: ""
+    dest: "{{ bootstrap_log_dir }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - cmd.log
+    - systemd-run.log
+    - ansible-pull.log
+  changed_when: false
+
+- name: Run the bootstrap script with --pull for the missing-line case
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      - --pull
+  environment:
+    PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+  register: bootstrap_missing_env_run
+  changed_when: false
+  failed_when: false
+
+- name: Record the missing-line pull.env checksum after the run
+  ansible.builtin.stat:
+    path: /etc/home-server/pull.env
+    get_checksum: true
+  register: bootstrap_missing_env_checksum_after
+  changed_when: false
+
+- name: Save the missing-line run's exit code
+  ansible.builtin.copy:
+    content: "{{ bootstrap_missing_env_run.rc }}"
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_missing_env_case.name }}/rc"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Save the missing-line run's output
+  ansible.builtin.copy:
+    content: "{{ (bootstrap_missing_env_run.stdout ~ bootstrap_missing_env_run.stderr) | trim }}"
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_missing_env_case.name }}/out"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Save the missing-line pull.env checksums
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_missing_env_case.name }}/{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - content: "{{ bootstrap_missing_env_checksum_before.stat.checksum }}"
+      dest: pull-env.sha256.before
+    - content: "{{ bootstrap_missing_env_checksum_after.stat.checksum }}"
+      dest: pull-env.sha256.after
+
+- name: Snapshot the missing-line run's stub logs
+  ansible.builtin.slurp:
+    src: "{{ bootstrap_log_dir }}/{{ item }}"
+  loop:
+    - cmd.log
+    - systemd-run.log
+  register: bootstrap_missing_env_log_snapshots
+  changed_when: false
+
+- name: Save the missing-line run's stub logs
+  ansible.builtin.copy:
+    content: "{{ item.content | b64decode }}"
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_missing_env_case.name }}/{{ item.item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ bootstrap_missing_env_log_snapshots.results }}"

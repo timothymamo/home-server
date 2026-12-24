@@ -1,0 +1,1421 @@
+---
+# Runs bootstrap/bootstrap.sh through the cases the PRD names, in one container with the stubs in
+# molecule/bootstrap/files/stub.sh first on PATH, and snapshots what each case left under
+# /opt/bootstrap-test/results for verify.yml. Every task reports no change (commands use changed_when: false,
+# and the per-case setup is reset with it too), so molecule's idempotence step sees the same deterministic
+# snapshots on the second run.
+- name: Converge
+  hosts: all
+  gather_facts: false
+  vars:
+    bootstrap_test_dir: /opt/bootstrap-test
+    bootstrap_test_bin: /opt/bootstrap-test/bin
+    bootstrap_log_dir: /opt/bootstrap-test/log
+    bootstrap_fixtures_dir: /opt/bootstrap-test/fixtures
+    bootstrap_results_dir: /opt/bootstrap-test/results
+    bootstrap_system_path: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    bootstrap_empty_ref_pull_env: |
+      HOME_SERVER_REPO=https://example.com/example/home-server.git
+      HOME_SERVER_REF=
+      HOME_SERVER_PLAYBOOK=playbooks/site.yml
+    bootstrap_empty_ref_first_step_pull_env: |
+      HOME_SERVER_REPO=https://example.com/old/home-server.git
+      HOME_SERVER_REF=
+      HOME_SERVER_PLAYBOOK=playbooks/site.yml
+    bootstrap_comment_blank_pull_env: |
+      HOME_SERVER_REPO=https://example.com/example/home-server.git
+      # a comment line
+
+      HOME_SERVER_REF=main
+      HOME_SERVER_PLAYBOOK=playbooks/site.yml
+    bootstrap_no_final_lf_pull_env: |-
+      HOME_SERVER_REPO=https://example.com/example/home-server.git
+      HOME_SERVER_REF=main
+      HOME_SERVER_PLAYBOOK=playbooks/site.yml
+    bootstrap_grammar_cases:
+      - name: continuation
+        content: |
+          HOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567
+          HOME_SERVER_REPO=https://example.com/x\
+          HOME_SERVER_REF=main
+        line_token: "HOME_SERVER_REPO=https://example.com/x\\"
+      - name: unterminated-quote
+        content: "HOME_SERVER_REPO=\"x\nHOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\n\"\n"
+        line_token: "HOME_SERVER_REPO=\"x"
+      - name: leading-tab
+        content: "HOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\n\tHOME_SERVER_REF=main\n"
+        line_token: "\tHOME_SERVER_REF=main"
+      - name: export
+        content: "HOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\nexport HOME_SERVER_REF=main\n"
+        line_token: "export HOME_SERVER_REF=main"
+      - name: quoted
+        content: "HOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\nHOME_SERVER_REF=\"main\"\n"
+        line_token: "HOME_SERVER_REF=\"main\""
+      - name: trailing-space
+        content: "HOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\nHOME_SERVER_REF=main \n"
+        line_token: "HOME_SERVER_REF=main "
+      - name: playbook-space
+        content: "HOME_SERVER_REF=main\nHOME_SERVER_PLAYBOOK = playbooks/host.yml\n"
+        line_token: "HOME_SERVER_PLAYBOOK = playbooks/host.yml"
+      - name: comment-backslash
+        content: "HOME_SERVER_REF=main\n# note \\\nHOME_SERVER_PLAYBOOK=playbooks/site.yml\n"
+        line_token: "# note \\"
+      - name: comment-cr
+        content: "HOME_SERVER_REF=main\n# note\rHOME_SERVER_REF=v1.2.3\n"
+        line_token: "# note\\rHOME_SERVER_REF=v1.2.3"
+      - name: playbook-bare
+        content: "HOME_SERVER_REF=main\nHOME_SERVER_PLAYBOOK=site.yml\n"
+        line_token: "HOME_SERVER_PLAYBOOK=site.yml"
+      - name: playbook-traversal
+        content: "HOME_SERVER_REF=main\nHOME_SERVER_PLAYBOOK=playbooks/../host.yml\n"
+        line_token: "HOME_SERVER_PLAYBOOK=playbooks/../host.yml"
+      - name: single-quote-open
+        content: "HOME_SERVER_REPO='x\nHOME_SERVER_REF=main\n'\n"
+        line_token: "HOME_SERVER_REPO='x"
+      - name: single-quote-in-value
+        content: "HOME_SERVER_REF=main\nHOME_SERVER_REPO=a'b\n"
+        line_token: "HOME_SERVER_REPO=a'b"
+      - name: space-in-value
+        content: "HOME_SERVER_REF=main\nHOME_SERVER_REPO=bar baz\n"
+        line_token: "HOME_SERVER_REPO=bar baz"
+      - name: tab-in-value
+        content: "HOME_SERVER_REF=main\nHOME_SERVER_REPO=bar\tbaz\n"
+        line_token: "HOME_SERVER_REPO=bar\tbaz"
+      - name: unknown-key-lc-all
+        content: "HOME_SERVER_REF=main\nLC_ALL=C\nHOME_SERVER_PLAYBOOK=playbooks/site.yml\n"
+        line_token: "LC_ALL=C"
+      - name: unknown-key-path
+        content: "HOME_SERVER_REF=main\nPATH=/tmp\nHOME_SERVER_PLAYBOOK=playbooks/site.yml\n"
+        line_token: "PATH=/tmp"
+      - name: unknown-key-foo
+        content: "HOME_SERVER_REF=main\nFOO=bar\nHOME_SERVER_PLAYBOOK=playbooks/site.yml\n"
+        line_token: "FOO=bar"
+    bootstrap_byte_cases:
+      - name: byte-latin1
+        content_b64: "SE9NRV9TRVJWRVJfUkVGPTAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjcKIyBjYWbpCg=="
+        line_token: '# caf\xe9'
+      - name: byte-nul
+        content_b64: "SE9NRV9TRVJWRVJfUkVGPTAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjcKIyBub3RlAAo="
+        line_token: '# note\x00'
+      - name: byte-del
+        content_b64: "SE9NRV9TRVJWRVJfUkVGPTAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjcKIyBub3Rlfwo="
+        line_token: '# note\x7f'
+      - name: byte-c0
+        content_b64: "SE9NRV9TRVJWRVJfUkVGPTAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjcKIyBub3RlAQo="
+        line_token: '# note\x01'
+    bootstrap_size_cases:
+      - name: oversize
+        size: 65537
+      - name: max-size
+        size: 65536
+    bootstrap_missing_env_cases:
+      - name: missing-ref
+        env_name: HOME_SERVER_REF
+      - name: missing-repo
+        env_name: HOME_SERVER_REPO
+    bootstrap_stub_commands:
+      - apt-get
+      - apt
+      - dpkg
+      - git
+      - curl
+      - wget
+      - sha256sum
+      - python3
+      - pip
+      - pip3
+      - systemd-run
+      - systemctl
+      - flock
+      - ansible-pull
+      - age
+      - age-keygen
+      - sops
+  tasks:
+    - name: Create the test's directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - "{{ bootstrap_test_dir }}"
+        - "{{ bootstrap_test_bin }}"
+        - "{{ bootstrap_log_dir }}"
+        - "{{ bootstrap_fixtures_dir }}"
+        - "{{ bootstrap_results_dir }}"
+        - "{{ bootstrap_results_dir }}/nonroot"
+        - "{{ bootstrap_results_dir }}/no-pull"
+        - "{{ bootstrap_results_dir }}/no-key"
+        - "{{ bootstrap_results_dir }}/no-key/modes"
+        - "{{ bootstrap_results_dir }}/tag-ref"
+        - "{{ bootstrap_results_dir }}/short-ref"
+        - "{{ bootstrap_results_dir }}/noncanonical-ref"
+        - "{{ bootstrap_results_dir }}/empty-ref"
+        - "{{ bootstrap_results_dir }}/empty-ref-first-step"
+        - "{{ bootstrap_results_dir }}/comment-blank"
+        - "{{ bootstrap_results_dir }}/no-final-lf"
+        - "{{ bootstrap_results_dir }}/pinned"
+        - "{{ bootstrap_results_dir }}/host-only"
+        - "{{ bootstrap_results_dir }}/pull"
+
+    - name: Copy the bootstrap script into the container
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../bootstrap/bootstrap.sh"
+        dest: "{{ bootstrap_test_dir }}/bootstrap.sh"
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Copy the host requirements and collections files for the stubs' fixtures
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../..{{ item }}"
+        dest: "{{ bootstrap_fixtures_dir }}/{{ item | basename }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - /bootstrap/requirements-host.txt
+        - /requirements.yml
+
+    - name: Copy the test stub into the container
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/stub.sh"
+        dest: "{{ bootstrap_test_bin }}/stub"
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Put every stubbed command on the script's PATH
+      ansible.builtin.file:
+        src: "{{ bootstrap_test_bin }}/stub"
+        dest: "{{ bootstrap_test_bin }}/{{ item }}"
+        state: link
+        force: true
+      loop: "{{ bootstrap_stub_commands }}"
+
+    # --- A non-root user: the script must refuse before writing or running anything. ---
+    - name: Start the non-root case with no home-server directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/home-server
+        - /opt/home-server
+        - /run/home-server
+      changed_when: false
+
+    - name: Run the bootstrap script as a non-root user
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/python3
+          - -c
+          - |
+            import os
+            import subprocess
+            import sys
+            os.setgroups([])
+            os.setgid(65534)
+            os.setuid(65534)
+            child = subprocess.run(["bash", "/opt/bootstrap-test/bootstrap.sh"],
+                                   capture_output=True, text=True, check=False)
+            sys.stdout.write(child.stdout)
+            sys.stderr.write(child.stderr)
+            sys.exit(child.returncode)
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      register: bootstrap_nonroot
+      changed_when: false
+      failed_when: false
+
+    - name: Save the non-root run's exit code
+      ansible.builtin.copy:
+        content: "{{ bootstrap_nonroot.rc }}"
+        dest: "{{ bootstrap_results_dir }}/nonroot/rc"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Save the non-root run's output
+      ansible.builtin.copy:
+        content: "{{ (bootstrap_nonroot.stdout ~ bootstrap_nonroot.stderr) | trim }}"
+        dest: "{{ bootstrap_results_dir }}/nonroot/out"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Check whether the non-root run wrote pull.env
+      ansible.builtin.stat:
+        path: /etc/home-server/pull.env
+      register: bootstrap_nonroot_env
+
+    - name: Save whether the non-root run wrote pull.env
+      ansible.builtin.copy:
+        content: "{{ bootstrap_nonroot_env.stat.exists }}"
+        dest: "{{ bootstrap_results_dir }}/nonroot/pull-env.exists"
+        owner: root
+        group: root
+        mode: "0644"
+
+    # --- No --pull: the script writes pull.env, keeps an existing age key and runs nothing. ---
+    - name: Start the no-pull case with clean home-server directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/home-server
+        - /opt/home-server
+        - /run/home-server
+      changed_when: false
+
+    - name: Create the configuration directory for the no-pull case
+      ansible.builtin.file:
+        path: /etc/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      changed_when: false
+
+    - name: Seed an existing age identity for the no-pull case
+      ansible.builtin.copy:
+        content: "changeme\n"
+        dest: /etc/home-server/age.key
+        owner: root
+        group: root
+        mode: "0400"
+      changed_when: false
+
+    - name: Record the age key's checksum before the no-pull run
+      ansible.builtin.stat:
+        path: /etc/home-server/age.key
+        get_checksum: true
+      register: bootstrap_age_before
+
+    - name: Clear the stub's logs before the no-pull run
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ bootstrap_log_dir }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - cmd.log
+        - systemd-run.log
+        - systemd-run.marker
+        - ansible-pull.log
+        - pull.env.at-run
+      changed_when: false
+
+    - name: Run the bootstrap script without --pull under an en_US.UTF-8 locale
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+        LANG: en_US.UTF-8
+        LC_ALL: en_US.UTF-8
+      changed_when: false
+
+    - name: Record the age key's checksum after the no-pull run
+      ansible.builtin.stat:
+        path: /etc/home-server/age.key
+        get_checksum: true
+      register: bootstrap_age_after
+
+    - name: Check whether the no-pull run created the restore-pending marker
+      ansible.builtin.stat:
+        path: /etc/home-server/restore-pending
+      register: bootstrap_nopull_marker
+
+    - name: Snapshot the no-pull run's files
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /etc/home-server/pull.env
+        - /etc/home-server/age.key
+        - "{{ bootstrap_log_dir }}/cmd.log"
+        - "{{ bootstrap_log_dir }}/systemd-run.log"
+        - "{{ bootstrap_log_dir }}/ansible-pull.log"
+      register: bootstrap_nopull_snapshots
+
+    - name: Save the no-pull run's files
+      ansible.builtin.copy:
+        content: "{{ item.content | b64decode }}"
+        dest: "{{ bootstrap_results_dir }}/no-pull/{{ item.item | basename }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ bootstrap_nopull_snapshots.results }}"
+
+    - name: Save the no-pull run's age key checksums
+      ansible.builtin.copy:
+        content: "{{ item.content }}"
+        dest: "{{ bootstrap_results_dir }}/no-pull/{{ item.dest }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - content: "{{ bootstrap_age_before.stat.checksum }}"
+          dest: age-key.sha256.before
+        - content: "{{ bootstrap_age_after.stat.checksum }}"
+          dest: age-key.sha256.after
+
+    - name: Save whether the no-pull run created the restore-pending marker
+      ansible.builtin.copy:
+        content: "{{ bootstrap_nopull_marker.stat.exists }}"
+        dest: "{{ bootstrap_results_dir }}/no-pull/restore-pending.exists"
+        owner: root
+        group: root
+        mode: "0644"
+
+    # --- --pull --host-only: host playbook and marker written before the transient run starts. ---
+    - name: Start the host-only case with clean home-server directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/home-server
+        - /opt/home-server
+        - /run/home-server
+      changed_when: false
+
+    - name: Create the configuration directory for the host-only case
+      ansible.builtin.file:
+        path: /etc/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      changed_when: false
+
+    - name: Seed an existing age identity for the host-only case
+      ansible.builtin.copy:
+        content: "changeme\n"
+        dest: /etc/home-server/age.key
+        owner: root
+        group: root
+        mode: "0400"
+      changed_when: false
+
+    - name: Run the bootstrap script's first step for the host-only case
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      changed_when: false
+
+    - name: Clear the stub's logs before the host-only run
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ bootstrap_log_dir }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - systemd-run.log
+        - systemd-run.marker
+        - ansible-pull.log
+        - pull.env.at-run
+      changed_when: false
+
+    - name: Run the bootstrap script with --pull --host-only
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+          - --pull
+          - --host-only
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      changed_when: false
+
+    - name: Snapshot the host-only run's files
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /etc/home-server/pull.env
+        - /etc/home-server/restore-pending
+        - "{{ bootstrap_log_dir }}/systemd-run.log"
+        - "{{ bootstrap_log_dir }}/systemd-run.marker"
+        - "{{ bootstrap_log_dir }}/pull.env.at-run"
+        - "{{ bootstrap_log_dir }}/ansible-pull.log"
+      register: bootstrap_host_only_snapshots
+
+    - name: Save the host-only run's files
+      ansible.builtin.copy:
+        content: "{{ item.content | b64decode }}"
+        dest: "{{ bootstrap_results_dir }}/host-only/{{ item.item | basename }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ bootstrap_host_only_snapshots.results }}"
+
+    # --- --pull: systemd-run is called with the services' properties and literal environment values. ---
+    - name: Start the pull case with clean home-server directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/home-server
+        - /opt/home-server
+        - /run/home-server
+      changed_when: false
+
+    - name: Create the configuration directory for the pull case
+      ansible.builtin.file:
+        path: /etc/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      changed_when: false
+
+    - name: Seed an existing age identity for the pull case
+      ansible.builtin.copy:
+        content: "changeme\n"
+        dest: /etc/home-server/age.key
+        owner: root
+        group: root
+        mode: "0400"
+      changed_when: false
+
+    - name: Run the bootstrap script's first step for the pull case under an en_US.UTF-8 locale
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+        LANG: en_US.UTF-8
+        LC_ALL: en_US.UTF-8
+      changed_when: false
+
+    - name: Clear the stub's logs before the pull run
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ bootstrap_log_dir }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - cmd.log
+        - systemd-run.log
+        - systemd-run.marker
+        - ansible-pull.log
+        - pull.env.at-run
+      changed_when: false
+
+    - name: Run the bootstrap script with --pull under an en_US.UTF-8 locale
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+          - --pull
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+        LANG: en_US.UTF-8
+        LC_ALL: en_US.UTF-8
+      changed_when: false
+
+    - name: Snapshot the pull run's files
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /etc/home-server/pull.env
+        - "{{ bootstrap_log_dir }}/cmd.log"
+        - "{{ bootstrap_log_dir }}/systemd-run.log"
+        - "{{ bootstrap_log_dir }}/systemd-run.marker"
+        - "{{ bootstrap_log_dir }}/pull.env.at-run"
+        - "{{ bootstrap_log_dir }}/ansible-pull.log"
+      register: bootstrap_pull_snapshots
+
+    - name: Save the pull run's files
+      ansible.builtin.copy:
+        content: "{{ item.content | b64decode }}"
+        dest: "{{ bootstrap_results_dir }}/pull/{{ item.item | basename }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ bootstrap_pull_snapshots.results }}"
+
+    # --- A fresh host, no --pull and no age key: the first step creates the folders with root's modes and leaves
+    # /etc/home-server/age.key absent (#8 adds the key step). ---
+    - name: Start the no-key case with no home-server directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/home-server
+        - /var/lib/home-server
+        - /opt/home-server
+        - /run/home-server
+      changed_when: false
+
+    - name: Clear the stub's logs before the no-key run
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ bootstrap_log_dir }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - cmd.log
+        - systemd-run.log
+        - ansible-pull.log
+      changed_when: false
+
+    - name: Run the bootstrap script's first step with no age key
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      changed_when: false
+
+    - name: Check whether the no-key run created an age key
+      ansible.builtin.stat:
+        path: /etc/home-server/age.key
+      register: bootstrap_nokey_age
+
+    - name: Save whether the no-key run created an age key
+      ansible.builtin.copy:
+        content: "{{ bootstrap_nokey_age.stat.exists }}"
+        dest: "{{ bootstrap_results_dir }}/no-key/age-key.exists"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Snapshot the no-key run's command log
+      ansible.builtin.slurp:
+        src: "{{ bootstrap_log_dir }}/cmd.log"
+      register: bootstrap_nokey_cmd_log
+      changed_when: false
+
+    - name: Save the no-key run's command log
+      ansible.builtin.copy:
+        content: "{{ bootstrap_nokey_cmd_log.content | b64decode }}"
+        dest: "{{ bootstrap_results_dir }}/no-key/cmd.log"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Stat the directories the no-key run created
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+      loop:
+        - { path: /etc/home-server, name: etc-home-server }
+        - { path: /var/lib/home-server, name: var-lib-home-server }
+        - { path: /var/lib/home-server/checkout, name: checkout }
+        - { path: /opt/home-server, name: opt-home-server }
+      register: bootstrap_nokey_stats
+
+    - name: Save the modes of the directories the no-key run created
+      ansible.builtin.copy:
+        content: >-
+          {{ item.stat.exists }} {{ item.stat.isdir }} {{ item.stat.uid }}
+          {{ item.stat.gid }} {{ item.stat.mode }}
+        dest: "{{ bootstrap_results_dir }}/no-key/modes/{{ item.item.name }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ bootstrap_nokey_stats.results }}"
+
+    # --- A pre-seeded tag HOME_SERVER_REF: the script refuses it before any checkout or pull (D4). ---
+    - name: Start the tag-ref case with clean home-server directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/home-server
+        - /var/lib/home-server
+        - /opt/home-server
+        - /run/home-server
+      changed_when: false
+
+    - name: Create the configuration directory for the tag-ref case
+      ansible.builtin.file:
+        path: /etc/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      changed_when: false
+
+    - name: Pre-seed pull.env with a tag ref for the tag-ref case
+      ansible.builtin.copy:
+        content: |
+          HOME_SERVER_REPO=https://example.com/old/home-server.git
+          HOME_SERVER_REF=v1.2.3
+        dest: /etc/home-server/pull.env
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+
+    - name: Clear the stub's logs before the tag-ref run
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ bootstrap_log_dir }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - cmd.log
+        - systemd-run.log
+        - ansible-pull.log
+      changed_when: false
+
+    - name: Run the bootstrap script's first step with a tag ref in pull.env
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      register: bootstrap_tag_ref
+      changed_when: false
+      failed_when: false
+
+    - name: Save the tag-ref run's exit code
+      ansible.builtin.copy:
+        content: "{{ bootstrap_tag_ref.rc }}"
+        dest: "{{ bootstrap_results_dir }}/tag-ref/rc"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Save the tag-ref run's output
+      ansible.builtin.copy:
+        content: "{{ (bootstrap_tag_ref.stdout ~ bootstrap_tag_ref.stderr) | trim }}"
+        dest: "{{ bootstrap_results_dir }}/tag-ref/out"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Snapshot the tag-ref run's logs
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - "{{ bootstrap_log_dir }}/cmd.log"
+        - "{{ bootstrap_log_dir }}/systemd-run.log"
+      register: bootstrap_tag_ref_snapshots
+
+    - name: Save the tag-ref run's logs
+      ansible.builtin.copy:
+        content: "{{ item.content | b64decode }}"
+        dest: "{{ bootstrap_results_dir }}/tag-ref/{{ item.item | basename }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ bootstrap_tag_ref_snapshots.results }}"
+
+    # --- A pre-seeded short SHA HOME_SERVER_REF: the script refuses it before any command runs (D4). ---
+    - name: Start the short-ref case with clean home-server directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/home-server
+        - /var/lib/home-server
+        - /opt/home-server
+        - /run/home-server
+      changed_when: false
+
+    - name: Create the configuration directory for the short-ref case
+      ansible.builtin.file:
+        path: /etc/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      changed_when: false
+
+    - name: Pre-seed pull.env with a short SHA ref for the short-ref case
+      ansible.builtin.copy:
+        content: |
+          HOME_SERVER_REPO=https://example.com/old/home-server.git
+          HOME_SERVER_REF=0123456
+        dest: /etc/home-server/pull.env
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+
+    - name: Clear the stub's command log before the short-ref run
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ bootstrap_log_dir }}/cmd.log"
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+
+    - name: Run the bootstrap script's first step with a short SHA ref in pull.env
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      register: bootstrap_short_ref
+      changed_when: false
+      failed_when: false
+
+    - name: Save the short-ref run's exit code
+      ansible.builtin.copy:
+        content: "{{ bootstrap_short_ref.rc }}"
+        dest: "{{ bootstrap_results_dir }}/short-ref/rc"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Save the short-ref run's output
+      ansible.builtin.copy:
+        content: "{{ (bootstrap_short_ref.stdout ~ bootstrap_short_ref.stderr) | trim }}"
+        dest: "{{ bootstrap_results_dir }}/short-ref/out"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Snapshot the short-ref run's command log
+      ansible.builtin.slurp:
+        src: "{{ bootstrap_log_dir }}/cmd.log"
+      register: bootstrap_short_ref_cmd_log
+
+    - name: Save the short-ref run's command log
+      ansible.builtin.copy:
+        content: "{{ bootstrap_short_ref_cmd_log.content | b64decode }}"
+        dest: "{{ bootstrap_results_dir }}/short-ref/cmd.log"
+        owner: root
+        group: root
+        mode: "0644"
+
+    # --- A canonical HOME_SERVER_REF followed by a non-canonical line: the script refuses the line before any
+    # command runs, since systemd's EnvironmentFile parser would take the later assignment. ---
+    - name: Start the noncanonical-ref case with clean home-server directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/home-server
+        - /var/lib/home-server
+        - /opt/home-server
+        - /run/home-server
+      changed_when: false
+
+    - name: Create the configuration directory for the noncanonical-ref case
+      ansible.builtin.file:
+        path: /etc/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      changed_when: false
+
+    - name: Pre-seed pull.env with a canonical ref and a later non-canonical line for the noncanonical-ref case
+      ansible.builtin.copy:
+        content: |
+          HOME_SERVER_REPO=https://example.com/old/home-server.git
+          HOME_SERVER_REF=main
+          HOME_SERVER_REF = v1.2.3
+        dest: /etc/home-server/pull.env
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+
+    - name: Clear the stub's logs before the noncanonical-ref run
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ bootstrap_log_dir }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - cmd.log
+        - systemd-run.log
+      changed_when: false
+
+    - name: Run the bootstrap script's first step with a non-canonical ref line in pull.env
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      register: bootstrap_noncanonical_ref
+      changed_when: false
+      failed_when: false
+
+    - name: Save the noncanonical-ref run's exit code
+      ansible.builtin.copy:
+        content: "{{ bootstrap_noncanonical_ref.rc }}"
+        dest: "{{ bootstrap_results_dir }}/noncanonical-ref/rc"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Save the noncanonical-ref run's output
+      ansible.builtin.copy:
+        content: "{{ (bootstrap_noncanonical_ref.stdout ~ bootstrap_noncanonical_ref.stderr) | trim }}"
+        dest: "{{ bootstrap_results_dir }}/noncanonical-ref/out"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Snapshot the noncanonical-ref run's logs
+      ansible.builtin.slurp:
+        src: "{{ bootstrap_log_dir }}/{{ item }}"
+      loop:
+        - cmd.log
+        - systemd-run.log
+      register: bootstrap_noncanonical_ref_snapshots
+
+    - name: Save the noncanonical-ref run's logs
+      ansible.builtin.copy:
+        content: "{{ item.content | b64decode }}"
+        dest: "{{ bootstrap_results_dir }}/noncanonical-ref/{{ item.item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ bootstrap_noncanonical_ref_snapshots.results }}"
+
+    # --- Every non-canonical pull.env form on the whole file, with every HOME_SERVER_REF valid and the faulty
+    # line the only fault: a line ending in a backslash, an unterminated double quote, a CR inside a comment,
+    # each canonical-looking line with the wrong syntax, and each invalid HOME_SERVER_PLAYBOOK. ---
+    - name: Run each whole-file pull.env grammar case
+      ansible.builtin.include_tasks: tasks/grammar_case.yml
+      loop: "{{ bootstrap_grammar_cases }}"
+      loop_control:
+        loop_var: bootstrap_grammar_case
+        label: "{{ bootstrap_grammar_case.name }}"
+
+    # --- The byte allowlist: only printable ASCII (0x20-0x7e), tab and LF are accepted, so a Latin-1 byte or a
+    # NUL in a comment refuses the whole file. ---
+    - name: Run each pull.env byte allowlist case
+      ansible.builtin.include_tasks: tasks/grammar_case.yml
+      loop: "{{ bootstrap_byte_cases }}"
+      loop_control:
+        loop_var: bootstrap_grammar_case
+        label: "{{ bootstrap_grammar_case.name }}"
+
+    # --- The 64 KiB ceiling: a valid pull.env padded past 65536 bytes with one comment line is refused, and
+    # one of exactly 65536 bytes is accepted. ---
+    - name: Run each pull.env size case
+      ansible.builtin.include_tasks: tasks/size_case.yml
+      loop: "{{ bootstrap_size_cases }}"
+      loop_control:
+        loop_var: bootstrap_size_case
+        label: "{{ bootstrap_size_case.name }}"
+
+    # --- An empty HOME_SERVER_REF in pull.env: the first step refuses it before any command runs (D4). ---
+    - name: Start the empty-ref first-step case with clean home-server directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/home-server
+        - /var/lib/home-server
+        - /opt/home-server
+        - /run/home-server
+      changed_when: false
+
+    - name: Create the configuration directory for the empty-ref first-step case
+      ansible.builtin.file:
+        path: /etc/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      changed_when: false
+
+    - name: Pre-seed pull.env with an empty ref for the empty-ref first-step case
+      ansible.builtin.copy:
+        content: "{{ bootstrap_empty_ref_first_step_pull_env }}"
+        dest: /etc/home-server/pull.env
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+
+    - name: Read the seeded empty-ref first-step pull.env
+      ansible.builtin.slurp:
+        src: /etc/home-server/pull.env
+      register: bootstrap_empty_ref_first_step_seed_bytes
+      changed_when: false
+
+    - name: The seeded empty-ref first-step pull.env holds the intended bytes
+      ansible.builtin.assert:
+        that:
+          - >-
+            (bootstrap_empty_ref_first_step_seed_bytes.content | b64decode)
+            == bootstrap_empty_ref_first_step_pull_env
+        fail_msg: "the empty-ref first-step pull.env seed did not hold the intended bytes"
+        quiet: true
+
+    - name: Clear the stub's logs before the empty-ref first-step run
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ bootstrap_log_dir }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - cmd.log
+        - systemd-run.log
+      changed_when: false
+
+    - name: Run the bootstrap script's first step with an empty ref in pull.env
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      register: bootstrap_empty_ref_first_step
+      changed_when: false
+      failed_when: false
+
+    - name: Save the empty-ref first-step run's exit code
+      ansible.builtin.copy:
+        content: "{{ bootstrap_empty_ref_first_step.rc }}"
+        dest: "{{ bootstrap_results_dir }}/empty-ref-first-step/rc"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Save the empty-ref first-step run's output
+      ansible.builtin.copy:
+        content: "{{ (bootstrap_empty_ref_first_step.stdout ~ bootstrap_empty_ref_first_step.stderr) | trim }}"
+        dest: "{{ bootstrap_results_dir }}/empty-ref-first-step/out"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Snapshot the empty-ref first-step run's logs
+      ansible.builtin.slurp:
+        src: "{{ bootstrap_log_dir }}/{{ item }}"
+      loop:
+        - cmd.log
+        - systemd-run.log
+      register: bootstrap_empty_ref_first_step_snapshots
+      changed_when: false
+
+    - name: Save the empty-ref first-step run's logs
+      ansible.builtin.copy:
+        content: "{{ item.content | b64decode }}"
+        dest: "{{ bootstrap_results_dir }}/empty-ref-first-step/{{ item.item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ bootstrap_empty_ref_first_step_snapshots.results }}"
+
+    # --- A valid # comment line and an empty line in pull.env: the first step accepts the file and keeps both. ---
+    - name: Start the comment-blank case with clean home-server directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/home-server
+        - /var/lib/home-server
+        - /opt/home-server
+        - /run/home-server
+      changed_when: false
+
+    - name: Create the configuration directory for the comment-blank case
+      ansible.builtin.file:
+        path: /etc/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      changed_when: false
+
+    - name: Seed a pull.env with a valid comment and empty line for the comment-blank case
+      ansible.builtin.copy:
+        content: "{{ bootstrap_comment_blank_pull_env }}"
+        dest: /etc/home-server/pull.env
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+
+    - name: Read the seeded comment-blank pull.env
+      ansible.builtin.slurp:
+        src: /etc/home-server/pull.env
+      register: bootstrap_comment_blank_seed_bytes
+      changed_when: false
+
+    - name: The seeded comment-blank pull.env holds the intended bytes
+      ansible.builtin.assert:
+        that:
+          - >-
+            (bootstrap_comment_blank_seed_bytes.content | b64decode)
+            == bootstrap_comment_blank_pull_env
+        fail_msg: "the comment-blank pull.env seed did not hold the intended bytes"
+        quiet: true
+
+    - name: Clear the stub's logs before the comment-blank run
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ bootstrap_log_dir }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - cmd.log
+        - systemd-run.log
+        - ansible-pull.log
+      changed_when: false
+
+    - name: Run the bootstrap script's first step for the comment-blank case
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      register: bootstrap_comment_blank_run
+      changed_when: false
+      failed_when: false
+
+    - name: Save the comment-blank run's exit code
+      ansible.builtin.copy:
+        content: "{{ bootstrap_comment_blank_run.rc }}"
+        dest: "{{ bootstrap_results_dir }}/comment-blank/rc"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Save the comment-blank run's output
+      ansible.builtin.copy:
+        content: "{{ (bootstrap_comment_blank_run.stdout ~ bootstrap_comment_blank_run.stderr) | trim }}"
+        dest: "{{ bootstrap_results_dir }}/comment-blank/out"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Snapshot the comment-blank run's files
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /etc/home-server/pull.env
+        - "{{ bootstrap_log_dir }}/cmd.log"
+        - "{{ bootstrap_log_dir }}/systemd-run.log"
+      register: bootstrap_comment_blank_snapshots
+      changed_when: false
+
+    - name: Save the comment-blank run's files
+      ansible.builtin.copy:
+        content: "{{ item.content | b64decode }}"
+        dest: "{{ bootstrap_results_dir }}/comment-blank/{{ item.item | basename }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ bootstrap_comment_blank_snapshots.results }}"
+
+    # --- A valid pull.env with no final line feed: the first step accepts it. ---
+    - name: Start the no-final-lf case with clean home-server directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/home-server
+        - /var/lib/home-server
+        - /opt/home-server
+        - /run/home-server
+      changed_when: false
+
+    - name: Create the configuration directory for the no-final-lf case
+      ansible.builtin.file:
+        path: /etc/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      changed_when: false
+
+    - name: Seed a valid pull.env with no final line feed for the no-final-lf case
+      ansible.builtin.copy:
+        content: "{{ bootstrap_no_final_lf_pull_env }}"
+        dest: /etc/home-server/pull.env
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+
+    - name: Read the seeded no-final-lf pull.env
+      ansible.builtin.slurp:
+        src: /etc/home-server/pull.env
+      register: bootstrap_no_final_lf_seed_bytes
+      changed_when: false
+
+    - name: The seeded no-final-lf pull.env holds the intended bytes and no final line feed
+      ansible.builtin.assert:
+        that:
+          - >-
+            (bootstrap_no_final_lf_seed_bytes.content | b64decode)
+            == bootstrap_no_final_lf_pull_env
+          - bootstrap_no_final_lf_pull_env is not search('\n$')
+        fail_msg: "the no-final-lf pull.env seed did not hold the intended bytes"
+        quiet: true
+
+    - name: Clear the stub's logs before the no-final-lf run
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ bootstrap_log_dir }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - cmd.log
+        - systemd-run.log
+        - ansible-pull.log
+      changed_when: false
+
+    - name: Run the bootstrap script's first step for the no-final-lf case
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      register: bootstrap_no_final_lf_run
+      changed_when: false
+      failed_when: false
+
+    - name: Save the no-final-lf run's exit code
+      ansible.builtin.copy:
+        content: "{{ bootstrap_no_final_lf_run.rc }}"
+        dest: "{{ bootstrap_results_dir }}/no-final-lf/rc"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Save the no-final-lf run's output
+      ansible.builtin.copy:
+        content: "{{ (bootstrap_no_final_lf_run.stdout ~ bootstrap_no_final_lf_run.stderr) | trim }}"
+        dest: "{{ bootstrap_results_dir }}/no-final-lf/out"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Snapshot the no-final-lf run's command log
+      ansible.builtin.slurp:
+        src: "{{ bootstrap_log_dir }}/cmd.log"
+      register: bootstrap_no_final_lf_cmd_log
+      changed_when: false
+
+    - name: Save the no-final-lf run's command log
+      ansible.builtin.copy:
+        content: "{{ bootstrap_no_final_lf_cmd_log.content | b64decode }}"
+        dest: "{{ bootstrap_results_dir }}/no-final-lf/cmd.log"
+        owner: root
+        group: root
+        mode: "0644"
+
+    # --- A missing required line after a good first step: --pull refuses it before any command runs. ---
+    - name: Run each missing required pull.env line case with --pull
+      ansible.builtin.include_tasks: tasks/pull_missing_env_case.yml
+      loop: "{{ bootstrap_missing_env_cases }}"
+      loop_control:
+        loop_var: bootstrap_missing_env_case
+        label: "{{ bootstrap_missing_env_case.name }}"
+
+    # --- An empty HOME_SERVER_REF in pull.env after a good first step: --pull refuses it before any command. ---
+    - name: Start the empty-ref case with clean home-server directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/home-server
+        - /var/lib/home-server
+        - /opt/home-server
+        - /run/home-server
+      changed_when: false
+
+    - name: Create the configuration directory for the empty-ref case
+      ansible.builtin.file:
+        path: /etc/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      changed_when: false
+
+    - name: Run the bootstrap script's first step for the empty-ref case
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      changed_when: false
+
+    - name: Seed an empty HOME_SERVER_REF for the empty-ref case
+      ansible.builtin.copy:
+        content: "{{ bootstrap_empty_ref_pull_env }}"
+        dest: /etc/home-server/pull.env
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+
+    - name: Read the seeded empty-ref pull.env
+      ansible.builtin.slurp:
+        src: /etc/home-server/pull.env
+      register: bootstrap_empty_ref_seed_bytes
+      changed_when: false
+
+    - name: The seeded empty-ref pull.env holds the intended bytes
+      ansible.builtin.assert:
+        that:
+          - (bootstrap_empty_ref_seed_bytes.content | b64decode) == bootstrap_empty_ref_pull_env
+        fail_msg: "the empty-ref pull.env seed did not hold the intended bytes"
+        quiet: true
+
+    - name: Clear the stub's logs before the empty-ref run
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ bootstrap_log_dir }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - cmd.log
+        - systemd-run.log
+        - systemd-run.marker
+        - ansible-pull.log
+      changed_when: false
+
+    - name: Run the bootstrap script with --pull for the empty-ref case
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+          - --pull
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      register: bootstrap_empty_ref_run
+      changed_when: false
+      failed_when: false
+
+    - name: Save the empty-ref run's exit code
+      ansible.builtin.copy:
+        content: "{{ bootstrap_empty_ref_run.rc }}"
+        dest: "{{ bootstrap_results_dir }}/empty-ref/rc"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Save the empty-ref run's output
+      ansible.builtin.copy:
+        content: "{{ (bootstrap_empty_ref_run.stdout ~ bootstrap_empty_ref_run.stderr) | trim }}"
+        dest: "{{ bootstrap_results_dir }}/empty-ref/out"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Snapshot the empty-ref run's stub logs
+      ansible.builtin.slurp:
+        src: "{{ bootstrap_log_dir }}/{{ item }}"
+      loop:
+        - cmd.log
+        - systemd-run.log
+      register: bootstrap_empty_ref_snapshots
+      changed_when: false
+
+    - name: Save the empty-ref run's stub logs
+      ansible.builtin.copy:
+        content: "{{ item.content | b64decode }}"
+        dest: "{{ bootstrap_results_dir }}/empty-ref/{{ item.item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ bootstrap_empty_ref_snapshots.results }}"
+
+    # --- A pre-seeded full SHA ref and host playbook: the first step keeps both and checks out the SHA. ---
+    - name: Start the pinned case with clean home-server directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/home-server
+        - /var/lib/home-server
+        - /opt/home-server
+        - /run/home-server
+      changed_when: false
+
+    - name: Create the configuration directory for the pinned case
+      ansible.builtin.file:
+        path: /etc/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      changed_when: false
+
+    - name: Seed an existing age identity for the pinned case
+      ansible.builtin.copy:
+        content: "changeme\n"
+        dest: /etc/home-server/age.key
+        owner: root
+        group: root
+        mode: "0400"
+      changed_when: false
+
+    - name: Pre-seed pull.env with a full SHA ref and the host playbook for the pinned case
+      ansible.builtin.copy:
+        content: |
+          HOME_SERVER_REPO=https://example.com/old/home-server.git
+          HOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567
+          HOME_SERVER_PLAYBOOK=playbooks/host.yml
+        dest: /etc/home-server/pull.env
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+
+    - name: Clear the stub's logs before the pinned run
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ bootstrap_log_dir }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - cmd.log
+        - systemd-run.log
+      changed_when: false
+
+    - name: Run the bootstrap script's first step with a pinned SHA and the host playbook
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      changed_when: false
+
+    - name: Snapshot the pinned run's pull.env and command log
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /etc/home-server/pull.env
+        - "{{ bootstrap_log_dir }}/cmd.log"
+      register: bootstrap_pinned_snapshots
+
+    - name: Save the pinned run's pull.env and command log
+      ansible.builtin.copy:
+        content: "{{ item.content | b64decode }}"
+        dest: "{{ bootstrap_results_dir }}/pinned/{{ item.item | basename }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ bootstrap_pinned_snapshots.results }}"

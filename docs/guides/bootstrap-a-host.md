@@ -1,9 +1,9 @@
 # Bootstrap a host
 
 How the maintainer brings a freshly installed machine under management, so that it applies this repository to
-itself from then on. It starts where [Install Debian on the host](install-debian.md) ends. Planned: `bootstrap/bootstrap.sh` arrives with
-[#5](../../prds/5-bootstrap-and-ansible-pull.md), and the key step with
-[#8](../../prds/8-secrets-backend.md). Only the maintainer does this, on the host; no agent runs it.
+itself from then on. It starts where [Install Debian on the host](install-debian.md) ends. `bootstrap/bootstrap.sh`
+came with [#5](../../prds/5-bootstrap-and-ansible-pull.md); the key step (steps 4 and 6) is planned, and arrives
+with [#8](../../prds/8-secrets-backend.md). Only the maintainer does this, on the host; no agent runs it.
 
 ## Before you start
 
@@ -22,7 +22,8 @@ itself from then on. It starts where [Install Debian on the host](install-debian
 - The host's age identity ([ADR 0012](../adr/0012-choose-the-secrets-backend-sops-and-age-or-1password.md)):
   on a reinstall, you have copied it from its backup to `/etc/home-server/age.key` with one copy, streamed
   over `ssh` into the host's memory ([install guide](install-debian.md#copy-the-age-identity)); on a new
-  host, there is none, and the script creates one.
+  host, there is none, and this version of the script creates none: the key step, which creates it and has
+  you keep a backup copy in your 1Password, arrives with [#8](../../prds/8-secrets-backend.md).
 - You have checked the host's SSH key fingerprint on its console before your first `ssh`
   ([install guide](install-debian.md#check-the-host-key-before-the-first-connection)).
 - For a reinstall of the existing host, the last backup on the NAS is recent, and you have taken a snapshot or
@@ -46,7 +47,7 @@ itself from then on. It starts where [Install Debian on the host](install-debian
    git show <full-commit-sha>:bootstrap/bootstrap.sh | sha256sum
    ```
 
-   On the host, as root (without the preseed, download it the same way first):
+   On the host, as root, check it (without the preseed, download it the same way first):
 
    ```bash
    # only if the preseed did not download it:
@@ -54,19 +55,58 @@ itself from then on. It starts where [Install Debian on the host](install-debian
      https://raw.githubusercontent.com/timothymamo/home-server/<full-commit-sha>/bootstrap/bootstrap.sh
    sha256sum /root/bootstrap.sh     # must equal the value from your clone
    less /root/bootstrap.sh
+   ```
+
+   Optionally, to install exactly the commit you checked rather than whatever `main` holds by then, pin it in
+   `pull.env` before running the script, which honours it. Write the line exactly so: `HOME_SERVER_REF=`, then
+   `main` or a full 40-character commit SHA, with no space around `=`, no quotes and no trailing space. The
+   script checks the whole file against the grammar in the
+   [ansible-pull guide](ansible-pull.md#pin-a-commit-and-roll-back) and refuses a tag, a short SHA, an empty ref
+   or any line outside that grammar before it installs anything.
+
+   ```bash
+   install -d -o root -g root -m 0700 /etc/home-server
+   echo 'HOME_SERVER_REF=<full-commit-sha>' > /etc/home-server/pull.env
+   ```
+
+   The timers then stay on that commit until you change the line back to `main`
+   ([ansible-pull](ansible-pull.md)). Then run it:
+
+   ```bash
    bash /root/bootstrap.sh
    ```
 
-3. The script installs `git`, `python3-venv`, `age`, a pinned `sops` and a pinned ansible-core in
-   `/opt/home-server/venv`.
-4. It sets `umask 077` before it writes anything secret, so no key file ever exists with wider permissions.
-   If `/etc/home-server/age.key` is there (your copy of a reinstall), it checks the file is owned by root
-   with mode `0400` and uses it; it never overwrites it. If not, it creates the host's age identity and
-   prints its **public** key. It never asks you to paste a key.
-5. It writes `/etc/home-server/pull.env` and **stops**. Nothing has decrypted yet.
-6. With a newly created age identity only: on your own machine, add its public key to `.sops.yaml` and run
+   The script refuses to run as anyone but root. `bash /root/bootstrap.sh --help` lists its three forms (and
+   needs no root).
+3. The script installs `git` and `python3-venv`, clones the repository into ansible-pull's checkout
+   (`/var/lib/home-server/checkout`, mode `0700`) at the ref `pull.env` pins, or `main`, creates
+   `/opt/home-server/venv` with the ansible-core of `bootstrap/requirements-host.txt` (every package pinned by
+   version and SHA-256, installed with `--require-hashes`: the same versions CI tests with), and installs the
+   collections of `requirements.yml` into `/opt/home-server/collections`. `age` and a pinned `sops` come with
+   the key step (#8). After the checkout it prints `installed commit: <sha>` (`git rev-parse HEAD` of the
+   checkout): compare it with the commit you checked in your own clone in step 2. With `main` it can be a
+   later commit; check that one the same way before you go on, in your clone:
+
+   ```bash
+   git fetch origin
+   git merge-base --is-ancestor <sha> origin/main && echo on-main   # must print on-main
+   git show <sha>:bootstrap/bootstrap.sh | sha256sum                # and read what changed since yours
+   ```
+
+   That printed commit covers only this first step. Step 7 (`--pull`) checks the ref out again: unpinned,
+   it runs whatever `main` holds at that moment, not this commit.
+4. It sets `umask 077` before it writes anything, so no key file can ever exist with wider permissions. It
+   never reads, writes or overwrites `/etc/home-server/age.key`, never reads a key from the terminal or its
+   arguments, and never asks you to paste one. Planned with #8: if the file is there (your copy of a
+   reinstall), the script checks it is owned by root with mode `0400` and uses it; if not, it creates the
+   host's age identity and prints its **public** key. A new host identity is backed up as a copy in your
+   1Password (step 6).
+5. It writes `/etc/home-server/pull.env` (`HOME_SERVER_REPO`, and `HOME_SERVER_REF=main` and
+   `HOME_SERVER_PLAYBOOK=playbooks/site.yml` where the file has none: a pin you wrote there is kept) and
+   **stops**, before any `ansible-pull` run. Nothing has decrypted yet.
+6. With a newly created age identity only (from #8): on your own machine, add its public key to `.sops.yaml` and run
    `sops updatekeys` on every `*.sops.yaml`, in a commit of your own, and merge it
-   ([Add a secret](add-a-secret.md)); back the private key up in your 1Password without it ever reaching
+   ([Add a secret](add-a-secret.md)); save a copy of the private key in your 1Password as its backup, without it ever reaching
    your terminal, scrollback, clipboard or a file on your own machine: copy it into the host's memory, stream
    it from there into 1Password, and remove the copy.
 
@@ -86,7 +126,11 @@ itself from then on. It starts where [Install Debian on the host](install-debian
    which holds it in `/etc/home-server/age.key` anyway.
 
    A copied identity that is already a recipient needs nothing here.
-7. Run the first `ansible-pull` in the foreground:
+7. Run the first `ansible-pull` in the foreground. It checks out `HOME_SERVER_REF` from `pull.env` again and
+   prints it (`this run checks out HOME_SERVER_REF=...`) before it starts: with `main`, that is whatever `main`
+   holds at that moment. To run a commit you have checked, set `HOME_SERVER_REF` in `pull.env` to its full SHA
+   first, after checking it in your own clone as in step 3: with a new age identity (from #8), the merged
+   commit that adds the host's recipient to `.sops.yaml` (step 6), or a later one.
 
    ```bash
    bash /root/bootstrap.sh --pull               # a new host
@@ -94,9 +138,14 @@ itself from then on. It starts where [Install Debian on the host](install-debian
    ```
 
    `--pull` does not run `ansible-pull` as a child of your shell: it starts it as a transient unit with
-   `systemd-run --wait --pipe --collect`, with the same lock (`/run/home-server/pull.lock`) and the same way
-   of finding the age identity as the pull services (`SOPS_AGE_KEY_FILE=/etc/home-server/age.key`), and shows
-   its output here.
+   `systemd-run --wait --pipe --collect`, with the pull services' properties (`EnvironmentFile=` pull.env,
+   the default `HOME_SERVER_PLAYBOOK`, the root-only runtime folder `/run/home-server`, the UTF-8 locale
+   `LC_ALL=C.UTF-8` ansible-core needs), under the same lock
+   (`flock /run/home-server/pull.lock`), so it waits for a timer run and a timer run waits for it, and with the
+   same way of finding the age identity as the pull services (`SOPS_AGE_KEY_FILE=/etc/home-server/age.key`, a
+   path, never the key) and the same `ansible-pull --full` (the whole history, so the checkout's `main` can
+   fast-forward on later runs), and shows its output here. Its `'${HOME_SERVER_...}'` values are single-quoted, so
+   systemd fills them in from `pull.env`, not your shell.
 
    Read its output; a failure here is usually the key, the network, or a value missing from the secrets.
    `--host-only` writes `HOME_SERVER_PLAYBOOK=playbooks/host.yml` into `pull.env` and creates
@@ -108,11 +157,12 @@ itself from then on. It starts where [Install Debian on the host](install-debian
    the design's [appdata layout](../design/compose-stacks.md#appdata-layout) and the cut-over guide of
    [#16](../../prds/16-cut-over-and-decommission.md) say, with `home-server-restore <snapshot>`, which also sets
    the owners without following symlinks ([ownership plan](../design/ownership.md#restore)). Then switch to the whole playbook, remove
-   the marker, and start a full run, which deploys the stacks on the restored data:
+   the marker, and start a full run, which deploys the stacks on the restored data. Set the line, never delete
+   it: the `pull` role keeps whatever `HOME_SERVER_PLAYBOOK` the file holds.
 
    ```bash
-   # in /etc/home-server/pull.env, change the line to:
-   #   HOME_SERVER_PLAYBOOK=playbooks/site.yml
+   sed -i 's|^HOME_SERVER_PLAYBOOK=.*|HOME_SERVER_PLAYBOOK=playbooks/site.yml|' /etc/home-server/pull.env
+   grep '^HOME_SERVER_PLAYBOOK=' /etc/home-server/pull.env   # must print HOME_SERVER_PLAYBOOK=playbooks/site.yml
    rm /etc/home-server/restore-pending
    systemctl start home-server-pull-full
    ```

@@ -1,0 +1,8 @@
+---
+# The base host, with no Docker and no stack: what bootstrap.sh --pull --host-only applies during a reinstall.
+# pull comes first, so a later role that fails never leaves the host without its timers
+# (docs/design/roles-and-playbooks.md); users, ssh, packages, dotfiles, mounts and backup follow with their PRDs.
+- name: Configure the host
+  hosts: homeserver
+  roles:
+    - role: pull

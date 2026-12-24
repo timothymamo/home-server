@@ -1,0 +1,37 @@
+---
+# One pull role variable case: apply the role with one bad variable override and record the refusal and message.
+# Called in a loop from converge.yml with pull_variable_case and pull_variable_case_defaults set.
+- name: Check the pull role against a bad variable
+  block:
+    - name: Apply the pull role with the bad variable
+      ansible.builtin.include_role:
+        name: pull
+      vars:
+        pull_repo_url: >-
+          {{ pull_variable_case.pull_repo_url
+             | default(pull_variable_case_defaults.pull_repo_url) }}
+        pull_ref: >-
+          {{ pull_variable_case.pull_ref
+             | default(pull_variable_case_defaults.pull_ref) }}
+        pull_playbook: >-
+          {{ pull_variable_case.pull_playbook
+             | default(pull_variable_case_defaults.pull_playbook) }}
+
+    - name: Record that the pull role accepted the bad variable
+      ansible.builtin.set_fact:
+        pull_variable_case_rejected: false
+  rescue:
+    - name: Record that the pull role rejected the bad variable
+      ansible.builtin.set_fact:
+        pull_variable_case_rejected: true
+        pull_variable_case_failed_task: "{{ ansible_failed_task.name }}"
+        pull_variable_case_error: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: Record the bad variable refusal result
+  ansible.builtin.set_fact:
+    pull_variable_case_results: >-
+      {{ pull_variable_case_results | default({})
+         | combine({pull_variable_case.name: {
+              'rejected': pull_variable_case_rejected | default(false) | bool,
+              'failed_task': pull_variable_case_failed_task | default(''),
+              'error': pull_variable_case_error | default('')}}) }}

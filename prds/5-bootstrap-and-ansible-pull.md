@@ -28,35 +28,35 @@ logs to the journal, and tells the maintainer when a run fails. At this point th
 
 ## Acceptance criteria
 
-- [ ] Given the `site` scenario, when molecule converges `playbooks/site.yml` with `inventories/example/`
+- [x] Given the `site` scenario, when molecule converges `playbooks/site.yml` with `inventories/example/`
   twice, then the second run reports no change.
-- [ ] Given the `pull` scenario, then `/etc/systemd/system/home-server-pull.service` runs
+- [x] Given the `pull` scenario, then `/etc/systemd/system/home-server-pull.service` runs
   `/opt/home-server/venv/bin/ansible-pull` with `--only-if-changed`, the URL, ref and playbook from
   `/etc/home-server/pull.env`, the inventory `inventories/home/hosts.yml` and `--limit homeserver`, and has
   `OnFailure=home-server-pull-failure.service`.
-- [ ] Then `/etc/systemd/system/home-server-pull-full.service` runs the same command without
+- [x] Then `/etc/systemd/system/home-server-pull-full.service` runs the same command without
   `--only-if-changed`, with the same `OnFailure=`.
-- [ ] Then both services' `ExecStart=` start with `/usr/bin/flock /run/home-server/pull.lock`, the same
+- [x] Then both services' `ExecStart=` start with `/usr/bin/flock /run/home-server/pull.lock`, the same
   lock file, so the two can never run at once, and both have `RuntimeDirectory=home-server`,
   `RuntimeDirectoryMode=0700` and `RuntimeDirectoryPreserve=yes`, so the lock's folder is root's alone (not
   the world-writable `/run/lock`); `bootstrap.sh --pull` takes the same lock.
-- [ ] Then both services set `Environment=HOME_SERVER_PLAYBOOK=playbooks/site.yml` before
+- [x] Then both services set `Environment=HOME_SERVER_PLAYBOOK=playbooks/site.yml` before
   `EnvironmentFile=/etc/home-server/pull.env`, so a `pull.env` without the line runs the site playbook and
   one with it overrides the default.
-- [ ] Then `home-server-pull.timer` has `OnBootSec=5min`, `OnUnitActiveSec` equal to `pull_interval`
+- [x] Then `home-server-pull.timer` has `OnBootSec=5min`, `OnUnitActiveSec` equal to `pull_interval`
   (default `30min`) and `RandomizedDelaySec=5min`, and starts `home-server-pull.service`;
   `home-server-pull-full.timer` starts `home-server-pull-full.service` daily at `pull_full_run_time`.
-- [ ] Then `/etc/home-server` is mode `0700` and `/etc/home-server/pull.env` mode `0644`, both owner root, and
+- [x] Then `/etc/home-server` is mode `0700` and `/etc/home-server/pull.env` mode `0644`, both owner root, and
   the file holds `HOME_SERVER_REPO`, `HOME_SERVER_REF` and `HOME_SERVER_PLAYBOOK` (default
   `playbooks/site.yml`); when the file already holds a `HOME_SERVER_REF` or `HOME_SERVER_PLAYBOOK` different
   from the role's, a converge keeps it. The role's default ref is `main`, and the docs pin only a full commit
   SHA, never a tag (D4).
-- [ ] Then `/var/lib/home-server/checkout` is mode `0700`, and `/opt/home-server`, its `venv` and `stacks` are
+- [x] Then `/var/lib/home-server/checkout` is mode `0700`, and `/opt/home-server`, its `venv` and `stacks` are
   owned by root, mode `0755` or tighter, with nothing under them writable by group or others.
-- [ ] Then the failure unit runs `pull_notify_command` with the failed unit's name and the end of its journal,
+- [x] Then the failure unit runs `pull_notify_command` with the failed unit's name and the end of its journal,
   and each service writes `/var/lib/home-server/last-success` on success only, owner root, mode `0644`, so
   Telegraf's dedicated non-root uid (#12) can read it; `/var/lib/home-server` itself is mode `0755`.
-- [ ] Given `bootstrap/bootstrap.sh`, then `shellcheck` passes (`make lint-core`); it refuses to run as a
+- [x] Given `bootstrap/bootstrap.sh`, then `shellcheck` passes (`make lint-core`); it refuses to run as a
   user other than root; it never pipes a download into a shell; it sets `umask 077` before it writes a key,
   never reads a key from the terminal or its arguments, and never overwrites `/etc/home-server/age.key`
   (#8 adds the key step); without `--pull` it stops after writing `pull.env`, before any
@@ -66,20 +66,20 @@ logs to the journal, and tells the maintainer when a run fails. At this point th
   never with the key in its own environment or on a command line; `--host-only` writes
   `HOME_SERVER_PLAYBOOK=playbooks/host.yml` and creates `/etc/home-server/restore-pending` before the first
   `ansible-pull` run starts, so the backup timer that run installs never finds the marker missing.
-- [ ] Then no role creates or removes `/etc/home-server/restore-pending` (the `pull` role's handling of
+- [x] Then no role creates or removes `/etc/home-server/restore-pending` (the `pull` role's handling of
   `/etc/home-server` leaves it alone, which the `pull` scenario checks with the marker present): only
   `bootstrap.sh --host-only` and the maintainer do.
-- [ ] Then in `bootstrap.sh` the `systemd-run` command's values (`'${HOME_SERVER_REPO}'`, `'${HOME_SERVER_REF}'`,
+- [x] Then in `bootstrap.sh` the `systemd-run` command's values (`'${HOME_SERVER_REPO}'`, `'${HOME_SERVER_REF}'`,
   `'${HOME_SERVER_PLAYBOOK}'`) are single-quoted, so systemd expands them from `EnvironmentFile=`, not the
   root shell; it passes `-p Environment=HOME_SERVER_PLAYBOOK=playbooks/site.yml` as the default, as the
   units do (a value in the `EnvironmentFile=` overrides it whatever the order).
-- [ ] Given `bootstrap/preseed.cfg`, then the script it downloads is at the path the preseed writes
+- [x] Given `bootstrap/preseed.cfg`, then the script it downloads is at the path the preseed writes
   (`/root/bootstrap.sh`), the preseed runs nothing but the download, and the
   [install guide](../docs/guides/install-debian.md)'s last step is the bootstrap guide's first.
-- [ ] Given the guides, then the reinstall step after the restore sets `HOME_SERVER_PLAYBOOK=playbooks/site.yml`
+- [x] Given the guides, then the reinstall step after the restore sets `HOME_SERVER_PLAYBOOK=playbooks/site.yml`
   in `pull.env` (it never deletes the line and relies on nothing else), removes
   `/etc/home-server/restore-pending`, and starts `home-server-pull-full`.
-- [ ] Given `bootstrap/requirements-host.txt`, then every line pins a version and a `--hash=sha256:`.
+- [x] Given `bootstrap/requirements-host.txt`, then every line pins a version and a `--hash=sha256:`.
 - [ ] The maintainer's preconditions, checked on GitHub before the first `bootstrap.sh --pull` (ADR 0010,
   Consequences): `main` requires a PR with an approving review and a code owner's review,
   `require_last_push_approval` is on, force-pushes and deletions are blocked, no App, bot or agent account
@@ -91,13 +91,15 @@ logs to the journal, and tells the maintainer when a run fails. At this point th
   `systemctl list-timers` shows both timers, `journalctl -u home-server-pull` shows a successful run, a forced
   failure (a bad `HOME_SERVER_REF`) produces a notification, and starting both services at once shows the
   second waiting for the first.
+  Note: the notification is a mail through `mailutils`, which the `packages` role adds (#6); until #6 is
+  applied, a failure shows only in the journal, so check the forced failure there and the mail once #6 is in.
 
 ## Milestones
 
-1. [ ] Skeleton: `ansible.cfg`, `requirements.yml`, the three playbooks, both inventories, `molecule/site/`,
+1. [x] Skeleton: `ansible.cfg`, `requirements.yml`, the three playbooks, both inventories, `molecule/site/`,
    `.github/CODEOWNERS`; `roles/example` and its scenario removed.
-2. [ ] The `pull` role and `molecule/pull/`.
-3. [ ] `bootstrap/` and the bootstrap guide updated to match.
+2. [x] The `pull` role and `molecule/pull/`.
+3. [x] `bootstrap/` and the bootstrap guide updated to match.
 4. [ ] `--verify-commit` with GitHub's web-flow key (D5, decided: yes, once the first run works without it):
    - the `pull` role installs the key into a keyring of root's own (`/etc/home-server/gnupg`, owner root, mode
      `0700`, which the `pull` scenario asserts beside the other owners and modes) and checks it against a

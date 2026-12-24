@@ -1,0 +1,221 @@
+---
+# The pull role: the folders ansible-pull uses, /etc/home-server/pull.env, and the two pull services with their
+# timers and failure hook (docs/design/ansible-pull-flow.md). First in the play, so a later role that fails
+# never leaves the host without its timers.
+#
+# It never creates, changes or removes /etc/home-server/restore-pending (only bootstrap.sh --host-only and the
+# maintainer do), and never overwrites a HOME_SERVER_REF or HOME_SERVER_PLAYBOOK already in pull.env.
+
+- name: Check the pull role's variables
+  ansible.builtin.assert:
+    that:
+      # Written to pull.env, so a value of its grammar: no whitespace, quote or backslash.
+      - pull_repo_url is match(pull_env_value_pattern)
+      - pull_ref is match(pull_ref_pattern)
+      - pull_playbook is match(pull_playbook_pattern)
+      # A time span of defaults/main.yml's subset, and never zero (TimeoutStartSec=0 is no timeout at all).
+      - pull_interval | string is match(pull_time_span_pattern)
+      - pull_interval | string | regex_findall('[0-9]+') | map('int') | sum > 0
+      - pull_full_run_time | string is match(pull_clock_time_pattern)
+      - pull_run_timeout | string is match(pull_time_span_pattern)
+      - pull_run_timeout | string | regex_findall('[0-9]+') | map('int') | sum > 0
+      - pull_notify_command | length > 0
+      - "\"'\" not in pull_notify_command"
+      # systemd reads the command inside a quoted ExecStart= argument: no line break or backslash, and every %
+      # or $ doubled (%% or $$), so systemd expands no specifier or variable of its own in it.
+      - pull_notify_command is not search('[\r\n\\\\]')
+      - pull_notify_command | regex_replace('%%|\$\$', '') is not search('[%$]')
+    fail_msg: >-
+      pull: pull_repo_url must be non-empty without whitespace, a quote or a backslash, pull_ref main or a full
+      commit SHA (never a tag), pull_playbook a playbook under playbooks/,
+      pull_interval and pull_run_timeout non-zero time spans of integer terms with a unit (30min, 2h, 1h30min,
+      1h 30min; defaults/main.yml lists the units), pull_full_run_time HH:MM:SS,
+      and pull_notify_command non-empty, on one line, without a single quote or backslash, and with every % or $
+      written %% or $$; found pull_ref={{ pull_ref }}, pull_playbook={{ pull_playbook }},
+      pull_interval={{ pull_interval }}, pull_run_timeout={{ pull_run_timeout }},
+      pull_full_run_time={{ pull_full_run_time }}, pull_repo_url={{ pull_repo_url }}
+      (pull_notify_command is not shown: it may hold an address)
+    quiet: true
+  vars:
+    # The patterns are single-quoted YAML, so they reach the regex as written; \Z, not $, so that a trailing
+    # line break is refused too. A pull.env value is printable ASCII but for space, " ' and \ (the pull.env
+    # grammar below).
+    pull_env_value_pattern: '^[!#-&(-\[\]-~]+\Z'
+    pull_ref_pattern: '^(main|[0-9a-f]{40})\Z'
+    pull_playbook_pattern: '^playbooks/[A-Za-z0-9_.-]+\.yml\Z'
+    pull_clock_time_pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\Z'
+    pull_time_span_unit: >-
+      (usec|us|msec|ms|seconds|second|sec|s|minutes|minute|min|m|hours|hour|hr|h|days|day|d|weeks|week|w)
+    pull_time_span_pattern: >-
+      ^[0-9]+ *{{ pull_time_span_unit }}( *[0-9]+ *{{ pull_time_span_unit }})*\Z
+
+- name: Create the root-only configuration folder
+  ansible.builtin.file:
+    path: /etc/home-server
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Create the folders ansible-pull and its runs use
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    # The last-success stamp's folder: readable by monitoring's own uid (#12).
+    - { path: /var/lib/home-server, mode: "0755" }
+    # ansible-pull's working copy of the repository.
+    - { path: /var/lib/home-server/checkout, mode: "0700" }
+    # What root runs: writable by root alone.
+    - { path: /opt/home-server, mode: "0755" }
+    - { path: /opt/home-server/venv, mode: "0755" }
+    - { path: /opt/home-server/collections, mode: "0755" }
+    - { path: /opt/home-server/stacks, mode: "0755" }
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Check for an existing pull.env
+  ansible.builtin.stat:
+    path: /etc/home-server/pull.env
+  register: pull_env_stat
+
+- name: Read the existing pull.env
+  ansible.builtin.slurp:
+    src: /etc/home-server/pull.env
+  register: pull_env_current
+  when: pull_env_stat.stat.exists
+
+# A ref or playbook already in pull.env is kept, so it is checked first, as pull_ref and pull_playbook are, and
+# with it the whole file, in the one strict grammar bootstrap.sh checks too (docs/guides/ansible-pull.md): only
+# printable ASCII, tab and line feed (so no carriage return, NUL or non-ASCII byte anywhere); every line empty, a
+# # comment (not ending in a backslash), or KEY=value with KEY one of HOME_SERVER_REPO, HOME_SERVER_REF and
+# HOME_SERVER_PLAYBOOK, no space around = and no whitespace, quote or backslash in the value; every
+# HOME_SERVER_REF line main or a full commit SHA, every HOME_SERVER_PLAYBOOK line a playbook under playbooks/.
+# Why the whole file: systemd's EnvironmentFile= parser joins a line ending in a backslash, or an open double
+# quote, with the next line and takes a bare carriage return as a line end, so a line that looks harmless here
+# can hide an assignment there. The file is decoded as Latin-1, byte for byte, so
+# that any byte outside the allowlist is seen and refused here rather than failing the decoding.
+- name: Check the ref and playbook already in pull.env
+  ansible.builtin.assert:
+    that:
+      - pull_env_byte_lines | length == 0
+      - pull_env_bad_lines | length == 0
+      - pull_env_bad_refs | length == 0
+      - pull_env_bad_playbooks | length == 0
+    # Each offending line is shown printable: a byte outside the allowlist as an escape (\r, \x00, \xe9).
+    fail_msg: >-
+      pull: /etc/home-server/pull.env must hold only printable ASCII, tab and line feed (no carriage return,
+      NUL or non-ASCII byte anywhere), and only empty lines, # comments and lines KEY=value with KEY one of
+      HOME_SERVER_REPO, HOME_SERVER_REF and HOME_SERVER_PLAYBOOK (no other key, no space around =, no
+      whitespace, quote or backslash in the value, no export), with every HOME_SERVER_REF main or a full
+      40-character commit SHA, never a tag, a short SHA or empty (D4), and every HOME_SERVER_PLAYBOOK a playbook
+      under playbooks/; correct or remove the offending lines:
+      {%- for pull_env_line in (pull_env_byte_lines + pull_env_bad_lines + pull_env_bad_refs
+                                + pull_env_bad_playbooks) | unique %}
+      {{- ' ' if loop.first else ' | ' -}}
+      {%- for pull_env_char in pull_env_line -%}
+      {%- if pull_env_char is search(pull_env_byte_pattern) -%}
+      {%- set pull_env_json = (pull_env_char | to_json)[1:-1] -%}
+      {{- pull_env_json | regex_replace(pull_env_json_u_pattern, pull_env_json_x_shown)
+          if pull_env_json | length > 1 else pull_env_del_shown -}}
+      {%- else -%}
+      {{- pull_env_char -}}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor %}
+    quiet: true
+  vars:
+    pull_env_text: "{{ pull_env_current.content | default('') | b64decode(encoding='latin-1') }}"
+    # Single-quoted YAML: the patterns reach the regex as written.
+    pull_env_byte_pattern: '[^\t\x20-\x7e]'
+    # JSON shows a control byte as \r or \u00XX and a non-ASCII one as \u00XX; \u00 becomes \x. DEL (0x7f), the
+    # one byte JSON leaves as it is, is shown by hand.
+    pull_env_json_u_pattern: '^\\u00'
+    pull_env_json_x_shown: '\\x'
+    pull_env_del_shown: '\x7f'
+    # Only the three keys the services read: EnvironmentFile= overrides Environment=, so any other key (LC_ALL,
+    # PATH, PYTHONPATH) would silently change the run's own settings.
+    pull_env_line_pattern: '^HOME_SERVER_(REPO|REF|PLAYBOOK)=[!#-&(-\[\]-~]*\Z'
+    pull_env_comment_pattern: '^#.*[^\\]\Z|^#\Z'
+    pull_env_ref_pattern: '^HOME_SERVER_REF=(main|[0-9a-f]{40})\Z'
+    pull_env_playbook_pattern: '^HOME_SERVER_PLAYBOOK=playbooks/[A-Za-z0-9_.-]+\.yml\Z'
+    pull_env_lines: "{{ pull_env_text.split('\n') }}"
+    pull_env_byte_lines: "{{ pull_env_lines | select('search', pull_env_byte_pattern) | list }}"
+    pull_env_bad_lines: >-
+      {{ pull_env_lines
+         | reject('equalto', '')
+         | reject('match', pull_env_comment_pattern)
+         | reject('match', pull_env_line_pattern)
+         | list }}
+    pull_env_bad_refs: >-
+      {{ pull_env_lines
+         | select('match', '^HOME_SERVER_REF=')
+         | reject('match', pull_env_ref_pattern)
+         | list }}
+    pull_env_bad_playbooks: >-
+      {{ pull_env_lines
+         | select('match', '^HOME_SERVER_PLAYBOOK=')
+         | reject('match', pull_env_playbook_pattern)
+         | list }}
+
+- name: Write the repository to pull.env
+  ansible.builtin.lineinfile:
+    path: /etc/home-server/pull.env
+    regexp: "^HOME_SERVER_REPO="
+    line: "HOME_SERVER_REPO={{ pull_repo_url }}"
+    create: true
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Write the default ref and playbook to pull.env where it has none
+  ansible.builtin.lineinfile:
+    path: /etc/home-server/pull.env
+    regexp: "^{{ item.name }}="
+    line: "{{ item.name }}={{ item.value }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - { name: HOME_SERVER_REF, value: "{{ pull_ref }}" }
+    - { name: HOME_SERVER_PLAYBOOK, value: "{{ pull_playbook }}" }
+  loop_control:
+    label: "{{ item.name }}"
+  when: >-
+    (pull_env_current.content | default('') | b64decode)
+    is not search('(?m)^' ~ item.name ~ '=')
+
+- name: Install the pull units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - home-server-pull.service
+    - home-server-pull-full.service
+    - home-server-pull-failure.service
+    - home-server-pull.timer
+    - home-server-pull-full.timer
+  register: pull_units
+
+# An instance without systemd (a molecule container) gets the files and nothing more.
+- name: Check whether systemd is running
+  ansible.builtin.stat:
+    path: /run/systemd/system
+  register: pull_systemd
+
+- name: Enable and start the pull timers
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+    daemon_reload: "{{ pull_units is changed }}"
+  loop:
+    - home-server-pull.timer
+    - home-server-pull-full.timer
+  when: pull_systemd.stat.exists and pull_systemd.stat.isdir

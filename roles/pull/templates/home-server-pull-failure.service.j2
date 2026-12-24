@@ -1,0 +1,10 @@
+# Managed by the home-server pull role (roles/pull): edits here are put back by the next run.
+# Started by OnFailure= of both pull services; systemd sets MONITOR_UNIT to the unit that failed. It hands
+# pull_notify_command the unit's name, the host's name (%H) and the end of the unit's journal on standard input.
+[Unit]
+Description=home-server: notify that an ansible-pull run failed
+Documentation=https://github.com/timothymamo/home-server/blob/main/docs/guides/ansible-pull.md
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c '{ printf "%%s failed on %H.\\n\\n" "$MONITOR_UNIT"; journalctl -u "$MONITOR_UNIT" -n 50 --no-pager; } | {{ pull_notify_command }}'

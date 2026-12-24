@@ -1,0 +1,49 @@
+---
+# The site scenario: playbooks/site.yml applied to one container with the values of inventories/example/, as
+# the host runs it, so a converge twice must report no change. Its instance is a container the project's own
+# driver playbooks start and remove (molecule/driver/), through nerdctl in the VM and docker in CI; molecule's
+# driver is "default", which runs those playbooks and nothing else.
+#
+# The converge playbook is playbooks/site.yml itself (provisioner.playbooks.converge below), not a converge.yml
+# wrapper: the scenario exercises exactly the playbook ansible-pull applies to the host. Molecule runs the same
+# playbook either way.
+#
+# playbooks/site.yml targets the logical host homeserver. The linked inventory/hosts file below (the scenario's
+# inventory_hosts) defines homeserver as an alias of this scenario's container, so the playbooks' hosts: works
+# against the instance, and molecule's inventory links inventories/example/host_vars into the scenario inventory,
+# so the values are the example inventory's. inventories/example/host_vars/homeserver.yml holds those example
+# values and must not override pull_ref, pull_playbook or pull_interval: verify.yml pins their defaults.
+driver:
+  name: default
+
+platforms:
+  - name: "${MOLECULE_INSTANCE:-molecule-instance}"
+
+provisioner:
+  name: ansible
+  playbooks:
+    create: ../driver/create.yml
+    destroy: ../driver/destroy.yml
+    converge: ../../playbooks/site.yml
+  env:
+    ANSIBLE_ROLES_PATH: "${MOLECULE_PROJECT_DIRECTORY}/roles"
+    ANSIBLE_CONNECTION_PLUGINS: "${MOLECULE_PROJECT_DIRECTORY}/molecule/driver/connection_plugins"
+  inventory:
+    # The scenario links its own hosts file and the example inventory's host_vars into the scenario's
+    # inventory directory (molecule's links are relative to the scenario directory).
+    links:
+      hosts: inventory_hosts
+      host_vars: ../../inventories/example/host_vars
+
+verifier:
+  name: ansible
+
+scenario:
+  test_sequence:
+    - destroy
+    - syntax
+    - create
+    - converge
+    - idempotence
+    - verify
+    - destroy

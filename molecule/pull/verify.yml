@@ -1,0 +1,207 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars:
+    verify_unit_paths:
+      - /etc/systemd/system/home-server-pull.service
+      - /etc/systemd/system/home-server-pull-full.service
+      - /etc/systemd/system/home-server-pull-failure.service
+      - /etc/systemd/system/home-server-pull.timer
+      - /etc/systemd/system/home-server-pull-full.timer
+  tasks:
+    - name: Read the unit files, pull.env and the restore-pending marker
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop: "{{ verify_unit_paths + ['/etc/home-server/pull.env', '/etc/home-server/restore-pending'] }}"
+      register: verify_pull_slurps
+
+    - name: Decode the unit files, pull.env and the marker
+      ansible.builtin.set_fact:
+        verify_pull_service: >-
+          {{ (verify_pull_slurps.results | selectattr('item', 'equalto', verify_unit_paths[0])
+              | map(attribute='content') | first | b64decode) | regex_replace("\\\n\s*", " ") }}
+        verify_pull_full_service: >-
+          {{ (verify_pull_slurps.results | selectattr('item', 'equalto', verify_unit_paths[1])
+              | map(attribute='content') | first | b64decode) | regex_replace("\\\n\s*", " ") }}
+        verify_failure_service: >-
+          {{ (verify_pull_slurps.results | selectattr('item', 'equalto', verify_unit_paths[2])
+              | map(attribute='content') | first | b64decode) | regex_replace("\\\n\s*", " ") }}
+        verify_pull_timer: >-
+          {{ (verify_pull_slurps.results | selectattr('item', 'equalto', verify_unit_paths[3])
+              | map(attribute='content') | first | b64decode) | regex_replace("\\\n\s*", " ") }}
+        verify_full_timer: >-
+          {{ (verify_pull_slurps.results | selectattr('item', 'equalto', verify_unit_paths[4])
+              | map(attribute='content') | first | b64decode) | regex_replace("\\\n\s*", " ") }}
+        verify_pull_env: >-
+          {{ (verify_pull_slurps.results | selectattr('item', 'equalto', '/etc/home-server/pull.env')
+              | map(attribute='content') | first | b64decode) }}
+        verify_restore_pending: >-
+          {{ (verify_pull_slurps.results | selectattr('item', 'equalto', '/etc/home-server/restore-pending')
+              | map(attribute='content') | first | b64decode) }}
+
+    - name: Stat the unit files
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: "{{ verify_unit_paths }}"
+      register: verify_unit_stats
+
+    - name: The unit files are root-owned regular files with mode 0644
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.isreg
+          - item.stat.uid == 0
+          - item.stat.gid == 0
+          - item.stat.mode == "0644"
+        fail_msg: "{{ item.item }} is missing or has the wrong owner or mode"
+      loop: "{{ verify_unit_stats.results }}"
+
+    - name: Stat the home-server directories and paths
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+      loop:
+        - { path: /etc/home-server, mode: "0700", isdir: true }
+        - { path: /etc/home-server/pull.env, mode: "0644", isdir: false }
+        - { path: /var/lib/home-server, mode: "0755", isdir: true }
+        - { path: /var/lib/home-server/checkout, mode: "0700", isdir: true }
+        - { path: /opt/home-server, mode: null, isdir: true }
+        - { path: /opt/home-server/venv, mode: null, isdir: true }
+        - { path: /opt/home-server/collections, mode: null, isdir: true }
+        - { path: /opt/home-server/stacks, mode: null, isdir: true }
+      register: verify_path_stats
+
+    - name: The home-server paths have the required owners and modes
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.uid == 0
+          - item.stat.gid == 0
+          - item.stat.isdir == item.item.isdir
+          - item.item.mode is none or item.stat.mode == item.item.mode
+          - >-
+            item.item.mode is not none
+            or item.stat.mode is match('^0[0-7][0-5][0-5]$')
+      loop: "{{ verify_path_stats.results }}"
+      loop_control:
+        label: "{{ item.item.path }}"
+
+    - name: Find everything under /opt/home-server
+      ansible.builtin.find:
+        paths: /opt/home-server
+        recurse: true
+        file_type: any
+        hidden: true
+        patterns:
+          - "*"
+      register: verify_opt_find
+
+    - name: Nothing under /opt/home-server is non-root or writable by group or others
+      ansible.builtin.assert:
+        that:
+          - verify_opt_find.files | rejectattr('uid', 'equalto', 0) | list | length == 0
+          - verify_opt_find.files | selectattr('wgrp') | list | length == 0
+          - verify_opt_find.files | selectattr('woth') | list | length == 0
+          - verify_opt_find.files | selectattr('isuid') | list | length == 0
+          - verify_opt_find.files | selectattr('isgid') | list | length == 0
+
+    - name: Both pull services run ansible-pull behind one lock with the runtime directory and failure hook
+      ansible.builtin.assert:
+        that:
+          - >-
+            item is search('(?m)^ExecStart=/usr/bin/flock /run/home-server/pull\.lock\s+'
+            ~ '/opt/home-server/venv/bin/ansible-pull\\b')
+          - item is search("(?m)^ExecStart=.*--url\s+['\"]?\$\{?HOME_SERVER_REPO\}?['\"]?")
+          - item is search("(?m)^ExecStart=.*--checkout\s+['\"]?\$\{?HOME_SERVER_REF\}?['\"]?")
+          - item is search("(?m)^ExecStart=.*--directory\s+['\"]?/var/lib/home-server/checkout['\"]?")
+          - item is search("(?m)^ExecStart=.*(--inventory|-i)\s+['\"]?inventories/home/hosts\.yml['\"]?")
+          - item is search("(?m)^ExecStart=.*--limit\s+['\"]?homeserver['\"]?")
+          - item is search('(?m)^ExecStart=.*\$\{?HOME_SERVER_PLAYBOOK\}?')
+          - item is search('(?m)^ExecStart=.*\s--full\\b')
+          - item is search('(?m)^OnFailure=home-server-pull-failure\.service\s*$')
+          - item is search('(?m)^RuntimeDirectory=home-server\s*$')
+          - item is search('(?m)^RuntimeDirectoryMode=0700\s*$')
+          - item is search('(?m)^RuntimeDirectoryPreserve=yes\s*$')
+          - item is search('(?m)^TimeoutStartSec=3h\s*$')
+          - item is search('(?m)^EnvironmentFile=/etc/home-server/pull\.env\s*$')
+          - >-
+            item is search('(?m)^Environment=SOPS_AGE_KEY_FILE=/etc/home-server/age\.key\s*$')
+          - item is search('(?m)^Environment=LC_ALL=C\.UTF-8\s*$')
+      loop:
+        - "{{ verify_pull_service }}"
+        - "{{ verify_pull_full_service }}"
+
+    - name: Both pull services set the default playbook before pull.env and stamp success only on success
+      ansible.builtin.assert:
+        that:
+          - >-
+            item.find('Environment=HOME_SERVER_PLAYBOOK=playbooks/site.yml') != -1
+          - >-
+            item.find('Environment=HOME_SERVER_PLAYBOOK=playbooks/site.yml')
+            < item.find('EnvironmentFile=/etc/home-server/pull.env')
+          - >-
+            (item is search('(?m)^ExecStartPost=.*/var/lib/home-server/last-success'))
+            or (item is search('(?m)^ExecStopPost=.*/var/lib/home-server/last-success')
+            and item is search('(?m)^ExecStopPost=.*SERVICE_RESULT.*success'))
+          - >-
+            item is search('(?m)^Exec(?:StartPost|StopPost)=(?=.*/var/lib/home-server/last-success)'
+            ~ '(?=.*0644)')
+          - item is not search('(?m)^ExecStart=.*last-success')
+      loop:
+        - "{{ verify_pull_service }}"
+        - "{{ verify_pull_full_service }}"
+
+    - name: The incremental pull service passes --only-if-changed
+      ansible.builtin.assert:
+        that:
+          - verify_pull_service is search('(?m)^ExecStart=.*--only-if-changed\\b')
+
+    - name: The full pull service does not pass --only-if-changed
+      ansible.builtin.assert:
+        that:
+          - verify_pull_full_service is not search('(?m)^ExecStart=.*--only-if-changed')
+
+    - name: The incremental timer boots, repeats every pull_interval and starts the incremental service
+      ansible.builtin.assert:
+        that:
+          - verify_pull_timer is search('(?m)^OnBootSec=5min\s*$')
+          - verify_pull_timer is search('(?m)^OnUnitActiveSec=1h30min\s*$')
+          - verify_pull_timer is search('(?m)^RandomizedDelaySec=5min\s*$')
+          - verify_pull_timer is search('(?m)^Unit=home-server-pull\.service\s*$')
+
+    - name: The full timer runs daily at pull_full_run_time and starts the full service
+      ansible.builtin.assert:
+        that:
+          - verify_full_timer is search('(?m)^OnCalendar=\*-\*-\* 03:15:00\s*$')
+          - verify_full_timer is search('(?m)^Unit=home-server-pull-full\.service\s*$')
+
+    - name: The failure unit notifies with the failed unit's name and the end of its journal
+      ansible.builtin.assert:
+        that:
+          - verify_failure_service is search('(?m)^Type=oneshot\s*$')
+          - verify_failure_service is search('(?m)^ExecStart=')
+          - pull_notify_command in verify_failure_service
+          - verify_failure_service is search('(?m)^ExecStart=.*MONITOR_UNIT')
+          - verify_failure_service is search('(?m)^ExecStart=.*journalctl')
+          - verify_failure_service is search('(?m)^ExecStart=.*-u')
+          - verify_failure_service is search('(?m)^ExecStart=.*-n')
+
+    - name: The pull.env keeps the pre-seeded ref and playbook and holds the configured repository
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_pull_env is search("(?m)^HOME_SERVER_REPO=['\"]?"
+            ~ "https://example\.com/example/home-server\.git['\"]?\s*$")
+          - >-
+            verify_pull_env is search("(?m)^HOME_SERVER_REF=['\"]?"
+            ~ "0123456789abcdef0123456789abcdef01234567['\"]?\s*$")
+          - >-
+            verify_pull_env is search("(?m)^HOME_SERVER_PLAYBOOK=['\"]?"
+            ~ "playbooks/host\.yml['\"]?\s*$")
+          - verify_pull_env | regex_findall('(?m)^HOME_SERVER_REF=') | length == 1
+          - verify_pull_env | regex_findall('(?m)^HOME_SERVER_PLAYBOOK=') | length == 1
+
+    - name: The restore-pending marker is still present and untouched
+      ansible.builtin.assert:
+        that:
+          - verify_restore_pending == "changeme\n"

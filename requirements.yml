@@ -1,0 +1,6 @@
+---
+# The collections the playbooks use, each pinned by version; bootstrap/bootstrap.sh installs them into
+# /opt/home-server/collections on the host (ansible.cfg's collections_path). None yet: the pull role uses
+# ansible.builtin alone. community.sops arrives with the secrets backend (#8) and community.docker with the
+# Compose deployer (#10), each with the reason in its commit. The maintainer owns this file (.github/CODEOWNERS).
+collections: []

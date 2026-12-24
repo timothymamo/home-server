@@ -5,8 +5,8 @@ How the maintainer installs Debian 13 (trixie) on the host
 the manual work comes first (filling in the preseed and writing the USB stick), the installer then runs on
 its own, and the last step is running `bootstrap/bootstrap.sh`, after which everything comes from
 ansible-pull ([Bootstrap a host](bootstrap-a-host.md)). Only the maintainer does this, on the host; no agent
-runs it. Planned: `bootstrap/preseed.cfg` exists, `bootstrap/bootstrap.sh` arrives with
-[#5](../../prds/5-bootstrap-and-ansible-pull.md).
+runs it. `bootstrap/preseed.cfg` and `bootstrap/bootstrap.sh` exist (the script came with
+[#5](../../prds/5-bootstrap-and-ansible-pull.md)).
 
 ## Why a preseed
 
@@ -218,12 +218,15 @@ The remote command first removes whatever is at `/dev/shm/age.key`, so it never 
 symlink left there. If any step fails, run `rm -f /dev/shm/age.key` on the host (or reboot it) before you
 try again.
 
-On a **new host**, skip this: `bootstrap.sh` creates the identity and prints its public key for `.sops.yaml`;
-[Bootstrap a host](bootstrap-a-host.md#steps) (step 6) says how to back the private key up.
+On a **new host**, skip this: there is no identity yet, and this version of `bootstrap.sh` creates none. The
+key step, which creates it and prints its public key for `.sops.yaml`, arrives with
+[#8](../../prds/8-secrets-backend.md); you then save a copy of the new identity in your 1Password as its
+backup, as [Bootstrap a host](bootstrap-a-host.md#steps) (step 6) says.
 
 ## 5. Run the bootstrap
 
-The last step here, and the first of [Bootstrap a host](bootstrap-a-host.md): check `/root/bootstrap.sh`
+The last step here, and step 2 of [Bootstrap a host](bootstrap-a-host.md#steps) (its step 1, logging in, you
+have done): check `/root/bootstrap.sh`
 against your own clone, read it, and run it as root. From then on, everything comes from ansible-pull.
 
 ```bash
@@ -234,6 +237,24 @@ git show <sha>:bootstrap/bootstrap.sh | sha256sum
 # on the host; must print the same value:
 sudo sha256sum /root/bootstrap.sh
 ```
+
+Optionally, pin the commit you checked, so the script installs that commit rather than whatever `main` holds
+by then: `HOME_SERVER_REF=` and the full SHA, at the start of the line, with no space around `=`, no quotes and
+no trailing space (the script checks the whole file against the grammar in
+[the ansible-pull guide](ansible-pull.md#pin-a-commit-and-roll-back) and refuses anything else before it
+installs anything). Then run it:
+
+```bash
+# on the host, as root (sudo -i), optionally:
+install -d -o root -g root -m 0700 /etc/home-server
+echo 'HOME_SERVER_REF=<sha>' > /etc/home-server/pull.env
+# then:
+bash /root/bootstrap.sh
+```
+
+It prints the commit it installed; that covers only this first step. Its second step, `bootstrap.sh --pull`,
+checks the ref out again and prints it: unpinned, it runs whatever `main` holds at that moment.
+[Bootstrap a host](bootstrap-a-host.md#steps) (steps 3 and 7) says how to check that commit and pin it.
 
 ## Afterwards
 

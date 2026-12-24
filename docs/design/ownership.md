@@ -1,0 +1,279 @@
+# Service account and file ownership
+
+How every service keeps working after the migration, when the files it reads and writes change hands. It
+follows decision [D15](decisions.md#decisions-for-the-maintainer): the admin user is not in the `docker` group,
+and `PUID`/`PGID` is a dedicated service account, never the admin user. Every name and number on this page is
+a variable with an example value; the real numbers and the exception list come from the maintainer's
+inventory of the mini-PC, which is read-only input, never committed, and filled in during the cut-over
+([#16](../../prds/16-cut-over-and-decommission.md)).
+
+## Today
+
+On the old setup, as the maintainer's inventory of the mini-PC shows it (read-only input; only its generic
+facts are written here):
+
+- The NAS's two CIFS shares are mounted with `uid=` and `gid=` set to DietPi's default user (`dietpi`, uid
+  1000 on DietPi), with `forceuid` and `forcegid`, `vers=3.0`, `_netdev` and a credentials file in a user's
+  home. Every file on both shares shows that owner and the modes `0755`, whatever the NAS stores.
+- Most folders under the old `config/` folder belong to that uid 1000: the services with `PUID=1000`, and
+  InfluxDB, whose image runs as its own `influxdb` user, also uid 1000. Others belong to `root` (the images
+  that run as root: Traefik, Home Assistant, ESPHome, fail2ban-ui, part of Audiobookshelf and Notifiarr),
+  to an image's own fixed uid (Grafana's `472`, set by its `user:`; `911`, the linuxserver images' default
+  user, in the `fail2ban-lsio` folder the fail2ban service mounts, since that service sets no `PUID`; the
+  `fail2ban` folder is unmapped), or to the maintainer's own account (part
+  of Home Assistant's folder, copied by hand). Authelia runs with `user: "1000:1000"` written into the
+  Compose file.
+- The folder also holds data of services that are not in the old Compose file (about a dozen: tools tried and
+  removed, the commented-out MQTT broker and Zigbee bridge, an earlier reverse proxy and fail2ban
+  configuration) and runtime leftovers. None of it is mounted by a service today
+  ([unmapped folders](#unmapped-folders)).
+- On Debian the first user the installer creates gets uid 1000 too: on the new host that is the admin user.
+  Restored as they are, the files the services own today would belong to the admin user, and the services,
+  running as the new service account, could not write to them. The same holds for any service that runs as
+  uid 1000 by its image or its `user:` (InfluxDB, Authelia): on the new host it would run as the admin
+  user's uid, so each gets `user: "${PUID}:${PGID}"` in its stack (#11, #12).
+
+## Accounts and groups
+
+The `users` role ([#6](../../prds/6-base-host-users-ssh-packages.md)) creates:
+
+| What | Variable | Example | Rule |
+|---|---|---|---|
+| The service account (`PUID`) | `users_service_name`, `users_service_uid` | `svc-home`, `2000` | A fixed uid, the same on every reinstall, so restored files keep matching it; no login shell, no `sudo`, not in `docker`; never the admin user's uid |
+| Its primary group (`PGID`) | `users_service_gid` | `2000` | A fixed gid; never one of the admin user's groups, so the admin user cannot read the secret files a stack renders `root:<PGID>` `0640` ([Compose stacks](compose-stacks.md#compose-stacks)) |
+| The appdata group | `users_appdata_group`, `users_appdata_gid` | `appdata`, `2001` | A fixed gid, different from `PGID`; the admin user is a member, the service account is not. It is how the admin user reads the services' data without `sudo` |
+
+Choosing the numbers (the real ones are the maintainer's, set in the inventory in the cut-over, #16; the
+examples above satisfy every rule):
+
+- Outside Debian's system range (`0` to `999`, where the packages' accounts and groups such as `docker`,
+  `render`, `video` and `dialout` are allocated) and not `1000` (the admin user, the first account the
+  installer creates). A number from `2000` up stays clear of the accounts `adduser` hands out next.
+- Not a uid any image on the host runs as or owns files with: `0`, `472` (Grafana), `911` (the linuxserver
+  images' default user), `1000` (InfluxDB's image user, DietPi's default user), `1883` (Mosquitto, whose
+  appdata is on the NAS copy), and Telegraf's (#12). A service account that shared one of them would own, or
+  be readable by, another image's files.
+- `472` and `911` lie in Debian's dynamic range for system accounts and groups (`100` to `999`), where a
+  package installed later could be given either as its own uid or gid and so own, or read, the image's
+  folder. The `users` role reserves both: it creates a locked system account with a `nologin` shell, and a
+  system group, for each (example names `img-grafana`, `472`, and `img-lsio`, `911`), so
+  `getent passwd 472 911` and `getent group 472 911` name only those
+  ([#6](../../prds/6-base-host-users-ssh-packages.md#acceptance-criteria)).
+- Not the uid or gid of an account the old host had: a file copied from it by hand keeps that number, and on
+  the new host it must name nobody, so the restore's owners are the only ones that count.
+- `users_service_gid` and `users_appdata_gid` differ.
+
+The `compose_stacks` role sets every stack's `PUID` and `PGID` in `.env` from the same values (passed through
+the inventory, since a role reads only its own variables), and its scenario asserts they differ from the admin
+user's uid and groups. Authelia and InfluxDB, which run as uid 1000 today (by `user:` and by their image),
+run as `${PUID}:${PGID}` instead, so their folders follow the default rule. Services whose image runs as root
+or as a fixed uid of its own (Traefik, Grafana, Home Assistant, ESPHome, fail2ban and its UI) do not use
+`PUID`: the folders where that matters are the [exceptions](#ownership-exceptions) below. wg-easy, gluetun,
+Audiobookshelf and Notifiarr run as root too, and root writes a folder whoever owns it, so the default owner
+serves them.
+
+## Appdata
+
+- `/srv/appdata` itself: owner root, group `users_appdata_group`, mode `0750`, so the admin user can list it
+  and no other user can.
+- Every folder under it: owner `users_service_uid`, group `users_appdata_gid`, mode `2750`: the setgid bit,
+  so files the services create inherit the appdata group, and the group can read but **never write**. Files
+  take the service's own umask (`022` in most images), which gives the group read access and no more. A
+  folder is `2755` only where a service that is neither its owner nor in its group must read it, and only as
+  a listed [exception](#ownership-exceptions); no folder under `/srv/appdata` has group write except a listed
+  exception.
+- The admin user reads through the group and changes anything with `sudo`, never directly. Group write would
+  let the admin user, or anything running as it, change a service's configuration without the password: Home
+  Assistant's configuration, for one, can run commands in a privileged container on the host network, so
+  write access to its folder is root on the host.
+- The appdata holds secrets of its own (Authelia's configuration, Home Assistant's `secrets.yaml`, the \*arr
+  API keys): reading it through the group is the access the maintainer asked for, and it is why the admin
+  user's password-protected `sudo` and D15 still matter. A folder whose files must not be group-readable is
+  an exception with its own mode.
+
+## NAS mounts
+
+The `mounts` role ([#9](../../prds/9-nas-mounts.md)) sets the owner and modes of each share in its CIFS
+options, since a CIFS share without Unix extensions shows every file with the mount's owner and modes:
+
+| Share | Mount point | `uid` | `gid` | `file_mode` | `dir_mode` | Why |
+|---|---|---|---|---|---|---|
+| Data | `/mnt/nas/data` | `users_service_uid` (`2000`) | `users_appdata_gid` (`2001`) | `0664` | `0775` | The media services write as `PUID`; the admin user reads and writes through the group |
+| Backup | `/mnt/nas/backup` | `0` | `0` | `0600` | `0700` | Only root's backup and restore touch it: it holds every service's appdata, secrets included |
+
+Each entry of `mounts_shares` carries `uid`, `gid`, `file_mode` and `dir_mode`, set in the inventory from the
+`users` values; the role writes them into the unit's `Options=` beside `credentials=`, with `forceuid` and
+`forcegid`, as the old mounts have: if the NAS ever offers Unix extensions, the client still shows these
+owners instead of the server's. The SMB dialect stays an option of the share (`vers=3.0` today).
+
+What the inventory shows of the shares' contents, and what follows:
+
+- **Data share.** Its top holds the media folder the old setup mounted as `/home/<user>/nas/data`, and the
+  NAS's recycle-bin folder. `${MEDIA_ROOT}` is therefore that folder inside the mount point
+  (`/mnt/nas/data/<folder>`, a value of the inventory), not the mount point itself.
+- **Backup share.** It is shared with other machines: its top holds this host's folder, another machine's
+  backup and the NAS's recycle-bin folder. The backup writes only inside this host's folder
+  (`backup_destination`), never at the share's top, because its `rsync --delete` would remove everything
+  else there ([#15](../../prds/15-backup.md)). The cut-over points `backup_destination` at a new folder for
+  the new host rather than the old `<host folder>/config` ([unmapped folders](#unmapped-folders)).
+
+## Restore
+
+A restore (the cut-over's first one, and any reinstall) copies a NAS copy into `/srv/appdata` and then sets
+the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a script,
+`/usr/local/sbin/home-server-restore <source>`, so the cut-over and a reinstall run the same tested steps:
+
+1. Refuse unless `/etc/home-server/restore-pending` exists (no stack runs and no backup runs meanwhile).
+2. `rsync --archive --no-devices --no-specials` from the source (a snapshot or copy of the backup share) into
+   `/srv/appdata`: no device node, socket or FIFO from the NAS copy is created on the host. `--archive` also
+   gives `/srv/appdata` itself the owner, group and mode of the source's top folder, so the script then resets
+   it explicitly: `chown 0:<backup_restore_group> /srv/appdata && chmod 0750 /srv/appdata` (its
+   [appdata](#appdata) owner and mode). The steps below use `-mindepth 1` and never touch it again.
+3. `find /srv/appdata -mindepth 1 -exec chown -h <backup_restore_owner>:<backup_restore_group> {} +`: `find`
+   never follows a symlink (its default, `-P`) and `chown -h` changes a symlink itself, never its target, so a
+   symlink in the NAS copy that points outside `/srv/appdata` (to `/etc`, say) changes nothing outside it.
+   Unlike a glob (`/srv/appdata/*`), it also reaches top-level dotfiles and does not fail on an empty folder.
+4. Set every folder to `2750` and take group and other write from every file
+   (`find /srv/appdata -mindepth 1 -type d -exec chmod 2750 {} +`,
+   `find /srv/appdata -mindepth 1 -type f -exec chmod go-w {} +`; `find` does not follow symlinks).
+5. Apply the exceptions, in the order listed. For each, refuse (and stop with an error) when the path, or any
+   of its components below `/srv/appdata`, is a symlink, or when its `realpath` is not under `/srv/appdata`.
+   Then `find -P /srv/appdata/<path> -exec chown -h <owner>:<group> {} +` and, where the entry gives a mode,
+   `find -P /srv/appdata/<path> \( -type d -o -type f \) -exec chmod <mode> {} +`. Never `chown -R` or
+   `chmod -R`, which would follow a symlinked path given on the command line. The same mode reaches folders
+   and files alike, so it must be symbolic and use `X` for the execute bit (`u=rwX,go=`), never octal (which
+   would make every file executable or every folder unsearchable). The script checks every exception's
+   mode against an allow-list when it starts, before it copies anything, and refuses (stops with an
+   error) any other mode:
+   - it is one or more comma-separated clauses, each matching `^[ugo]+=[rwX]*$` (no `a`, no `+` or `-`, no
+     octal digit, no `s` or `t`);
+   - no clause whose who-part holds `o` grants `w` (so `o=w` and `go=rwX` are refused; `o+w` and `a+w` are
+     already refused by the clause pattern).
+6. Clear setuid and setgid on every regular file (`find /srv/appdata -type f -perm /6000 -exec chmod ug-s {} +`),
+   so no file from the NAS copy runs with another user's rights. Folders keep their setgid bit.
+
+`backup_restore_owner` and `backup_restore_group` default to nothing and are set in the inventory to the
+service account's uid and the appdata gid.
+
+## Ownership exceptions
+
+`backup_restore_ownership_exceptions` lists the paths, relative to `/srv/appdata`, whose owner is not the
+service account: files that must stay root-owned, or belong to an image's own fixed uid. Each entry has `path`,
+`owner`, `group` and optionally `mode`, a symbolic mode using `X`, never octal ([restore](#restore), step 5):
+
+The list follows from the inventory. Its shape, with the image uids that are public facts of the images and
+the example gid for the appdata group:
+
+```yaml
+# inventories/example/host_vars/homeserver.yml (planned); example values only
+backup_restore_ownership_exceptions:
+  - path: traefik          # Traefik runs as root and refuses an acme.json readable by others
+    owner: 0
+    group: 0
+    mode: u=rwX,go=
+  - path: fail2ban-ui      # runs as root; its database drives fail2ban, which runs on the host network
+    owner: 0
+    group: 0
+    mode: u=rwX,go=
+  - path: fail2ban-lsio    # the image's own user (911, or the dedicated uid #11 picks), never PUID
+    owner: 911
+    group: 2001            # the appdata gid: #11 sets the service's PGID to it, and the image
+    mode: u=rwX,g=rX,o=    # gives /config that group at every start
+  - path: homeassistant    # privileged, host network: write access to its config is root on the host
+    owner: 0
+    group: 2001
+    mode: u=rwX,g=rX,o=
+  - path: esphome/config   # privileged, host network, as above
+    owner: 0
+    group: 2001
+    mode: u=rwX,g=rX,o=
+  - path: grafana          # the image runs as its own uid (`user: "472:472"` today)
+    owner: 472
+    group: 2001            # the appdata gid, never 472 (Debian's dynamic system range)
+    mode: u=rwX,g=rX,o=
+```
+
+`2001` is the example `users_appdata_gid`. An image's fixed uid (`472`, `911`) is used only as an `owner`,
+never as a `group`: those numbers fall in Debian's dynamic range for system groups (100 to 999). The `users`
+role reserves them ([accounts](#accounts-and-groups)), but the group of an image's folder is the appdata
+group all the same, so the admin user reads it like every other folder.
+
+Why these and no others:
+
+- **A folder whose service is worth root on the host is never the service account's.** Home Assistant and
+  ESPHome run privileged on the host network, fail2ban and its UI change the host's firewall and name the
+  commands fail2ban runs. If `PUID` owned their configuration, anything running as `PUID` (every media
+  service, through a flaw in one of them) could become root on the host. Of these, Home Assistant, ESPHome
+  and fail2ban-ui run as root, so root's ownership costs them nothing. fail2ban itself (the linuxserver
+  image, whose mounted folder is `fail2ban-lsio`) keeps its own non-PUID user: like every linuxserver image
+  it runs `lsiown -R abc:abc /config` when it starts, which gives the folder the service's `PUID` and `PGID`
+  (`911` each when unset). #11 sets the service's `PGID` to the appdata gid and leaves its `PUID` at `911`
+  or sets it to a dedicated uid of its own (never the service account's); #11 records which, and the
+  exception's `owner` follows it, with the appdata gid as `group` because the service's `PGID` is that gid.
+  Otherwise each start would give the folder back to group `911`, and the admin user would lose its read.
+  The cut-over checks the owner, group and mode again after the first full run (#16).
+- **Traefik's folder** holds `acme.json`, the certificates' private keys, which Traefik refuses when other
+  users can read it.
+- **An image's own fixed uid** owns its folder (Grafana's `472`), with the appdata group's read, never a
+  group of the image's own. An image that runs as uid 1000 (InfluxDB) or a
+  service whose `user:` says 1000 (Authelia) is not an exception: it runs as `PUID` on the new host
+  ([accounts](#accounts-and-groups)).
+- The other services that run as root (wg-easy, gluetun, Audiobookshelf, Notifiarr) take the default owner.
+  Today's root-owned files in their folders, and the part of Home Assistant's folder owned by the
+  maintainer's own account, need no entry: the restore sets every owner.
+- `fail2ban-run` is not restored (a named volume), so it needs no entry.
+
+Where the admin user can read, and where it is kept out on purpose:
+
+| Path | Owner, group, mode | Admin user (through the appdata group) |
+|---|---|---|
+| `traefik` | root, root, `u=rwX,go=` | Kept out: `acme.json` holds the certificates' private keys |
+| `fail2ban-ui` | root, root, `u=rwX,go=` | Kept out: its database drives fail2ban's actions on the host |
+| `fail2ban-lsio` | `911` (or #11's uid), appdata group (the service's `PGID`), `u=rwX,g=rX,o=` | Reads |
+| `homeassistant`, `esphome/config` | root, appdata group, `u=rwX,g=rX,o=` | Reads |
+| `grafana` | `472`, appdata group, `u=rwX,g=rX,o=` | Reads |
+| Everything else | `PUID`, appdata group, folders `2750`, files without group write | Reads |
+
+The admin user reaches the two kept-out folders only through `sudo`.
+
+The real list is the maintainer's: the same paths, with `group` the real `users_appdata_gid`, filled in with
+the uid and gid numbers in the cut-over ([#16](../../prds/16-cut-over-and-decommission.md)).
+
+## Unmapped folders
+
+The NAS's copy of the old `config/` folder holds more than the
+[appdata layout](compose-stacks.md#appdata-layout) maps: the data of about a dozen services that are not in
+the old Compose file, an earlier fail2ban configuration, and runtime leftovers (a folder named like a log file
+in Traefik's folder, which Docker created when a file mount's source was missing). The restore copies its
+whole source, so the cut-over prepares the source first: it restores from a copy of the snapshot that holds
+only the layout's paths, and the unmapped folders stay in the snapshot on the NAS, where the maintainer can
+fetch any of them later. A folder that becomes a service again comes back with that service's PR (a row of
+the layout).
+
+The old backup's folder on the NAS (the old `<host folder>/config`) still holds the unmapped folders. Were
+`backup_destination` that folder, the new host's first backup would meet them as files its source lacks:
+its `rsync --delete` would start deleting them, stop at `--max-delete` (`backup_max_delete`, `1000`) and
+fail. So the cut-over ([#16](../../prds/16-cut-over-and-decommission.md)) points `backup_destination` at a
+new folder for the new host in this host's part of the backup share (recommended), and the old folder stays
+as it is until the maintainer drops it. If the maintainer keeps the old folder instead, the first backup is
+expected to stop at the cap; the maintainer confirms that the NAS snapshot holds the unmapped folders, then
+raises `backup_max_delete` for one run.
+
+## Resolved against the mini-PC inventory
+
+The maintainer's inventory of the mini-PC (read-only input, never committed) settled the points this plan
+had left open. Each is written into the page or PRD named:
+
+- **Ownership exceptions:** the list and its reasons above; Authelia and InfluxDB move to `PUID` (#11, #12).
+- **The uid and gid numbers:** the rules under [accounts](#accounts-and-groups); the example values satisfy
+  them, and the real numbers are a step of the cut-over (#16).
+- **The NAS mounts:** `forceuid`/`forcegid`, `${MEDIA_ROOT}` a folder inside the data share, the backup in
+  this host's own folder of a shared backup share ([NAS mounts](#nas-mounts), #9, #15).
+- **Devices:** the Zigbee stick is the only USB device a service uses (by its `/dev/serial/by-id/` path,
+  group `dialout`); the host has an integrated GPU (`/dev/dri`) that no service uses today
+  ([host-path allowlist](compose-stacks.md#host-path-allowlist), #13, #14).
+- **Extra `.env` keys:** listed in the stack PRDs (#11 to #14) and the
+  [defects](old-setup.md#defects-of-the-old-setup-that-the-migration-fixes) of the old setup.
+- **Cron jobs and timers:** besides `/etc/cron.daily/rsync-nas` (replaced by #15), only DietPi's own daily
+  job and Debian's defaults run; nothing else to carry over
+  ([the old host beyond the repository](old-setup.md#on-the-old-host-but-not-in-the-old-repository)).

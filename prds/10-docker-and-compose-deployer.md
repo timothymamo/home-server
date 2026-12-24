@@ -1,0 +1,95 @@
+# PRD #10: Docker and the Compose stack deployer
+
+**Status:** Draft
+**Issue:** [#10](https://github.com/timothymamo/home-server/issues/10)
+
+## Problem
+
+Docker comes from DietPi's installer, its start delay "did not work", and the services are started by hand
+with `docker compose up` from one file. The stacks (#11 to #14) need an engine and a deployer first
+([ADR 0011](../docs/adr/0011-deploy-one-compose-project-per-stack-with-ansible.md)).
+
+## Outcome
+
+The `docker` role installs Docker Engine and the Compose plugin at pinned versions and starts Docker only once
+the NAS's shares are mounted; the `compose_stacks` role creates the shared networks and deploys each enabled
+stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only when a container changed.
+
+## Scope
+
+| | In scope | Out of scope |
+|---|---|---|
+| `docker` | Packages at pinned versions, Engine 28.0 or later from Docker's own apt repository (D6, with a Renovate comment), `daemon.json` (log rotation), a drop-in with `RequiresMountsFor=` the shares, `docker_users` in the `docker` group, empty by default (D15) | Rootless Docker; the socket proxies themselves (services of the proxy stack, #11, and of the monitoring stack, #12, per D13(a)) |
+| `compose_stacks` | Shared networks, copying stacks, rendering `.env` (`0600`), rendering stack secrets as files beside it where a stack asks for one (`compose_stacks_secret_files`), creating the allowlist's writable folder (`PLEX_TRANSCODE_DIR`: owner and mode per the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist), failing on a symlink), `docker_compose_v2` per stack in order, `compose_stacks_absent`; `/srv/appdata` itself (`compose_stacks_appdata_root`: root, the appdata group, `0750`, per the [ownership plan](../docs/design/ownership.md#appdata)) | Any real stack (#11 onwards); a `hello` test stack lives under `molecule/` only |
+| Dependency | `community.docker` in `requirements.yml`, with the reason in the commit | Other collections |
+
+## Acceptance criteria
+
+- [ ] Given the `docker` scenario, then `docker-ce` (from Docker's apt repository, D6) and the Compose plugin are
+  installed at `docker_version` and `docker_compose_version`, `docker compose version` runs, and
+  `/etc/docker/daemon.json` holds `docker_daemon_options`; the role asserts `docker_version` is 28.0 or later
+  (before 28.0, a port published on `127.0.0.1` is reachable from the LAN segment, which the design's
+  loopback-only rule depends on).
+- [ ] Then `/etc/systemd/system/docker.service.d/10-home-server.conf` has `RequiresMountsFor=` with each path
+  in `docker_requires_mounts`.
+- [ ] Then, with the default `docker_users: []`, the `docker` group has no member (D15); with a user listed,
+  that user is a member.
+- [ ] Then `/opt/home-server/stacks` and each stack's folder and files are owned by root and not writable by
+  group or others.
+- [ ] Given the `compose_stacks` scenario with a test stack, then `/opt/home-server/stacks/<stack>/` holds its
+  `compose.yaml` and a `.env` of mode `0600`, owner root, with each variable of `compose_stacks_env[<stack>]`,
+  and `docker compose config` in that folder passes.
+- [ ] Then the role copies `stacks/<stack>/` verbatim (the `copy` module, never `template`): a file of the
+  test stack containing `{{ env "X" }}` arrives byte-identical (its checksum on the instance equals the
+  source's).
+- [ ] Then `compose_stacks_appdata_root` (`/srv/appdata`) is owner root, group the appdata gid, mode `0750`,
+  and each stack's `.env` sets `PUID` and `PGID` to the service account's fixed uid and gid from the
+  inventory, which the scenario asserts differ from the admin user's uid and groups and from the appdata gid.
+- [ ] Then a variable marked secret never appears in the converge output (`no_log`).
+- [ ] Then each secret file of `compose_stacks_secret_files[<stack>]` is rendered beside the stack's `.env`,
+  owner root and readable only by root and the service's own uid.
+- [ ] Then, with `PLEX_TRANSCODE_DIR` set, `/var/cache/home-server` is root, mode `0755`, and the folder is
+  the media stack's `PUID`:`PGID` (the `users` role's service account, never the admin user's uid or gids,
+  #6), mode `0700`; when the path is a symlink the role fails and changes
+  nothing.
+- [ ] Converged twice, the second run reports no change.
+- [ ] Given a stack listed in neither `compose_stacks_enabled` nor `compose_stacks_absent`, then the role
+  leaves it alone.
+- [ ] The maintainer's apply: after a reboot Docker starts only once `findmnt` shows the shares, and the test
+  stack's container (if deployed on the host) runs.
+
+## Milestones
+
+1. [ ] The `docker` role and `molecule/docker/`.
+2. [ ] The `compose_stacks` role and `molecule/compose_stacks/`, with the shared networks, the secret files
+   and the allowlist's writable folder.
+
+## Decisions and open questions
+
+- Decided ([design](../docs/design/decisions.md#decisions-for-the-maintainer)): D6 (Docker's apt repository,
+  Engine 28.0 or later), D13(a) (a filtering socket proxy per stack that needs one) and D15(a) (no member of
+  the `docker` group, the maintainer uses `sudo docker`; `PUID`/`PGID` the service account's fixed uid and
+  gid, per the [ownership plan](../docs/design/ownership.md#service-account-and-file-ownership)), with the
+  design's [security model](../docs/design/security-model.md#security-model).
+- The container cannot run the Docker daemon ([ADR 0013](../docs/adr/0013-test-the-roles-with-molecule-in-containers.md)):
+  the `docker_compose_v2` task is tested for its arguments only, or skipped in molecule by a variable, which
+  the PRD's first milestone settles.
+- Compose `secrets: file:` outside Swarm bind-mounts the host file with its host owner and mode (`uid`, `gid`
+  and `mode` are ignored), so the scenario asserts each secret file's exact owner and mode (for example
+  `root:<service gid>` `0640`).
+- `docker compose config` in the scenario needs the Compose plugin inside the container, installed by the
+  role under test.
+- The old host (the maintainer's inventory of the mini-PC) runs a Docker Engine newer than 28.0 with the
+  `overlay2` driver on cgroup v2, as Debian 13 gives; its `daemon.json` puts Docker's data on DietPi's
+  userdata folder, uses the `journald` log driver and the `warn` log level. The new host keeps Debian's
+  default data root (`/var/lib/docker`: images are pulled again, nothing is restored from it), and
+  `docker_daemon_options` defaults to the `journald` driver with the `warn` level, as today: journald
+  rotates the logs itself, so the role's "log rotation" is journald's own limits. Choosing `json-file` with
+  `max-size`/`max-file` instead is this PRD's first milestone's to record, with the reason.
+- The shared networks keep today's names and `media-net`'s pinned subnet, the one subnet SABnzbd's
+  trusted-proxy setting relies on. The other networks take Docker's automatic subnets, as today. In
+  `inventories/example/` that pinned subnet is `198.51.100.0/24`, a documentation range other than the home
+  network's `192.0.2.0/24` and the example WireGuard subnet's `203.0.113.0/24`, so the example values pass
+  #11's check that no `HOME_SUBNETS` CIDR overlaps a shared network or a stack's internal network (the check
+  skips the `wg` network, whose subnets are the WireGuard ones in `HOME_SUBNETS` by design); the real subnet
+  is the maintainer's.

@@ -1,13 +1,13 @@
 # 0009. Configure the home server host with Ansible roles
 
 - Status: Accepted (the maintainer chose Ansible in issue #2); implementation planned, from
-  [plan-01](../../prds/plan-01-bootstrap-and-ansible-pull.md)
+  [#5](../../prds/5-bootstrap-and-ansible-pull.md)
 - Date: 2026-12-23
 
 ## Context
 
 The home server is configured today by two shell scripts run once by hand
-([design: the old setup](../design.md#the-old-setup)). They are not idempotent (a second run appends to
+([design: the old setup](../design/old-setup.md#the-old-setup)). They are not idempotent (a second run appends to
 `/etc/fstab` again), several steps say in their own comments that they do not work, nothing tests them, and
 nothing puts the host back when it drifts. A reinstall means reading the scripts and the README and repeating
 them by hand.
@@ -25,7 +25,7 @@ playbook, `playbooks/site.yml`.**
 - Each role takes every value as a variable with a documented default, or asserts it is set; secrets are
   variables too, supplied by the secrets backend ([ADR 0012](0012-choose-the-secrets-backend-sops-and-age-or-1password.md)).
 - Playbooks are thin: they name hosts and roles. The inventories hold no real data
-  ([design: playbooks and inventories](../design.md#playbooks-and-inventories)).
+  ([design: playbooks and inventories](../design/roles-and-playbooks.md#playbooks-and-inventories)).
 - Only `ansible.builtin` modules where they suffice; a collection (`community.docker`, the secrets backend's)
   is added with a reason and pinned in `requirements.yml`.
 - The services' own config data (Home Assistant's YAML, the \*arr databases) is not managed by Ansible: it is

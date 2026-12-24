@@ -1,0 +1,151 @@
+# Compose stacks
+
+Each stack is a folder under `stacks/` with a `compose.yaml`, the files its services mount read-only (fail2ban's
+jails, `telegraf.conf`, Authelia's access policy `stacks/proxy/authelia/access-control.yml`), and nothing
+else. Those files are mounted by a path relative to the stack's folder, beside a service's
+`${APPDATA}/<path>` and never copied into appdata, and the deployer copies them verbatim: they may use only
+the service's own templating (Authelia's `template` filter, `{{ env "NAME" }}`), never Jinja. The Compose
+files are plain Compose, not Jinja templates: every value that differs per host or is secret is a
+`${VARIABLE}` that Compose reads from the stack's `.env`, which the `compose_stacks` role renders. This
+keeps the files deployable by `docker compose` alone, by Ansible today and by a GitOps tool later ([ADR 0011](../adr/0011-deploy-one-compose-project-per-stack-with-ansible.md)).
+Every image is pinned by tag and digest (`image: <name>:<tag>@sha256:<digest>`), so a tag re-pushed upstream
+never reaches the host without a PR: Renovate's Compose manager finds `stacks/*/compose.yaml` and, with
+`pinDigests` (added to `.github/renovate.json5` by #11, the first stack), moves both together.
+
+| Stack | Services (from the old Compose file) | Networks |
+|---|---|---|
+| `proxy` | `web` (Traefik), `authelia`, `fail2ban`, `fail2ban-ui`, `wg-easy` | `proxy-net`; Traefik also joins `media-net` and `monitoring-net`; `wg` is the stack's own |
+| `monitoring` | `influxdb`, `telegraf`, `grafana`, `speedtest-tracker` | `monitoring-net`, `proxy-net` (speedtest-tracker) |
+| `media` | `gluetun`, `transmission`, `sabnzbd`, `sonarr`, `sonarr-4k`, `radarr`, `radarr-4k`, `lidarr`, `chaptarr`, `prowlarr`, `flaresolverr`, `bazarr`, `plex`, `tautulli`, `audiobookshelf`, `notifiarr` | `media-net`, `monitoring-net` (tautulli) |
+| `home_automation` | `homeassistant`, `esphome` | host network |
+
+Rules that follow from splitting one Compose file into four projects:
+
+- **Shared networks are external.** `proxy-net`, `media-net` and `monitoring-net` are created by the
+  `compose_stacks` role (with `media-net`'s pinned subnet, which SABnzbd's trusted-proxy setting relies on),
+  and every stack declares the ones it joins as `external: true`. No stack owns a network another stack
+  uses, so taking a stack down never breaks another.
+- **No `depends_on` across stacks.** Compose cannot express it. Home Assistant's dependencies on InfluxDB,
+  Grafana and Transmission, and every service's dependency on Traefik, become the deployment order in
+  `compose_stacks_enabled` (proxy, monitoring, media, home automation) plus the services' own retries.
+  `depends_on` stays within a stack (transmission on gluetun, tautulli on plex).
+- **No literal host path in the files.** Data paths start with `${APPDATA}` or `${MEDIA_ROOT}`:
+  `/home/<user>/config/<path>` becomes `${APPDATA}/<path>` ([appdata table](#appdata-layout)) and
+  `/home/<user>/nas/data` becomes `${MEDIA_ROOT}` (a folder inside the data share's mount point,
+  [ownership plan](ownership.md#nas-mounts)). Any other host path a service needs is one of the named
+  variables of the [host-path allowlist](#host-path-allowlist), set in `.env` by the role and mounted
+  read-only (one writable exception, named there). A path relative to the stack's folder (`./fail2ban/...`)
+  is the stack's own file, not a host path.
+- **No time zone in each service.** `TZ=${TZ}` from `.env`, set from `packages_timezone`.
+- **Files a service mounts from the repository** (fail2ban's `seed-config.sh`, jails and filters,
+  `telegraf.conf`) live beside the stack's `compose.yaml` and are mounted by relative path, as today.
+- **IDs from the host.** Telegraf's hard-coded Docker group ID goes (it reaches Docker through its socket
+  proxy, D13(a)), and the `PUID`/`PGID` of 1000 become `.env` values. `PUID`/`PGID` is a dedicated service
+  account the `users` role creates with a fixed uid and gid (`users_service_uid`, `users_service_gid`): no
+  login shell, no `sudo`, not in `docker`, and never the admin user's uid or one of its gids (today's 1000 is
+  the admin user); the [ownership plan](ownership.md#service-account-and-file-ownership) moves the files to it. Whoever runs as `PUID` can read
+  `/proc/<pid>/environ` and `/proc/<pid>/root` of every `PUID` container and the secret files readable by
+  `PUID`, so the admin user must not share it. Keeping 1000 was the option D15 did not take.
+- **Secrets as files where the image allows.** A secret a service reads from `.env` is in its container's
+  environment, which `docker inspect` (and so anything that can read the Docker API) shows. Where an image
+  reads a secret from a file (Compose `secrets:`, or a `*_FILE` variable), the stack uses that, with the
+  file rendered by `compose_stacks` beside `.env`, readable only by root and the service's own uid; each
+  stack's PRD lists which of its secrets can be files.
+
+`.env` per stack, rendered by the role with mode `0600` and owner root, holds the stack's variables; only the
+stack that needs a secret gets it (the media stack never sees Authelia's settings). The list of each stack's
+variables, with which ones are secret, is in each stack's PRD.
+
+## Host-path allowlist
+
+The only host paths outside `${APPDATA}` and `${MEDIA_ROOT}` a stack may mount, each as a `.env` variable the
+`compose_stacks` role sets (the default is the path on Debian). A stack PRD that needs another one adds a row
+here in the same PR. Device paths under `devices:` are variables in the same way.
+
+| Variable | Default | Stack: service | Mode | Why |
+|---|---|---|---|---|
+| `AUTH_LOG` | `/var/log/auth.log` | proxy: `fail2ban`, `fail2ban-ui` | read-only | The sshd jail reads it |
+| `HOST_MODULES_DIR` | `/lib/modules` | proxy: `wg-easy` | read-only | Loads the WireGuard module, as today |
+| `DOCKER_SOCKET` | `/var/run/docker.sock` | proxy: the socket proxy only; monitoring: the stack's own socket proxy only (D13(a)) | read-only mount; the API stays read-write, see D13 | Traefik's Docker provider; Telegraf's Docker input |
+| `HOST_PROC` | `/proc` | monitoring: `telegraf` | read-only | Host CPU, memory, network and process metrics (`HOST_PROC` in Telegraf) |
+| `HOST_SYS` | `/sys` | monitoring: `telegraf` | read-only | Host hardware and disk I/O metrics (`HOST_SYS` in Telegraf) |
+| `HOST_OS_RELEASE` | `/etc/os-release` | monitoring: `telegraf` | read-only | The host's OS in the metrics' tags |
+| `HOST_ROOTFS` | `/` | monitoring: `telegraf`, only if #12 shows the disk input needs it | read-only; uid 0 in the container would read root-only files (`age.key`, every `.env`), so Telegraf runs as a dedicated non-root uid:gid that no other service uses and that owns no host file, never `PUID` or the admin user's (#12) | Disk usage of the host's filesystems (`/hostfs` today); #12 prefers the narrower mounts above |
+| `LAST_SUCCESS_FILE` | `/var/lib/home-server/last-success` | monitoring: `telegraf` | read-only | The age of the last good ansible-pull run |
+| `HOST_MACHINE_ID` | `/etc/machine-id` | media: `notifiarr` | read-only (read-write today) | Notifiarr's stable client ID |
+| `TUN_DEVICE` | `/dev/net/tun` | media: `gluetun` (device) | device | The VPN tunnel |
+| `PLEX_TRANSCODE_DIR` | `/var/cache/home-server/plex-transcode` | media: `plex` | **read-write**, the one writable exception. `compose_stacks` creates it (parent `/var/cache/home-server` root, `0755`) owned by the media stack's `PUID`:`PGID`, mode `0700`, and fails if the path is a symlink; never under a sticky world-writable folder (`/tmp`, `/var/tmp`), where another local user could create it first. A `tmpfs` mount with no host path is the alternative #13 may choose | Scratch space for transcoding (`/tmp/transcoding` today); not appdata, not backed up |
+| `HOST_DBUS_DIR` | `/run/dbus` | home_automation: `homeassistant` | read-only | Bluetooth, as today |
+| `HA_SERIAL_DEVICE` | `/dev/serial/by-id/usb-EXAMPLE-if00` (the real stick's `by-id` name is a value of the inventory) | home_automation: `homeassistant` (device) | device | The Zigbee stick, a USB ACM serial device (group `dialout`). The old file names `/dev/ttyACM0`, which another USB serial device can take after a reboot; the `by-id` link always names this stick |
+
+The host's devices, from the maintainer's inventory: the Zigbee stick is its only USB serial device, and its
+integrated GPU (`/dev/dri/card0`, `/dev/dri/renderD128`, groups `video` and `render`) is used by no service
+today: Plex transcodes in software. Giving Plex the render node (hardware transcoding) would be a row here
+(`PLEX_RENDER_DEVICE`, a device) and the `render` group for Plex, added by the PR that turns it on; it is not
+part of the migration. No Z-Wave stick is attached; Bluetooth reaches Home Assistant only through
+`HOST_DBUS_DIR`, as today.
+
+Dropped from the old file: notifiarr's `/var/run/utmp` mount (it only shows logged-in users) and
+`config/fail2ban-run`, the socket folder fail2ban and its UI share, which becomes a named volume of the proxy
+stack (runtime state, neither restored nor backed up).
+
+## Appdata layout
+
+Every old `config/<path>` volume source keeps its relative path under `/srv/appdata`, so the restore in the
+cut-over is a copy with no renames, and each stack mounts `${APPDATA}/<path>` with the same `<path>`. This
+table is the mapping #16 restores and every stack PRD's mounts must match.
+
+| Old source (`~/config/...`) | New source | Stack: service |
+|---|---|---|
+| `traefik` (Traefik's config, its dynamic config and `acme.json`) | `/srv/appdata/traefik` | proxy: `web` |
+| `traefik-logs` | `/srv/appdata/traefik-logs` | proxy: `web`; read-only in `fail2ban`, `fail2ban-ui` |
+| `authelia` | `/srv/appdata/authelia` | proxy: `authelia` |
+| `fail2ban-lsio` | `/srv/appdata/fail2ban-lsio` | proxy: `fail2ban`; its `fail2ban/` subfolder in `fail2ban-ui` |
+| `fail2ban-ui` | `/srv/appdata/fail2ban-ui` | proxy: `fail2ban-ui` |
+| `fail2ban-run` | not restored: a named volume | proxy: `fail2ban`, `fail2ban-ui` |
+| `wireguard` | `/srv/appdata/wireguard` | proxy: `wg-easy` |
+| `influxdb2` | `/srv/appdata/influxdb2` | monitoring: `influxdb` |
+| `grafana` | `/srv/appdata/grafana` | monitoring: `grafana` |
+| `speedtest` | `/srv/appdata/speedtest` | monitoring: `speedtest-tracker` |
+| `gluetun` | `/srv/appdata/gluetun` | media: `gluetun` |
+| `transmission` | `/srv/appdata/transmission` | media: `transmission` |
+| `sabnzbd` | `/srv/appdata/sabnzbd` | media: `sabnzbd` |
+| `sonarr`, `sonarr-4k` | `/srv/appdata/sonarr`, `/srv/appdata/sonarr-4k` | media: `sonarr`, `sonarr-4k` |
+| `radarr`, `radarr-4k` | `/srv/appdata/radarr`, `/srv/appdata/radarr-4k` | media: `radarr`, `radarr-4k` |
+| `lidarr` | `/srv/appdata/lidarr` | media: `lidarr` |
+| `chaptarr` | `/srv/appdata/chaptarr` | media: `chaptarr` |
+| `prowlarr` | `/srv/appdata/prowlarr` | media: `prowlarr` |
+| `bazarr/config` | `/srv/appdata/bazarr/config` | media: `bazarr` |
+| `plex` | `/srv/appdata/plex` | media: `plex` |
+| `tautulli` | `/srv/appdata/tautulli` | media: `tautulli` |
+| `audiobookshelf` | `/srv/appdata/audiobookshelf` | media: `audiobookshelf` (its metadata stays under `${MEDIA_ROOT}`, as today) |
+| `notifiarr` | `/srv/appdata/notifiarr` | media: `notifiarr` |
+| `homeassistant` | `/srv/appdata/homeassistant` | home_automation: `homeassistant` |
+| `esphome/config` | `/srv/appdata/esphome/config` | home_automation: `esphome` |
+
+`flaresolverr` and `telegraf` have no config data. `${APPDATA}` is `/srv/appdata` on the host.
+
+Deployment: for each enabled stack, in order, the role copies the folder verbatim (`copy`, never `template`),
+renders `.env`, and runs
+`community.docker.docker_compose_v2` with `state: present`, `remove_orphans: true` and `pull: missing`. It
+reports a change only when a container was created or recreated, so the second molecule converge, and an
+`ansible-pull` run with nothing new, change nothing. A stack removed from `compose_stacks_enabled` is not
+stopped automatically: `compose_stacks_absent` lists stacks to take down, so removing one is a deliberate
+change.
+
+## Later: GitOps for Compose
+
+The design leaves room for a GitOps tool to take over the stacks later, without rework:
+
+- The stacks are plain Compose files in `stacks/<stack>/`, with every per-host value and secret in a `.env`
+  the files only reference. A tool that watches a folder of a Git repository and runs `docker compose up`
+  (several exist, some with SOPS support) can deploy them as they are.
+- The deployer is one role, `compose_stacks`, with one switch per stack. Moving a stack to GitOps means
+  removing it from `compose_stacks_enabled` (so Ansible stops deploying it, without taking it down) and
+  pointing the tool at its folder.
+- Ansible keeps the host (Docker, networks, mounts, backup) and could deploy the GitOps agent itself as one
+  more stack.
+- With SOPS, the tool can decrypt the stack's values with the same age key, or Ansible keeps rendering the
+  `.env`.
+
+That move is a later PRD and an ADR that supersedes part of ADR 0011; nothing in this plan depends on it.

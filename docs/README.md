@@ -6,14 +6,14 @@ design, the contributor guide, the architecture and the architecture decision re
 
 ## User guide
 
-[User guide](guides/README.md): how the maintainer bootstraps a host, how ansible-pull keeps it in sync, and
+[User guide](guides/README.md): how the maintainer installs Debian on the host and bootstraps it, how ansible-pull keeps it in sync, and
 how to add a service or a secret. The project is in planning: the guides describe the planned design.
 
 ## Design
 
-[Design](design.md): the migration from the old setup to Ansible roles, Compose stacks and ansible-pull; the
-target layout, the secrets options, the testing approach, the mapping from the old repository, the decisions
-left to the maintainer and the milestones ([migration PRDs](../prds/README.md#migration-plan)).
+[Design](design/README.md): the migration from the old setup to Ansible roles, Compose stacks and ansible-pull; the
+target layout, the secrets backend (SOPS and age), the testing approach, the mapping from the old repository,
+the decisions the maintainer recorded and the milestones ([migration PRDs](../prds/README.md#migration-plan)).
 
 ## Contributor guide
 
@@ -44,10 +44,10 @@ supersedes it.
 - [0009. Configure the home server host with Ansible roles](adr/0009-configure-the-host-with-ansible-roles.md)
 - [0010. Sync the host with ansible-pull on a systemd timer, with no control machine](adr/0010-sync-the-host-with-ansible-pull-and-no-control-machine.md)
 - [0011. Deploy the services as one Compose project per stack, with Ansible, ready for GitOps later](adr/0011-deploy-one-compose-project-per-stack-with-ansible.md)
-- [0012. Keep the host's secrets in the repository encrypted with SOPS and age, rather than in 1Password](adr/0012-choose-the-secrets-backend-sops-and-age-or-1password.md) (Proposed: the maintainer decides)
+- [0012. Keep the host's secrets in the repository encrypted with SOPS and age, rather than in 1Password](adr/0012-choose-the-secrets-backend-sops-and-age-or-1password.md)
 - [0013. Test the host roles with molecule in containers, and leave what a container cannot show to the first apply](adr/0013-test-the-roles-with-molecule-in-containers.md)
-- [0014. Run the host on plain Debian 13 rather than DietPi](adr/0014-run-the-host-on-debian-rather-than-dietpi.md) (Proposed: the maintainer decides)
-- [0015. Keep the host's real, non-secret values with the secrets, in the secrets backend](adr/0015-keep-the-real-host-values-with-the-secrets.md) (Proposed: the maintainer decides)
+- [0014. Run the host on plain Debian 13 rather than DietPi](adr/0014-run-the-host-on-debian-rather-than-dietpi.md)
+- [0015. Keep the host's real, non-secret values with the secrets, in the secrets backend](adr/0015-keep-the-real-host-values-with-the-secrets.md)
 
 ## Writing a page
 

@@ -9,11 +9,12 @@ host (users, SSH, packages, dotfiles, NAS mounts, backup, Docker), Ansible deplo
 stacks (proxy, monitoring, media, home automation), and the host applies the repository to itself with
 `ansible-pull` from two systemd services and their timers, with no control machine. It replaces the old setup, two shell scripts and one
 Compose file in `timothymamo/nuc-dietpi-install`. It is for the maintainer, who alone applies it to the host.
-The plan is `docs/design.md`; its milestones are the PRDs `prds/plan-01-*.md` to `plan-12-*.md`.
+The plan is `docs/design/` (index `docs/design/README.md`); its milestones are the PRDs `prds/5-*.md` to
+`prds/16-*.md`, each named after its issue.
 
-**Status: planning.** The design, the ADRs (0009 to 0015; 0012, 0014 and 0015 Proposed, for the maintainer to
-decide; the design's other decisions, D1 to D17, are listed in its table)
-and the PRDs are written; no role, playbook or stack exists yet.
+**Status: planning.** The design, the ADRs (0009 to 0015, all Accepted; the maintainer's decisions D1 to D17
+are recorded in `docs/design/decisions.md`) and the PRDs are written, each PRD with its issue (#5 to #16, built
+in the order issue #17 holds); no role, playbook or stack exists yet.
 
 ## Ubiquitous language
 
@@ -35,15 +36,15 @@ Use these words, in code and prose, with exactly these meanings.
 | ansible-pull run | One run of `ansible-pull` on the host by the `home-server-pull` or `home-server-pull-full` systemd service, under one lock so two never overlap: `site.yml` (or `host.yml` during a reinstall) from the tracked ref of this repository. A full run is the daily one that applies whether or not a commit arrived. |
 | bootstrap | The maintainer's one-time run of `bootstrap/bootstrap.sh` on a freshly installed host, ending in its first ansible-pull run. |
 | tracked ref | The branch or commit the host pulls: `main`, unless pinned to a full commit SHA (never a tag) in `/etc/home-server/pull.env`. |
-| secrets backend | Where secrets and real host values live: SOPS and age in the repository, or a 1Password service account ([ADR 0012](docs/adr/0012-choose-the-secrets-backend-sops-and-age-or-1password.md), Proposed). |
+| secrets backend | Where secrets and real host values live: SOPS and age in the repository ([ADR 0012](docs/adr/0012-choose-the-secrets-backend-sops-and-age-or-1password.md)). |
 | secret | A value that grants access (password, token, private key); only in the secrets backend, never in plain text in git, a default, a test or a task's output. |
 | real data | A value from the maintainer's systems (domain, address, user name, e-mail, hostname); kept out of git in plain text, like a secret. |
 | apply | Running the playbook against the host. Only the maintainer, or the host's own timer, ever applies. |
-| cut-over | The move of the host from the old setup to this repository (`prds/plan-12-*`). |
+| cut-over | The move of the host from the old setup to this repository (`prds/16-*`). |
 
 ## Architecture
 
-**Planned: nothing below exists yet.** `docs/architecture.md` is the summary and `docs/design.md` the detail; the
+**Planned: nothing below exists yet.** `docs/architecture.md` is the summary and `docs/design/` the detail; the
 decisions are ADRs 0009 to 0015.
 
 - `bootstrap/`: the one-time script and the host's pinned ansible-core.
@@ -53,8 +54,7 @@ decisions are ADRs 0009 to 0015.
   that order in the play. A role reads only its own variables and facts, never another role's tasks, and never
   the secrets backend.
 - `stacks/<stack>/`: plain Compose, no Jinja, no literal host path, domain or secret; values from the stack's
-  `.env`.
-  Only `compose_stacks` reads `stacks/`. No `depends_on` across stacks.
+  `.env`. Only `compose_stacks` reads `stacks/`. No `depends_on` across stacks.
 - Enforced by ansible-lint and yamllint (`make lint`), molecule (`make test`, including `docker compose
   config` on each stack), gitleaks (`make lint-core`) and review.
 
@@ -100,9 +100,9 @@ The project's own rules, which the general rules below do not cover:
   not one of its own containers. Never read or use an SSH key, a vault password or an inventory of real
   machines. Applying to real machines is the maintainer's alone, outside the VM.
 - **Never decrypt, and never hold a secret's value.** Secrets and real host values reach the host only through
-  the secrets backend (ADR 0012). Agents never hold or read its age identity or 1Password token, never run
-  `sops` to decrypt, and never write a real value: a change that needs a new secret names the variable, gives
-  it a made-up value in `inventories/example/`, and leaves the real value to the maintainer.
+  the secrets backend (ADR 0012). Agents never hold or read its age identity, never run `sops` to decrypt,
+  and never write a real value: a change that needs a new secret names the variable, gives it a made-up value
+  in `inventories/example/`, and leaves the real value to the maintainer.
 - **Roles take secrets as variables.** A role never reads the secrets backend itself, never puts a secret in a
   default, a template's literal or a molecule scenario, and sets `no_log: true` on every task that handles one.
   Tests use made-up values (`changeme`, `example.com`, `192.0.2.0/24`).
@@ -110,13 +110,12 @@ The project's own rules, which the general rules below do not cover:
   re-encrypted or deleted only in the maintainer's own commits: a reviewer cannot read what such a file holds,
   and anyone can encrypt to its recipients. An agent never touches them, even with values of its own, and a
   PR that does is refused. An agent's PR names a new secret or real value in `inventories/example/` (with a
-  made-up value) and in its PRD; the maintainer adds the encrypted value in a commit of their own. With
-  1Password instead, an agent's PR adds an `op://` reference only to an item its PRD names.
+  made-up value) and in its PRD; the maintainer adds the encrypted value in a commit of their own.
 - **Stacks are plain Compose.** `stacks/<stack>/compose.yaml` holds no Jinja and no literal host path: data
   paths start with `${APPDATA}` or `${MEDIA_ROOT}`, and any other host path or device is a variable of the
-  host-path allowlist in `docs/design.md`, mounted read-only unless the allowlist says otherwise. It holds no
-  domain, address or secret, pins every image by tag and digest (`<name>:<tag>@sha256:<digest>`), and has no
-  `depends_on` on another stack's service (ADR 0011).
+  host-path allowlist in `docs/design/compose-stacks.md`, mounted read-only unless the allowlist says
+  otherwise. It holds no domain, address or secret, pins every image by tag and digest
+  (`<name>:<tag>@sha256:<digest>`), and has no `depends_on` on another stack's service (ADR 0011).
 
 ## Rules
 
@@ -269,7 +268,7 @@ holds, decisions and the unit branches of waiting PRs). The skill refers to thes
 | Unit limit | 3 running units (2 when the VM has 8 GiB or less): a unit is closed once its PR is verified and reported ready |
 | Review limit | 10 PRs waiting for the maintainer's review or merge from 09:30 until 20:00, 20 from 20:00 until 09:30 (the local clock of the machine the deck runs on; counted as the sentence below the table says), not counting Renovate's PRs (author `app/renovate`; their label `dependencies` alone excludes nothing) or, with the release App, release-please's release PR (author `app/home-server-release`, head branch `release-please--branches--*` and label `autorelease: pending`, never the label alone) |
 | Checks on a merged scratch tree | `make check` |
-| Maintainer notes directory | `.idea/` in the repository root (git-ignored) |
+| Maintainer notes directory | `.notes/` in the repository root (git-ignored) |
 | Release flow | With the release App, the release-please PR, reviewed with the `release-tag` skill; without it, the maintainer releases by hand (`gh release create`) |
 
 The review limit that counts is the one in force when a unit is dispatched, against the waiting PRs plus

@@ -2,7 +2,7 @@
 
 How `home-server` is built: its layers, what each may depend on, and what enforces it. **Everything on this
 page is planned**: no role, playbook or stack exists yet (the project is in planning, issue #2). The
-[design](design.md) has the detail; this page is the summary CLAUDE.md's Architecture section points at, and
+[design](design/README.md) has the detail; this page is the summary CLAUDE.md's Architecture section points at, and
 each layer's PRD makes its part real.
 
 ## Layers
@@ -31,7 +31,7 @@ On the host, two systemd services and their timers run `ansible-pull`, which app
   tests run without the backend.
 - **Stacks never depend on Ansible.** A stack's files are plain Compose that `docker compose` can run with a
   `.env`; no Jinja and no literal host path in `stacks/` (data under `${APPDATA}` or `${MEDIA_ROOT}`, other
-  host paths only from the design's [allowlist](design.md#host-path-allowlist)). Only `compose_stacks` reads
+  host paths only from the design's [allowlist](design/compose-stacks.md#host-path-allowlist)). Only `compose_stacks` reads
   `stacks/`. Checked by `docker compose config` in
   the `compose_stacks` scenario.
 - **Stacks never depend on each other.** No `depends_on` across stacks; shared networks are external and
@@ -46,12 +46,11 @@ The ADRs behind this design, linked from the [index](README.md#architecture-deci
 - [0009](adr/0009-configure-the-host-with-ansible-roles.md): Ansible roles for the host.
 - [0010](adr/0010-sync-the-host-with-ansible-pull-and-no-control-machine.md): ansible-pull, no control machine.
 - [0011](adr/0011-deploy-one-compose-project-per-stack-with-ansible.md): one Compose project per stack.
-- [0012](adr/0012-choose-the-secrets-backend-sops-and-age-or-1password.md): the secrets backend (Proposed).
+- [0012](adr/0012-choose-the-secrets-backend-sops-and-age-or-1password.md): the secrets backend: SOPS and age.
 - [0013](adr/0013-test-the-roles-with-molecule-in-containers.md): molecule in containers.
-- [0014](adr/0014-run-the-host-on-debian-rather-than-dietpi.md): Debian rather than DietPi (Proposed).
-- [0015](adr/0015-keep-the-real-host-values-with-the-secrets.md): the real host values with the secrets
-  (Proposed).
+- [0014](adr/0014-run-the-host-on-debian-rather-than-dietpi.md): Debian rather than DietPi.
+- [0015](adr/0015-keep-the-real-host-values-with-the-secrets.md): the real host values with the secrets.
 
-The design's [security model](design.md#security-model) states what the host trusts (anyone who can merge to
-`main` has root on it, so `main`'s protection is a precondition) and the risks left to the maintainer's
-decisions (D12 to D17).
+The design's [security model](design/security-model.md#security-model) states what the host trusts (anyone who can merge to
+`main` has root on it, so `main`'s protection is a precondition), what is reachable from the internet (only
+wg-easy), and the risks the maintainer accepted in decisions D12 to D17.

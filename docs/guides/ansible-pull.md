@@ -1,9 +1,9 @@
 # How ansible-pull runs
 
 How the host keeps itself in step with `main`, where to look when it does not, and how to hold it at a known
-commit. Planned: the `pull` role arrives with [plan-01](../../prds/plan-01-bootstrap-and-ansible-pull.md); the
+commit. Planned: the `pull` role arrives with [#5](../../prds/5-bootstrap-and-ansible-pull.md); the
 decision is [ADR 0010](../adr/0010-sync-the-host-with-ansible-pull-and-no-control-machine.md) and the full
-design is in [the design](../design.md#the-ansible-pull-flow).
+design is in [the design](../design/ansible-pull-flow.md#the-ansible-pull-flow).
 
 ## What runs, and when
 
@@ -62,7 +62,7 @@ good commit as above and start a run by hand over SSH. If even that fails, run t
 
 ## Cut the host off
 
-The host runs whatever `main` holds, as root ([design: trust boundary](../design.md#trust-boundary-and-its-preconditions)).
+The host runs whatever `main` holds, as root ([design: trust boundary](../design/security-model.md#trust-boundary-and-its-preconditions)).
 If you suspect `main` or one of its writers is compromised, stop it applying at once, then investigate:
 
 ```bash

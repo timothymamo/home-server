@@ -1,0 +1,101 @@
+# PRD #13: The media stack
+
+**Status:** Draft
+**Issue:** [#13](https://github.com/timothymamo/home-server/issues/13)
+
+## Problem
+
+Sixteen media services share the one Compose file with everything else; the VPN client's WireGuard private key
+is read from a variable named for a token; the media paths are the user's home.
+
+## Outcome
+
+`stacks/media/compose.yaml` runs the media services as the `media` project
+([ADR 0011](../docs/adr/0011-deploy-one-compose-project-per-stack-with-ansible.md)), Transmission still only through
+gluetun, the media paths from `.env`, and Renovate keeps the nightly prowlarr and lidarr tags moving as the old
+`renovate.json` did. Every media service is reached only at home or over WireGuard, through Traefik on plain
+HTTP without Authelia; from outside, Plex is reached through Plex Relay, with no port forwarded
+([exposure model](../docs/design/security-model.md#exposure)).
+
+## Scope
+
+| | In scope | Out of scope |
+|---|---|---|
+| Services | `gluetun`, `transmission`, `sabnzbd`, `sonarr`, `sonarr-4k`, `radarr`, `radarr-4k`, `lidarr`, `chaptarr`, `prowlarr`, `flaresolverr`, `bazarr`, `plex`, `tautulli`, `audiobookshelf`, `notifiarr`, at the old pinned tags, now with digests | The services' own settings (config data) |
+| Mounts | `${APPDATA}/<path>` per the design's [appdata layout](../docs/design/compose-stacks.md#appdata-layout) (including `bazarr/config`); media under `${MEDIA_ROOT}`; host paths only from the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist): `HOST_MACHINE_ID` (notifiarr, now read-only), `PLEX_TRANSCODE_DIR` (plex, the one writable exception), `TUN_DEVICE` (gluetun's device) | Notifiarr's `/var/run/utmp` mount (dropped: it only shows logged-in users) |
+| Networks | `media-net` (external, created by `compose_stacks` with its pinned subnet in `compose_stacks_networks`) and `monitoring-net` (tautulli) | |
+| Exposure | Routers on the HTTP entrypoint only, on names under `${HOME_DOMAIN}`, with the proxy stack's `home-only` middleware; Plex's own port on the host network, reached at home and over the VPN; Plex Relay from outside | A port forward for Plex; Authelia |
+| Variables | `.env`: `TZ`, `APPDATA`, `MEDIA_ROOT`, `HOME_DOMAIN`, `PUID`, `PGID`, `HOST_MACHINE_ID`, `PLEX_TRANSCODE_DIR`, `TUN_DEVICE`, `VPN_WIREGUARD_PRIVATE_KEY` (secret), `VPN_SERVER_COUNTRIES`, `VPN_SERVER_CITIES`, `TRANSMISSION_USERNAME`, `TRANSMISSION_PASSWORD` (secret), `NOTIFIARR_API_KEY` (secret), `NOTIFIARR_UI_PASSWORD` (secret) | |
+| Renovate | The two `packageRules` (regex versioning for the nightly prowlarr and lidarr tags) in `.github/renovate.json5` | Other Renovate changes |
+
+## Acceptance criteria
+
+- [ ] Given `stacks/media/compose.yaml`, then `docker compose config` passes with the example values, every
+  data path starts with `${MEDIA_ROOT}` or `${APPDATA}` (each `${APPDATA}` source a row of the appdata
+  layout), the only other host paths are `${HOST_MACHINE_ID}` (`:ro`) and `${PLEX_TRANSCODE_DIR}`, the only
+  device is `${TUN_DEVICE}`, and `transmission` has `network_mode: service:gluetun`.
+- [ ] Then `PLEX_TRANSCODE_DIR` defaults to `/var/cache/home-server/plex-transcode` (never under `/tmp` or
+  `/var/tmp`), and the `compose_stacks` scenario with the stack enabled shows it created by the role as a
+  directory owned by the stack's `PUID`:`PGID`, mode `0700`, its parent `/var/cache/home-server` root-owned,
+  mode `0755`; given a symlink at that path, the role fails instead of following it. (If this PRD chooses a
+  `tmpfs` mount for Plex's transcoding instead, the variable and its allowlist row are removed.)
+- [ ] Then every secret whose image reads it from a file is passed as a file, not an environment variable.
+- [ ] Then every image is pinned by tag and digest.
+- [ ] Then the services that keep host networking or a capability (`plex`: host network; `gluetun`:
+  `NET_ADMIN`) are listed in this PRD as kept, accepted debt per D14(a), and every port the stack publishes
+  (gluetun's, as today) is listed here with its reason.
+- [ ] Then every Traefik router of the stack is on the HTTP entrypoint only, on a name under `${HOME_DOMAIN}`,
+  with the `home-only` middleware and without Authelia; none is on the HTTPS entrypoint (D12(a)).
+- [ ] Then no `depends_on` names a service of another stack.
+- [ ] Then `.github/renovate.json5` has the two `packageRules`, and Renovate's config validation passes.
+- [ ] Given the `compose_stacks` scenario with the stack enabled, then its `.env` holds exactly the variables
+  above, mode `0600`.
+- [ ] The maintainer's apply: gluetun connects, Transmission's traffic leaves through it, and Plex and the
+  \*arr services see their libraries, at home and over the VPN; from outside without the VPN, a Plex app
+  plays through Plex Relay while the router forwards no port for Plex and has UPnP and NAT-PMP off, and none
+  of the stack's names answers.
+
+## Milestones
+
+1. [ ] `stacks/media/` and its example values.
+2. [ ] The Renovate rules.
+3. [ ] Its secrets in the backend (the maintainer).
+
+## Decisions and open questions
+
+- Decided ([design](../docs/design/decisions.md#decisions-for-the-maintainer)): D14(a), privileges carried
+  over, so Plex keeps host networking, as today; D12(a), plain HTTP at home and over the VPN.
+- Plex from outside: [Plex Relay](https://support.plex.tv/articles/216766168-accessing-a-server-through-relay/),
+  which is bandwidth-limited, so remote streams are transcoded down. Plex's "Enable Relay" setting stays on;
+  which of Plex's remote-access settings the relay needs, with no port mapped, is checked on the maintainer's
+  apply. Plex's settings are its config data, not this repository's.
+- The \*arr services, SABnzbd, Transmission, Tautulli, Audiobookshelf and Notifiarr's UIs keep their own
+  logins, which travel over plain HTTP at home (the
+  [accepted risk](../docs/design/security-model.md#accepted-risk-plain-http-at-home-and-over-the-vpn)).
+- The services write as `PUID`:`PGID`, the service account; their appdata and the data share are owned per
+  the [ownership plan](../docs/design/ownership.md#service-account-and-file-ownership).
+- `sonarr-4k` and `radarr-4k` stay as separate services, as today.
+- From the maintainer's inventory of the mini-PC (read-only input; generic facts only):
+  - **gluetun's published ports.** Today gluetun publishes, on every address of the host, its HTTP proxy
+    (8888/tcp), Shadowsocks (8388/tcp and udp), Transmission's web UI (9091/tcp), Transmission's peer port
+    (51413/tcp and udp) and 8090/tcp, which no service of the file explains
+    ([defect 15](../docs/design/old-setup.md#defects-of-the-old-setup-that-the-migration-fixes)). The router
+    forwards none of them, so they are reached at home only. Recommendation, for the maintainer to settle in
+    the first milestone: publish none. Transmission's UI is reached through Traefik (its route already points
+    at gluetun on `media-net`); the peer port is useless unless the VPN provider forwards it, which it does
+    not here; the proxy and Shadowsocks only if a device at home uses them, and then on the home address
+    with the reason listed here; 8090 dropped unless the maintainer names its use. The acceptance criterion
+    on published ports lists what stays.
+  - **`MEDIA_ROOT`** is the media folder inside the data share, not its mount point
+    ([ownership plan](../docs/design/ownership.md#nas-mounts)); every media path today is under it.
+  - **No hardware transcoding.** The host has an integrated GPU, but Plex is given no device today and the
+    migration keeps it so; turning it on is a later PR with its own allowlist row
+    ([host-path allowlist](../docs/design/compose-stacks.md#host-path-allowlist)).
+  - **The live `.env`'s keys of this stack, by name**, beyond the old `.env-example`: `DN_API_KEY` and
+    `DN_UI_PASSWORD`, Notifiarr's (now `NOTIFIARR_API_KEY` and `NOTIFIARR_UI_PASSWORD`, both secret).
+    `NORDVPN_TOKEN` becomes `VPN_WIREGUARD_PRIVATE_KEY` (secret), and `TRANSMISSION_USERNAME` and
+    `TRANSMISSION_PASSWORD` keep their names. flaresolverr's `LOG_LEVEL`, `LOG_HTML` and `CAPTCHA_SOLVER`
+    are not in the live `.env`, so their defaults in the Compose file apply; the stack writes those defaults
+    as literals, not variables.
+  - The VPN's country and city, written into the old file, are real data of the maintainer's choice:
+    `VPN_SERVER_COUNTRIES` and `VPN_SERVER_CITIES` in the backend, as listed above.

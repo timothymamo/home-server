@@ -20,19 +20,19 @@
       ansible.builtin.set_fact:
         verify_pull_service: >-
           {{ (verify_pull_slurps.results | selectattr('item', 'equalto', verify_unit_paths[0])
-              | map(attribute='content') | first | b64decode) | regex_replace("\\\\\\n\\s*", " ") }}
+              | map(attribute='content') | first | b64decode) | regex_replace("\\\n\s*", " ") }}
         verify_pull_full_service: >-
           {{ (verify_pull_slurps.results | selectattr('item', 'equalto', verify_unit_paths[1])
-              | map(attribute='content') | first | b64decode) | regex_replace("\\\\\\n\\s*", " ") }}
+              | map(attribute='content') | first | b64decode) | regex_replace("\\\n\s*", " ") }}
         verify_failure_service: >-
           {{ (verify_pull_slurps.results | selectattr('item', 'equalto', verify_unit_paths[2])
-              | map(attribute='content') | first | b64decode) | regex_replace("\\\\\\n\\s*", " ") }}
+              | map(attribute='content') | first | b64decode) | regex_replace("\\\n\s*", " ") }}
         verify_pull_timer: >-
           {{ (verify_pull_slurps.results | selectattr('item', 'equalto', verify_unit_paths[3])
-              | map(attribute='content') | first | b64decode) | regex_replace("\\\\\\n\\s*", " ") }}
+              | map(attribute='content') | first | b64decode) | regex_replace("\\\n\s*", " ") }}
         verify_full_timer: >-
           {{ (verify_pull_slurps.results | selectattr('item', 'equalto', verify_unit_paths[4])
-              | map(attribute='content') | first | b64decode) | regex_replace("\\\\\\n\\s*", " ") }}
+              | map(attribute='content') | first | b64decode) | regex_replace("\\\n\s*", " ") }}
         verify_pull_env: >-
           {{ (verify_pull_slurps.results | selectattr('item', 'equalto', '/etc/home-server/pull.env')
               | map(attribute='content') | first | b64decode) }}

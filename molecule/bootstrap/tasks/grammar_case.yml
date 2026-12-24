@@ -1,0 +1,112 @@
+---
+# One pull.env grammar case for bootstrap.sh's first step: clean directories, seed the exact bytes, run the
+# script and snapshot its exit code, output and stub logs under results/<case name>.
+- name: Clean the grammar case's home-server directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/home-server
+    - /var/lib/home-server
+    - /opt/home-server
+    - /run/home-server
+  changed_when: false
+
+- name: Create the configuration directory for the grammar case
+  ansible.builtin.file:
+    path: /etc/home-server
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  changed_when: false
+
+- name: Create the grammar case's results directory
+  ansible.builtin.file:
+    path: "{{ bootstrap_results_dir }}/{{ bootstrap_grammar_case.name }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  changed_when: false
+
+- name: Seed the grammar case pull.env
+  ansible.builtin.copy:
+    content: "{{ bootstrap_grammar_case.content }}"
+    dest: /etc/home-server/pull.env
+    owner: root
+    group: root
+    mode: "0644"
+  changed_when: false
+
+- name: Read the seeded grammar case pull.env
+  ansible.builtin.slurp:
+    src: /etc/home-server/pull.env
+  register: bootstrap_grammar_seed_bytes
+  changed_when: false
+
+- name: The seeded grammar case pull.env holds the intended bytes
+  ansible.builtin.assert:
+    that:
+      - (bootstrap_grammar_seed_bytes.content | b64decode) == bootstrap_grammar_case.content
+    fail_msg: "the {{ bootstrap_grammar_case.name }} pull.env seed did not hold the intended bytes"
+    quiet: true
+
+- name: Clear the stub's logs before the grammar case run
+  ansible.builtin.copy:
+    content: ""
+    dest: "{{ bootstrap_log_dir }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - cmd.log
+    - systemd-run.log
+    - systemd-run.marker
+    - ansible-pull.log
+  changed_when: false
+
+- name: Run the bootstrap script's first step for the grammar case
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ bootstrap_test_dir }}/bootstrap.sh"
+  environment:
+    PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+  register: bootstrap_grammar_run
+  changed_when: false
+  failed_when: false
+
+- name: Save the grammar case run's exit code
+  ansible.builtin.copy:
+    content: "{{ bootstrap_grammar_run.rc }}"
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_grammar_case.name }}/rc"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Save the grammar case run's output
+  ansible.builtin.copy:
+    content: "{{ (bootstrap_grammar_run.stdout ~ bootstrap_grammar_run.stderr) | trim }}"
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_grammar_case.name }}/out"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Snapshot the grammar case run's stub logs
+  ansible.builtin.slurp:
+    src: "{{ bootstrap_log_dir }}/{{ item }}"
+  loop:
+    - cmd.log
+    - systemd-run.log
+  register: bootstrap_grammar_log_snapshots
+  changed_when: false
+
+- name: Save the grammar case run's stub logs
+  ansible.builtin.copy:
+    content: "{{ item.content | b64decode }}"
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_grammar_case.name }}/{{ item.item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ bootstrap_grammar_log_snapshots.results }}"

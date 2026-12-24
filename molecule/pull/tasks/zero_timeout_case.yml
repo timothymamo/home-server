@@ -1,0 +1,28 @@
+---
+# One zero-timeout case: apply the pull role with a zero pull_run_timeout and record the refusal and message.
+- name: Check the pull role against a zero pull_run_timeout
+  block:
+    - name: Apply the pull role with the zero run timeout
+      ansible.builtin.include_role:
+        name: pull
+      vars:
+        pull_run_timeout: "{{ pull_zero_timeout_value }}"
+
+    - name: Record that the pull role accepted a zero run timeout
+      ansible.builtin.set_fact:
+        pull_zero_timeout_rejected: false
+  rescue:
+    - name: Record that the pull role rejected a zero run timeout
+      ansible.builtin.set_fact:
+        pull_zero_timeout_rejected: true
+        pull_zero_timeout_failed_task: "{{ ansible_failed_task.name }}"
+        pull_zero_timeout_error: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: Record the zero run timeout refusal result
+  ansible.builtin.set_fact:
+    pull_zero_timeout_results: >-
+      {{ pull_zero_timeout_results | default({})
+         | combine({pull_zero_timeout_value: {
+              'rejected': pull_zero_timeout_rejected | default(false) | bool,
+              'failed_task': pull_zero_timeout_failed_task | default(''),
+              'error': pull_zero_timeout_error | default('')}}) }}

@@ -1,0 +1,58 @@
+---
+# One pull.env grammar case: seed the file, check its bytes, apply the pull role, record the refusal and restore
+# the good pull.env. Called in a loop from converge.yml with pull_env_case and pull_env_good set.
+- name: Seed the case pull.env
+  ansible.builtin.copy:
+    content: "{{ pull_env_case.content }}"
+    dest: /etc/home-server/pull.env
+    owner: root
+    group: root
+    mode: "0644"
+  changed_when: false
+
+- name: Read the seeded pull.env
+  ansible.builtin.slurp:
+    src: /etc/home-server/pull.env
+  register: pull_env_case_seed_bytes
+  changed_when: false
+
+- name: The seeded pull.env holds the intended bytes
+  ansible.builtin.assert:
+    that:
+      - (pull_env_case_seed_bytes.content | b64decode) == pull_env_case.content
+    fail_msg: "the seeded pull.env did not hold the intended bytes"
+    quiet: true
+
+- name: Check the pull role against the seeded pull.env
+  block:
+    - name: Apply the pull role against the seeded pull.env
+      ansible.builtin.include_role:
+        name: pull
+
+    - name: Record that the pull role accepted the seeded pull.env
+      ansible.builtin.set_fact:
+        pull_env_case_rejected: false
+  rescue:
+    - name: Record that the pull role rejected the seeded pull.env
+      ansible.builtin.set_fact:
+        pull_env_case_rejected: true
+        pull_env_case_failed_task: "{{ ansible_failed_task.name }}"
+        pull_env_case_error: "{{ ansible_failed_result.msg | default('') }}"
+  always:
+    - name: Restore the good pull.env after the seeded pull.env check
+      ansible.builtin.copy:
+        content: "{{ pull_env_good.content | b64decode }}"
+        dest: /etc/home-server/pull.env
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+
+- name: Record the seeded pull.env refusal result
+  ansible.builtin.set_fact:
+    pull_env_case_results: >-
+      {{ pull_env_case_results | default({})
+         | combine({pull_env_case.name: {
+              'rejected': pull_env_case_rejected | default(false) | bool,
+              'failed_task': pull_env_case_failed_task | default(''),
+              'error': pull_env_case_error | default('')}}) }}

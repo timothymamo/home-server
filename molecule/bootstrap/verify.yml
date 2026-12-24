@@ -40,9 +40,42 @@
       - /opt/bootstrap-test/results/noncanonical-ref/rc
       - /opt/bootstrap-test/results/noncanonical-ref/out
       - /opt/bootstrap-test/results/noncanonical-ref/cmd.log
+      - /opt/bootstrap-test/results/noncanonical-ref/systemd-run.log
+      - /opt/bootstrap-test/results/empty-ref/rc
+      - /opt/bootstrap-test/results/empty-ref/out
+      - /opt/bootstrap-test/results/empty-ref/cmd.log
+      - /opt/bootstrap-test/results/empty-ref/systemd-run.log
       - /opt/bootstrap-test/results/pinned/pull.env
       - /opt/bootstrap-test/results/pinned/cmd.log
       - /opt/bootstrap-test/fixtures/requirements-host.txt
+    verify_grammar_cases:
+      - name: continuation
+        value_token: "v1.2.3"
+        line_token: "FOO=x\\"
+      - name: unterminated-quote
+        value_token: "v1.2.3"
+        line_token: "FOO=\"x"
+      - name: bare-cr-inline
+        value_token: "v1.2.3"
+        line_token: "HOME_SERVER_REF=v1.2.3"
+      - name: bare-cr-line-start
+        value_token: "v1.2.3"
+        line_token: "HOME_SERVER_REF=v1.2.3"
+      - name: leading-tab
+        value_token: "v1.2.3"
+        line_token: "HOME_SERVER_REF=main"
+      - name: export
+        value_token: "v1.2.3"
+        line_token: "export HOME_SERVER_REF=main"
+      - name: quoted
+        value_token: "v1.2.3"
+        line_token: "HOME_SERVER_REF=\"main\""
+      - name: trailing-space
+        value_token: "v1.2.3"
+        line_token: "HOME_SERVER_REF=main"
+      - name: playbook-space
+        value_token: "v1.2.3"
+        line_token: "HOME_SERVER_PLAYBOOK = playbooks/host.yml"
   tasks:
     - name: Read the bootstrap scenario's snapshots
       ansible.builtin.slurp:
@@ -168,8 +201,59 @@
             'HOME_SERVER_REF' in
             verify_bootstrap_files['/opt/bootstrap-test/results/noncanonical-ref/out']
           - >-
+            'v1.2.3' in
+            verify_bootstrap_files['/opt/bootstrap-test/results/noncanonical-ref/out']
+          - >-
             verify_bootstrap_files['/opt/bootstrap-test/results/noncanonical-ref/cmd.log']
             | trim == ''
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/noncanonical-ref/systemd-run.log']
+            | trim == ''
+
+    - name: An empty HOME_SERVER_REF in pull.env is refused by --pull before any command runs
+      ansible.builtin.assert:
+        that:
+          - (verify_bootstrap_files['/opt/bootstrap-test/results/empty-ref/rc'] | trim | int) != 0
+          - >-
+            'HOME_SERVER_REF=' in
+            verify_bootstrap_files['/opt/bootstrap-test/results/empty-ref/out']
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/empty-ref/cmd.log']
+            | trim == ''
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/empty-ref/systemd-run.log']
+            | trim == ''
+
+    - name: Read the whole-file pull.env grammar case snapshots
+      ansible.builtin.slurp:
+        src: "/opt/bootstrap-test/results/{{ item.0 }}/{{ item.1 }}"
+      loop: >-
+        {{ verify_grammar_cases | map(attribute='name') | list
+           | product(['rc', 'out', 'cmd.log', 'systemd-run.log']) | list }}
+      register: verify_grammar_slurps
+
+    - name: Build the map of whole-file pull.env grammar case contents
+      ansible.builtin.set_fact:
+        verify_grammar_files: >-
+          {{ verify_grammar_files | default({})
+             | combine({item.item.0 ~ '/' ~ item.item.1: item.content | b64decode}) }}
+      loop: "{{ verify_grammar_slurps.results }}"
+
+    - name: Every non-canonical whole-file pull.env form is refused before any command runs
+      ansible.builtin.assert:
+        that:
+          - (verify_grammar_files[item.name ~ '/rc'] | trim | int) != 0
+          - >-
+            (item.value_token in verify_grammar_files[item.name ~ '/out'])
+            or (item.line_token in verify_grammar_files[item.name ~ '/out'])
+          - verify_grammar_files[item.name ~ '/cmd.log'] | trim == ''
+          - verify_grammar_files[item.name ~ '/systemd-run.log'] | trim == ''
+        fail_msg: >-
+          bootstrap.sh must refuse the {{ item.name }} pull.env form before any command runs, naming the value
+          or the offending line
+      loop: "{{ verify_grammar_cases }}"
+      loop_control:
+        label: "{{ item.name }}"
 
     - name: A pinned full SHA ref and the host playbook survive the first step and the SHA is checked out
       ansible.builtin.assert:

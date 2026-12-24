@@ -7,6 +7,48 @@
 - name: Converge
   hosts: all
   gather_facts: false
+  vars:
+    pull_env_grammar_cases:
+      - name: continuation
+        content: "HOME_SERVER_REF=v1.2.3\nFOO=x\\\nHOME_SERVER_REF=main\n"
+        value_token: "v1.2.3"
+        line_token: "FOO=x\\"
+      - name: unterminated-quote
+        content: "HOME_SERVER_REF=v1.2.3\nFOO=\"x\nHOME_SERVER_REF=main\n\"\n"
+        value_token: "v1.2.3"
+        line_token: "FOO=\"x"
+      - name: bare-cr-inline
+        content: "HOME_SERVER_REF=main\nFOO=x\rHOME_SERVER_REF=v1.2.3\n"
+        value_token: "v1.2.3"
+        line_token: "HOME_SERVER_REF=v1.2.3"
+      - name: bare-cr-line-start
+        content: "HOME_SERVER_REF=main\n\rHOME_SERVER_REF=v1.2.3\n"
+        value_token: "v1.2.3"
+        line_token: "HOME_SERVER_REF=v1.2.3"
+      - name: leading-tab
+        content: "HOME_SERVER_REF=v1.2.3\n\tHOME_SERVER_REF=main\n"
+        value_token: "v1.2.3"
+        line_token: "HOME_SERVER_REF=main"
+      - name: export
+        content: "HOME_SERVER_REF=v1.2.3\nexport HOME_SERVER_REF=main\n"
+        value_token: "v1.2.3"
+        line_token: "export HOME_SERVER_REF=main"
+      - name: quoted
+        content: "HOME_SERVER_REF=v1.2.3\nHOME_SERVER_REF=\"main\"\n"
+        value_token: "v1.2.3"
+        line_token: "HOME_SERVER_REF=\"main\""
+      - name: trailing-space
+        content: "HOME_SERVER_REF=v1.2.3\nHOME_SERVER_REF=main \n"
+        value_token: "v1.2.3"
+        line_token: "HOME_SERVER_REF=main"
+      - name: playbook-space
+        content: "HOME_SERVER_REF=v1.2.3\nHOME_SERVER_PLAYBOOK = playbooks/host.yml\n"
+        value_token: "v1.2.3"
+        line_token: "HOME_SERVER_PLAYBOOK = playbooks/host.yml"
+      - name: empty-ref
+        content: "HOME_SERVER_REF=\nHOME_SERVER_PLAYBOOK=playbooks/site.yml\n"
+        value_token: "HOME_SERVER_REF="
+        line_token: "HOME_SERVER_REF="
   tasks:
     # --- Role variable checks: a compound time span accepted, a zero run timeout (TimeoutStartSec=0 means no
     # timeout in systemd) and an unescaped % (expanded by systemd itself) refused at the variable-check task. ---
@@ -42,32 +84,26 @@
         fail_msg: >-
           the pull role must accept pull_interval=1h30min in its variable check
 
-    - name: The pull role refuses a zero pull_run_timeout
-      block:
-        - name: Apply the pull role with a zero run timeout
-          ansible.builtin.include_role:
-            name: pull
-          vars:
-            pull_run_timeout: "0"
+    - name: The pull role refuses each zero pull_run_timeout
+      ansible.builtin.include_tasks: tasks/zero_timeout_case.yml
+      loop:
+        - "0min"
+        - "0h 0min"
+      loop_control:
+        loop_var: pull_zero_timeout_value
 
-        - name: Record that the pull role accepted a zero run timeout
-          ansible.builtin.set_fact:
-            pull_zero_timeout_rejected: false
-      rescue:
-        - name: Record that the pull role rejected a zero run timeout and the failed task
-          ansible.builtin.set_fact:
-            pull_zero_timeout_rejected: true
-            pull_zero_timeout_failed_task: "{{ ansible_failed_task.name }}"
-
-    - name: The pull role rejects a zero pull_run_timeout in its variable check
+    - name: The pull role rejects each zero pull_run_timeout in its variable check and names the value
       ansible.builtin.assert:
         that:
-          - pull_zero_timeout_rejected | default(false) | bool
-          - >-
-            pull_zero_timeout_failed_task | default('')
-            == "Check the pull role's variables"
+          - item.value.rejected | bool
+          - item.value.failed_task == "Check the pull role's variables"
+          - item.key in (item.value.error | default(''))
         fail_msg: >-
-          the pull role must reject pull_run_timeout=0 (TimeoutStartSec=0 means no timeout) in its variable check
+          the pull role must reject pull_run_timeout={{ item.key }} (TimeoutStartSec=0 means no timeout) in its
+          variable check, naming the offending value
+      loop: "{{ pull_zero_timeout_results | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
 
     - name: The pull role refuses an unescaped % in pull_notify_command
       block:
@@ -100,6 +136,33 @@
       ansible.builtin.slurp:
         src: /etc/home-server/pull.env
       register: pull_env_good
+
+    # --- Every non-canonical pull.env form on the whole file, including a line ending in a backslash, an
+    # unterminated double quote and a bare CR that systemd's EnvironmentFile parser joins or splits into a
+    # hidden HOME_SERVER_REF, plus each canonical-looking line with the wrong syntax. ---
+    - name: The pull role refuses every non-canonical whole-file pull.env form
+      ansible.builtin.include_tasks: tasks/pull_env_grammar.yml
+      loop: "{{ pull_env_grammar_cases }}"
+      loop_control:
+        loop_var: pull_env_case
+        label: "{{ pull_env_case.name }}"
+
+    - name: The pull role rejects every non-canonical pull.env form and names the value or line
+      ansible.builtin.assert:
+        that:
+          - pull_env_case_results[item.name].rejected | bool
+          - >-
+            pull_env_case_results[item.name].failed_task
+            == 'Check the ref and playbook already in pull.env'
+          - >-
+            (item.value_token in pull_env_case_results[item.name].error)
+            or (item.line_token in pull_env_case_results[item.name].error)
+        fail_msg: >-
+          the pull role must refuse the {{ item.name }} pull.env form in its kept-pull.env check, naming the
+          value or the offending line
+      loop: "{{ pull_env_grammar_cases }}"
+      loop_control:
+        label: "{{ item.name }}"
 
     # --- A tag HOME_SERVER_REF in pull.env (D4: main or a full 40-hex commit SHA only). ---
     - name: Seed a tag HOME_SERVER_REF in pull.env

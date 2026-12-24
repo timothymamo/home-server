@@ -7,3 +7,13 @@
       - --load=/etc/sysctl.d/60-home-server-ipv6.conf
   changed_when: true
   when: packages_systemd.stat.exists and packages_systemd.stat.isdir
+
+# console-setup.service loads the cached keymap under /etc/console-setup at boot, not /etc/default/keyboard: the
+# cache is rebuilt from the file, or the console keeps the old layout. --save-only writes the cache and touches no
+# console, so it runs the same on the host and in a container.
+- name: Rebuild the console's cached keymap
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/setupcon
+      - --save-only
+  changed_when: true

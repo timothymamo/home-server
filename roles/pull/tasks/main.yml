@@ -33,12 +33,14 @@
       and pull_notify_command non-empty, on one line, without a single quote or backslash, and with every % or $
       written %% or $$; found pull_ref={{ pull_ref }}, pull_playbook={{ pull_playbook }},
       pull_interval={{ pull_interval }}, pull_run_timeout={{ pull_run_timeout }},
-      pull_full_run_time={{ pull_full_run_time }}
+      pull_full_run_time={{ pull_full_run_time }}, pull_repo_url={{ pull_repo_url }}
+      (pull_notify_command is not shown: it may hold an address)
     quiet: true
   vars:
     # The patterns are single-quoted YAML, so they reach the regex as written; \Z, not $, so that a trailing
-    # line break is refused too.
-    pull_env_value_pattern: '^[^\s"''\\]+\Z'
+    # line break is refused too. A pull.env value is printable ASCII but for space, " ' and \ (the pull.env
+    # grammar below).
+    pull_env_value_pattern: '^[!#-&(-\[\]-~]+\Z'
     pull_ref_pattern: '^(main|[0-9a-f]{40})\Z'
     pull_playbook_pattern: '^playbooks/[A-Za-z0-9_.-]+\.yml\Z'
     pull_clock_time_pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\Z'
@@ -87,38 +89,57 @@
   when: pull_env_stat.stat.exists
 
 # A ref or playbook already in pull.env is kept, so it is checked first, as pull_ref and pull_playbook are, and
-# with it the whole file, in the one strict grammar bootstrap.sh checks too (docs/guides/ansible-pull.md): no
-# carriage return anywhere; every line empty, a # comment (not ending in a backslash), or KEY=value with no
-# whitespace, quote or backslash in the value and no space around =; every HOME_SERVER_REF line main or a full
-# commit SHA, every HOME_SERVER_PLAYBOOK line a playbook under playbooks/. Why the whole file: systemd's
-# EnvironmentFile= parser joins a line ending in a backslash, or an open double quote, with the next line and
-# takes a bare carriage return as a line end, so a line that looks harmless here can hide an assignment there.
+# with it the whole file, in the one strict grammar bootstrap.sh checks too (docs/guides/ansible-pull.md): only
+# printable ASCII, tab and line feed (so no carriage return, NUL or non-ASCII byte anywhere); every line empty, a
+# # comment (not ending in a backslash), or KEY=value with no space around = and no whitespace, quote or
+# backslash in the value; every HOME_SERVER_REF line main or a full commit SHA, every HOME_SERVER_PLAYBOOK line
+# a playbook under playbooks/. Why the whole file: systemd's EnvironmentFile= parser joins a line ending in a
+# backslash, or an open double quote, with the next line and takes a bare carriage return as a line end, so a
+# line that looks harmless here can hide an assignment there. The file is decoded as Latin-1, byte for byte, so
+# that any byte outside the allowlist is seen and refused here rather than failing the decoding.
 - name: Check the ref and playbook already in pull.env
   ansible.builtin.assert:
     that:
-      - pull_env_cr_lines | length == 0
+      - pull_env_byte_lines | length == 0
       - pull_env_bad_lines | length == 0
       - pull_env_bad_refs | length == 0
       - pull_env_bad_playbooks | length == 0
+    # Each offending line is shown printable: a byte outside the allowlist as an escape (\r, \x00, \xe9).
     fail_msg: >-
-      pull: /etc/home-server/pull.env must hold only empty lines, # comments and lines KEY=value (no space around
-      =, no whitespace, quote or backslash in the value, no carriage return anywhere, no export), with every
-      HOME_SERVER_REF main or a full 40-character commit SHA, never a tag, a short SHA or empty (D4), and every
-      HOME_SERVER_PLAYBOOK a playbook under playbooks/; correct or remove the offending lines:
-      {{ (pull_env_cr_lines + pull_env_bad_lines + pull_env_bad_refs + pull_env_bad_playbooks)
-         | unique | map('regex_replace', pull_env_cr_pattern, pull_env_cr_shown) | join(' | ') }}
+      pull: /etc/home-server/pull.env must hold only printable ASCII, tab and line feed (no carriage return,
+      NUL or non-ASCII byte anywhere), and only empty lines, # comments and lines KEY=value (no space around =,
+      no whitespace, quote or backslash in the value, no export), with every HOME_SERVER_REF main or a full
+      40-character commit SHA, never a tag, a short SHA or empty (D4), and every HOME_SERVER_PLAYBOOK a playbook
+      under playbooks/; correct or remove the offending lines:
+      {%- for pull_env_line in (pull_env_byte_lines + pull_env_bad_lines + pull_env_bad_refs
+                                + pull_env_bad_playbooks) | unique %}
+      {{- ' ' if loop.first else ' | ' -}}
+      {%- for pull_env_char in pull_env_line -%}
+      {%- if pull_env_char is search(pull_env_byte_pattern) -%}
+      {%- set pull_env_json = (pull_env_char | to_json)[1:-1] -%}
+      {{- pull_env_json | regex_replace(pull_env_json_u_pattern, pull_env_json_x_shown)
+          if pull_env_json | length > 1 else pull_env_del_shown -}}
+      {%- else -%}
+      {{- pull_env_char -}}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor %}
     quiet: true
   vars:
-    pull_env_text: "{{ pull_env_current.content | default('') | b64decode }}"
+    pull_env_text: "{{ pull_env_current.content | default('') | b64decode(encoding='latin-1') }}"
     # Single-quoted YAML: the patterns reach the regex as written.
-    pull_env_cr_pattern: '\r'
-    pull_env_cr_shown: '\\r'
-    pull_env_line_pattern: '^[A-Z_][A-Z0-9_]*=[^\s"''\\]*\Z'
+    pull_env_byte_pattern: '[^\t\x20-\x7e]'
+    # JSON shows a control byte as \r or \u00XX and a non-ASCII one as \u00XX; \u00 becomes \x. DEL (0x7f), the
+    # one byte JSON leaves as it is, is shown by hand.
+    pull_env_json_u_pattern: '^\\u00'
+    pull_env_json_x_shown: '\\x'
+    pull_env_del_shown: '\x7f'
+    pull_env_line_pattern: '^[A-Z_][A-Z0-9_]*=[!#-&(-\[\]-~]*\Z'
     pull_env_comment_pattern: '^#.*[^\\]\Z|^#\Z'
     pull_env_ref_pattern: '^HOME_SERVER_REF=(main|[0-9a-f]{40})\Z'
     pull_env_playbook_pattern: '^HOME_SERVER_PLAYBOOK=playbooks/[A-Za-z0-9_.-]+\.yml\Z'
     pull_env_lines: "{{ pull_env_text.split('\n') }}"
-    pull_env_cr_lines: "{{ pull_env_lines | select('search', pull_env_cr_pattern) | list }}"
+    pull_env_byte_lines: "{{ pull_env_lines | select('search', pull_env_byte_pattern) | list }}"
     pull_env_bad_lines: >-
       {{ pull_env_lines
          | reject('equalto', '')

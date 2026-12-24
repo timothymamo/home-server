@@ -86,10 +86,11 @@ fi
 
 # The value of NAME in pull.env, or nothing when it has no NAME= line: the last NAME=value line, the value as it
 # stands. Read only after check_pull_env, which refuses a file outside the grammar and an empty ref or playbook.
+# grep runs in the C locale and with -a, so it never takes the file for binary and prints nothing.
 env_value() {
   local name="$1"
   [ -f "${pull_env}" ] || return 0
-  grep -E "^${name}=" "${pull_env}" | tail -n 1 | cut -d= -f2- || true
+  LC_ALL=C grep -a -E "^${name}=" "${pull_env}" | tail -n 1 | cut -d= -f2- || true
 }
 
 # Sets NAME=VALUE in pull.env, replacing a line of that name or adding one, and leaves the other lines as
@@ -98,7 +99,7 @@ set_env_value() {
   local name="$1" value="$2" tmp
   tmp="$(mktemp "${config_dir}/pull.env.XXXXXX")"
   if [ -f "${pull_env}" ]; then
-    grep -v -E "^${name}=" "${pull_env}" >"${tmp}" || true
+    LC_ALL=C grep -a -v -E "^${name}=" "${pull_env}" >"${tmp}" || true
   fi
   printf '%s=%s\n' "${name}" "${value}" >>"${tmp}"
   chown root:root "${tmp}"
@@ -106,33 +107,65 @@ set_env_value() {
   mv -f "${tmp}" "${pull_env}"
 }
 
+# Refuses pull.env when it holds a byte other than printable ASCII (0x20-0x7e), tab or line feed: a carriage
+# return, a NUL, another control byte or a non-ASCII byte. Why: bash's read drops a NUL and grep can take such a
+# file for binary and print no line of it, so a pinned ref could be read as missing and replaced with main. The
+# bytes are read through od, never into a shell variable, and the offending line is shown printable, each byte
+# outside the allowlist as an escape (\r, \x00, \xe9).
+check_pull_env_bytes() {
+  local hex c shown='' n=1 bad=0
+  for hex in $(LC_ALL=C od -An -v -tx1 "${pull_env}"); do
+    case "${hex}" in
+      0a)
+        [ "${bad}" -eq 0 ] || break
+        n=$((n + 1))
+        shown=''
+        ;;
+      09) shown+=$'\t' ;;
+      0d)
+        shown+='\r'
+        bad=1
+        ;;
+      2[0-9a-f] | [3-6][0-9a-f] | 7[0-9a-e])
+        printf -v c '%b' "\\x${hex}"
+        shown+="${c}"
+        ;;
+      *)
+        shown+="\\x${hex}"
+        bad=1
+        ;;
+    esac
+  done
+  if [ "${bad}" -eq 1 ]; then
+    die "line ${n} of ${pull_env}, '${shown}', holds a byte other than printable ASCII, tab or line feed" \
+      "(a carriage return, NUL, control or non-ASCII byte): correct or remove it, then run this again"
+  fi
+}
+
 # Checks the whole of pull.env against the one strict grammar the pull role checks too
-# (docs/guides/ansible-pull.md): no carriage return anywhere; every line empty, a # comment (not ending in a
-# backslash), or KEY=value with no whitespace, quote or backslash in the value and no space around =; every
-# HOME_SERVER_REF line main or a full 40-character commit SHA, never a tag, a short SHA or empty (D4); every
-# HOME_SERVER_PLAYBOOK line a playbook under playbooks/. Why the whole file: systemd's EnvironmentFile= parser
-# joins a line ending in a backslash, or an open double quote, with the next line and takes a bare carriage
-# return as a line end, so a line that looks harmless here can hide an assignment there. Runs before anything
-# is installed, cloned or started, and again before the first run.
+# (docs/guides/ansible-pull.md): only printable ASCII, tab and line feed (check_pull_env_bytes); every line
+# empty, a # comment (not ending in a backslash), or KEY=value with no space around = and no whitespace, quote
+# or backslash in the value; every HOME_SERVER_REF line main or a full 40-character commit SHA, never a tag, a
+# short SHA or empty (D4); every HOME_SERVER_PLAYBOOK line a playbook under playbooks/. Why the whole file:
+# systemd's EnvironmentFile= parser joins a line ending in a backslash, or an open double quote, with the next
+# line and takes a bare carriage return as a line end, so a line that looks harmless here can hide an
+# assignment there. Runs before anything is installed, cloned or started, and again before the first run.
 check_pull_env() {
-  local line shown value n=0
-  local -r line_re='^[A-Z_][A-Z0-9_]*=[^[:space:]"'"'"'\\]*$'
+  local line value n=0
+  # A value: printable ASCII but for space, " ' and \ (] first, so it is a member, not the end).
+  local -r line_re='^[A-Z_][A-Z0-9_]*=[]!#-&(-[^-~]*$'
   local -r playbook_re='^playbooks/[A-Za-z0-9_.-]+\.yml$'
   [ -f "${pull_env}" ] || return 0
+  check_pull_env_bytes
   while IFS= read -r line || [ -n "${line}" ]; do
     n=$((n + 1))
-    shown="${line//$'\r'/\\r}"
-    if [[ "${line}" == *$'\r'* ]]; then
-      die "line ${n} of ${pull_env}, '${shown}', holds a carriage return:" \
-        "correct or remove it, then run this again"
-    fi
     case "${line}" in
       '') continue ;;
       *\\) ;; # a comment ending in a backslash continues onto the next line for systemd: refused below
       '#'*) continue ;;
     esac
     if ! [[ "${line}" =~ ${line_re} ]]; then
-      die "line ${n} of ${pull_env}, '${shown}', is not of the form KEY=value (no space around =, no export," \
+      die "line ${n} of ${pull_env}, '${line}', is not of the form KEY=value (no space around =, no export," \
         "no whitespace, quote or backslash in the value): correct or remove it, then run this again"
     fi
     value="${line#*=}"
@@ -224,6 +257,14 @@ first_pull() {
   [ -f "${pull_env}" ] && [ -x "${venv}/bin/ansible-pull" ] ||
     die "run the first step first: bash $0 (without --pull)"
   check_pull_env
+  # The first step writes both; without one, systemd would pass ansible-pull an empty --url or --checkout.
+  local key
+  for key in HOME_SERVER_REPO HOME_SERVER_REF; do
+    if [ -z "$(env_value "${key}")" ]; then
+      die "${pull_env} has no ${key} line (or an empty one): run the first step again (bash $0)," \
+        "or add the line by hand, then run this again"
+    fi
+  done
 
   if [ "${host_only}" -eq 1 ]; then
     # Both before the run starts: the run, and every timer run after it, applies the host play alone, and the

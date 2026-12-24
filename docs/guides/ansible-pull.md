@@ -62,7 +62,8 @@ systemctl start home-server-pull-full
 Write it exactly as shown. The `pull` role and `bootstrap.sh` check the **whole** of `pull.env` against one
 strict grammar, and refuse the file, naming the offending line, unless:
 
-- it holds no carriage return anywhere (save it with Unix line ends);
+- it holds printable ASCII only, with tabs and line feeds: no carriage return (save it with Unix line ends),
+  NUL, other control byte or non-ASCII character anywhere, comments included;
 - every line is empty, a `#` comment at the start of the line (not ending in `\`), or `KEY=value`: an upper-case
   name at the start of the line, no space around `=`, no `export`, and no whitespace, quote or backslash in the
   value;

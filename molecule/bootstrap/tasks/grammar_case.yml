@@ -1,6 +1,8 @@
 ---
 # One pull.env grammar case for bootstrap.sh's first step: clean directories, seed the exact bytes, run the
-# script and snapshot its exit code, output and stub logs under results/<case name>.
+# script and snapshot its exit code, output, stub logs and pull.env checksum under results/<case name>. A text
+# case has content; a byte case has content_b64, decoded from a base64 fixture written in the instance so a raw
+# byte (0xe9, NUL) is written as the intended byte, not UTF-8.
 - name: Clean the grammar case's home-server directories
   ansible.builtin.file:
     path: "{{ item }}"
@@ -37,6 +39,42 @@
     owner: root
     group: root
     mode: "0644"
+  when: bootstrap_grammar_case.content is defined
+  changed_when: false
+
+- name: Write the grammar case's base64 fixture
+  ansible.builtin.copy:
+    content: "{{ bootstrap_grammar_case.content_b64 }}"
+    dest: "{{ bootstrap_fixtures_dir }}/{{ bootstrap_grammar_case.name }}.b64"
+    owner: root
+    group: root
+    mode: "0644"
+  when: bootstrap_grammar_case.content_b64 is defined
+  changed_when: false
+
+- name: Decode the grammar case's base64 fixture into a binary fixture
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/python3
+      - -c
+      - >-
+        import base64, pathlib, sys;
+        pathlib.Path(sys.argv[2]).write_bytes(
+        base64.b64decode(pathlib.Path(sys.argv[1]).read_bytes()))
+      - "{{ bootstrap_fixtures_dir }}/{{ bootstrap_grammar_case.name }}.b64"
+      - "{{ bootstrap_fixtures_dir }}/{{ bootstrap_grammar_case.name }}.bin"
+  when: bootstrap_grammar_case.content_b64 is defined
+  changed_when: false
+
+- name: Copy the decoded binary fixture to pull.env
+  ansible.builtin.copy:
+    src: "{{ bootstrap_fixtures_dir }}/{{ bootstrap_grammar_case.name }}.bin"
+    dest: /etc/home-server/pull.env
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0644"
+  when: bootstrap_grammar_case.content_b64 is defined
   changed_when: false
 
 - name: Read the seeded grammar case pull.env
@@ -45,12 +83,30 @@
   register: bootstrap_grammar_seed_bytes
   changed_when: false
 
-- name: The seeded grammar case pull.env holds the intended bytes
+- name: The seeded text grammar case pull.env holds the intended bytes
   ansible.builtin.assert:
     that:
       - (bootstrap_grammar_seed_bytes.content | b64decode) == bootstrap_grammar_case.content
-    fail_msg: "the {{ bootstrap_grammar_case.name }} pull.env seed did not hold the intended bytes"
+    fail_msg: "the {{ bootstrap_grammar_case.name }} text pull.env seed did not hold the intended bytes"
     quiet: true
+  when: bootstrap_grammar_case.content is defined
+
+- name: The seeded byte grammar case pull.env holds the intended bytes
+  ansible.builtin.assert:
+    that:
+      - >-
+        (bootstrap_grammar_seed_bytes.content | regex_replace('\s+', ''))
+        == bootstrap_grammar_case.content_b64
+    fail_msg: "the {{ bootstrap_grammar_case.name }} byte pull.env seed did not hold the intended bytes"
+    quiet: true
+  when: bootstrap_grammar_case.content_b64 is defined
+
+- name: Record the grammar case pull.env checksum before the run
+  ansible.builtin.stat:
+    path: /etc/home-server/pull.env
+    get_checksum: true
+  register: bootstrap_grammar_checksum_before
+  changed_when: false
 
 - name: Clear the stub's logs before the grammar case run
   ansible.builtin.copy:
@@ -92,6 +148,26 @@
     owner: root
     group: root
     mode: "0644"
+
+- name: Record the grammar case pull.env checksum after the run
+  ansible.builtin.stat:
+    path: /etc/home-server/pull.env
+    get_checksum: true
+  register: bootstrap_grammar_checksum_after
+  changed_when: false
+
+- name: Save the grammar case pull.env checksums
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_grammar_case.name }}/{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - content: "{{ bootstrap_grammar_checksum_before.stat.checksum }}"
+      dest: pull-env.sha256.before
+    - content: "{{ bootstrap_grammar_checksum_after.stat.checksum }}"
+      dest: pull-env.sha256.after
 
 - name: Snapshot the grammar case run's stub logs
   ansible.builtin.slurp:

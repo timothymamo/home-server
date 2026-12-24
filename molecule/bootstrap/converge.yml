@@ -18,43 +18,60 @@
       HOME_SERVER_REPO=https://example.com/example/home-server.git
       HOME_SERVER_REF=
       HOME_SERVER_PLAYBOOK=playbooks/site.yml
+    bootstrap_empty_ref_first_step_pull_env: |
+      HOME_SERVER_REPO=https://example.com/old/home-server.git
+      HOME_SERVER_REF=
+      HOME_SERVER_PLAYBOOK=playbooks/site.yml
+    bootstrap_comment_blank_pull_env: |
+      HOME_SERVER_REPO=https://example.com/example/home-server.git
+      # a comment line
+
+      HOME_SERVER_REF=main
+      HOME_SERVER_PLAYBOOK=playbooks/site.yml
     bootstrap_grammar_cases:
       - name: continuation
-        content: "HOME_SERVER_REF=v1.2.3\nFOO=x\\\nHOME_SERVER_REF=main\n"
-        value_token: "v1.2.3"
+        content: "HOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\nFOO=x\\\nHOME_SERVER_REF=main\n"
         line_token: "FOO=x\\"
       - name: unterminated-quote
-        content: "HOME_SERVER_REF=v1.2.3\nFOO=\"x\nHOME_SERVER_REF=main\n\"\n"
-        value_token: "v1.2.3"
+        content: "FOO=\"x\nHOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\n\"\n"
         line_token: "FOO=\"x"
-      - name: bare-cr-inline
-        content: "HOME_SERVER_REF=main\nFOO=x\rHOME_SERVER_REF=v1.2.3\n"
-        value_token: "v1.2.3"
-        line_token: "HOME_SERVER_REF=v1.2.3"
-      - name: bare-cr-line-start
-        content: "HOME_SERVER_REF=main\n\rHOME_SERVER_REF=v1.2.3\n"
-        value_token: "v1.2.3"
-        line_token: "HOME_SERVER_REF=v1.2.3"
       - name: leading-tab
-        content: "HOME_SERVER_REF=v1.2.3\n\tHOME_SERVER_REF=main\n"
-        value_token: "v1.2.3"
-        line_token: "HOME_SERVER_REF=main"
+        content: "HOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\n\tHOME_SERVER_REF=main\n"
+        line_token: "\tHOME_SERVER_REF=main"
       - name: export
-        content: "HOME_SERVER_REF=v1.2.3\nexport HOME_SERVER_REF=main\n"
-        value_token: "v1.2.3"
+        content: "HOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\nexport HOME_SERVER_REF=main\n"
         line_token: "export HOME_SERVER_REF=main"
       - name: quoted
-        content: "HOME_SERVER_REF=v1.2.3\nHOME_SERVER_REF=\"main\"\n"
-        value_token: "v1.2.3"
+        content: "HOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\nHOME_SERVER_REF=\"main\"\n"
         line_token: "HOME_SERVER_REF=\"main\""
       - name: trailing-space
-        content: "HOME_SERVER_REF=v1.2.3\nHOME_SERVER_REF=main \n"
-        value_token: "v1.2.3"
-        line_token: "HOME_SERVER_REF=main"
+        content: "HOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\nHOME_SERVER_REF=main \n"
+        line_token: "HOME_SERVER_REF=main "
       - name: playbook-space
-        content: "HOME_SERVER_REF=v1.2.3\nHOME_SERVER_PLAYBOOK = playbooks/host.yml\n"
-        value_token: "v1.2.3"
+        content: "HOME_SERVER_REF=main\nHOME_SERVER_PLAYBOOK = playbooks/host.yml\n"
         line_token: "HOME_SERVER_PLAYBOOK = playbooks/host.yml"
+      - name: comment-backslash
+        content: "HOME_SERVER_REF=main\n# note \\\nHOME_SERVER_PLAYBOOK=playbooks/site.yml\n"
+        line_token: "# note \\"
+      - name: comment-cr
+        content: "HOME_SERVER_REF=main\n# note\rHOME_SERVER_REF=v1.2.3\n"
+        line_token: "# note\\rHOME_SERVER_REF=v1.2.3"
+      - name: playbook-bare
+        content: "HOME_SERVER_REF=main\nHOME_SERVER_PLAYBOOK=site.yml\n"
+        line_token: "HOME_SERVER_PLAYBOOK=site.yml"
+      - name: playbook-traversal
+        content: "HOME_SERVER_REF=main\nHOME_SERVER_PLAYBOOK=playbooks/../host.yml\n"
+        line_token: "HOME_SERVER_PLAYBOOK=playbooks/../host.yml"
+    bootstrap_byte_cases:
+      - name: byte-latin1
+        content_b64: "SE9NRV9TRVJWRVJfUkVGPTAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjcKIyBjYWbpCg=="
+      - name: byte-nul
+        content_b64: "SE9NRV9TRVJWRVJfUkVGPTAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjcKIyBub3RlAAo="
+    bootstrap_missing_env_cases:
+      - name: missing-ref
+        env_name: HOME_SERVER_REF
+      - name: missing-repo
+        env_name: HOME_SERVER_REPO
     bootstrap_stub_commands:
       - apt-get
       - apt
@@ -95,6 +112,8 @@
         - "{{ bootstrap_results_dir }}/short-ref"
         - "{{ bootstrap_results_dir }}/noncanonical-ref"
         - "{{ bootstrap_results_dir }}/empty-ref"
+        - "{{ bootstrap_results_dir }}/empty-ref-first-step"
+        - "{{ bootstrap_results_dir }}/comment-blank"
         - "{{ bootstrap_results_dir }}/pinned"
         - "{{ bootstrap_results_dir }}/host-only"
         - "{{ bootstrap_results_dir }}/pull"
@@ -788,15 +807,237 @@
         mode: "0644"
       loop: "{{ bootstrap_noncanonical_ref_snapshots.results }}"
 
-    # --- Every non-canonical pull.env form on the whole file, including a line ending in a backslash, an
-    # unterminated double quote and a bare CR that systemd's EnvironmentFile parser joins or splits into a
-    # hidden HOME_SERVER_REF, plus each canonical-looking line with the wrong syntax. ---
+    # --- Every non-canonical pull.env form on the whole file, with every HOME_SERVER_REF valid and the faulty
+    # line the only fault: a line ending in a backslash, an unterminated double quote, a CR inside a comment,
+    # each canonical-looking line with the wrong syntax, and each invalid HOME_SERVER_PLAYBOOK. ---
     - name: Run each whole-file pull.env grammar case
       ansible.builtin.include_tasks: tasks/grammar_case.yml
       loop: "{{ bootstrap_grammar_cases }}"
       loop_control:
         loop_var: bootstrap_grammar_case
         label: "{{ bootstrap_grammar_case.name }}"
+
+    # --- The byte allowlist: only printable ASCII (0x20-0x7e), tab and LF are accepted, so a Latin-1 byte or a
+    # NUL in a comment refuses the whole file. ---
+    - name: Run each pull.env byte allowlist case
+      ansible.builtin.include_tasks: tasks/grammar_case.yml
+      loop: "{{ bootstrap_byte_cases }}"
+      loop_control:
+        loop_var: bootstrap_grammar_case
+        label: "{{ bootstrap_grammar_case.name }}"
+
+    # --- An empty HOME_SERVER_REF in pull.env: the first step refuses it before any command runs (D4). ---
+    - name: Start the empty-ref first-step case with clean home-server directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/home-server
+        - /var/lib/home-server
+        - /opt/home-server
+        - /run/home-server
+      changed_when: false
+
+    - name: Create the configuration directory for the empty-ref first-step case
+      ansible.builtin.file:
+        path: /etc/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      changed_when: false
+
+    - name: Pre-seed pull.env with an empty ref for the empty-ref first-step case
+      ansible.builtin.copy:
+        content: "{{ bootstrap_empty_ref_first_step_pull_env }}"
+        dest: /etc/home-server/pull.env
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+
+    - name: Read the seeded empty-ref first-step pull.env
+      ansible.builtin.slurp:
+        src: /etc/home-server/pull.env
+      register: bootstrap_empty_ref_first_step_seed_bytes
+      changed_when: false
+
+    - name: The seeded empty-ref first-step pull.env holds the intended bytes
+      ansible.builtin.assert:
+        that:
+          - >-
+            (bootstrap_empty_ref_first_step_seed_bytes.content | b64decode)
+            == bootstrap_empty_ref_first_step_pull_env
+        fail_msg: "the empty-ref first-step pull.env seed did not hold the intended bytes"
+        quiet: true
+
+    - name: Clear the stub's logs before the empty-ref first-step run
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ bootstrap_log_dir }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - cmd.log
+        - systemd-run.log
+      changed_when: false
+
+    - name: Run the bootstrap script's first step with an empty ref in pull.env
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      register: bootstrap_empty_ref_first_step
+      changed_when: false
+      failed_when: false
+
+    - name: Save the empty-ref first-step run's exit code
+      ansible.builtin.copy:
+        content: "{{ bootstrap_empty_ref_first_step.rc }}"
+        dest: "{{ bootstrap_results_dir }}/empty-ref-first-step/rc"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Save the empty-ref first-step run's output
+      ansible.builtin.copy:
+        content: "{{ (bootstrap_empty_ref_first_step.stdout ~ bootstrap_empty_ref_first_step.stderr) | trim }}"
+        dest: "{{ bootstrap_results_dir }}/empty-ref-first-step/out"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Snapshot the empty-ref first-step run's logs
+      ansible.builtin.slurp:
+        src: "{{ bootstrap_log_dir }}/{{ item }}"
+      loop:
+        - cmd.log
+        - systemd-run.log
+      register: bootstrap_empty_ref_first_step_snapshots
+      changed_when: false
+
+    - name: Save the empty-ref first-step run's logs
+      ansible.builtin.copy:
+        content: "{{ item.content | b64decode }}"
+        dest: "{{ bootstrap_results_dir }}/empty-ref-first-step/{{ item.item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ bootstrap_empty_ref_first_step_snapshots.results }}"
+
+    # --- A valid # comment line and an empty line in pull.env: the first step accepts the file and keeps both. ---
+    - name: Start the comment-blank case with clean home-server directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/home-server
+        - /var/lib/home-server
+        - /opt/home-server
+        - /run/home-server
+      changed_when: false
+
+    - name: Create the configuration directory for the comment-blank case
+      ansible.builtin.file:
+        path: /etc/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      changed_when: false
+
+    - name: Seed a pull.env with a valid comment and empty line for the comment-blank case
+      ansible.builtin.copy:
+        content: "{{ bootstrap_comment_blank_pull_env }}"
+        dest: /etc/home-server/pull.env
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+
+    - name: Read the seeded comment-blank pull.env
+      ansible.builtin.slurp:
+        src: /etc/home-server/pull.env
+      register: bootstrap_comment_blank_seed_bytes
+      changed_when: false
+
+    - name: The seeded comment-blank pull.env holds the intended bytes
+      ansible.builtin.assert:
+        that:
+          - >-
+            (bootstrap_comment_blank_seed_bytes.content | b64decode)
+            == bootstrap_comment_blank_pull_env
+        fail_msg: "the comment-blank pull.env seed did not hold the intended bytes"
+        quiet: true
+
+    - name: Clear the stub's logs before the comment-blank run
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ bootstrap_log_dir }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - cmd.log
+        - systemd-run.log
+        - ansible-pull.log
+      changed_when: false
+
+    - name: Run the bootstrap script's first step for the comment-blank case
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      register: bootstrap_comment_blank_run
+      changed_when: false
+      failed_when: false
+
+    - name: Save the comment-blank run's exit code
+      ansible.builtin.copy:
+        content: "{{ bootstrap_comment_blank_run.rc }}"
+        dest: "{{ bootstrap_results_dir }}/comment-blank/rc"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Save the comment-blank run's output
+      ansible.builtin.copy:
+        content: "{{ (bootstrap_comment_blank_run.stdout ~ bootstrap_comment_blank_run.stderr) | trim }}"
+        dest: "{{ bootstrap_results_dir }}/comment-blank/out"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Snapshot the comment-blank run's files
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /etc/home-server/pull.env
+        - "{{ bootstrap_log_dir }}/systemd-run.log"
+      register: bootstrap_comment_blank_snapshots
+      changed_when: false
+
+    - name: Save the comment-blank run's files
+      ansible.builtin.copy:
+        content: "{{ item.content | b64decode }}"
+        dest: "{{ bootstrap_results_dir }}/comment-blank/{{ item.item | basename }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ bootstrap_comment_blank_snapshots.results }}"
+
+    # --- A missing required line after a good first step: --pull refuses it before any command runs. ---
+    - name: Run each missing required pull.env line case with --pull
+      ansible.builtin.include_tasks: tasks/pull_missing_env_case.yml
+      loop: "{{ bootstrap_missing_env_cases }}"
+      loop_control:
+        loop_var: bootstrap_missing_env_case
+        label: "{{ bootstrap_missing_env_case.name }}"
 
     # --- An empty HOME_SERVER_REF in pull.env after a good first step: --pull refuses it before any command. ---
     - name: Start the empty-ref case with clean home-server directories

@@ -1,55 +1,80 @@
 ---
 # Applies the pull role to the instance, then checks the cases it must accept or refuse while keeping the
-# converged state in place: the compound pull_interval 1h30min accepted, a tag ref, a short SHA and a
-# non-canonical HOME_SERVER_REF line in pull.env refused (D4 and the canonical pull.env grammar), and a zero
-# run timeout and an unescaped % in the notify command refused. Every seed and restore reports no change, so
-# the idempotence run starts from the same state and reports no change.
+# converged state in place: the compound pull_interval 1h30min accepted, a tag ref, a short SHA, an empty ref
+# and a non-canonical HOME_SERVER_REF line in pull.env refused (D4 and the canonical pull.env grammar), a zero
+# run timeout, a bad variable and an unescaped % in the notify command refused, and every whole-file pull.env
+# grammar rule pinned with the faulty line the only fault. Every seed and restore reports no change, so the
+# idempotence run starts from the same state and reports no change.
 - name: Converge
   hosts: all
   gather_facts: false
   vars:
+    pull_env_fixture_dir: /var/tmp/pull-env-fixture
+    pull_env_comment_blank: |
+      HOME_SERVER_REPO=https://example.com/example/home-server.git
+      # a comment line
+
+      HOME_SERVER_REF=main
+      HOME_SERVER_PLAYBOOK=playbooks/site.yml
     pull_env_grammar_cases:
       - name: continuation
-        content: "HOME_SERVER_REF=v1.2.3\nFOO=x\\\nHOME_SERVER_REF=main\n"
-        value_token: "v1.2.3"
+        content: "HOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\nFOO=x\\\nHOME_SERVER_REF=main\n"
         line_token: "FOO=x\\"
       - name: unterminated-quote
-        content: "HOME_SERVER_REF=v1.2.3\nFOO=\"x\nHOME_SERVER_REF=main\n\"\n"
-        value_token: "v1.2.3"
+        content: "FOO=\"x\nHOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\n\"\n"
         line_token: "FOO=\"x"
-      - name: bare-cr-inline
-        content: "HOME_SERVER_REF=main\nFOO=x\rHOME_SERVER_REF=v1.2.3\n"
-        value_token: "v1.2.3"
-        line_token: "HOME_SERVER_REF=v1.2.3"
-      - name: bare-cr-line-start
-        content: "HOME_SERVER_REF=main\n\rHOME_SERVER_REF=v1.2.3\n"
-        value_token: "v1.2.3"
-        line_token: "HOME_SERVER_REF=v1.2.3"
       - name: leading-tab
-        content: "HOME_SERVER_REF=v1.2.3\n\tHOME_SERVER_REF=main\n"
-        value_token: "v1.2.3"
-        line_token: "HOME_SERVER_REF=main"
+        content: "HOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\n\tHOME_SERVER_REF=main\n"
+        line_token: "\tHOME_SERVER_REF=main"
       - name: export
-        content: "HOME_SERVER_REF=v1.2.3\nexport HOME_SERVER_REF=main\n"
-        value_token: "v1.2.3"
+        content: "HOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\nexport HOME_SERVER_REF=main\n"
         line_token: "export HOME_SERVER_REF=main"
       - name: quoted
-        content: "HOME_SERVER_REF=v1.2.3\nHOME_SERVER_REF=\"main\"\n"
-        value_token: "v1.2.3"
+        content: "HOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\nHOME_SERVER_REF=\"main\"\n"
         line_token: "HOME_SERVER_REF=\"main\""
       - name: trailing-space
-        content: "HOME_SERVER_REF=v1.2.3\nHOME_SERVER_REF=main \n"
-        value_token: "v1.2.3"
-        line_token: "HOME_SERVER_REF=main"
+        content: "HOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\nHOME_SERVER_REF=main \n"
+        line_token: "HOME_SERVER_REF=main "
       - name: playbook-space
-        content: "HOME_SERVER_REF=v1.2.3\nHOME_SERVER_PLAYBOOK = playbooks/host.yml\n"
-        value_token: "v1.2.3"
+        content: "HOME_SERVER_REF=main\nHOME_SERVER_PLAYBOOK = playbooks/host.yml\n"
         line_token: "HOME_SERVER_PLAYBOOK = playbooks/host.yml"
-      - name: empty-ref
-        content: "HOME_SERVER_REF=\nHOME_SERVER_PLAYBOOK=playbooks/site.yml\n"
-        value_token: "HOME_SERVER_REF="
-        line_token: "HOME_SERVER_REF="
+      - name: comment-backslash
+        content: "HOME_SERVER_REF=main\n# note \\\nHOME_SERVER_PLAYBOOK=playbooks/site.yml\n"
+        line_token: "# note \\"
+      - name: comment-cr
+        content: "HOME_SERVER_REF=main\n# note\rHOME_SERVER_REF=v1.2.3\n"
+        line_token: "# note\\rHOME_SERVER_REF=v1.2.3"
+      - name: playbook-bare
+        content: "HOME_SERVER_REF=main\nHOME_SERVER_PLAYBOOK=site.yml\n"
+        line_token: "HOME_SERVER_PLAYBOOK=site.yml"
+      - name: playbook-traversal
+        content: "HOME_SERVER_REF=main\nHOME_SERVER_PLAYBOOK=playbooks/../host.yml\n"
+        line_token: "HOME_SERVER_PLAYBOOK=playbooks/../host.yml"
+    pull_env_byte_cases:
+      - name: byte-latin1
+        content_b64: "SE9NRV9TRVJWRVJfUkVGPTAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjcKIyBjYWbpCg=="
+      - name: byte-nul
+        content_b64: "SE9NRV9TRVJWRVJfUkVGPTAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjcKIyBub3RlAAo="
+    pull_variable_case_defaults:
+      pull_repo_url: https://example.com/example/home-server.git
+      pull_ref: main
+      pull_playbook: playbooks/site.yml
+    pull_variable_cases:
+      - name: ref-trailing-newline
+        pull_ref: "main\n"
+      - name: playbook-trailing-newline
+        pull_playbook: "playbooks/site.yml\n"
+      - name: repo-url-with-space
+        pull_repo_url: "https://example.com/bad path/home-server.git"
   tasks:
+    - name: Create the byte fixture directory
+      ansible.builtin.file:
+        path: "{{ pull_env_fixture_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
     # --- Role variable checks: a compound time span accepted, a zero run timeout (TimeoutStartSec=0 means no
     # timeout in systemd) and an unescaped % (expanded by systemd itself) refused at the variable-check task. ---
     - name: The pull role accepts pull_interval 1h30min in its variable check
@@ -132,14 +157,86 @@
         fail_msg: >-
           the pull role must reject an unescaped % in pull_notify_command in its variable check
 
+    - name: The pull role refuses each bad variable value
+      ansible.builtin.include_tasks: tasks/variable_case.yml
+      loop: "{{ pull_variable_cases }}"
+      loop_control:
+        loop_var: pull_variable_case
+        label: "{{ pull_variable_case.name }}"
+
+    - name: The pull role rejects each bad variable value in its variable check and names the failed task
+      ansible.builtin.assert:
+        that:
+          - pull_variable_case_results[item.name].rejected | bool
+          - >-
+            pull_variable_case_results[item.name].failed_task
+            == "Check the pull role's variables"
+        fail_msg: >-
+          the pull role must reject {{ item.name }} in its variable check
+      loop: "{{ pull_variable_cases }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: The variable check failure message names pull_repo_url's value when the URL is the fault
+      ansible.builtin.assert:
+        that:
+          - >-
+            pull_variable_case_results['repo-url-with-space'].error
+            is search('https://example\\.com/bad path/home-server\\.git')
+        fail_msg: >-
+          the pull role's variable-check failure message must name pull_repo_url's value when the URL is the
+          fault
+
     - name: Read the converged pull.env before the refusal checks
       ansible.builtin.slurp:
         src: /etc/home-server/pull.env
       register: pull_env_good
 
-    # --- Every non-canonical pull.env form on the whole file, including a line ending in a backslash, an
-    # unterminated double quote and a bare CR that systemd's EnvironmentFile parser joins or splits into a
-    # hidden HOME_SERVER_REF, plus each canonical-looking line with the wrong syntax. ---
+    # --- A valid # comment line and an empty line in pull.env: the role accepts the file. ---
+    - name: Seed a pull.env with a valid comment and empty line
+      ansible.builtin.copy:
+        content: "{{ pull_env_comment_blank }}"
+        dest: /etc/home-server/pull.env
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+
+    - name: The pull role accepts a pull.env with a valid comment and empty line
+      block:
+        - name: Apply the pull role against the comment and empty-line pull.env
+          ansible.builtin.include_role:
+            name: pull
+
+        - name: Record that the pull role accepted the comment and empty-line pull.env
+          ansible.builtin.set_fact:
+            pull_env_comment_blank_accepted: true
+      rescue:
+        - name: Record that the pull role rejected the comment and empty-line pull.env
+          ansible.builtin.set_fact:
+            pull_env_comment_blank_accepted: false
+            pull_env_comment_blank_error: "{{ ansible_failed_result.msg | default('') }}"
+      always:
+        - name: Restore the good pull.env after the comment and empty-line check
+          ansible.builtin.copy:
+            content: "{{ pull_env_good.content | b64decode }}"
+            dest: /etc/home-server/pull.env
+            owner: root
+            group: root
+            mode: "0644"
+          changed_when: false
+
+    - name: The pull role accepts the comment and empty-line pull.env
+      ansible.builtin.assert:
+        that:
+          - pull_env_comment_blank_accepted | default(false) | bool
+        fail_msg: >-
+          the pull role must accept a pull.env with a valid # comment line and an empty line:
+          {{ pull_env_comment_blank_error | default('') }}
+
+    # --- Every non-canonical pull.env form on the whole file, with every HOME_SERVER_REF valid and the
+    # offending line the only fault: a line ending in a backslash, an unterminated double quote, a CR inside a
+    # comment, each canonical-looking line with the wrong syntax, and each invalid HOME_SERVER_PLAYBOOK. ---
     - name: The pull role refuses every non-canonical whole-file pull.env form
       ansible.builtin.include_tasks: tasks/pull_env_grammar.yml
       loop: "{{ pull_env_grammar_cases }}"
@@ -147,20 +244,40 @@
         loop_var: pull_env_case
         label: "{{ pull_env_case.name }}"
 
-    - name: The pull role rejects every non-canonical pull.env form and names the value or line
+    - name: The pull role rejects every non-canonical pull.env form and names the offending line
       ansible.builtin.assert:
         that:
           - pull_env_case_results[item.name].rejected | bool
           - >-
             pull_env_case_results[item.name].failed_task
             == 'Check the ref and playbook already in pull.env'
-          - >-
-            (item.value_token in pull_env_case_results[item.name].error)
-            or (item.line_token in pull_env_case_results[item.name].error)
+          - item.line_token in pull_env_case_results[item.name].error
         fail_msg: >-
           the pull role must refuse the {{ item.name }} pull.env form in its kept-pull.env check, naming the
-          value or the offending line
+          offending line
       loop: "{{ pull_env_grammar_cases }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    # --- The byte allowlist: only printable ASCII (0x20-0x7e), tab and LF are accepted, so a Latin-1 byte or a
+    # NUL in a comment refuses the whole file. ---
+    - name: The pull role refuses each pull.env with a byte outside the allowlist
+      ansible.builtin.include_tasks: tasks/pull_env_grammar.yml
+      loop: "{{ pull_env_byte_cases }}"
+      loop_control:
+        loop_var: pull_env_case
+        label: "{{ pull_env_case.name }}"
+
+    - name: The pull role rejects each pull.env with a byte outside the allowlist
+      ansible.builtin.assert:
+        that:
+          - pull_env_case_results[item.name].rejected | bool
+          - >-
+            pull_env_case_results[item.name].failed_task
+            == 'Check the ref and playbook already in pull.env'
+        fail_msg: >-
+          the pull role must refuse the {{ item.name }} pull.env in its kept-pull.env check
+      loop: "{{ pull_env_byte_cases }}"
       loop_control:
         label: "{{ item.name }}"
 
@@ -318,3 +435,52 @@
             '0123456' in (pull_short_sha_error | default(''))
         fail_msg: >-
           the pull role must refuse the short SHA 0123456 in its kept-pull.env check, naming the key and value
+
+    # --- An empty HOME_SERVER_REF in pull.env (D4: main or a full 40-hex commit SHA only). ---
+    - name: Seed an empty HOME_SERVER_REF in pull.env
+      ansible.builtin.copy:
+        content: >-
+          {{ (pull_env_good.content | b64decode)
+             | regex_replace('(?m)^HOME_SERVER_REF=.*$', 'HOME_SERVER_REF=') }}
+        dest: /etc/home-server/pull.env
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+
+    - name: The pull role refuses an empty HOME_SERVER_REF already in pull.env
+      block:
+        - name: Apply the pull role against the empty ref
+          ansible.builtin.include_role:
+            name: pull
+
+        - name: Record that the pull role accepted the empty ref
+          ansible.builtin.set_fact:
+            pull_empty_ref_rejected: false
+      rescue:
+        - name: Record that the pull role rejected the empty ref, the failed task and its message
+          ansible.builtin.set_fact:
+            pull_empty_ref_rejected: true
+            pull_empty_ref_failed_task: "{{ ansible_failed_task.name }}"
+            pull_empty_ref_error: "{{ ansible_failed_result.msg | default('') }}"
+      always:
+        - name: Restore the good pull.env after the empty ref check
+          ansible.builtin.copy:
+            content: "{{ pull_env_good.content | b64decode }}"
+            dest: /etc/home-server/pull.env
+            owner: root
+            group: root
+            mode: "0644"
+          changed_when: false
+
+    - name: The pull role rejects an empty HOME_SERVER_REF in its pull.env check and names the value token
+      ansible.builtin.assert:
+        that:
+          - pull_empty_ref_rejected | default(false) | bool
+          - >-
+            pull_empty_ref_failed_task | default('')
+            == 'Check the ref and playbook already in pull.env'
+          - >-
+            'HOME_SERVER_REF=' in (pull_empty_ref_error | default(''))
+        fail_msg: >-
+          the pull role must refuse HOME_SERVER_REF= in its kept-pull.env check, naming the empty value

@@ -96,13 +96,13 @@ networks and environment: the mapping above holds. The rest:
 | `/etc/cron.daily/dietpi`, `dietpi-*` units, DietPi RAMlog (`/var/log` on a 50 MB tmpfs) | DietPi's own maintenance; logs lost at each reboot | Dropped with DietPi: Debian keeps `/var/log` on disk, which fail2ban's sshd jail and the backup's logs want |
 | `fake-hwclock` and its timer | Saves the clock for boards without a real-time clock | Dropped: the host has one |
 | `fstrim.timer`, `dpkg-db-backup.timer`, `e2scrub_all` | Debian's defaults | Kept as Debian installs them; no role |
-| `smbd` and `nmbd` (the `samba` package), enabled | An SMB server on the host, which no Compose service and no script mentions | Not carried over unless the maintainer says what it serves (#6) |
-| `iperf3` server, enabled | A network speed test server listening on the home network | Not carried over as a service (#6) |
-| `rpcbind` and `nfs-client.target`, enabled | Pulled in by `nfs-common` (D7), with no NFS mount | `nfs-common` stays (D7); #6 says whether `rpcbind` stays enabled |
-| Packages installed by hand beyond the old list | Admin tools, firmware, a speed test CLI from a vendor repository | Listed in #6 for the maintainer to keep or drop (D7 keeps the old list) |
+| `smbd` and `nmbd` (the `samba` package), enabled | An SMB server on the host, which no Compose service and no script mentions; it holds only Debian's default shares (`[homes]`, `[printers]`, `[print$]`), with no connection, no locked file and only empty per-client logs | Dropped ([A10](decisions.md#answers-to-the-plans-open-points)): `samba` is not installed (#6) |
+| `iperf3` server, enabled | A network speed test server listening on the home network | The `iperf3` client is kept, its server disabled (A11, #6) |
+| `rpcbind` and `nfs-client.target`, enabled | Pulled in by `nfs-common` (D7), with no NFS mount | `nfs-common` stays (D7); `rpcbind` and its socket are disabled (A11, #6) |
+| Packages installed by hand beyond the old list | Admin tools, firmware, a speed test CLI from a vendor repository | The admin tools join `packages_base`; the Wi-Fi firmware, `samba`, the vendor's `speedtest` CLI and DietPi's own packages are dropped; microcode and Ethernet firmware are the installer's (A12, #6) |
 | `vm.swappiness=1`, a `ping_group_range` and a `kernel.printk` setting | DietPi's defaults (no swap on the old host) | Not carried over (the new host has the installer's swap volume and Debian's default `vm.swappiness`, #6); wg-easy's sysctls stay per container in its service, as today |
 | `/etc/docker/daemon.json`: Docker's data on DietPi's userdata folder, `journald` log driver, `log-level` `warn` | Docker's settings | Debian's default data root (`/var/lib/docker`, nothing restored from it); the log driver and level in `docker_daemon_options` (#10) |
-| Two anonymous Docker volumes | Paths an image declares as a volume that the old file does not bind-mount | Not backed up today and lost with the reinstall; the cut-over checks which container uses each before the final backup (#16) |
+| Two anonymous Docker volumes | Paths an image declares as a volume that the old file does not bind-mount, InfluxDB's configuration folder `/etc/influxdb2` among them | Not backed up today and lost with the reinstall; the cut-over checks which container uses each before the final backup (#16). InfluxDB's is mounted from `${APPDATA}/influxdb2-config` on the new host (#12), and the cut-over copies the old volume's content into it |
 | sshd: port 22, keys only, **root login permitted** | SSH | `ssh` (#6) forbids root login ([defect 13](#defects-of-the-old-setup-that-the-migration-fixes)) |
 | The router's forwards: 443 (TCP) and the WireGuard port (UDP) to the host, nothing else | The exposure | Unchanged: they are the [security model's list](security-model.md#the-routers-port-forwards) |
 
@@ -120,8 +120,9 @@ Found while reading the old repository. Each is fixed by the role or stack named
 5. The iptables rules between Docker networks are not persistent and pick the networks by grepping routes.
    (Dropped; shared external networks.)
 6. The backup passes `--rsh` to a local copy, has a stray `file.txt` argument, `exit -1`, and copies the live
-   InfluxDB and SQLite databases while they are written. (`backup`: it stops the services that write a
-   database for the copy and starts them after, per D16(a).)
+   InfluxDB and SQLite databases while they are written; InfluxDB's configuration folder, an anonymous
+   volume, is not copied at all. (`backup`: it stops the services that write a database for the copy and
+   starts them after, per D16(a); #12 mounts InfluxDB's configuration folder from appdata.)
 7. The fstab comment says the SMB credentials file does not work and a username and password go in the line
    itself. (`mounts`: a root-only credentials file with systemd mount units.)
 8. Several variables the Compose file reads are missing from `.env-example` (the ACME e-mail, the WireGuard
@@ -130,8 +131,9 @@ Found while reading the old repository. Each is fixed by the role or stack named
 9. The gluetun WireGuard private key is read from a variable named for a token. (The media stack names it
    for what it is.)
 10. Telegraf runs with a hard-coded Docker group ID. (Read from the host's facts.)
-11. The Traefik dashboard is served without authentication on plain HTTP. (The proxy stack turns it off; turned
-    on, it is a name reached only at home or over the VPN: [exposure](security-model.md#exposure).)
+11. The Traefik dashboard is served without authentication on plain HTTP. (The proxy stack keeps it on only
+    during the migration, as a name reached only at home or over the VPN, and the cut-over turns it off a
+    week later: [exposure](security-model.md#exposure), A3.)
 12. The vim plugins and their manager are cloned at whatever their default branch holds. (`dotfiles`, pinned.)
 
 Found in the maintainer's inventory of the mini-PC:
@@ -143,11 +145,17 @@ Found in the maintainer's inventory of the mini-PC:
     the `forward` hook instead (Docker's `DOCKER-USER` chain is empty): the bans block nothing. (The proxy
     stack's fail2ban action, #11.)
 15. gluetun publishes its HTTP proxy, Shadowsocks, Transmission's web UI and peer port, and one more port
-    on every address of the host, so any device at home reaches them without Traefik. (The media stack, #13.)
+    on every address of the host, so any device at home reaches them without Traefik. (The media stack
+    publishes none of them, A9, #13.)
 16. Authelia runs as uid 1000 and InfluxDB's image as its own uid 1000, the admin user's uid on the new host.
     (`${PUID}:${PGID}`, #11, #12.)
 17. The live `.env` holds variables that nothing reads: the WireGuard password (the running wg-easy release
     keeps its login in its own data), a commented-out WireGuard device, and Home Assistant's InfluxDB
-    values, which the Compose file never passes. (Not carried over; #11, #12.)
+    values, which the Compose file never passes. (Not carried over; #11, #12. The maintainer rotates the
+    WireGuard password all the same, A16, #16.)
 18. Home Assistant's device is `/dev/ttyACM0`, a name the kernel can give another USB serial device.
     (`HA_SERIAL_DEVICE`, a `/dev/serial/by-id/` path, #14.)
+
+The risks among these that the maintainer asked about (root login over SSH, fail2ban's bans, no host
+firewall, secret files readable by every user, the InfluxDB backup) are answered one by one, with what is
+left of each, in the [security model](security-model.md#the-old-hosts-risks-and-their-answers).

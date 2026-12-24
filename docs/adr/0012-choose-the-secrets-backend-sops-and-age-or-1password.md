@@ -93,7 +93,8 @@ service that uses it). The detail:
   console ([Install Debian on the host](../guides/install-debian.md)); the script then uses it and creates
   none. tmpfs can be swapped out: the key's protection at rest is the host's disk itself, which holds its
   plaintext copy in `/etc/home-server/age.key`. A new host's private key is backed up the same way, streamed
-  into 1Password, never printed to a terminal. The host's private key never leaves the host except as a
+  into 1Password, never printed to a terminal: the maintainer keeps that copy as the identity's backup
+  (answer A6 of the [design](../design/decisions.md#answers-to-the-plans-open-points), 2026-12-24). The host's private key never leaves the host except as a
   backup in the maintainer's 1Password. Recipients in `.sops.yaml` at the repository root: the host's and
   the maintainer's.
 - Only the maintainer changes `.sops.yaml` and the `*.sops.yaml` files, in commits of their own (CLAUDE.md,

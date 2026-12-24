@@ -19,7 +19,7 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
 
 | | In scope | Out of scope |
 |---|---|---|
-| `docker` | Packages at pinned versions, Engine 28.0 or later from Docker's own apt repository (D6, with a Renovate comment), `daemon.json` (log rotation), a drop-in with `RequiresMountsFor=` the shares, `docker_users` in the `docker` group, empty by default (D15) | Rootless Docker; the socket proxies themselves (services of the proxy stack, #11, and of the monitoring stack, #12, per D13(a)) |
+| `docker` | Packages at pinned versions, Engine 28.0 or later from Docker's own apt repository (D6, with a Renovate comment), `daemon.json` (the `journald` log driver, A14), a drop-in with `RequiresMountsFor=` the shares, `docker_users` in the `docker` group, empty by default (D15) | Rootless Docker; the socket proxies themselves (services of the proxy stack, #11, and of the monitoring stack, #12, per D13(a)) |
 | `compose_stacks` | Shared networks, copying stacks, rendering `.env` (`0600`), rendering stack secrets as files beside it where a stack asks for one (`compose_stacks_secret_files`), creating the allowlist's writable folder (`PLEX_TRANSCODE_DIR`: owner and mode per the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist), failing on a symlink), `docker_compose_v2` per stack in order, `compose_stacks_absent`; `/srv/appdata` itself (`compose_stacks_appdata_root`: root, the appdata group, `0750`, per the [ownership plan](../docs/design/ownership.md#appdata)) | Any real stack (#11 onwards); a `hello` test stack lives under `molecule/` only |
 | Dependency | `community.docker` in `requirements.yml`, with the reason in the commit | Other collections |
 
@@ -27,7 +27,8 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
 
 - [ ] Given the `docker` scenario, then `docker-ce` (from Docker's apt repository, D6) and the Compose plugin are
   installed at `docker_version` and `docker_compose_version`, `docker compose version` runs, and
-  `/etc/docker/daemon.json` holds `docker_daemon_options`; the role asserts `docker_version` is 28.0 or later
+  `/etc/docker/daemon.json` holds `docker_daemon_options`, whose default sets `log-driver` to `journald`
+  and `log-level` to `warn` (A14); the role asserts `docker_version` is 28.0 or later
   (before 28.0, a port published on `127.0.0.1` is reachable from the LAN segment, which the design's
   loopback-only rule depends on).
 - [ ] Then `/etc/systemd/system/docker.service.d/10-home-server.conf` has `RequiresMountsFor=` with each path
@@ -84,8 +85,8 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
   userdata folder, uses the `journald` log driver and the `warn` log level. The new host keeps Debian's
   default data root (`/var/lib/docker`: images are pulled again, nothing is restored from it), and
   `docker_daemon_options` defaults to the `journald` driver with the `warn` level, as today: journald
-  rotates the logs itself, so the role's "log rotation" is journald's own limits. Choosing `json-file` with
-  `max-size`/`max-file` instead is this PRD's first milestone's to record, with the reason.
+  rotates the logs itself, so the role's "log rotation" is journald's own limits. Decided by the maintainer
+  ([A14](../docs/design/decisions.md#answers-to-the-plans-open-points)): journald, not `json-file`.
 - The shared networks keep today's names and `media-net`'s pinned subnet, the one subnet SABnzbd's
   trusted-proxy setting relies on. The other networks take Docker's automatic subnets, as today. In
   `inventories/example/` that pinned subnet is `198.51.100.0/24`, a documentation range other than the home

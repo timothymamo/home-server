@@ -21,7 +21,7 @@ change and rotate one; the agents and the tests never need the backend.
 |---|---|---|
 | SOPS and age | `community.sops` in `requirements.yml`, the vars plugin enabled in `ansible.cfg`, the variable names of the roles built before it (#5 and #6; the admin password hash is the first secret) in `inventories/example/`, since #7 and every later PRD name their own; `bootstrap.sh`'s key step: it uses `/etc/home-server/age.key` when the maintainer has copied it there, streamed over `ssh` (a reinstall, [install guide](../docs/guides/install-debian.md#copy-the-age-identity)), checking owner root and mode `0400` and never overwriting it, or else generates the host's age identity (post-quantum if the pinned `sops` accepts it, else X25519), prints its public key and stops; installing `age` and a pinned `sops`; CLAUDE.md's "Never commit real data" rule reworded for encrypted values ([ADR 0015](../docs/adr/0015-keep-the-real-host-values-with-the-secrets.md)); by the maintainer, in commits of their own: `.sops.yaml` with the recipients and `inventories/home/host_vars/homeserver/secrets.sops.yaml` with the values | Encrypting the stacks' secrets (each stack's PRD names its own; the maintainer encrypts them); 1Password (rejected in ADR 0012) |
 | CI | A workflow under `.github/workflows/` (a later `.github` change, in this PRD's wiring milestone) with two checks made required on `main`: every value in every `*.sops.yaml` is encrypted; a PR that changes `.sops.yaml` or a `*.sops.yaml` fails unless the maintainer opened it and signed every commit that touches one (the one exception: a web-flow merge commit by the maintainer that brings `main`'s version of each encrypted file in unchanged), checked from the base branch's copy of the workflow. The workflow file added to CODEOWNERS. The guide recommends a pre-commit hook on the maintainer's machine running the same encrypted-values check | Checks on the maintainer's machine beyond that hook |
-| Guides and bootstrap | The [Add a secret](../docs/guides/add-a-secret.md) guide made exact; the bootstrap guide's key step; `bootstrap.sh --pull` running its first run through `systemd-run` with `SOPS_AGE_KEY_FILE` | Rotating the agents' own secrets ([ADR 0006](../docs/adr/0006-keep-the-host-secrets-for-one-command-and-the-1password-token-out-of-what-it-starts.md)) |
+| Guides and bootstrap | The [Add a secret](../docs/guides/add-a-secret.md) guide made exact; the bootstrap guide's key step, including the copy of a new identity in 1Password (A6); `bootstrap.sh --pull` running its first run through `systemd-run` with `SOPS_AGE_KEY_FILE` | Rotating the agents' own secrets ([ADR 0006](../docs/adr/0006-keep-the-host-secrets-for-one-command-and-the-1password-token-out-of-what-it-starts.md)) |
 
 ## Acceptance criteria
 
@@ -71,6 +71,14 @@ change and rotate one; the agents and the tests never need the backend.
   `ansible-pull`; it never reads a key from the terminal or its arguments; and `--pull` runs the first run
   through `systemd-run --wait --pipe --collect` with `-p Environment=SOPS_AGE_KEY_FILE=/etc/home-server/age.key`,
   under the pull services' lock.
+- [ ] Then the bootstrap guide ([Bootstrap a host](../docs/guides/bootstrap-a-host.md)) and the
+  [Add a secret](../docs/guides/add-a-secret.md) guide's key section have the step that backs up a newly
+  generated host identity (A6): right after `bootstrap.sh` prints the public key and stops, and before the
+  maintainer registers that key in `.sops.yaml`, the maintainer stores a copy of the private key in
+  1Password, streamed from the host over `ssh` into 1Password (`op`), never shown in a terminal, copied to a
+  clipboard or written to a file on the way; and then confirms that the copy in 1Password matches the host's
+  public key (`age-keygen -y` on the copy, read back the same way, prints the key `bootstrap.sh` printed).
+  `bootstrap.sh` itself never sends the key anywhere: the copy is the maintainer's step.
 - [ ] Then the plan notes which `sops` release is pinned and whether it accepts age's
   post-quantum recipients, and the identity type follows from it.
 - [ ] The maintainer's apply: an `ansible-pull` run on the host sets the admin user's password hash from the
@@ -94,6 +102,15 @@ change and rotate one; the agents and the tests never need the backend.
   values encrypted with the secrets, [ADR 0015](../docs/adr/0015-keep-the-real-host-values-with-the-secrets.md))
   and D17 (the maintainer's bypass "for pull requests only", so CI runs and the merge commit is
   web-flow-signed for D5).
+- Answered by the maintainer ([answers](../docs/design/decisions.md#answers-to-the-plans-open-points)):
+  - **A4:** the wiring milestone rewords CLAUDE.md's "Never commit real data" for encrypted values
+    ([ADR 0015](../docs/adr/0015-keep-the-real-host-values-with-the-secrets.md)): accepted.
+  - **A6:** a new host's age identity is generated on the host, as ADR 0012 says, and the maintainer also
+    stores a copy in 1Password as its backup. The step goes into the bootstrap guide and the Add a secret
+    guide with this PRD's wiring milestone (acceptance criterion above); the
+    [secrets page](../docs/design/secrets.md#secrets) states the rule. A reinstall streams that copy back
+    ([install guide](../docs/guides/install-debian.md#copy-the-age-identity)), so without it a reinstall
+    would need a new identity and every encrypted file re-encrypted to it.
 - `SOPS_AGE_KEY_FILE` keeps the key out of environments and command lines, not out of reach of a task running
   as root; review of what reaches `main` remains the control.
 - The maintainer alone creates the key, edits `.sops.yaml` and the encrypted files, in commits of their own

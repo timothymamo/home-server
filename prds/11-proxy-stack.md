@@ -27,8 +27,8 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
 | Files | `stacks/proxy/fail2ban/` (seed script, jails, filter); `stacks/proxy/authelia/access-control.yml` (Authelia's access policy, mounted read-only on `/policy`, never copied into appdata) | |
 | Mounts | `${APPDATA}/<path>` per the design's [appdata layout](../docs/design/compose-stacks.md#appdata-layout) (`traefik`, `traefik-logs`, `authelia`, `fail2ban-lsio`, `fail2ban-ui`, `wireguard`); a named volume for fail2ban's socket folder (the old `config/fail2ban-run`); host paths only from the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist): `AUTH_LOG`, `HOST_MODULES_DIR`, `DOCKER_SOCKET` | |
 | Networks | `proxy-net`, `media-net`, `monitoring-net` as external; `wg` as the stack's own, with its IPv4 and IPv6 subnets and wg-easy's static addresses in them as variables; the stack's own `internal: true` network that only the socket proxy and Traefik join (D13(a)) | |
-| Exposure | The [exposure model](../docs/design/security-model.md#exposure): wg-easy's web UI (`WG_UI_HOST`) and Authelia's portal (`AUTHELIA_HOST`) on the HTTPS entrypoint with a DNS-challenge certificate for those names; every other router on the HTTP entrypoint with the `home-only` middleware; the router's port-forward list | HTTPS on the home-only names (D12(b), a possible later PRD) |
-| Variables | `.env`: `TZ`, `APPDATA`, `PUID`, `PGID` (Authelia's `user:`), `APPDATA_GID` (the appdata gid, the `fail2ban` service's `PGID`; a dedicated uid for its `PUID`, if the first milestone chooses one, is a variable beside it), `DOMAIN`, `HOME_DOMAIN` (the suffix of the names reached only at home or over the VPN), `HOME_SUBNETS` (the home network's and the WireGuard subnets, for `home-only`), `WG_UI_HOST`, `AUTHELIA_HOST`, `ACME_EMAIL`, `DUCKDNS_TOKEN` (secret), `WG_HOST`, `WG_PORT` (UDP, default `51820`), `WG_ALLOWED_IPS`, `WG_DEFAULT_DNS`, `WG_SUBNET_V4`, `WG_SUBNET_V6`, `WG_ADDRESS_V4`, `WG_ADDRESS_V6`, `AUTH_LOG`, `HOST_MODULES_DIR`, `DOCKER_SOCKET`, `DOCKER_HOST` (the socket proxy's `tcp://` address on its internal network, Traefik's Docker endpoint). Secrets passed as files (Compose `secrets:` or `*_FILE`) where an image supports it, listed here | |
+| Exposure | The [exposure model](../docs/design/security-model.md#exposure): wg-easy's web UI (`WG_UI_HOST`, `wg-easy.<domain>`) and Authelia's portal (`AUTHELIA_HOST`, `auth.<domain>`) on the HTTPS entrypoint with the wildcard certificate `*.<domain>` from DuckDNS's DNS challenge (A1); the Traefik dashboard on during the migration, as a home-only name, behind `TRAEFIK_DASHBOARD` (A3); every other router on the HTTP entrypoint with the `home-only` middleware; the router's port-forward list | HTTPS on the home-only names (D12(b), a possible later PRD) |
+| Variables | `.env`: `TZ`, `APPDATA`, `PUID`, `PGID` (Authelia's `user:`), `APPDATA_GID` (the appdata gid, `2001`, A17; the `fail2ban` service's `PGID`; a dedicated uid for its `PUID`, if the first milestone chooses one, is a variable beside it), `DOMAIN` (the maintainer's DuckDNS domain, real data; `example.duckdns.org` in `inventories/example/`), `HOME_DOMAIN` (the suffix of the names reached only at home or over the VPN), `HOME_SUBNETS` (the home network's and the WireGuard subnets, for `home-only`), `WG_UI_HOST` (`wg-easy.<domain>`; example `wg-easy.example.duckdns.org`), `AUTHELIA_HOST` (`auth.<domain>`; example `auth.example.duckdns.org`), `ACME_EMAIL`, `DUCKDNS_TOKEN` (secret, the DNS challenge's), `TRAEFIK_DASHBOARD` (`true` or `false`, default `false`; `true` in the home inventory until a week after the cut-over, A3), `WG_HOST`, `WG_PORT` (UDP, default `51820`), `WG_ALLOWED_IPS`, `WG_DEFAULT_DNS`, `WG_SUBNET_V4`, `WG_SUBNET_V6`, `WG_ADDRESS_V4`, `WG_ADDRESS_V6`, `AUTH_LOG`, `HOST_MODULES_DIR`, `DOCKER_SOCKET`, `DOCKER_HOST` (the socket proxy's `tcp://` address on its internal network, Traefik's Docker endpoint). Secrets passed as files (Compose `secrets:` or `*_FILE`) where an image supports it, listed here | |
 | Renovate | `pinDigests` for the Compose manager in `.github/renovate.json5` | Other Renovate changes |
 
 ## Acceptance criteria
@@ -45,8 +45,11 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
 - [ ] Then the `wg` network's subnets are `${WG_SUBNET_V4}` and `${WG_SUBNET_V6}`, and wg-easy's addresses on
   it are `${WG_ADDRESS_V4}` and `${WG_ADDRESS_V6}`.
 - [ ] Then only two routers are on the HTTPS entrypoint: wg-easy's web UI on `${WG_UI_HOST}` with the
-  Authelia middleware, and Authelia's portal on `${AUTHELIA_HOST}`; their certificate comes from the DNS
-  challenge, and HTTP requests for those two names redirect to HTTPS.
+  Authelia middleware, and Authelia's portal on `${AUTHELIA_HOST}`; their certificate is the wildcard
+  `*.${DOMAIN}` alone (the routers' `tls.domains[0].main` label, no `sans` for the bare domain: DuckDNS holds
+  one TXT record per domain, so the challenge for the bare domain and the wildcard cannot be answered at
+  once), from Traefik's `duckdns` DNS-challenge provider with `DUCKDNS_TOKEN` (A1); and HTTP requests for
+  those two names redirect to HTTPS.
 - [ ] Then every other router (fail2ban-ui, the Traefik dashboard if on) is on the HTTP entrypoint only, on a
   name under `${HOME_DOMAIN}`, with the `home-only` middleware (an IP allowlist of `${HOME_SUBNETS}`) and
   without Authelia; no router with the Authelia middleware is on the HTTP entrypoint (D12(a)).
@@ -77,7 +80,13 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
   `./authelia/access-control.yml:/policy/access-control.yml:ro`.
 - [ ] Then the `authelia` service's `user:` is `${PUID}:${PGID}` (never `1000:1000`, the admin user's uid on
   the new host).
-- [ ] Then the Traefik dashboard is off (`api.dashboard=false`) unless the maintainer's inventory turns it on.
+- [ ] Then the Traefik dashboard is off (`api.dashboard=false`, no dashboard router) unless
+  `TRAEFIK_DASHBOARD` is `true`, which `docker compose config` shows for both values; with `true`, its router
+  is on the HTTP entrypoint only, on a name under `${HOME_DOMAIN}`, with `home-only` and without Authelia
+  (A3: on during the migration, off a week after the cut-over, [#16](16-cut-over-and-decommission.md)). If
+  the dashboard's `api.dashboard` lives in the static configuration in `${APPDATA}/traefik` rather than in
+  the service's command, the first milestone records it, and turning the dashboard off also changes that
+  file (the maintainer's step in #16).
 - [ ] Then no service but Traefik (80, 443) and wg-easy's WireGuard port (`${WG_PORT}`, UDP) publishes a port
   on a non-loopback address: wg-easy's UI and fail2ban-ui bind `127.0.0.1` only, if at all (which holds on
   Docker Engine 28.0 or later, D6).
@@ -125,9 +134,19 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
 - Decided ([design](../docs/design/decisions.md#decisions-for-the-maintainer)): D12(a), plain HTTP for the
   home-only names as an accepted risk ([security model](../docs/design/security-model.md#accepted-risk-plain-http-at-home-and-over-the-vpn));
   D13(a), the socket proxy; D14(a), privileges carried over as accepted debt.
-- Authelia's forward-auth redirects the browser to its own portal, so the portal needs a public HTTPS name
-  too (`AUTHELIA_HOST`), or a path under wg-easy's name if Authelia's subpath setting allows it; this PRD's
-  first milestone picks one. The certificate covers those names only; a wildcard is D12(b)'s, later.
+- Answered by the maintainer ([answers](../docs/design/decisions.md#answers-to-the-plans-open-points)): A1
+  (the public names and their wildcard certificate), A3 (the dashboard during the migration), A7 (the policy
+  file in `stacks/proxy/authelia/`, accepted), A16 (`WG_PASSWORD` dropped and rotated) and A17
+  (`APPDATA_GID` is `2001`).
+- **The public names (A1).** Authelia's forward-auth redirects the browser to its own portal, so the portal
+  has a public HTTPS name of its own: `auth.<domain>` (`AUTHELIA_HOST`), and wg-easy's UI is
+  `wg-easy.<domain>` (`WG_UI_HOST`), both under the maintainer's DuckDNS domain (`DOMAIN`, real data in the
+  backend). The certificate is the wildcard `*.<domain>` from DuckDNS's DNS challenge, with `DUCKDNS_TOKEN`,
+  which the live `.env` already holds. Only those two names are routed on HTTPS; the home-only names stay on
+  plain HTTP under `HOME_DOMAIN` (D12(a)); D12(b), later, would reuse the same wildcard.
+- **The Traefik dashboard (A3)** is on during the migration (`TRAEFIK_DASHBOARD=true` in the home inventory),
+  a home-only name reached at home or over the VPN only, and turned off a week after the cut-over, once
+  everything works: #16's guide has the step.
 - Authelia's access policy lives in the stack folder so that review and `make test` see it; it needs an
   Authelia release with configuration filters and the `template` filter (`X_AUTHELIA_CONFIG_FILTERS=template`)
   and several configuration files: Authelia 4.38 or later. The first milestone checks the old pinned tag
@@ -173,7 +192,8 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
   - **The live `.env`'s keys, by name**, beyond the old `.env-example`: `ZERO_SSL_EMAIL` (now `ACME_EMAIL`,
     real data), `WG_HOST`, `WG_ALLOWED_IPS` and `WG_DEFAULT_DNS` (same names, real data, not secret).
     `WG_PASSWORD` is in the live `.env` but the Compose file passes it to no service, and `WG_DEVICE` is
-    commented out: neither is carried over. wg-easy's release line in use (15) keeps its login, and much of
+    commented out: neither is carried over. The maintainer rotates the WireGuard password all the same
+    (A16; it is on #16's rotation checklist). wg-easy's release line in use (15) keeps its login, and much of
     its configuration, in its own data (`${APPDATA}/wireguard`, restored as it is), so the acceptance
     criterion's "own password" is that login; the first milestone checks which `WG_*` variables the pinned
     release still reads and drops from `.env` those it ignores. `DUCKDNS_TOKEN` (secret) keeps its name.

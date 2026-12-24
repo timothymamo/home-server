@@ -25,7 +25,7 @@ WireGuard, through Traefik on plain HTTP with their own logins and no Authelia (
 |---|---|---|
 | Services | `influxdb`, `telegraf`, `grafana`, `speedtest-tracker` at the old pinned tags, now with digests; the stack's own filtering Docker socket proxy for Telegraf (D13(a)) | Grafana dashboards (config data) |
 | Files | `stacks/monitoring/telegraf/telegraf.conf` (the old one, output URL changed, `HOST_PROC`/`HOST_SYS` paths, one input for the last-success stamp) | |
-| Mounts | `${APPDATA}/<path>` per the design's [appdata layout](../docs/design/compose-stacks.md#appdata-layout) (`influxdb2`, `grafana`, `speedtest`); host paths only from the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist): `HOST_PROC`, `HOST_SYS`, `HOST_OS_RELEASE`, `LAST_SUCCESS_FILE`, `HOST_ROOTFS` only if the disk input needs it (this PRD says why), and `DOCKER_SOCKET` (mounted by the socket proxy only) | Telegraf's `privileged` (dropped) |
+| Mounts | `${APPDATA}/<path>` per the design's [appdata layout](../docs/design/compose-stacks.md#appdata-layout) (`influxdb2`, `influxdb2-config`, `grafana`, `speedtest`); host paths only from the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist): `HOST_PROC`, `HOST_SYS`, `HOST_OS_RELEASE`, `LAST_SUCCESS_FILE`, `HOST_ROOTFS` only if the disk input needs it (this PRD says why), and `DOCKER_SOCKET` (mounted by the socket proxy only) | Telegraf's `privileged` (dropped) |
 | Networks | `monitoring-net` and `proxy-net` (speedtest-tracker) as external; the stack's own `internal: true` network that only the socket proxy and Telegraf join | A network shared with the proxy stack's socket proxy (no cross-stack dependency, ADR 0011) |
 | Variables | `.env`: `TZ`, `APPDATA`, `PUID`, `PGID`, `TELEGRAF_UID` and `TELEGRAF_GID` (unless the image's own `telegraf` user is used), `HOME_DOMAIN`, `HOST_PROC`, `HOST_SYS`, `HOST_OS_RELEASE`, `HOST_ROOTFS` (if kept), `DOCKER_SOCKET`, `DOCKER_HOST` (the stack's socket proxy's `tcp://` address), `LAST_SUCCESS_FILE`, `INFLUXDB_USER`, `INFLUXDB_PASSWORD` (secret), `TELEGRAF_INFLUXDB_TOKEN` (secret), `TELEGRAF_INFLUXDB_ORG`, `TELEGRAF_INFLUXDB_BUCKET`, the `SPEEDTEST_MAIL_*` values (password secret), `SPEEDTEST_APP_KEY` (secret) | The unused `TELEGRAF_DB_PASSWORD` and `PIHOLE_PASSWORD` (the latter a dummy value in the old repository's history: nothing to rotate) |
 
@@ -50,8 +50,12 @@ WireGuard, through Traefik on plain HTTP with their own logins and no Authelia (
   input needs it, `${HOST_ROOTFS}`, each mounted `:ro`.
 - [ ] Then every image is pinned by tag and digest.
 - [ ] Then the `influxdb` service's `user:` is `${PUID}:${PGID}` (never the image's uid 1000, the admin
-  user's on the new host), and its folder takes the default owner: `influxdb2` is not a path of
-  `backup_restore_ownership_exceptions` in `inventories/example/`.
+  user's on the new host), and its folders take the default owner: neither `influxdb2` nor
+  `influxdb2-config` is a path of `backup_restore_ownership_exceptions` in `inventories/example/`.
+- [ ] Then the `influxdb` service mounts `${APPDATA}/influxdb2` on `/var/lib/influxdb2` (its data) and
+  `${APPDATA}/influxdb2-config` on `/etc/influxdb2` (its configuration), so no path the image declares as a
+  volume is left an anonymous volume: `docker compose config` shows both binds, and the first milestone
+  lists here the volumes the pinned image declares (its `Config.Volumes`), each the target of one of them.
 - [ ] Then every secret whose image reads it from a file is passed as a file, not an environment variable.
 - [ ] Then `telegraf.conf`'s InfluxDB output URL is `http://influxdb:8086`.
 - [ ] Then `telegraf.conf` has a file-age input on the last-success stamp, mounted read-only from
@@ -81,7 +85,8 @@ WireGuard, through Traefik on plain HTTP with their own logins and no Authelia (
 ## Decisions and open questions
 
 - Decided ([design](../docs/design/decisions.md#decisions-for-the-maintainer)): D12(a), plain HTTP at home
-  and over the VPN as an accepted risk, and D13(a), the socket proxy. Telegraf's `privileged` and its `/` mount are not
+  and over the VPN as an accepted risk, and D13(a), the socket proxy. `PUID`:`PGID` is `2000`:`2000` on the
+  host (A17). Telegraf's `privileged` and its `/` mount are not
   left to D14: a privileged container is root on the host, and a uid-0 one with `/` mounted reads the
   backend's key and every `.env`, so this PRD removes both. Telegraf's inputs need only read access to
   `/proc`, `/sys` and the filesystems' usage.
@@ -102,10 +107,16 @@ WireGuard, through Traefik on plain HTTP with their own logins and no Authelia (
 - **InfluxDB runs as `${PUID}:${PGID}`.** Its image runs as its own `influxdb` user, uid 1000, which owns its
   folder today and is the admin user's uid on the new host
   ([ownership plan](../docs/design/ownership.md#accounts-and-groups)); see the
-  [acceptance criterion](#acceptance-criteria) on its `user:` and folder owner. The image also declares
-  `/etc/influxdb2` (its CLI configuration) as a volume the old file does not mount, which may be one of the
-  old host's two anonymous volumes; the cut-over checks (#16). It holds the `influx` CLI's saved connection,
-  which can be made again, not the server's data (`/var/lib/influxdb2`).
+  [acceptance criterion](#acceptance-criteria) on its `user:` and folder owner.
+- **InfluxDB's configuration folder** (a gap found with the maintainer's
+  [answers](../docs/design/decisions.md#answers-to-the-plans-open-points)). The image also declares
+  `/etc/influxdb2` (its configuration, such as the `influx` CLI's saved connections) as a volume the old file
+  does not mount, so on the old host it is an anonymous volume, outside the backup, and it would stay one on
+  the new host. This stack mounts it from `${APPDATA}/influxdb2-config`, a new row of the
+  [appdata layout](../docs/design/compose-stacks.md#appdata-layout), so the backup (#15) holds it with the
+  server's data (`/var/lib/influxdb2`, `${APPDATA}/influxdb2`). The cut-over (#16) copies the old anonymous
+  volume's content into it before the old disk is wiped. Like `influxdb2`, it belongs to `PUID`, the
+  default owner.
 - The live `.env`'s other keys of this stack, by name, match the old `.env-example`: `INFLUXDB_USER`,
   `INFLUXDB_USER_PASSWORD` (now `INFLUXDB_PASSWORD`, secret), `TELEGRAF_INFLUXDB_TOKEN`,
   `TELEGRAF_INFLUXDB_ORG`, `TELEGRAF_INFLUXDB_BUCKET` and the `SPEEDTEST_*` values; `TELEGRAF_DB_PASSWORD`

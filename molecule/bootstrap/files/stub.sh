@@ -10,7 +10,7 @@ stub_dir="${BOOTSTRAP_TEST_BIN:-/opt/bootstrap-test/bin}"
 name="${0##*/}"
 
 mkdir -p "${log_dir}"
-printf '%s\n' "${name} $*" >> "${log_dir}/cmd.log"
+printf '%s LC_ALL=%s %s\n' "${name}" "${LC_ALL-unset}" "$*" >> "${log_dir}/cmd.log"
 
 # systemd-run: record the argv, and whether the restore-pending marker and pull.env exist at this moment.
 if [ "${name}" = "systemd-run" ]; then

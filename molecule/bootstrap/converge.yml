@@ -28,6 +28,10 @@
 
       HOME_SERVER_REF=main
       HOME_SERVER_PLAYBOOK=playbooks/site.yml
+    bootstrap_no_final_lf_pull_env: |-
+      HOME_SERVER_REPO=https://example.com/example/home-server.git
+      HOME_SERVER_REF=main
+      HOME_SERVER_PLAYBOOK=playbooks/site.yml
     bootstrap_grammar_cases:
       - name: continuation
         content: "HOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\nFOO=x\\\nHOME_SERVER_REF=main\n"
@@ -62,11 +66,31 @@
       - name: playbook-traversal
         content: "HOME_SERVER_REF=main\nHOME_SERVER_PLAYBOOK=playbooks/../host.yml\n"
         line_token: "HOME_SERVER_PLAYBOOK=playbooks/../host.yml"
+      - name: single-quote-open
+        content: "FOO='x\nHOME_SERVER_REF=main\n'\n"
+        line_token: "FOO='x"
+      - name: single-quote-in-value
+        content: "HOME_SERVER_REF=main\nFOO=a'b\n"
+        line_token: "FOO=a'b"
+      - name: space-in-value
+        content: "HOME_SERVER_REF=main\nFOO=bar baz\n"
+        line_token: "FOO=bar baz"
+      - name: tab-in-value
+        content: "HOME_SERVER_REF=main\nFOO=bar\tbaz\n"
+        line_token: "FOO=bar\tbaz"
     bootstrap_byte_cases:
       - name: byte-latin1
         content_b64: "SE9NRV9TRVJWRVJfUkVGPTAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjcKIyBjYWbpCg=="
+        line_token: '# caf\xe9'
       - name: byte-nul
         content_b64: "SE9NRV9TRVJWRVJfUkVGPTAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjcKIyBub3RlAAo="
+        line_token: '# note\x00'
+      - name: byte-del
+        content_b64: "SE9NRV9TRVJWRVJfUkVGPTAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjcKIyBub3Rlfwo="
+        line_token: '# note\x7f'
+      - name: byte-c0
+        content_b64: "SE9NRV9TRVJWRVJfUkVGPTAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjcKIyBub3RlAQo="
+        line_token: '# note\x01'
     bootstrap_missing_env_cases:
       - name: missing-ref
         env_name: HOME_SERVER_REF
@@ -114,6 +138,7 @@
         - "{{ bootstrap_results_dir }}/empty-ref"
         - "{{ bootstrap_results_dir }}/empty-ref-first-step"
         - "{{ bootstrap_results_dir }}/comment-blank"
+        - "{{ bootstrap_results_dir }}/no-final-lf"
         - "{{ bootstrap_results_dir }}/pinned"
         - "{{ bootstrap_results_dir }}/host-only"
         - "{{ bootstrap_results_dir }}/pull"
@@ -259,19 +284,22 @@
         group: root
         mode: "0644"
       loop:
+        - cmd.log
         - systemd-run.log
         - systemd-run.marker
         - ansible-pull.log
         - pull.env.at-run
       changed_when: false
 
-    - name: Run the bootstrap script without --pull
+    - name: Run the bootstrap script without --pull under an en_US.UTF-8 locale
       ansible.builtin.command:
         argv:
           - bash
           - "{{ bootstrap_test_dir }}/bootstrap.sh"
       environment:
         PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+        LANG: en_US.UTF-8
+        LC_ALL: en_US.UTF-8
       changed_when: false
 
     - name: Record the age key's checksum after the no-pull run
@@ -291,6 +319,7 @@
       loop:
         - /etc/home-server/pull.env
         - /etc/home-server/age.key
+        - "{{ bootstrap_log_dir }}/cmd.log"
         - "{{ bootstrap_log_dir }}/systemd-run.log"
         - "{{ bootstrap_log_dir }}/ansible-pull.log"
       register: bootstrap_nopull_snapshots
@@ -438,13 +467,15 @@
         mode: "0400"
       changed_when: false
 
-    - name: Run the bootstrap script's first step for the pull case
+    - name: Run the bootstrap script's first step for the pull case under an en_US.UTF-8 locale
       ansible.builtin.command:
         argv:
           - bash
           - "{{ bootstrap_test_dir }}/bootstrap.sh"
       environment:
         PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+        LANG: en_US.UTF-8
+        LC_ALL: en_US.UTF-8
       changed_when: false
 
     - name: Clear the stub's logs before the pull run
@@ -455,13 +486,14 @@
         group: root
         mode: "0644"
       loop:
+        - cmd.log
         - systemd-run.log
         - systemd-run.marker
         - ansible-pull.log
         - pull.env.at-run
       changed_when: false
 
-    - name: Run the bootstrap script with --pull
+    - name: Run the bootstrap script with --pull under an en_US.UTF-8 locale
       ansible.builtin.command:
         argv:
           - bash
@@ -469,6 +501,8 @@
           - --pull
       environment:
         PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+        LANG: en_US.UTF-8
+        LC_ALL: en_US.UTF-8
       changed_when: false
 
     - name: Snapshot the pull run's files
@@ -476,6 +510,7 @@
         src: "{{ item }}"
       loop:
         - /etc/home-server/pull.env
+        - "{{ bootstrap_log_dir }}/cmd.log"
         - "{{ bootstrap_log_dir }}/systemd-run.log"
         - "{{ bootstrap_log_dir }}/systemd-run.marker"
         - "{{ bootstrap_log_dir }}/pull.env.at-run"
@@ -1030,6 +1065,92 @@
         group: root
         mode: "0644"
       loop: "{{ bootstrap_comment_blank_snapshots.results }}"
+
+    # --- A valid pull.env with no final line feed: the first step accepts it. ---
+    - name: Start the no-final-lf case with clean home-server directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/home-server
+        - /var/lib/home-server
+        - /opt/home-server
+        - /run/home-server
+      changed_when: false
+
+    - name: Create the configuration directory for the no-final-lf case
+      ansible.builtin.file:
+        path: /etc/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      changed_when: false
+
+    - name: Seed a valid pull.env with no final line feed for the no-final-lf case
+      ansible.builtin.copy:
+        content: "{{ bootstrap_no_final_lf_pull_env }}"
+        dest: /etc/home-server/pull.env
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+
+    - name: Read the seeded no-final-lf pull.env
+      ansible.builtin.slurp:
+        src: /etc/home-server/pull.env
+      register: bootstrap_no_final_lf_seed_bytes
+      changed_when: false
+
+    - name: The seeded no-final-lf pull.env holds the intended bytes and no final line feed
+      ansible.builtin.assert:
+        that:
+          - >-
+            (bootstrap_no_final_lf_seed_bytes.content | b64decode)
+            == bootstrap_no_final_lf_pull_env
+          - bootstrap_no_final_lf_pull_env is not search('\n$')
+        fail_msg: "the no-final-lf pull.env seed did not hold the intended bytes"
+        quiet: true
+
+    - name: Clear the stub's logs before the no-final-lf run
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ bootstrap_log_dir }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - cmd.log
+        - systemd-run.log
+        - ansible-pull.log
+      changed_when: false
+
+    - name: Run the bootstrap script's first step for the no-final-lf case
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      register: bootstrap_no_final_lf_run
+      changed_when: false
+      failed_when: false
+
+    - name: Save the no-final-lf run's exit code
+      ansible.builtin.copy:
+        content: "{{ bootstrap_no_final_lf_run.rc }}"
+        dest: "{{ bootstrap_results_dir }}/no-final-lf/rc"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Save the no-final-lf run's output
+      ansible.builtin.copy:
+        content: "{{ (bootstrap_no_final_lf_run.stdout ~ bootstrap_no_final_lf_run.stderr) | trim }}"
+        dest: "{{ bootstrap_results_dir }}/no-final-lf/out"
+        owner: root
+        group: root
+        mode: "0644"
 
     # --- A missing required line after a good first step: --pull refuses it before any command runs. ---
     - name: Run each missing required pull.env line case with --pull

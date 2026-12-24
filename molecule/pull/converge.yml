@@ -16,6 +16,10 @@
 
       HOME_SERVER_REF=main
       HOME_SERVER_PLAYBOOK=playbooks/site.yml
+    pull_env_no_final_lf: |-
+      HOME_SERVER_REPO=https://example.com/example/home-server.git
+      HOME_SERVER_REF=main
+      HOME_SERVER_PLAYBOOK=playbooks/site.yml
     pull_env_grammar_cases:
       - name: continuation
         content: "HOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\nFOO=x\\\nHOME_SERVER_REF=main\n"
@@ -50,11 +54,31 @@
       - name: playbook-traversal
         content: "HOME_SERVER_REF=main\nHOME_SERVER_PLAYBOOK=playbooks/../host.yml\n"
         line_token: "HOME_SERVER_PLAYBOOK=playbooks/../host.yml"
+      - name: single-quote-open
+        content: "FOO='x\nHOME_SERVER_REF=main\n'\n"
+        line_token: "FOO='x"
+      - name: single-quote-in-value
+        content: "HOME_SERVER_REF=main\nFOO=a'b\n"
+        line_token: "FOO=a'b"
+      - name: space-in-value
+        content: "HOME_SERVER_REF=main\nFOO=bar baz\n"
+        line_token: "FOO=bar baz"
+      - name: tab-in-value
+        content: "HOME_SERVER_REF=main\nFOO=bar\tbaz\n"
+        line_token: "FOO=bar\tbaz"
     pull_env_byte_cases:
       - name: byte-latin1
         content_b64: "SE9NRV9TRVJWRVJfUkVGPTAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjcKIyBjYWbpCg=="
+        line_token: '# caf\xe9'
       - name: byte-nul
         content_b64: "SE9NRV9TRVJWRVJfUkVGPTAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjcKIyBub3RlAAo="
+        line_token: '# note\x00'
+      - name: byte-del
+        content_b64: "SE9NRV9TRVJWRVJfUkVGPTAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjcKIyBub3Rlfwo="
+        line_token: '# note\x7f'
+      - name: byte-c0
+        content_b64: "SE9NRV9TRVJWRVJfUkVGPTAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjcKIyBub3RlAQo="
+        line_token: '# note\x01'
     pull_variable_case_defaults:
       pull_repo_url: https://example.com/example/home-server.git
       pull_ref: main
@@ -66,6 +90,8 @@
         pull_playbook: "playbooks/site.yml\n"
       - name: repo-url-with-space
         pull_repo_url: "https://example.com/bad path/home-server.git"
+      - name: repo-url-trailing-newline
+        pull_repo_url: "https://example.com/example/home-server.git\n"
   tasks:
     - name: Create the byte fixture directory
       ansible.builtin.file:
@@ -234,6 +260,64 @@
           the pull role must accept a pull.env with a valid # comment line and an empty line:
           {{ pull_env_comment_blank_error | default('') }}
 
+    # --- A valid pull.env with no final line feed: the role accepts it. ---
+    - name: Seed a valid pull.env with no final line feed
+      ansible.builtin.copy:
+        content: "{{ pull_env_no_final_lf }}"
+        dest: /etc/home-server/pull.env
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+
+    - name: Read the seeded no-final-lf pull.env
+      ansible.builtin.slurp:
+        src: /etc/home-server/pull.env
+      register: pull_env_no_final_lf_seed_bytes
+      changed_when: false
+
+    - name: The seeded no-final-lf pull.env holds the intended bytes and no final line feed
+      ansible.builtin.assert:
+        that:
+          - >-
+            (pull_env_no_final_lf_seed_bytes.content | b64decode)
+            == pull_env_no_final_lf
+          - pull_env_no_final_lf is not search('\n$')
+        fail_msg: "the no-final-lf pull.env seed did not hold the intended bytes"
+        quiet: true
+
+    - name: The pull role accepts a valid pull.env with no final line feed
+      block:
+        - name: Apply the pull role against the no-final-lf pull.env
+          ansible.builtin.include_role:
+            name: pull
+
+        - name: Record that the pull role accepted the no-final-lf pull.env
+          ansible.builtin.set_fact:
+            pull_env_no_final_lf_accepted: true
+      rescue:
+        - name: Record that the pull role rejected the no-final-lf pull.env
+          ansible.builtin.set_fact:
+            pull_env_no_final_lf_accepted: false
+            pull_env_no_final_lf_error: "{{ ansible_failed_result.msg | default('') }}"
+      always:
+        - name: Restore the good pull.env after the no-final-lf check
+          ansible.builtin.copy:
+            content: "{{ pull_env_good.content | b64decode }}"
+            dest: /etc/home-server/pull.env
+            owner: root
+            group: root
+            mode: "0644"
+          changed_when: false
+
+    - name: The pull role accepts a pull.env with no final line feed
+      ansible.builtin.assert:
+        that:
+          - pull_env_no_final_lf_accepted | default(false) | bool
+        fail_msg: >-
+          the pull role must accept a valid pull.env with no final line feed:
+          {{ pull_env_no_final_lf_error | default('') }}
+
     # --- Every non-canonical pull.env form on the whole file, with every HOME_SERVER_REF valid and the
     # offending line the only fault: a line ending in a backslash, an unterminated double quote, a CR inside a
     # comment, each canonical-looking line with the wrong syntax, and each invalid HOME_SERVER_PLAYBOOK. ---
@@ -275,8 +359,10 @@
           - >-
             pull_env_case_results[item.name].failed_task
             == 'Check the ref and playbook already in pull.env'
+          - item.line_token in pull_env_case_results[item.name].error
         fail_msg: >-
-          the pull role must refuse the {{ item.name }} pull.env in its kept-pull.env check
+          the pull role must refuse the {{ item.name }} pull.env in its kept-pull.env check, naming the
+          rendered offending line
       loop: "{{ pull_env_byte_cases }}"
       loop_control:
         label: "{{ item.name }}"

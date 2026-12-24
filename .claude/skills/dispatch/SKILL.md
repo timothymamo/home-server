@@ -31,6 +31,8 @@ These names come from the work itself:
 | `<repo>` | The repository root's directory name |
 | `<name>`, `<unit>` | The name a unit was dispatched under |
 | `<unit dir>` | The unit's dispatch worktree, `<repo>-dispatch-<name>` |
+| `<overview>` | A PR's overview in the Telegram digest: at most six words, never its detail (Notify the maintainer) |
+| `<sentence>` | A decision's or a blocker's overview in the Telegram digest: one short sentence, never its detail (Notify the maintainer) |
 
 ## Rules
 
@@ -184,6 +186,48 @@ review it again from scratch with `<release flow>`, because the release tooling 
 Everything the maintainer needs to read (runbooks, reviews, branch lists, issue drafts) goes into
 `<notes dir>`, and its absolute path goes into the reply. Never put a credential there.
 
+## Notify the maintainer
+
+The maintainer's Telegram digest is the current state of what waits on
+them, not a log: one entry per PR waiting to be merged and one per open decision, which the notifier sends at
+the weekday slots 10:00, 12:00, 14:00, 16:00 and 18:00 Europe/Amsterdam, plus the immediate entries, sent
+within five minutes (the next tick, at most three per tick) from 10:00 to before 18:00 on a weekday, and
+otherwise leading the next slot's message. Keep it current with exactly one
+call of the installed notifier at each of these, the text in the shape shown:
+
+| When | Call |
+|---|---|
+| A PR verified and reported ready for merge | `/usr/local/lib/home-server/notify/notify.sh queue pr <n> "<overview>"` |
+| A decision the maintainer must make, on a PR or an issue | `/usr/local/lib/home-server/notify/notify.sh queue decision <n> pr "<sentence>"` or `... queue decision <n> issue "<sentence>"` |
+| A blocker (below) | `/usr/local/lib/home-server/notify/notify.sh queue blocker "<sentence>"` |
+| Ready for the restart or rebuild the maintainer asked for (Restart and rebuild) | `/usr/local/lib/home-server/notify/notify.sh queue restart-ready` |
+| The maintainer merged (or closed) PR <n> | `/usr/local/lib/home-server/notify/notify.sh resolve pr <n>` |
+| The maintainer answered the decision on PR or issue <n> | `/usr/local/lib/home-server/notify/notify.sh resolve decision <n> pr` or `... resolve decision <n> issue` |
+
+- A **blocker** is one of: a CI job that failed again after its one re-run; a unit stuck on something only
+  the maintainer can fix; the audit's publish failing twice; a full disk; a free slot that cannot be used
+  because waiting PRs block every queued item. A decision is not a blocker.
+- **An idle slot** is that fifth blocker: a slot is free (fewer than `<unit limit>` units running) and every
+  approved queue item waits on a waiting PR: it needs that PR merged, touches the same files, or
+  `<review limit>` is reached. The text names the free slots and the PR numbers, never a branch or unit
+  name, e.g. `1 free slot idle: next items wait for PR #838 to merge`. Queue it once per situation, and
+  again only when the number of free slots or the blocking PRs change. It does not apply to an empty queue,
+  held or parked items, or items waiting for a decision (those are decisions). Check for it at every unit
+  close, merge, queue change and stall check.
+- Queuing the same PR or the same decision again replaces its entry, so queue again when its overview
+  changes, and resolve it as soon as it is merged or answered: an entry left open is sent at every slot.
+- Nothing else goes to Telegram: unit restarts, other CI moments, the audit's and releases' outcomes and
+  the brief file are not queued (the notifier refuses the old kinds with exit 2).
+- A text is one line of at most 200 characters of letters, digits, spaces and `#.,:;()/_+=-`, a PR's at
+  most six words; the notifier refuses anything else (exit 2).
+- Never put in a text a secret, a finding's detail, a file's content, a branch or unit name, or anything
+  from a unit's report.
+- While notifications are off the notifier queues nothing and says so on stderr: that is no error, and
+  the switch is the maintainer's (`notify.sh on`, `off`, `status`). Never turn it on or off, never run
+  `send` or `test`, and never read the notifier's files.
+- On exit 1 from `queue` or `resolve` (the notifier's lock stayed taken), call it again once, a minute
+  later.
+- The queue and resolve calls are all: the VM's timer sends. Units never notify.
 
 ## Restart and rebuild
 
@@ -194,5 +238,6 @@ Everything the maintainer needs to read (runbooks, reviews, branch lists, issue 
 - Before the machine the deck runs on is rebuilt or resized, confirm no unit is mid-task, check that the
   memory directory holds no credential or customer data, then back it up to `<notes dir>`. Memory is lost
   with the machine and is keyed by the checkout's path. Once ready, say so in your reply to the maintainer.
+  Also queue `restart-ready` (Notify the maintainer).
 
 If `.claude/skills/dispatch/PROJECT.md` exists, read it too before you start: it holds this project's own rules for this skill, and they apply with the ones above.

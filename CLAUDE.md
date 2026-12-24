@@ -83,6 +83,11 @@ runs except the container image `molecule/driver/Containerfile` pins by digest.
 - Tests are [molecule](https://docs.ansible.com/projects/molecule/) scenarios, `molecule/<scenario>/`: `converge.yml`
   applies the role or playbook to a container, `verify.yml` asserts on the result with Ansible's own modules.
 - Every scenario must be idempotent: molecule converges twice, and the second run must report no change.
+- The coder runs the scenarios. They need the VM's container runtime, which the sandbox of the pi roles does
+  not hold (Multi-agent workflow): the tester and the reviewer cannot run `molecule`, `make test` or
+  `make check`, never try another way to start a container, and report none of that as a finding. The tester
+  writes a scenario and lints it (`make lint`); the coder runs it, confirms that it fails for the right reason
+  before it implements, and confirms that it passes (`make check`).
 - The instances are containers the driver playbooks in `molecule/driver/` start and remove. Never a real host,
   a VM of its own or a cloud instance (Project rules).
 - Default tests never need credentials, a vault password or an inventory of real machines. They fetch only the

@@ -10,7 +10,7 @@ stub_dir="${BOOTSTRAP_TEST_BIN:-/opt/bootstrap-test/bin}"
 name="${0##*/}"
 
 mkdir -p "${log_dir}"
-printf '%s LC_ALL=%s %s\n' "${name}" "${LC_ALL-unset}" "$*" >> "${log_dir}/cmd.log"
+printf '%s LC_ALL=%s umask=%s %s\n' "${name}" "${LC_ALL-unset}" "$(umask)" "$*" >> "${log_dir}/cmd.log"
 
 # ansible-core's CLI refuses to start unless the locale's encoding is UTF-8, so the stub refuses too: an Ansible
 # CLI called on the C locale fails here as it would on the host.

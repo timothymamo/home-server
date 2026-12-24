@@ -322,6 +322,47 @@
       loop_control:
         label: "{{ item.name }}"
 
+    - name: Every first-step apt-get call saw umask 022 and git, pip and ansible-galaxy saw umask 077
+      ansible.builtin.assert:
+        that:
+          - item.log | trim != ''
+          - (item.log).splitlines() | select('match', '^apt-get ') | list | length > 0
+          - (item.log).splitlines() | select('match', '^git ') | list | length > 0
+          - (item.log).splitlines() | select('match', '^pip ') | list | length > 0
+          - (item.log).splitlines() | select('match', '^ansible-galaxy ') | list | length > 0
+          - >-
+            (item.log).splitlines()
+            | select('match', '^apt-get ')
+            | reject('search', '\\bumask=0022(?: |$)') | list | length == 0
+          - >-
+            (item.log).splitlines()
+            | select('match', '^(git|pip|ansible-galaxy) ')
+            | reject('search', '\\bumask=0077(?: |$)') | list | length == 0
+        fail_msg: >-
+          bootstrap.sh must run apt-get under umask 022 so packages' maintainer scripts create world-readable
+          files, while git, pip and ansible-galaxy keep umask 077 for what the script writes
+      loop:
+        - name: no-pull
+          log: >-
+            {{ verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/cmd.log'] }}
+        - name: comment-blank
+          log: >-
+            {{ verify_bootstrap_files['/opt/bootstrap-test/results/comment-blank/cmd.log'] }}
+        - name: no-final-lf
+          log: >-
+            {{ verify_bootstrap_files['/opt/bootstrap-test/results/no-final-lf/cmd.log'] }}
+        - name: no-key
+          log: >-
+            {{ verify_bootstrap_files['/opt/bootstrap-test/results/no-key/cmd.log'] }}
+        - name: pinned
+          log: >-
+            {{ verify_bootstrap_files['/opt/bootstrap-test/results/pinned/cmd.log'] }}
+        - name: max-size
+          log: >-
+            {{ verify_bootstrap_files['/opt/bootstrap-test/results/max-size/cmd.log'] }}
+      loop_control:
+        label: "{{ item.name }}"
+
     - name: The --pull run's stub call saw LC_ALL=C and ran systemd-run
       ansible.builtin.assert:
         that:

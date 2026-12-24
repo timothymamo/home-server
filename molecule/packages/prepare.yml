@@ -1,0 +1,57 @@
+---
+# Builds the starting state the packages role must cope with: /etc/network/interfaces holding an inet6 stanza
+# for eth0 beside its inet dhcp stanza, /etc/dhcpcd.conf as the installer's dhcpcd-base leaves it, and an
+# iperf3.service enable symlink as Debian's package creates with the package.
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Ensure the network configuration directory exists
+      ansible.builtin.file:
+        path: /etc/network
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Seed /etc/network/interfaces with the installer's DHCP and IPv6 stanzas
+      ansible.builtin.copy:
+        content: |
+          auto lo
+          iface lo inet loopback
+
+          auto eth0
+          iface eth0 inet dhcp
+
+          allow-hotplug eth0
+          iface eth0 inet6 auto
+        dest: /etc/network/interfaces
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Seed /etc/dhcpcd.conf as the installer leaves it
+      ansible.builtin.copy:
+        content: |
+          # /etc/dhcpcd.conf: seeded by the packages scenario
+        dest: /etc/dhcpcd.conf
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Ensure the multi-user wants directory exists
+      ansible.builtin.file:
+        path: /etc/systemd/system/multi-user.target.wants
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Seed the iperf3 server's enable symlink that Debian creates with the package
+      ansible.builtin.file:
+        src: /usr/lib/systemd/system/iperf3.service
+        dest: /etc/systemd/system/multi-user.target.wants/iperf3.service
+        state: link
+        force: true
+        owner: root
+        group: root

@@ -1,0 +1,269 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars:
+    verify_packages_uplink_interface: eth0
+    verify_d7_packages:
+      - nfs-common
+      - cifs-utils
+      - rsync
+      - mailutils
+      - build-essential
+      - vim
+      - zsh
+      - zsh-autosuggestions
+      - zsh-syntax-highlighting
+      - fonts-powerline
+      - rsyslog
+    verify_a12_packages:
+      - curl
+      - wget
+      - git
+      - gpg
+      - htop
+      - traceroute
+      - iperf3
+      - ethtool
+      - hdparm
+      - usbutils
+      - pciutils
+      - bash-completion
+      - zstd
+    verify_sysctl_keys:
+      - net.ipv6.conf.all.accept_ra
+      - net.ipv6.conf.default.accept_ra
+      - "net.ipv6.conf.{{ verify_packages_uplink_interface }}.accept_ra"
+    verify_unit_paths:
+      - /etc/systemd/system/multi-user.target.wants/rsyslog.service
+      - /etc/systemd/system/rpcbind.service
+      - /etc/systemd/system/rpcbind.socket
+      - /etc/systemd/system/iperf3.service
+      - /etc/systemd/system/multi-user.target.wants/iperf3.service
+      - /etc/localtime
+  tasks:
+    - name: Read the packages role's defaults
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../roles/packages/defaults/main.yml"
+        name: packages_role_defaults
+
+    - name: Packages_base holds every package of D7 and every A12 admin tool
+      ansible.builtin.assert:
+        that:
+          - item in packages_role_defaults.packages_base
+        fail_msg: "packages_base is missing {{ item }}"
+      loop: "{{ verify_d7_packages + verify_a12_packages }}"
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Packages_base drops samba and the vendor's speedtest CLI
+      ansible.builtin.assert:
+        that:
+          - "'samba' not in packages_role_defaults.packages_base"
+          - "'speedtest' not in packages_role_defaults.packages_base"
+
+    - name: Gather the installed package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Every package in packages_base is installed
+      ansible.builtin.assert:
+        that:
+          - item in ansible_facts.packages
+        fail_msg: "package {{ item }} is not installed"
+      loop: "{{ packages_role_defaults.packages_base }}"
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Unattended-upgrades is installed
+      ansible.builtin.assert:
+        that:
+          - "'unattended-upgrades' in ansible_facts.packages"
+
+    - name: Stat the unit links and the time zone symlink
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: "{{ verify_unit_paths }}"
+      register: verify_packages_stats
+
+    - name: Map the stats by path
+      ansible.builtin.set_fact:
+        verify_packages_stats_by_path: >-
+          {{ verify_packages_stats_by_path | default({})
+             | combine({item.item: item.stat}) }}
+      loop: "{{ verify_packages_stats.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Read the rsyslog enable symlink target
+      ansible.builtin.command:
+        argv:
+          - readlink
+          - /etc/systemd/system/multi-user.target.wants/rsyslog.service
+      register: verify_rsyslog_link
+      changed_when: false
+      failed_when: false
+
+    - name: Rsyslog is enabled for multi-user.target
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_packages_stats_by_path['/etc/systemd/system/multi-user.target.wants/rsyslog.service'].islnk
+          - verify_rsyslog_link.rc == 0
+          - (verify_rsyslog_link.stdout | trim) is search('rsyslog\.service$')
+
+    - name: Read the rpcbind mask symlink targets
+      ansible.builtin.command:
+        argv:
+          - readlink
+          - "{{ item }}"
+      loop:
+        - /etc/systemd/system/rpcbind.service
+        - /etc/systemd/system/rpcbind.socket
+      register: verify_rpcbind_links
+      changed_when: false
+      failed_when: false
+
+    - name: Rpcbind.service and rpcbind.socket are masked while nfs-common stays installed
+      ansible.builtin.assert:
+        that:
+          - "'nfs-common' in ansible_facts.packages"
+          - verify_packages_stats_by_path['/etc/systemd/system/rpcbind.service'].islnk
+          - verify_packages_stats_by_path['/etc/systemd/system/rpcbind.socket'].islnk
+          - item.rc == 0
+          - (item.stdout | trim) == '/dev/null'
+        fail_msg: "{{ item.item }} is not a mask symlink to /dev/null"
+      loop: "{{ verify_rpcbind_links.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Read the iperf3 mask symlink target
+      ansible.builtin.command:
+        argv:
+          - readlink
+          - /etc/systemd/system/iperf3.service
+      register: verify_iperf3_mask
+      changed_when: false
+      failed_when: false
+
+    - name: Iperf3.service is masked or disabled while the iperf3 client stays installed
+      ansible.builtin.assert:
+        that:
+          - "'iperf3' in ansible_facts.packages"
+          - >-
+            (verify_iperf3_mask.rc == 0 and (verify_iperf3_mask.stdout | trim) == '/dev/null')
+            or not verify_packages_stats_by_path['/etc/systemd/system/multi-user.target.wants/iperf3.service'].exists
+
+    - name: Read the localtime symlink target
+      ansible.builtin.command:
+        argv:
+          - readlink
+          - -m
+          - /etc/localtime
+      register: verify_localtime_link
+      changed_when: false
+      failed_when: false
+
+    - name: /etc/localtime is a symlink to the configured time zone
+      ansible.builtin.assert:
+        that:
+          - verify_packages_stats_by_path['/etc/localtime'].islnk
+          - verify_localtime_link.rc == 0
+          - (verify_localtime_link.stdout | trim) == '/usr/share/zoneinfo/' ~ packages_timezone
+
+    - name: List the apt configuration drop-ins
+      ansible.builtin.find:
+        paths: /etc/apt/apt.conf.d
+        file_type: file
+        hidden: true
+      register: verify_apt_conf_files
+
+    - name: Read the apt configuration drop-ins
+      ansible.builtin.slurp:
+        src: "{{ item.path }}"
+      loop: "{{ verify_apt_conf_files.files }}"
+      register: verify_apt_conf_slurps
+
+    - name: Map the apt configuration drop-ins by path
+      ansible.builtin.set_fact:
+        verify_apt_conf: >-
+          {{ verify_apt_conf | default({})
+             | combine({item.item.path: (item.content | b64decode)}) }}
+      loop: "{{ verify_apt_conf_slurps.results }}"
+      loop_control:
+        label: "{{ item.item.path }}"
+
+    - name: Check each apt configuration drop-in for an active security origin pattern
+      ansible.builtin.set_fact:
+        verify_apt_security_configured: >-
+          {{ verify_apt_security_configured | default(false)
+             or (
+               (item.value is search('(?m)^\s*Origins-Pattern\b'))
+               and (item.value.splitlines()
+                    | reject('match', '^\s*(//|#)')
+                    | select('search', '-security')
+                    | list | length > 0)
+             ) }}
+      loop: "{{ verify_apt_conf | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+
+    - name: Unattended upgrades are configured for security updates
+      ansible.builtin.assert:
+        that:
+          - "'/etc/apt/apt.conf.d/20auto-upgrades' in verify_apt_conf"
+          - >-
+            verify_apt_conf['/etc/apt/apt.conf.d/20auto-upgrades']
+            is search('(?m)^\s*APT::Periodic::Unattended-Upgrade\s+"1";\s*$')
+          - verify_apt_security_configured | default(false) | bool
+
+    - name: Read the IPv6 sysctl drop-in, network interfaces and dhcpcd configuration
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /etc/sysctl.d/60-home-server-ipv6.conf
+        - /etc/network/interfaces
+        - /etc/dhcpcd.conf
+      register: verify_network_slurps
+
+    - name: Decode the network configuration files
+      ansible.builtin.set_fact:
+        verify_ipv6_sysctl: >-
+          {{ (verify_network_slurps.results
+              | selectattr('item', 'equalto', '/etc/sysctl.d/60-home-server-ipv6.conf')
+              | map(attribute='content') | first | b64decode) }}
+        verify_network_interfaces: >-
+          {{ (verify_network_slurps.results | selectattr('item', 'equalto', '/etc/network/interfaces')
+              | map(attribute='content') | first | b64decode) }}
+        verify_dhcpcd_conf: >-
+          {{ (verify_network_slurps.results | selectattr('item', 'equalto', '/etc/dhcpcd.conf')
+              | map(attribute='content') | first | b64decode) }}
+
+    - name: The IPv6 sysctl drop-in disables accept_ra for all, default and the uplink
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_ipv6_sysctl
+            is search('(?m)^\s*' ~ (item | regex_escape) ~ '\s*=\s*0\s*$')
+        fail_msg: "the sysctl drop-in does not set {{ item }} = 0"
+      loop: "{{ verify_sysctl_keys }}"
+      loop_control:
+        label: "{{ item }}"
+
+    - name: /etc/network/interfaces keeps the IPv4 stanza and holds no IPv6 stanza for the uplink
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_network_interfaces
+            is search('(?m)^\s*iface\s+' ~ (verify_packages_uplink_interface | regex_escape)
+            ~ '\s+inet\s+dhcp\s*$')
+          - >-
+            verify_network_interfaces
+            is not search('(?m)^\s*iface\s+' ~ (verify_packages_uplink_interface | regex_escape)
+            ~ '\s+inet6\b')
+
+    - name: Dhcpcd is configured without IPv6
+      ansible.builtin.assert:
+        that:
+          - verify_dhcpcd_conf is search('(?m)^\s*noipv6rs\s*$')
+          - verify_dhcpcd_conf is search('(?m)^\s*noipv6\s*$')

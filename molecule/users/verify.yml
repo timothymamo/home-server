@@ -1,0 +1,278 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars:
+    users_admin_name: admin
+    users_admin_password_hash: '$5$homeserversalt$RW0ZqZNzUUze/aAPPDEGUXqaeNH/UqRXqyPxsHEabW4'
+    verify_getent_lookups:
+      - { name: admin, database: passwd, key: "{{ users_admin_name }}" }
+      - { name: service, database: passwd, key: "{{ users_service_name }}" }
+      - { name: service_group, database: group, key: "{{ users_service_gid }}" }
+      - { name: appdata_group, database: group, key: "{{ users_appdata_group }}" }
+      - { name: uid_472, database: passwd, key: "472" }
+      - { name: uid_911, database: passwd, key: "911" }
+      - { name: gid_472, database: group, key: "472" }
+      - { name: gid_911, database: group, key: "911" }
+    verify_reserved_images:
+      - { number: "472", name: img-grafana, passwd_key: uid_472, group_key: gid_472 }
+      - { number: "911", name: img-lsio, passwd_key: uid_911, group_key: gid_911 }
+  tasks:
+    - name: Look up the accounts and groups with getent
+      ansible.builtin.command:
+        argv:
+          - getent
+          - "{{ item.database }}"
+          - "{{ item.key }}"
+      loop: "{{ verify_getent_lookups }}"
+      register: verify_getent
+      changed_when: false
+      failed_when: false
+
+    - name: Map the getent results by lookup name
+      ansible.builtin.set_fact:
+        verify_getent_lines: >-
+          {{ verify_getent_lines | default({})
+             | combine({item.item.name: {
+                  'rc': item.rc,
+                  'lines': (item.stdout | default('')).splitlines()}}) }}
+      loop: "{{ verify_getent.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+
+    - name: Read the admin user's and the service account's group names
+      ansible.builtin.command:
+        argv:
+          - id
+          - -nG
+          - "{{ item }}"
+      loop:
+        - "{{ users_admin_name }}"
+        - "{{ users_service_name }}"
+      register: verify_id_groups
+      changed_when: false
+      failed_when: false
+
+    - name: Record the group name lists
+      ansible.builtin.set_fact:
+        verify_admin_groups: "{{ (verify_id_groups.results[0].stdout | default('')).split() }}"
+        verify_service_groups: "{{ (verify_id_groups.results[1].stdout | default('')).split() }}"
+
+    - name: Read the admin user's numeric group ids
+      ansible.builtin.command:
+        argv:
+          - id
+          - -G
+          - "{{ users_admin_name }}"
+      register: verify_admin_gids
+      changed_when: false
+      failed_when: false
+
+    - name: Record the admin user's numeric group ids
+      ansible.builtin.set_fact:
+        verify_admin_gids_list: "{{ (verify_admin_gids.stdout | default('')).split() | map('int') | list }}"
+
+    - name: The admin user exists with the installer's uid
+      ansible.builtin.assert:
+        that:
+          - verify_getent_lines.admin.rc == 0
+          - verify_getent_lines.admin.lines | length == 1
+          - (verify_getent_lines.admin.lines[0].split(':')[2] | int) == 1000
+
+    - name: The admin user has the configured shell and groups and is in the appdata group
+      ansible.builtin.assert:
+        that:
+          - verify_getent_lines.admin.lines[0].split(':')[6] == users_admin_shell
+          - verify_id_groups.results[0].rc == 0
+          - users_admin_groups | difference(verify_admin_groups) | length == 0
+          - users_appdata_group in verify_admin_groups
+
+    - name: The service account has the configured uid, primary gid and nologin shell
+      ansible.builtin.assert:
+        that:
+          - verify_getent_lines.service.rc == 0
+          - verify_getent_lines.service.lines | length == 1
+          - (verify_getent_lines.service.lines[0].split(':')[2] | int) == (users_service_uid | int)
+          - (verify_getent_lines.service.lines[0].split(':')[3] | int) == (users_service_gid | int)
+          - verify_getent_lines.service.lines[0].split(':')[6] == '/usr/sbin/nologin'
+
+    - name: The service account's primary group exists with users_service_gid
+      ansible.builtin.assert:
+        that:
+          - verify_getent_lines.service_group.rc == 0
+          - verify_getent_lines.service_group.lines | length == 1
+          - (verify_getent_lines.service_group.lines[0].split(':')[2] | int) == (users_service_gid | int)
+
+    - name: The service account is in no sudo, docker or appdata group
+      ansible.builtin.assert:
+        that:
+          - verify_id_groups.results[1].rc == 0
+          - "'sudo' not in verify_service_groups"
+          - "'docker' not in verify_service_groups"
+          - users_appdata_group not in verify_service_groups
+
+    - name: The service account's uid differs from the admin's and its gid from every group of the admin's
+      ansible.builtin.assert:
+        that:
+          - verify_admin_gids.rc == 0
+          - >-
+            (verify_getent_lines.service.lines[0].split(':')[2] | int)
+            != (verify_getent_lines.admin.lines[0].split(':')[2] | int)
+          - (verify_getent_lines.service.lines[0].split(':')[3] | int) not in verify_admin_gids_list
+
+    - name: The appdata group exists with users_appdata_gid and differs from users_service_gid
+      ansible.builtin.assert:
+        that:
+          - verify_getent_lines.appdata_group.rc == 0
+          - verify_getent_lines.appdata_group.lines | length == 1
+          - >-
+            (verify_getent_lines.appdata_group.lines[0].split(':')[2] | int)
+            == (users_appdata_gid | int)
+          - (users_appdata_gid | int) != (users_service_gid | int)
+
+    - name: The reserved image uids are single locked system accounts with nologin shells and groups of the same number
+      ansible.builtin.assert:
+        that:
+          - verify_getent_lines[item.passwd_key].rc == 0
+          - verify_getent_lines[item.passwd_key].lines | length == 1
+          - verify_getent_lines[item.passwd_key].lines[0].split(':')[0] == item.name
+          - (verify_getent_lines[item.passwd_key].lines[0].split(':')[2] | int) == (item.number | int)
+          - verify_getent_lines[item.passwd_key].lines[0].split(':')[6] == '/usr/sbin/nologin'
+          - verify_getent_lines[item.group_key].rc == 0
+          - verify_getent_lines[item.group_key].lines | length == 1
+          - verify_getent_lines[item.group_key].lines[0].split(':')[0] == item.name
+          - (verify_getent_lines[item.group_key].lines[0].split(':')[2] | int) == (item.number | int)
+      loop: "{{ verify_reserved_images }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Read /etc/shadow
+      ansible.builtin.slurp:
+        src: /etc/shadow
+      register: verify_shadow_slurp
+
+    - name: Map the shadow password fields by account name
+      ansible.builtin.set_fact:
+        verify_shadow_fields: >-
+          {{ verify_shadow_fields | default({})
+             | combine({(item.split(':')[0]): (item.split(':')[1] | default(''))}) }}
+      loop: "{{ (verify_shadow_slurp.content | b64decode).splitlines() }}"
+      loop_control:
+        label: "{{ item.split(':')[0] }}"
+      when: item is match('^[^:]+:')
+
+    - name: The admin user's shadow password field holds users_admin_password_hash
+      ansible.builtin.assert:
+        that:
+          - verify_shadow_fields[users_admin_name] == users_admin_password_hash
+
+    - name: The reserved image accounts are locked in /etc/shadow
+      ansible.builtin.assert:
+        that:
+          - verify_shadow_fields[item.name] is match('^[!*]')
+      loop: "{{ verify_reserved_images }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: List the sudoers drop-ins
+      ansible.builtin.find:
+        paths: /etc/sudoers.d
+        file_type: file
+        hidden: true
+      register: verify_sudoers_files
+
+    - name: Read the sudoers drop-ins
+      ansible.builtin.slurp:
+        src: "{{ item.path }}"
+      loop: "{{ verify_sudoers_files.files }}"
+      register: verify_sudoers_slurps
+
+    - name: Read /etc/sudoers
+      ansible.builtin.slurp:
+        src: /etc/sudoers
+      register: verify_sudoers_main_slurp
+
+    - name: Map the sudoers file contents by path
+      ansible.builtin.set_fact:
+        verify_sudoers_contents: >-
+          {{ verify_sudoers_contents | default({})
+             | combine({item.item.path: (item.content | b64decode)}) }}
+      loop: "{{ verify_sudoers_slurps.results }}"
+      loop_control:
+        label: "{{ item.item.path }}"
+
+    - name: Add /etc/sudoers to the sudoers content map
+      ansible.builtin.set_fact:
+        verify_sudoers_contents: >-
+          {{ verify_sudoers_contents | default({})
+             | combine({'/etc/sudoers': (verify_sudoers_main_slurp.content | b64decode)}) }}
+
+    - name: Identify the admin user's sudoers drop-ins
+      ansible.builtin.set_fact:
+        verify_admin_sudoers_dropins: >-
+          {{ verify_sudoers_contents | dict2items
+             | selectattr('key', 'search', '^/etc/sudoers\.d/')
+             | selectattr('value', 'search', '(?m)^\s*' ~ (users_admin_name | regex_escape)
+                  ~ '\s+ALL\s*=\s*\(ALL(?::ALL)?\)\s*(?:PASSWD:\s*)?ALL\s*$')
+             | map(attribute='key') | list }}
+
+    - name: Validate the sudoers configuration with visudo
+      ansible.builtin.command:
+        argv:
+          - visudo
+          - -c
+      register: verify_visudo
+      changed_when: false
+      failed_when: false
+
+    - name: The admin drop-in has no NOPASSWD and visudo accepts the configuration
+      ansible.builtin.assert:
+        that:
+          - verify_admin_sudoers_dropins | length > 0
+          - >-
+            verify_sudoers_contents.values()
+            | select('search', '(?im)^\s*[^#\n]*NOPASSWD')
+            | list | length == 0
+          - verify_visudo.rc == 0
+        fail_msg: >-
+          the admin user needs a sudoers drop-in without NOPASSWD that visudo -c accepts; visudo:
+          {{ verify_visudo.stdout | default('') }} {{ verify_visudo.stderr | default('') }}
+
+    - name: No sudoers file names the service account
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_sudoers_contents.values()
+            | select('search', '(?m)^\s*[^#\n]*' ~ (users_service_name | regex_escape) ~ '\b')
+            | list | length == 0
+
+    - name: Stat /srv
+      ansible.builtin.stat:
+        path: /srv
+      register: verify_srv_stat
+
+    - name: Find everything under /etc
+      ansible.builtin.find:
+        paths: /etc
+        recurse: true
+        file_type: any
+        hidden: true
+      register: verify_etc_find
+
+    - name: Find everything under /srv
+      ansible.builtin.find:
+        paths: /srv
+        recurse: true
+        file_type: any
+        hidden: true
+      register: verify_srv_find
+      when: verify_srv_stat.stat.exists
+
+    - name: Nothing under /etc or /srv is group-writable for users_appdata_gid
+      ansible.builtin.assert:
+        that:
+          - >-
+            ((verify_etc_find.files | default([])) + (verify_srv_find.files | default([])))
+            | selectattr('gid', 'equalto', users_appdata_gid | int)
+            | selectattr('wgrp')
+            | list | length == 0

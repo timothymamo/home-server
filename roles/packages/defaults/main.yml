@@ -37,6 +37,10 @@ packages_extra: []
 # The host's time zone, a name under /usr/share/zoneinfo; the stacks' TZ comes from it.
 packages_timezone: Etc/UTC
 
+# The host's locale, a UTF-8 locale as /etc/locale.gen names it (en_US.UTF-8, de_DE.UTF-8): generated, and set as
+# LANG in /etc/default/locale.
+packages_locale: en_US.UTF-8
+
 # The uplink, the interface that must take no global IPv6 address (A8): the default route's interface (A17), so
 # the host needs no value typed for it. Needs the default IPv4 fact; the role fails when it is missing and no
 # value is set.

@@ -1,11 +1,15 @@
 ---
 # The packages role's internal values.
 
-# What the role's own tasks need, beside packages_base and packages_extra: the time zone data and unattended
-# upgrades.
+# What the role's own tasks need, beside packages_base and packages_extra: the time zone data, the locales and
+# unattended upgrades.
 packages_required:
   - tzdata
+  - locales
   - unattended-upgrades
+
+# The locale's name as locale -a lists it: glibc normalises the codeset, so en_US.UTF-8 is listed as en_US.utf8.
+packages_locale_listed: "{{ packages_locale | regex_replace('\\.UTF-8$', '.utf8') }}"
 
 # The units stopped, disabled and masked (A11): rpcbind, which nfs-common brings, listens on port 111 with no NFS
 # mount at home; the iperf3 server, which Debian enables with the package, while the client stays.

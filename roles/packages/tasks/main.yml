@@ -1,8 +1,9 @@
 ---
 # The packages role: the base packages (D7, A12), unattended security upgrades, rsyslog enabled, the time zone,
-# rpcbind and the iperf3 server disabled (A11), and no global IPv6 address on the uplink (A8): accept_ra=0 for
-# all, default and the uplink, no inet6 stanza for the uplink in /etc/network/interfaces, and no IPv6 in dhcpcd,
-# the DHCP client Debian 13's installer installs (dhcpcd-base), which does SLAAC itself and ignores accept_ra.
+# the locale (generated and set as LANG), rpcbind and the iperf3 server disabled (A11), and no global IPv6
+# address on the uplink (A8): accept_ra=0 for all, default and the uplink, no inet6 stanza for the uplink in
+# /etc/network/interfaces, and no IPv6 in dhcpcd, the DHCP client Debian 13's installer installs (dhcpcd-base),
+# which does SLAAC itself and ignores accept_ra.
 #
 # Units are enabled, disabled and masked through systemd where it runs; an instance without systemd (a molecule
 # container) gets the same links under /etc/systemd/system written as files. Symbolic links state no owner or
@@ -32,6 +33,16 @@
     fail_msg: >-
       packages: packages_timezone must be a time zone name (Etc/UTC, Europe/Berlin), and packages_base and
       packages_extra lists; found packages_timezone={{ packages_timezone }}
+    quiet: true
+
+- name: Check the locale
+  ansible.builtin.assert:
+    that:
+      - packages_locale is string
+      - packages_locale is match('^[A-Za-z]{2,3}(_[A-Za-z0-9]{2,3})?\.UTF-8(@[A-Za-z0-9]+)?\Z')
+    fail_msg: >-
+      packages: packages_locale must be a UTF-8 locale as /etc/locale.gen names it (en_US.UTF-8, de_DE.UTF-8);
+      found packages_locale={{ packages_locale }}
     quiet: true
 
 - name: Install the packages
@@ -65,6 +76,44 @@
   ansible.builtin.copy:
     content: "{{ packages_timezone }}\n"
     dest: /etc/timezone
+    owner: root
+    group: root
+    mode: "0644"
+
+# The locales package ships /etc/locale.gen with every locale commented out; the line is uncommented, or added.
+- name: Enable the locale in /etc/locale.gen
+  ansible.builtin.lineinfile:
+    path: /etc/locale.gen
+    regexp: "^#?\\s*{{ packages_locale | regex_escape }}\\s+UTF-8\\s*$"
+    line: "{{ packages_locale }} UTF-8"
+    create: true
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: List the generated locales
+  ansible.builtin.command:
+    argv:
+      - locale
+      - -a
+  register: packages_locales_generated
+  changed_when: false
+
+# locale-gen builds every locale /etc/locale.gen enables; it runs only while the locale is missing, so a second
+# run changes nothing.
+- name: Generate the locale
+  ansible.builtin.command:
+    argv:
+      - /usr/sbin/locale-gen
+  changed_when: true
+  when: packages_locale_listed not in packages_locales_generated.stdout_lines
+
+- name: Set the locale as the system's LANG
+  ansible.builtin.lineinfile:
+    path: /etc/default/locale
+    regexp: "^\\s*LANG="
+    line: "LANG={{ packages_locale }}"
+    create: true
     owner: root
     group: root
     mode: "0644"

@@ -4,8 +4,14 @@
   gather_facts: false
   vars:
     verify_packages_uplink_interface: eth0
-    verify_locale: en_US.UTF-8
-    verify_locale_name: en_US.utf8
+    verify_locale: C.UTF-8
+    verify_locale_name: C.utf8
+    verify_non_default_locale: de_DE.UTF-8
+    verify_non_default_locale_name: de_DE.utf8
+    verify_timezone_default: Europe/Amsterdam
+    verify_keyboard_layout: nl
+    verify_keyboard_model: pc105
+    verify_timesyncd_link_path: /etc/systemd/system/sysinit.target.wants/systemd-timesyncd.service
     verify_d7_packages:
       - nfs-common
       - cifs-utils
@@ -42,6 +48,7 @@
       - /etc/systemd/system/rpcbind.socket
       - /etc/systemd/system/iperf3.service
       - /etc/systemd/system/multi-user.target.wants/iperf3.service
+      - "{{ verify_timesyncd_link_path }}"
       - /etc/localtime
   tasks:
     - name: Read the packages role's defaults
@@ -64,13 +71,32 @@
           - "'samba' not in packages_role_defaults.packages_base"
           - "'speedtest' not in packages_role_defaults.packages_base"
 
-    - name: Packages_locale defaults to en_US.UTF-8
+    - name: Packages_locale defaults to C.UTF-8
       ansible.builtin.assert:
         that:
           - packages_role_defaults.packages_locale | default('') == verify_locale
         fail_msg: >-
           packages_locale must default to {{ verify_locale }}; found
           {{ packages_role_defaults.packages_locale | default('<missing>') }}
+
+    - name: Packages_timezone defaults to Europe/Amsterdam
+      ansible.builtin.assert:
+        that:
+          - packages_role_defaults.packages_timezone | default('') == verify_timezone_default
+        fail_msg: >-
+          packages_timezone must default to {{ verify_timezone_default }}; found
+          {{ packages_role_defaults.packages_timezone | default('<missing>') }}
+
+    - name: Packages_keyboard_layout and packages_keyboard_model default to nl and pc105
+      ansible.builtin.assert:
+        that:
+          - packages_role_defaults.packages_keyboard_layout | default('') == verify_keyboard_layout
+          - packages_role_defaults.packages_keyboard_model | default('') == verify_keyboard_model
+        fail_msg: >-
+          packages_keyboard_layout and packages_keyboard_model must default to
+          {{ verify_keyboard_layout }} and {{ verify_keyboard_model }}; found
+          {{ packages_role_defaults.packages_keyboard_layout | default('<missing>') }} and
+          {{ packages_role_defaults.packages_keyboard_model | default('<missing>') }}
 
     - name: Gather the installed package facts
       ansible.builtin.package_facts:
@@ -95,6 +121,24 @@
         that:
           - "'locales' in ansible_facts.packages"
         fail_msg: "package locales is not installed"
+
+    - name: Systemd-timesyncd is installed
+      ansible.builtin.assert:
+        that:
+          - "'systemd-timesyncd' in ansible_facts.packages"
+        fail_msg: "package systemd-timesyncd is not installed"
+
+    - name: The keyboard-configuration package is installed
+      ansible.builtin.assert:
+        that:
+          - "'keyboard-configuration' in ansible_facts.packages"
+        fail_msg: "package keyboard-configuration is not installed"
+
+    - name: No X11 server package is installed
+      ansible.builtin.assert:
+        that:
+          - "'xserver-xorg-core' not in ansible_facts.packages"
+        fail_msg: "the X11 server package xserver-xorg-core must not be installed"
 
     - name: Stat the unit links and the time zone symlink
       ansible.builtin.stat:
@@ -127,6 +171,25 @@
             verify_packages_stats_by_path['/etc/systemd/system/multi-user.target.wants/rsyslog.service'].islnk
           - verify_rsyslog_link.rc == 0
           - (verify_rsyslog_link.stdout | trim) is search('rsyslog\.service$')
+
+    - name: Read the systemd-timesyncd enable symlink target
+      ansible.builtin.command:
+        argv:
+          - readlink
+          - "{{ verify_timesyncd_link_path }}"
+      register: verify_timesyncd_link
+      changed_when: false
+      failed_when: false
+
+    - name: Systemd-timesyncd is enabled for sysinit.target
+      ansible.builtin.assert:
+        that:
+          - verify_packages_stats_by_path[verify_timesyncd_link_path].islnk
+          - verify_timesyncd_link.rc == 0
+          - (verify_timesyncd_link.stdout | trim) is search('systemd-timesyncd\\.service$')
+        fail_msg: >-
+          systemd-timesyncd.service must be enabled through a link in
+          /etc/systemd/system/sysinit.target.wants, where Debian's unit is wanted
 
     - name: Read the rpcbind mask symlink targets
       ansible.builtin.command:
@@ -320,23 +383,32 @@
       changed_when: false
       failed_when: false
 
-    - name: /etc/locale.gen enables the default locale uncommented
+    - name: /etc/locale.gen enables the non-default locale uncommented
       ansible.builtin.assert:
         that:
           - >-
             verify_locale_gen
-            is search('(?m)^' ~ (verify_locale | regex_escape) ~ ' UTF-8$')
+            is search('(?m)^' ~ (verify_non_default_locale | regex_escape) ~ ' UTF-8$')
         fail_msg: >-
-          /etc/locale.gen must hold the uncommented line "{{ verify_locale }} UTF-8"; found:
+          /etc/locale.gen must hold the uncommented line "{{ verify_non_default_locale }} UTF-8"; found:
           {{ verify_locale_gen | default('<missing>') }}
 
-    - name: The default locale is generated
+    - name: The default C.UTF-8 locale is listed by locale -a
       ansible.builtin.assert:
         that:
           - verify_locale_a.rc == 0
           - verify_locale_name in (verify_locale_a.stdout_lines | default([]))
         fail_msg: >-
           locale -a must list {{ verify_locale_name }}; exit {{ verify_locale_a.rc }}, output:
+          {{ verify_locale_a.stdout_lines | default([]) | join(', ') }}
+
+    - name: The non-default locale is generated
+      ansible.builtin.assert:
+        that:
+          - verify_locale_a.rc == 0
+          - verify_non_default_locale_name in (verify_locale_a.stdout_lines | default([]))
+        fail_msg: >-
+          locale -a must list {{ verify_non_default_locale_name }}; exit {{ verify_locale_a.rc }}, output:
           {{ verify_locale_a.stdout_lines | default([]) | join(', ') }}
 
     - name: /etc/default/locale sets LANG to the default locale
@@ -348,3 +420,95 @@
         fail_msg: >-
           /etc/default/locale must set LANG={{ verify_locale }}; found:
           {{ verify_default_locale | default('<missing>') }}
+
+    - name: Stat /etc/default/keyboard
+      ansible.builtin.stat:
+        path: /etc/default/keyboard
+      register: verify_default_keyboard_stat
+
+    - name: Read /etc/default/keyboard where it exists
+      ansible.builtin.slurp:
+        src: /etc/default/keyboard
+      register: verify_default_keyboard_slurp
+      when: verify_default_keyboard_stat.stat.exists
+
+    - name: Record /etc/default/keyboard, empty when missing
+      ansible.builtin.set_fact:
+        verify_default_keyboard: "{{ verify_default_keyboard_slurp.content | default('') | b64decode }}"
+
+    - name: /etc/default/keyboard sets the keyboard model and layout with no variant or options
+      ansible.builtin.assert:
+        that:
+          - verify_default_keyboard_stat.stat.exists
+          - >-
+            verify_default_keyboard
+            is search('(?m)^XKBMODEL="' ~ (verify_keyboard_model | regex_escape) ~ '"\s*$')
+          - >-
+            verify_default_keyboard
+            is search('(?m)^XKBLAYOUT="' ~ (verify_keyboard_layout | regex_escape) ~ '"\s*$')
+          - verify_default_keyboard is search('(?m)^XKBVARIANT=""\s*$')
+          - verify_default_keyboard is search('(?m)^XKBOPTIONS=""\s*$')
+        fail_msg: >-
+          /etc/default/keyboard must hold XKBMODEL="{{ verify_keyboard_model }}",
+          XKBLAYOUT="{{ verify_keyboard_layout }}", XKBVARIANT="" and XKBOPTIONS=""; content:
+          {{ verify_default_keyboard | default('') }}
+
+    - name: Stat /etc/systemd/timesyncd.conf and its drop-in directory
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /etc/systemd/timesyncd.conf
+        - /etc/systemd/timesyncd.conf.d
+      register: verify_timesyncd_stats
+
+    - name: Map the timesyncd stats by path
+      ansible.builtin.set_fact:
+        verify_timesyncd_stats_by_path: >-
+          {{ verify_timesyncd_stats_by_path | default({})
+             | combine({item.item: item.stat}) }}
+      loop: "{{ verify_timesyncd_stats.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Read /etc/systemd/timesyncd.conf where it exists
+      ansible.builtin.slurp:
+        src: /etc/systemd/timesyncd.conf
+      register: verify_timesyncd_conf_slurp
+      when: verify_timesyncd_stats_by_path['/etc/systemd/timesyncd.conf'].exists
+
+    - name: List the timesyncd drop-ins where the drop-in directory exists
+      ansible.builtin.find:
+        paths: /etc/systemd/timesyncd.conf.d
+        patterns: "*.conf"
+        file_type: file
+      register: verify_timesyncd_dropin_files
+      when: >-
+        verify_timesyncd_stats_by_path['/etc/systemd/timesyncd.conf.d'].exists
+        and verify_timesyncd_stats_by_path['/etc/systemd/timesyncd.conf.d'].isdir
+
+    - name: Read the timesyncd drop-ins
+      ansible.builtin.slurp:
+        src: "{{ item.path }}"
+      loop: "{{ verify_timesyncd_dropin_files.files | default([]) }}"
+      register: verify_timesyncd_dropin_slurps
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Record the timesyncd configuration files
+      ansible.builtin.set_fact:
+        verify_timesyncd_conf: "{{ verify_timesyncd_conf_slurp.content | default('') | b64decode }}"
+        verify_timesyncd_dropins: >-
+          {{ verify_timesyncd_dropin_slurps.results | default([])
+             | map(attribute='content') | map('b64decode') | list }}
+
+    - name: The role does not configure NTP servers
+      ansible.builtin.assert:
+        that:
+          - verify_timesyncd_conf is not search('(?m)^\s*NTP\s*=')
+          - >-
+            verify_timesyncd_dropins
+            | select('search', '(?m)^\s*NTP\s*=')
+            | list | length == 0
+        fail_msg: >-
+          the packages role must not set NTP= in /etc/systemd/timesyncd.conf or a timesyncd.conf.d
+          drop-in; /etc/systemd/timesyncd.conf: {{ verify_timesyncd_conf | default('') }}

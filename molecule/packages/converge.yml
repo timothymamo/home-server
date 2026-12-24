@@ -1,7 +1,34 @@
 ---
-# Applies the packages role with the scenario's explicit uplink interface and time zone, then checks the
-# failure case: with the role's default packages_uplink_interface (the default route's interface) and
-# ansible_default_ipv4 missing, the role must fail with an assert message naming packages_uplink_interface.
+# Applies the packages role with a non-default locale first, so the scenario proves a locale other than
+# C.UTF-8 is still enabled in /etc/locale.gen and generated, then applies it with the defaults (the uplink
+# interface override and the scenario's time zone), then checks the failure case: with the role's default
+# packages_uplink_interface (the default route's interface) and ansible_default_ipv4 missing, the role must
+# fail with an assert message naming packages_uplink_interface.
+- name: Converge with a non-default locale
+  hosts: all
+  gather_facts: false
+  vars:
+    packages_uplink_interface: eth0
+    packages_locale: de_DE.UTF-8
+  tasks:
+    - name: List the generated locales before applying a non-default locale
+      ansible.builtin.command:
+        argv:
+          - locale
+          - -a
+      register: packages_non_default_locale_before
+      changed_when: false
+      failed_when: false
+
+    # The default play that follows sets LANG to C.UTF-8; skipping this play once de_DE.utf8 exists keeps
+    # molecule's idempotence run free of the two plays flipping LANG back and forth.
+    - name: Apply the packages role with a non-default locale
+      ansible.builtin.include_role:
+        name: packages
+      when: >-
+        packages_non_default_locale_before.rc != 0
+        or 'de_DE.utf8' not in (packages_non_default_locale_before.stdout_lines | default([]))
+
 - name: Converge
   hosts: all
   gather_facts: false

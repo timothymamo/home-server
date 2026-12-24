@@ -218,9 +218,10 @@ The remote command first removes whatever is at `/dev/shm/age.key`, so it never 
 symlink left there. If any step fails, run `rm -f /dev/shm/age.key` on the host (or reboot it) before you
 try again.
 
-On a **new host**, skip this: `bootstrap.sh` creates the identity and prints its public key for `.sops.yaml`
-(its key step, planned with [#8](../../prds/8-secrets-backend.md)); save a copy of the new identity in your
-1Password as its backup, as [Bootstrap a host](bootstrap-a-host.md#steps) (step 6) says.
+On a **new host**, skip this: there is no identity yet, and this version of `bootstrap.sh` creates none. The
+key step, which creates it and prints its public key for `.sops.yaml`, arrives with
+[#8](../../prds/8-secrets-backend.md); you then save a copy of the new identity in your 1Password as its
+backup, as [Bootstrap a host](bootstrap-a-host.md#steps) (step 6) says.
 
 ## 5. Run the bootstrap
 
@@ -236,6 +237,22 @@ git show <sha>:bootstrap/bootstrap.sh | sha256sum
 # on the host; must print the same value:
 sudo sha256sum /root/bootstrap.sh
 ```
+
+Optionally, pin the commit you checked, so the script installs that commit rather than whatever `main` holds
+by then: `HOME_SERVER_REF=` and the full SHA, at the start of the line, with no space around `=`, no quotes and
+no trailing space (the script refuses any other form before it installs anything). Then run it:
+
+```bash
+# on the host, as root (sudo -i), optionally:
+install -d -o root -g root -m 0700 /etc/home-server
+echo 'HOME_SERVER_REF=<sha>' > /etc/home-server/pull.env
+# then:
+bash /root/bootstrap.sh
+```
+
+It prints the commit it installed; that covers only this first step. Its second step, `bootstrap.sh --pull`,
+checks the ref out again and prints it: unpinned, it runs whatever `main` holds at that moment.
+[Bootstrap a host](bootstrap-a-host.md#steps) (steps 3 and 7) says how to check that commit and pin it.
 
 ## Afterwards
 

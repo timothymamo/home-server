@@ -59,7 +59,15 @@ HOME_SERVER_REF=<full-commit-sha>
 systemctl start home-server-pull-full
 ```
 
+Write it exactly as shown: `KEY=value` at the start of the line, no space around `=`, no quotes, no trailing
+space. The `pull` role and `bootstrap.sh` refuse any other line naming `HOME_SERVER_REF` or
+`HOME_SERVER_PLAYBOOK`, since systemd would read `HOME_SERVER_REF = v1.2.3` too, and take the last one.
+
 The `pull` role never overwrites a ref you set there by hand. Set it back to `main` when the fix is merged.
+The role's check of a kept ref makes a run with a bad ref (a tag, a short SHA, a line not in that form) fail
+and notify you, but it cannot stop the code at that ref from running: ansible-pull checks the ref out and runs
+that checkout's own playbook, role and check included, first. Only `bootstrap.sh`'s check, before it clones
+anything, and you, by writing only full commit SHAs you have checked, prevent it.
 Rolling back a change means reverting its PR on `main`; pinning is for the time in between.
 
 ## When ansible-pull itself is broken

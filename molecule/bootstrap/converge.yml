@@ -1,0 +1,425 @@
+---
+# Runs bootstrap/bootstrap.sh through the cases the PRD names, in one container with the stubs in
+# molecule/bootstrap/files/stub.sh first on PATH, and snapshots what each case left under
+# /opt/bootstrap-test/results for verify.yml. Every task reports no change (commands use changed_when: false,
+# and the per-case setup is reset with it too), so molecule's idempotence step sees the same deterministic
+# snapshots on the second run.
+- name: Converge
+  hosts: all
+  gather_facts: false
+  vars:
+    bootstrap_test_dir: /opt/bootstrap-test
+    bootstrap_test_bin: /opt/bootstrap-test/bin
+    bootstrap_log_dir: /opt/bootstrap-test/log
+    bootstrap_fixtures_dir: /opt/bootstrap-test/fixtures
+    bootstrap_results_dir: /opt/bootstrap-test/results
+    bootstrap_system_path: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    bootstrap_stub_commands:
+      - apt-get
+      - apt
+      - dpkg
+      - git
+      - curl
+      - wget
+      - sha256sum
+      - python3
+      - pip
+      - pip3
+      - systemd-run
+      - systemctl
+      - flock
+      - ansible-pull
+      - age
+      - age-keygen
+      - sops
+  tasks:
+    - name: Create the test's directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - "{{ bootstrap_test_dir }}"
+        - "{{ bootstrap_test_bin }}"
+        - "{{ bootstrap_log_dir }}"
+        - "{{ bootstrap_fixtures_dir }}"
+        - "{{ bootstrap_results_dir }}"
+        - "{{ bootstrap_results_dir }}/nonroot"
+        - "{{ bootstrap_results_dir }}/no-pull"
+        - "{{ bootstrap_results_dir }}/host-only"
+        - "{{ bootstrap_results_dir }}/pull"
+
+    - name: Copy the bootstrap script into the container
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../bootstrap/bootstrap.sh"
+        dest: "{{ bootstrap_test_dir }}/bootstrap.sh"
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Copy the host requirements and collections files for the stubs' fixtures
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../..{{ item }}"
+        dest: "{{ bootstrap_fixtures_dir }}/{{ item | basename }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - /bootstrap/requirements-host.txt
+        - /requirements.yml
+
+    - name: Copy the test stub into the container
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/stub.sh"
+        dest: "{{ bootstrap_test_bin }}/stub"
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Put every stubbed command on the script's PATH
+      ansible.builtin.file:
+        src: "{{ bootstrap_test_bin }}/stub"
+        dest: "{{ bootstrap_test_bin }}/{{ item }}"
+        state: link
+        force: true
+      loop: "{{ bootstrap_stub_commands }}"
+
+    # --- A non-root user: the script must refuse before writing or running anything. ---
+    - name: Start the non-root case with no home-server directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/home-server
+        - /opt/home-server
+        - /run/home-server
+      changed_when: false
+
+    - name: Run the bootstrap script as a non-root user
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/python3
+          - -c
+          - |
+            import os
+            import subprocess
+            import sys
+            os.setgroups([])
+            os.setgid(65534)
+            os.setuid(65534)
+            child = subprocess.run(["bash", "/opt/bootstrap-test/bootstrap.sh"],
+                                   capture_output=True, text=True, check=False)
+            sys.stdout.write(child.stdout)
+            sys.stderr.write(child.stderr)
+            sys.exit(child.returncode)
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      register: bootstrap_nonroot
+      changed_when: false
+      failed_when: false
+
+    - name: Save the non-root run's exit code
+      ansible.builtin.copy:
+        content: "{{ bootstrap_nonroot.rc }}"
+        dest: "{{ bootstrap_results_dir }}/nonroot/rc"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Save the non-root run's output
+      ansible.builtin.copy:
+        content: "{{ (bootstrap_nonroot.stdout ~ bootstrap_nonroot.stderr) | trim }}"
+        dest: "{{ bootstrap_results_dir }}/nonroot/out"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Check whether the non-root run wrote pull.env
+      ansible.builtin.stat:
+        path: /etc/home-server/pull.env
+      register: bootstrap_nonroot_env
+
+    - name: Save whether the non-root run wrote pull.env
+      ansible.builtin.copy:
+        content: "{{ bootstrap_nonroot_env.stat.exists }}"
+        dest: "{{ bootstrap_results_dir }}/nonroot/pull-env.exists"
+        owner: root
+        group: root
+        mode: "0644"
+
+    # --- No --pull: the script writes pull.env, keeps an existing age key and runs nothing. ---
+    - name: Start the no-pull case with clean home-server directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/home-server
+        - /opt/home-server
+        - /run/home-server
+      changed_when: false
+
+    - name: Create the configuration directory for the no-pull case
+      ansible.builtin.file:
+        path: /etc/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      changed_when: false
+
+    - name: Seed an existing age identity for the no-pull case
+      ansible.builtin.copy:
+        content: "changeme\n"
+        dest: /etc/home-server/age.key
+        owner: root
+        group: root
+        mode: "0400"
+      changed_when: false
+
+    - name: Record the age key's checksum before the no-pull run
+      ansible.builtin.stat:
+        path: /etc/home-server/age.key
+        get_checksum: true
+      register: bootstrap_age_before
+
+    - name: Clear the stub's logs before the no-pull run
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ bootstrap_log_dir }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - systemd-run.log
+        - systemd-run.marker
+        - ansible-pull.log
+        - pull.env.at-run
+      changed_when: false
+
+    - name: Run the bootstrap script without --pull
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      changed_when: false
+
+    - name: Record the age key's checksum after the no-pull run
+      ansible.builtin.stat:
+        path: /etc/home-server/age.key
+        get_checksum: true
+      register: bootstrap_age_after
+
+    - name: Check whether the no-pull run created the restore-pending marker
+      ansible.builtin.stat:
+        path: /etc/home-server/restore-pending
+      register: bootstrap_nopull_marker
+
+    - name: Snapshot the no-pull run's files
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /etc/home-server/pull.env
+        - /etc/home-server/age.key
+        - "{{ bootstrap_log_dir }}/systemd-run.log"
+        - "{{ bootstrap_log_dir }}/ansible-pull.log"
+      register: bootstrap_nopull_snapshots
+
+    - name: Save the no-pull run's files
+      ansible.builtin.copy:
+        content: "{{ item.content | b64decode }}"
+        dest: "{{ bootstrap_results_dir }}/no-pull/{{ item.item | basename }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ bootstrap_nopull_snapshots.results }}"
+
+    - name: Save the no-pull run's age key checksums
+      ansible.builtin.copy:
+        content: "{{ item.content }}"
+        dest: "{{ bootstrap_results_dir }}/no-pull/{{ item.dest }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - content: "{{ bootstrap_age_before.stat.checksum }}"
+          dest: age-key.sha256.before
+        - content: "{{ bootstrap_age_after.stat.checksum }}"
+          dest: age-key.sha256.after
+
+    - name: Save whether the no-pull run created the restore-pending marker
+      ansible.builtin.copy:
+        content: "{{ bootstrap_nopull_marker.stat.exists }}"
+        dest: "{{ bootstrap_results_dir }}/no-pull/restore-pending.exists"
+        owner: root
+        group: root
+        mode: "0644"
+
+    # --- --pull --host-only: host playbook and marker written before the transient run starts. ---
+    - name: Start the host-only case with clean home-server directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/home-server
+        - /opt/home-server
+        - /run/home-server
+      changed_when: false
+
+    - name: Create the configuration directory for the host-only case
+      ansible.builtin.file:
+        path: /etc/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      changed_when: false
+
+    - name: Seed an existing age identity for the host-only case
+      ansible.builtin.copy:
+        content: "changeme\n"
+        dest: /etc/home-server/age.key
+        owner: root
+        group: root
+        mode: "0400"
+      changed_when: false
+
+    - name: Run the bootstrap script's first step for the host-only case
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      changed_when: false
+
+    - name: Clear the stub's logs before the host-only run
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ bootstrap_log_dir }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - systemd-run.log
+        - systemd-run.marker
+        - ansible-pull.log
+        - pull.env.at-run
+      changed_when: false
+
+    - name: Run the bootstrap script with --pull --host-only
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+          - --pull
+          - --host-only
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      changed_when: false
+
+    - name: Snapshot the host-only run's files
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /etc/home-server/pull.env
+        - /etc/home-server/restore-pending
+        - "{{ bootstrap_log_dir }}/systemd-run.log"
+        - "{{ bootstrap_log_dir }}/systemd-run.marker"
+        - "{{ bootstrap_log_dir }}/pull.env.at-run"
+        - "{{ bootstrap_log_dir }}/ansible-pull.log"
+      register: bootstrap_host_only_snapshots
+
+    - name: Save the host-only run's files
+      ansible.builtin.copy:
+        content: "{{ item.content | b64decode }}"
+        dest: "{{ bootstrap_results_dir }}/host-only/{{ item.item | basename }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ bootstrap_host_only_snapshots.results }}"
+
+    # --- --pull: systemd-run is called with the services' properties and literal environment values. ---
+    - name: Start the pull case with clean home-server directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/home-server
+        - /opt/home-server
+        - /run/home-server
+      changed_when: false
+
+    - name: Create the configuration directory for the pull case
+      ansible.builtin.file:
+        path: /etc/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      changed_when: false
+
+    - name: Seed an existing age identity for the pull case
+      ansible.builtin.copy:
+        content: "changeme\n"
+        dest: /etc/home-server/age.key
+        owner: root
+        group: root
+        mode: "0400"
+      changed_when: false
+
+    - name: Run the bootstrap script's first step for the pull case
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      changed_when: false
+
+    - name: Clear the stub's logs before the pull run
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ bootstrap_log_dir }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - systemd-run.log
+        - systemd-run.marker
+        - ansible-pull.log
+        - pull.env.at-run
+      changed_when: false
+
+    - name: Run the bootstrap script with --pull
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+          - --pull
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      changed_when: false
+
+    - name: Snapshot the pull run's files
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /etc/home-server/pull.env
+        - "{{ bootstrap_log_dir }}/systemd-run.log"
+        - "{{ bootstrap_log_dir }}/systemd-run.marker"
+        - "{{ bootstrap_log_dir }}/pull.env.at-run"
+        - "{{ bootstrap_log_dir }}/ansible-pull.log"
+      register: bootstrap_pull_snapshots
+
+    - name: Save the pull run's files
+      ansible.builtin.copy:
+        content: "{{ item.content | b64decode }}"
+        dest: "{{ bootstrap_results_dir }}/pull/{{ item.item | basename }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ bootstrap_pull_snapshots.results }}"

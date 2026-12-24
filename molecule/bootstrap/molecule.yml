@@ -1,0 +1,47 @@
+---
+# The bootstrap scenario: bootstrap/bootstrap.sh run offline in one container with stubbed external commands on
+# PATH, recording what the script wrote and the argv it gave systemd-run. Its instance is a container the
+# project's own driver playbooks start and remove (molecule/driver/), through nerdctl in the VM and docker in
+# CI; molecule's driver is "default", which runs those playbooks and nothing else.
+#
+# The image has no systemd and no network is used: every command the script calls by name (apt-get, git,
+# curl, wget, sha256sum, python3, pip, age, age-keygen, sops, systemd-run, flock, ansible-pull, ...) is a stub
+# symlink to molecule/bootstrap/files/stub.sh in /opt/bootstrap-test/bin, placed first on PATH by converge.yml.
+# The script must resolve those commands by name, not by absolute path; /usr/bin/flock and the venv's
+# ansible-pull appear only as literals in systemd-run's argv, which the systemd-run stub records without
+# running them.
+driver:
+  name: default
+
+platforms:
+  - name: "${MOLECULE_INSTANCE:-molecule-instance}"
+
+provisioner:
+  name: ansible
+  playbooks:
+    create: ../driver/create.yml
+    destroy: ../driver/destroy.yml
+  env:
+    ANSIBLE_ROLES_PATH: "${MOLECULE_PROJECT_DIRECTORY}/roles"
+    ANSIBLE_CONNECTION_PLUGINS: "${MOLECULE_PROJECT_DIRECTORY}/molecule/driver/connection_plugins"
+  inventory:
+    group_vars:
+      all:
+        # Every task reaches the instance through the container CLI's exec, never over SSH.
+        ansible_connection: nerdctl
+        ansible_python_interpreter: /usr/local/bin/python3
+
+verifier:
+  name: ansible
+
+# make test's steps (molecule test). Molecule's own list, without the steps the scenario has nothing for, as
+# molecule/default/molecule.yml explains.
+scenario:
+  test_sequence:
+    - destroy
+    - syntax
+    - create
+    - converge
+    - idempotence
+    - verify
+    - destroy

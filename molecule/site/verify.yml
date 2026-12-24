@@ -1,0 +1,56 @@
+---
+# What the site playbook leaves at this milestone: the pull role's units and its pull.env, written from the
+# example inventory and the role's defaults. The pull scenario checks their content in detail; this one checks
+# that the whole playbook runs against the example inventory, idempotently (molecule's idempotence step), and
+# writes the defaults from a fresh state.
+- name: Verify
+  hosts: homeserver
+  gather_facts: false
+  tasks:
+    - name: Stat the pull role's files
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /etc/systemd/system/home-server-pull.service
+        - /etc/systemd/system/home-server-pull-full.service
+        - /etc/systemd/system/home-server-pull-failure.service
+        - /etc/systemd/system/home-server-pull.timer
+        - /etc/systemd/system/home-server-pull-full.timer
+        - /etc/home-server/pull.env
+        - /etc/home-server
+      register: verify_site_stats
+
+    - name: The site playbook wrote every pull unit, pull.env and the configuration directory
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.uid == 0
+          - item.stat.gid == 0
+          - (item.item != '/etc/home-server') or item.stat.isdir
+          - (item.item != '/etc/home-server') or item.stat.mode == "0700"
+        fail_msg: "{{ item.item }} is missing or has the wrong owner or mode"
+      loop: "{{ verify_site_stats.results }}"
+
+    - name: Read the pull environment file and the incremental timer
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /etc/home-server/pull.env
+        - /etc/systemd/system/home-server-pull.timer
+      register: verify_site_files
+
+    - name: Decode pull.env and the timer
+      ansible.builtin.set_fact:
+        verify_site_env: "{{ verify_site_files.results[0].content | b64decode }}"
+        verify_site_timer: "{{ verify_site_files.results[1].content | b64decode }}"
+
+    - name: A fresh converge writes the documented defaults to pull.env and the timer
+      ansible.builtin.assert:
+        that:
+          - verify_site_env is search('(?m)^HOME_SERVER_REPO=\S+')
+          - verify_site_env is search('(?m)^HOME_SERVER_REF=main\s*$')
+          - verify_site_env is search('(?m)^HOME_SERVER_PLAYBOOK=playbooks/site\.yml\s*$')
+          - verify_site_timer is search('(?m)^OnBootSec=5min\s*$')
+          - verify_site_timer is search('(?m)^OnUnitActiveSec=30min\s*$')
+          - verify_site_timer is search('(?m)^RandomizedDelaySec=5min\s*$')
+          - verify_site_timer is search('(?m)^Unit=home-server-pull\.service\s*$')

@@ -1,0 +1,12 @@
+---
+# Molecule's inventory for the site scenario: the logical host the playbooks target (homeserver) is an alias of
+# this scenario's container, reached through the project's container connection plugin (molecule/driver/). The
+# container's name comes from make test (MOLECULE_INSTANCE), so two worktrees' runs never share one. The file
+# has no .yml extension deliberately: ansible-lint lints every YAML playbook under molecule/, and an inventory
+# is not a playbook (ansible's yaml inventory plugin reads an extensionless file).
+all:
+  hosts:
+    homeserver:
+      ansible_host: "{{ lookup('ansible.builtin.env', 'MOLECULE_INSTANCE') | default('molecule-instance', true) }}"
+      ansible_connection: nerdctl
+      ansible_python_interpreter: /usr/local/bin/python3

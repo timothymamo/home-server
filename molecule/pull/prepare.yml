@@ -1,0 +1,34 @@
+---
+# Builds the starting state the pull role must cope with: an /etc/home-server directory with wider modes than
+# the role allows, a pull.env pinning a different ref and the host-only playbook (both must survive the
+# converge), and the restore-pending marker (which the role must not remove).
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Create the configuration directory with a deliberately wide mode
+      ansible.builtin.file:
+        path: /etc/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Pre-seed pull.env with a pinned commit ref and the host-only playbook
+      ansible.builtin.copy:
+        content: |
+          HOME_SERVER_REPO=https://example.com/old/home-server.git
+          HOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567
+          HOME_SERVER_PLAYBOOK=playbooks/host.yml
+        dest: /etc/home-server/pull.env
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Create the restore-pending marker
+      ansible.builtin.copy:
+        content: "changeme\n"
+        dest: /etc/home-server/restore-pending
+        owner: root
+        group: root
+        mode: "0644"

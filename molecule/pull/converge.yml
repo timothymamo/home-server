@@ -1,0 +1,11 @@
+---
+# The role is included rather than listed under roles: so that ansible-lint, which syntax-checks every
+# playbook under molecule/, passes on the tester's red commit before roles/pull exists; molecule still converges
+# the role itself and fails with the missing role at converge.
+- name: Converge
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Apply the pull role
+      ansible.builtin.include_role:
+        name: pull

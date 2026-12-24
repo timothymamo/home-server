@@ -59,9 +59,20 @@ HOME_SERVER_REF=<full-commit-sha>
 systemctl start home-server-pull-full
 ```
 
-Write it exactly as shown: `KEY=value` at the start of the line, no space around `=`, no quotes, no trailing
-space. The `pull` role and `bootstrap.sh` refuse any other line naming `HOME_SERVER_REF` or
-`HOME_SERVER_PLAYBOOK`, since systemd would read `HOME_SERVER_REF = v1.2.3` too, and take the last one.
+Write it exactly as shown. The `pull` role and `bootstrap.sh` check the **whole** of `pull.env` against one
+strict grammar, and refuse the file, naming the offending line, unless:
+
+- it holds no carriage return anywhere (save it with Unix line ends);
+- every line is empty, a `#` comment at the start of the line (not ending in `\`), or `KEY=value`: an upper-case
+  name at the start of the line, no space around `=`, no `export`, and no whitespace, quote or backslash in the
+  value;
+- every `HOME_SERVER_REF` line, not only the last, is `main` or a full 40-character commit SHA (never empty);
+- every `HOME_SERVER_PLAYBOOK` line is a playbook under `playbooks/`, such as `playbooks/site.yml`.
+
+Why the whole file: systemd's `EnvironmentFile=` reads more than these lines. It takes
+`HOME_SERVER_REF = v1.2.3` as an assignment, joins a line ending in `\` or an open `"` with the next line, and
+ends a line at a bare carriage return, so a line that looks harmless can hide a `HOME_SERVER_REF` that
+systemd uses and a line-by-line check never saw.
 
 The `pull` role never overwrites a ref you set there by hand. Set it back to `main` when the fix is merged.
 The role's check of a kept ref makes a run with a bad ref (a tag, a short SHA, a line not in that form) fail

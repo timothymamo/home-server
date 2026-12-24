@@ -60,7 +60,9 @@ with [#8](../../prds/8-secrets-backend.md). Only the maintainer does this, on th
    Optionally, to install exactly the commit you checked rather than whatever `main` holds by then, pin it in
    `pull.env` before running the script, which honours it. Write the line exactly so: `HOME_SERVER_REF=`, then
    `main` or a full 40-character commit SHA, with no space around `=`, no quotes and no trailing space. The
-   script refuses a tag, a short SHA or any other line naming `HOME_SERVER_REF` before it installs anything.
+   script checks the whole file against the grammar in the
+   [ansible-pull guide](ansible-pull.md#pin-a-commit-and-roll-back) and refuses a tag, a short SHA, an empty ref
+   or any line outside that grammar before it installs anything.
 
    ```bash
    install -d -o root -g root -m 0700 /etc/home-server

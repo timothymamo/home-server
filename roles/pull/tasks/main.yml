@@ -9,13 +9,14 @@
 - name: Check the pull role's variables
   ansible.builtin.assert:
     that:
-      - pull_repo_url | length > 0
-      - pull_ref == 'main' or pull_ref is match('^[0-9a-f]{40}$')
-      - pull_playbook is match('^playbooks/[A-Za-z0-9_.-]+\.yml$')
+      # Written to pull.env, so a value of its grammar: no whitespace, quote or backslash.
+      - pull_repo_url is match(pull_env_value_pattern)
+      - pull_ref is match(pull_ref_pattern)
+      - pull_playbook is match(pull_playbook_pattern)
       # A time span of defaults/main.yml's subset, and never zero (TimeoutStartSec=0 is no timeout at all).
       - pull_interval | string is match(pull_time_span_pattern)
       - pull_interval | string | regex_findall('[0-9]+') | map('int') | sum > 0
-      - pull_full_run_time | string is match('^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$')
+      - pull_full_run_time | string is match(pull_clock_time_pattern)
       - pull_run_timeout | string is match(pull_time_span_pattern)
       - pull_run_timeout | string | regex_findall('[0-9]+') | map('int') | sum > 0
       - pull_notify_command | length > 0
@@ -25,17 +26,26 @@
       - pull_notify_command is not search('[\r\n\\\\]')
       - pull_notify_command | regex_replace('%%|\$\$', '') is not search('[%$]')
     fail_msg: >-
-      pull: pull_ref must be main or a full commit SHA (never a tag), pull_playbook a playbook under playbooks/,
+      pull: pull_repo_url must be non-empty without whitespace, a quote or a backslash, pull_ref main or a full
+      commit SHA (never a tag), pull_playbook a playbook under playbooks/,
       pull_interval and pull_run_timeout non-zero time spans of integer terms with a unit (30min, 2h, 1h30min,
       1h 30min; defaults/main.yml lists the units), pull_full_run_time HH:MM:SS,
       and pull_notify_command non-empty, on one line, without a single quote or backslash, and with every % or $
-      written %% or $$
+      written %% or $$; found pull_ref={{ pull_ref }}, pull_playbook={{ pull_playbook }},
+      pull_interval={{ pull_interval }}, pull_run_timeout={{ pull_run_timeout }},
+      pull_full_run_time={{ pull_full_run_time }}
     quiet: true
   vars:
+    # The patterns are single-quoted YAML, so they reach the regex as written; \Z, not $, so that a trailing
+    # line break is refused too.
+    pull_env_value_pattern: '^[^\s"''\\]+\Z'
+    pull_ref_pattern: '^(main|[0-9a-f]{40})\Z'
+    pull_playbook_pattern: '^playbooks/[A-Za-z0-9_.-]+\.yml\Z'
+    pull_clock_time_pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\Z'
     pull_time_span_unit: >-
       (usec|us|msec|ms|seconds|second|sec|s|minutes|minute|min|m|hours|hour|hr|h|days|day|d|weeks|week|w)
     pull_time_span_pattern: >-
-      ^[0-9]+ *{{ pull_time_span_unit }}( *[0-9]+ *{{ pull_time_span_unit }})*$
+      ^[0-9]+ *{{ pull_time_span_unit }}( *[0-9]+ *{{ pull_time_span_unit }})*\Z
 
 - name: Create the root-only configuration folder
   ansible.builtin.file:
@@ -76,37 +86,54 @@
   register: pull_env_current
   when: pull_env_stat.stat.exists
 
-# A ref or playbook already in pull.env is kept, so it is checked first, as pull_ref and pull_playbook are. Each
-# is read from canonical lines only, KEY=value at column 0 with no space around = and no quote or trailing
-# space, as bootstrap.sh reads it; any other line naming either key is refused, since systemd's EnvironmentFile=
-# would also take a line like HOME_SERVER_REF = v1.2.3, the last assignment winning.
+# A ref or playbook already in pull.env is kept, so it is checked first, as pull_ref and pull_playbook are, and
+# with it the whole file, in the one strict grammar bootstrap.sh checks too (docs/guides/ansible-pull.md): no
+# carriage return anywhere; every line empty, a # comment (not ending in a backslash), or KEY=value with no
+# whitespace, quote or backslash in the value and no space around =; every HOME_SERVER_REF line main or a full
+# commit SHA, every HOME_SERVER_PLAYBOOK line a playbook under playbooks/. Why the whole file: systemd's
+# EnvironmentFile= parser joins a line ending in a backslash, or an open double quote, with the next line and
+# takes a bare carriage return as a line end, so a line that looks harmless here can hide an assignment there.
 - name: Check the ref and playbook already in pull.env
   ansible.builtin.assert:
     that:
-      - pull_env_noncanonical | length == 0
-      - >-
-        pull_env_kept_ref | length == 0
-        or pull_env_kept_ref[-1] == 'main'
-        or pull_env_kept_ref[-1] is match('^[0-9a-f]{40}$')
-      - >-
-        pull_env_kept_playbook | length == 0
-        or pull_env_kept_playbook[-1] is match('^playbooks/[A-Za-z0-9_.-]+\.yml$')
+      - pull_env_cr_lines | length == 0
+      - pull_env_bad_lines | length == 0
+      - pull_env_bad_refs | length == 0
+      - pull_env_bad_playbooks | length == 0
     fail_msg: >-
-      pull: HOME_SERVER_REF in /etc/home-server/pull.env must be main or a full 40-character commit SHA, never a
-      tag or a short SHA (D4), and HOME_SERVER_PLAYBOOK a playbook under playbooks/, each on a line of the form
-      KEY=value (no space around =, no quote, no trailing space); found
-      HOME_SERVER_REF={{ pull_env_kept_ref[-1] | default('(none)') }},
-      HOME_SERVER_PLAYBOOK={{ pull_env_kept_playbook[-1] | default('(none)') }}
-      and lines not of that form: {{ pull_env_noncanonical | join(' | ') | default('(none)', true) }}
+      pull: /etc/home-server/pull.env must hold only empty lines, # comments and lines KEY=value (no space around
+      =, no whitespace, quote or backslash in the value, no carriage return anywhere, no export), with every
+      HOME_SERVER_REF main or a full 40-character commit SHA, never a tag, a short SHA or empty (D4), and every
+      HOME_SERVER_PLAYBOOK a playbook under playbooks/; correct or remove the offending lines:
+      {{ (pull_env_cr_lines + pull_env_bad_lines + pull_env_bad_refs + pull_env_bad_playbooks)
+         | unique | map('regex_replace', pull_env_cr_pattern, pull_env_cr_shown) | join(' | ') }}
     quiet: true
   vars:
     pull_env_text: "{{ pull_env_current.content | default('') | b64decode }}"
-    pull_env_kept_ref: "{{ pull_env_text | regex_findall('(?m)^HOME_SERVER_REF=(.*)$') }}"
-    pull_env_kept_playbook: "{{ pull_env_text | regex_findall('(?m)^HOME_SERVER_PLAYBOOK=(.*)$') }}"
-    pull_env_noncanonical: >-
-      {{ pull_env_text
-         | regex_findall('(?m)^[ \t]*(?:export[ \t]+)?(?:HOME_SERVER_REF|HOME_SERVER_PLAYBOOK)[ \t]*=.*$')
-         | reject('match', '^(HOME_SERVER_REF|HOME_SERVER_PLAYBOOK)=[^\s\x22\x27]*$')
+    # Single-quoted YAML: the patterns reach the regex as written.
+    pull_env_cr_pattern: '\r'
+    pull_env_cr_shown: '\\r'
+    pull_env_line_pattern: '^[A-Z_][A-Z0-9_]*=[^\s"''\\]*\Z'
+    pull_env_comment_pattern: '^#.*[^\\]\Z|^#\Z'
+    pull_env_ref_pattern: '^HOME_SERVER_REF=(main|[0-9a-f]{40})\Z'
+    pull_env_playbook_pattern: '^HOME_SERVER_PLAYBOOK=playbooks/[A-Za-z0-9_.-]+\.yml\Z'
+    pull_env_lines: "{{ pull_env_text.split('\n') }}"
+    pull_env_cr_lines: "{{ pull_env_lines | select('search', pull_env_cr_pattern) | list }}"
+    pull_env_bad_lines: >-
+      {{ pull_env_lines
+         | reject('equalto', '')
+         | reject('match', pull_env_comment_pattern)
+         | reject('match', pull_env_line_pattern)
+         | list }}
+    pull_env_bad_refs: >-
+      {{ pull_env_lines
+         | select('match', '^HOME_SERVER_REF=')
+         | reject('match', pull_env_ref_pattern)
+         | list }}
+    pull_env_bad_playbooks: >-
+      {{ pull_env_lines
+         | select('match', '^HOME_SERVER_PLAYBOOK=')
+         | reject('match', pull_env_playbook_pattern)
          | list }}
 
 - name: Write the repository to pull.env

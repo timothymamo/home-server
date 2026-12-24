@@ -84,9 +84,8 @@ if [ "${host_only}" -eq 1 ] && [ "${pull}" -eq 0 ]; then
   die "--host-only goes with --pull: bash /root/bootstrap.sh --pull --host-only"
 fi
 
-# The value of NAME in pull.env, or nothing: the last canonical NAME=value line, the value as it stands (the
-# pull role reads it the same way). check_pull_env refuses every other line naming HOME_SERVER_REF or
-# HOME_SERVER_PLAYBOOK.
+# The value of NAME in pull.env, or nothing when it has no NAME= line: the last NAME=value line, the value as it
+# stands. Read only after check_pull_env, which refuses a file outside the grammar and an empty ref or playbook.
 env_value() {
   local name="$1"
   [ -f "${pull_env}" ] || return 0
@@ -107,34 +106,51 @@ set_env_value() {
   mv -f "${tmp}" "${pull_env}"
 }
 
-# Refuses a HOME_SERVER_REF or HOME_SERVER_PLAYBOOK already in pull.env that the pull services would not take:
-# the ref is main or a full 40-character commit SHA, never a tag or a short SHA (D4); the playbook one of
-# playbooks/. Each must be on a canonical line, KEY=value at column 0 with no space around = and no quote or
-# trailing space: systemd's EnvironmentFile= also takes a line like HOME_SERVER_REF = v1.2.3, the last
-# assignment winning, so any other line naming either key is refused. Runs before anything is installed,
-# cloned or started.
+# Checks the whole of pull.env against the one strict grammar the pull role checks too
+# (docs/guides/ansible-pull.md): no carriage return anywhere; every line empty, a # comment (not ending in a
+# backslash), or KEY=value with no whitespace, quote or backslash in the value and no space around =; every
+# HOME_SERVER_REF line main or a full 40-character commit SHA, never a tag, a short SHA or empty (D4); every
+# HOME_SERVER_PLAYBOOK line a playbook under playbooks/. Why the whole file: systemd's EnvironmentFile= parser
+# joins a line ending in a backslash, or an open double quote, with the next line and takes a bare carriage
+# return as a line end, so a line that looks harmless here can hide an assignment there. Runs before anything
+# is installed, cloned or started, and again before the first run.
 check_pull_env() {
-  local name line ref playbook
-  if [ -f "${pull_env}" ]; then
-    for name in HOME_SERVER_REF HOME_SERVER_PLAYBOOK; do
-      line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?${name}[[:space:]]*=" "${pull_env}" |
-        grep -v -E "^${name}=[^[:space:]\"']*\$" | head -n 1 || true)"
-      if [ -n "${line}" ]; then
-        die "${name}: the line '${line}' in ${pull_env} is not of the form ${name}=value" \
-          "(no space around =, no quote, no trailing space): correct or remove it, then run this again"
-      fi
-    done
-  fi
-  ref="$(env_value HOME_SERVER_REF)"
-  if [ -n "${ref}" ] && [ "${ref}" != "main" ] && ! [[ "${ref}" =~ ^[0-9a-f]{40}$ ]]; then
-    die "HOME_SERVER_REF=${ref} in ${pull_env} is neither main nor a full 40-character commit SHA" \
-      "(never a tag or a short SHA): correct or remove the line, then run this again"
-  fi
-  playbook="$(env_value HOME_SERVER_PLAYBOOK)"
-  if [ -n "${playbook}" ] && ! [[ "${playbook}" =~ ^playbooks/[A-Za-z0-9_.-]+\.yml$ ]]; then
-    die "HOME_SERVER_PLAYBOOK=${playbook} in ${pull_env} is not a playbook under playbooks/:" \
-      "correct or remove the line, then run this again"
-  fi
+  local line shown value n=0
+  local -r line_re='^[A-Z_][A-Z0-9_]*=[^[:space:]"'"'"'\\]*$'
+  local -r playbook_re='^playbooks/[A-Za-z0-9_.-]+\.yml$'
+  [ -f "${pull_env}" ] || return 0
+  while IFS= read -r line || [ -n "${line}" ]; do
+    n=$((n + 1))
+    shown="${line//$'\r'/\\r}"
+    if [[ "${line}" == *$'\r'* ]]; then
+      die "line ${n} of ${pull_env}, '${shown}', holds a carriage return:" \
+        "correct or remove it, then run this again"
+    fi
+    case "${line}" in
+      '') continue ;;
+      *\\) ;; # a comment ending in a backslash continues onto the next line for systemd: refused below
+      '#'*) continue ;;
+    esac
+    if ! [[ "${line}" =~ ${line_re} ]]; then
+      die "line ${n} of ${pull_env}, '${shown}', is not of the form KEY=value (no space around =, no export," \
+        "no whitespace, quote or backslash in the value): correct or remove it, then run this again"
+    fi
+    value="${line#*=}"
+    case "${line%%=*}" in
+      HOME_SERVER_REF)
+        if [ "${value}" != "main" ] && ! [[ "${value}" =~ ^[0-9a-f]{40}$ ]]; then
+          die "HOME_SERVER_REF=${value} on line ${n} of ${pull_env} is neither main nor a full 40-character" \
+            "commit SHA (never a tag, a short SHA or empty): correct or remove the line, then run this again"
+        fi
+        ;;
+      HOME_SERVER_PLAYBOOK)
+        if ! [[ "${value}" =~ ${playbook_re} ]]; then
+          die "HOME_SERVER_PLAYBOOK=${value} on line ${n} of ${pull_env} is not a playbook under playbooks/:" \
+            "correct or remove the line, then run this again"
+        fi
+        ;;
+    esac
+  done <"${pull_env}"
 }
 
 # The first step: the tools, the pinned ansible-core and collections, and pull.env.

@@ -240,7 +240,9 @@ sudo sha256sum /root/bootstrap.sh
 
 Optionally, pin the commit you checked, so the script installs that commit rather than whatever `main` holds
 by then: `HOME_SERVER_REF=` and the full SHA, at the start of the line, with no space around `=`, no quotes and
-no trailing space (the script refuses any other form before it installs anything). Then run it:
+no trailing space (the script checks the whole file against the grammar in
+[the ansible-pull guide](ansible-pull.md#pin-a-commit-and-roll-back) and refuses anything else before it
+installs anything). Then run it:
 
 ```bash
 # on the host, as root (sudo -i), optionally:

@@ -42,6 +42,7 @@ how it runs. The user guide [How ansible-pull runs](../guides/ansible-pull.md) i
      -p EnvironmentFile=/etc/home-server/pull.env \
      -p RuntimeDirectory=home-server -p RuntimeDirectoryMode=0700 -p RuntimeDirectoryPreserve=yes \
      -p Environment=SOPS_AGE_KEY_FILE=/etc/home-server/age.key \
+     -p Environment=LC_ALL=C.UTF-8 \
      /usr/bin/flock /run/home-server/pull.lock /opt/home-server/venv/bin/ansible-pull \
      --url '${HOME_SERVER_REPO}' --checkout '${HOME_SERVER_REF}' ... '${HOME_SERVER_PLAYBOOK}'
    ```
@@ -71,7 +72,9 @@ without the line still runs the whole site playbook.
 Two `Type=oneshot` services, each started by its own timer, run the same command as root, through one lock.
 Both set `Environment=HOME_SERVER_PLAYBOOK=playbooks/site.yml`, then `EnvironmentFile=/etc/home-server/pull.env`
 (which overrides it), and `RuntimeDirectory=home-server` with `RuntimeDirectoryMode=0700` and
-`RuntimeDirectoryPreserve=yes`, so the lock is in a folder only root can write:
+`RuntimeDirectoryPreserve=yes`, so the lock is in a folder only root can write, and `Environment=LC_ALL=C.UTF-8`,
+since ansible-core refuses to start unless the locale's encoding is UTF-8 (`bootstrap.sh` itself runs in the C
+locale, but runs `ansible-galaxy` with `LC_ALL=C.UTF-8` for the same reason):
 
 | Unit | Timer | Command |
 |---|---|---|

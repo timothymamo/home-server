@@ -4,7 +4,8 @@
   HOME_SERVER_PLAYBOOK is set by Environment= and EnvironmentFile= overrides Environment=, whatever the order, so
   a pull.env without the line runs the default and one with it overrides it. systemd expands ${...} from that
   file, each as one argument. SOPS_AGE_KEY_FILE names the host's age identity by its path, so the run decrypts
-  with it without the key ever being in an environment or on a command line (#8).
+  with it without the key ever being in an environment or on a command line (#8). LC_ALL=C.UTF-8: ansible-core
+  refuses to start unless the locale's encoding is UTF-8, so the run never depends on the host's locale.
 #}
 {% macro unit(description, only_if_changed) -%}
 # Managed by the home-server pull role (roles/pull): edits here are put back by the next run.
@@ -19,6 +20,7 @@ OnFailure=home-server-pull-failure.service
 Type=oneshot
 Environment=HOME_SERVER_PLAYBOOK={{ pull_playbook }}
 Environment=SOPS_AGE_KEY_FILE=/etc/home-server/age.key
+Environment=LC_ALL=C.UTF-8
 EnvironmentFile=/etc/home-server/pull.env
 RuntimeDirectory=home-server
 RuntimeDirectoryMode=0700

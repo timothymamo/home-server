@@ -139,7 +139,8 @@ with [#8](../../prds/8-secrets-backend.md). Only the maintainer does this, on th
 
    `--pull` does not run `ansible-pull` as a child of your shell: it starts it as a transient unit with
    `systemd-run --wait --pipe --collect`, with the pull services' properties (`EnvironmentFile=` pull.env,
-   the default `HOME_SERVER_PLAYBOOK`, the root-only runtime folder `/run/home-server`), under the same lock
+   the default `HOME_SERVER_PLAYBOOK`, the root-only runtime folder `/run/home-server`, the UTF-8 locale
+   `LC_ALL=C.UTF-8` ansible-core needs), under the same lock
    (`flock /run/home-server/pull.lock`), so it waits for a timer run and a timer run waits for it, and with the
    same way of finding the age identity as the pull services (`SOPS_AGE_KEY_FILE=/etc/home-server/age.key`, a
    path, never the key), and shows its output here. Its `'${HOME_SERVER_...}'` values are single-quoted, so

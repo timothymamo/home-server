@@ -20,7 +20,9 @@ monitoring reads. A run may take up to `pull_run_timeout` (2 hours by default), 
 
 A merged PR reaches the host within about half an hour. Both services take the same lock
 (`flock /run/home-server/pull.lock`, in a folder only root can write), so when one fires while the other
-runs, it waits: two runs never overlap.
+runs, it waits: two runs never overlap. Both run `ansible-pull` with `LC_ALL=C.UTF-8`
+(`Environment=LC_ALL=C.UTF-8`), since ansible-core refuses to start unless the locale's encoding is UTF-8, so a
+run never depends on the host's own locale.
 
 ## Everyday commands (on the host, as root)
 

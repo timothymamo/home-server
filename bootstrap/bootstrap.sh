@@ -19,7 +19,10 @@
 # bootstrap guide says how, without the key passing through a terminal or a file).
 set -euo pipefail
 # Every grep, regex, od and bracket range below runs in the C locale, whatever the caller's (sudo keeps LANG, and
-# the installer sets en_US.UTF-8): there a range like A-Z is the ASCII bytes it names, and nothing else.
+# the installer sets en_US.UTF-8): there a range like A-Z is the ASCII bytes it names, and nothing else. The
+# Ansible CLIs are the exception: ansible-core refuses to start unless the locale's encoding is UTF-8, so
+# ansible-galaxy runs with LC_ALL=C.UTF-8 (always there on Debian), and so does the first ansible-pull run, which
+# systemd-run starts with the pull services' Environment=LC_ALL=C.UTF-8.
 export LC_ALL=C
 
 # Everything this script writes is root's alone unless it says otherwise, and no key file can ever exist with
@@ -238,7 +241,7 @@ prepare() {
 
   say "installing the collections of requirements.yml into ${collections}"
   install -d -o root -g root -m 0755 "${collections}"
-  "${venv}/bin/ansible-galaxy" collection install -r "${checkout}/requirements.yml" -p "${collections}"
+  LC_ALL=C.UTF-8 "${venv}/bin/ansible-galaxy" collection install -r "${checkout}/requirements.yml" -p "${collections}"
 
   # The age identity: never read, written or overwritten here (#8 adds the key step).
   if [ -e "${age_key}" ]; then
@@ -302,6 +305,7 @@ first_pull() {
     -p RuntimeDirectoryMode=0700 \
     -p RuntimeDirectoryPreserve=yes \
     -p "Environment=SOPS_AGE_KEY_FILE=${age_key}" \
+    -p Environment=LC_ALL=C.UTF-8 \
     /usr/bin/flock /run/home-server/pull.lock /opt/home-server/venv/bin/ansible-pull \
     --url '${HOME_SERVER_REPO}' --checkout '${HOME_SERVER_REF}' \
     --directory "${checkout}" \

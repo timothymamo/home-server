@@ -1,11 +1,57 @@
 ---
-# The role is included rather than listed under roles: so that ansible-lint, which syntax-checks every
-# playbook under molecule/, passes on the tester's red commit before roles/pull exists; molecule still converges
-# the role itself and fails with the missing role at converge.
+# Applies the pull role to the instance, then checks that the role refuses a tag HOME_SERVER_REF seeded in
+# pull.env (D4: main or a full 40-hex commit SHA only) and restores the good pull.env, so the idempotence run
+# starts from the same state and reports no change.
 - name: Converge
   hosts: all
   gather_facts: false
+  roles:
+    - pull
   tasks:
-    - name: Apply the pull role
-      ansible.builtin.include_role:
-        name: pull
+    - name: Read the converged pull.env before the tag-ref check
+      ansible.builtin.slurp:
+        src: /etc/home-server/pull.env
+      register: pull_env_good
+
+    - name: Seed a tag HOME_SERVER_REF in pull.env
+      ansible.builtin.copy:
+        content: >-
+          {{ (pull_env_good.content | b64decode)
+             | regex_replace('(?m)^HOME_SERVER_REF=.*$', 'HOME_SERVER_REF=v1.2.3') }}
+        dest: /etc/home-server/pull.env
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+
+    - name: The pull role refuses a tag HOME_SERVER_REF already in pull.env
+      block:
+        - name: Apply the pull role against the tag ref
+          ansible.builtin.include_role:
+            name: pull
+
+        - name: Record that the pull role accepted the tag ref
+          ansible.builtin.set_fact:
+            pull_tag_ref_rejected: false
+      rescue:
+        - name: Record that the pull role rejected the tag ref and its message
+          ansible.builtin.set_fact:
+            pull_tag_ref_rejected: true
+            pull_tag_ref_error: "{{ ansible_failed_result.msg | default('') }}"
+      always:
+        - name: Restore the good pull.env after the tag-ref check
+          ansible.builtin.copy:
+            content: "{{ pull_env_good.content | b64decode }}"
+            dest: /etc/home-server/pull.env
+            owner: root
+            group: root
+            mode: "0644"
+          changed_when: false
+
+    - name: The pull role rejects a tag HOME_SERVER_REF and leaves the good pull.env in place
+      ansible.builtin.assert:
+        that:
+          - pull_tag_ref_rejected | default(false) | bool
+          - pull_tag_ref_error | default('') is search('(?i)ref|tag|commit|sha')
+        fail_msg: >-
+          the pull role accepted HOME_SERVER_REF=v1.2.3 in pull.env (D4 keeps main or a full commit SHA only)

@@ -48,6 +48,10 @@
         - "{{ bootstrap_results_dir }}"
         - "{{ bootstrap_results_dir }}/nonroot"
         - "{{ bootstrap_results_dir }}/no-pull"
+        - "{{ bootstrap_results_dir }}/no-key"
+        - "{{ bootstrap_results_dir }}/no-key/modes"
+        - "{{ bootstrap_results_dir }}/tag-ref"
+        - "{{ bootstrap_results_dir }}/pinned"
         - "{{ bootstrap_results_dir }}/host-only"
         - "{{ bootstrap_results_dir }}/pull"
 
@@ -423,3 +427,228 @@
         group: root
         mode: "0644"
       loop: "{{ bootstrap_pull_snapshots.results }}"
+
+    # --- A fresh host, no --pull and no age key: the first step creates the folders with root's modes and leaves
+    # /etc/home-server/age.key absent (#8 adds the key step). ---
+    - name: Start the no-key case with no home-server directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/home-server
+        - /var/lib/home-server
+        - /opt/home-server
+        - /run/home-server
+      changed_when: false
+
+    - name: Run the bootstrap script's first step with no age key
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      changed_when: false
+
+    - name: Check whether the no-key run created an age key
+      ansible.builtin.stat:
+        path: /etc/home-server/age.key
+      register: bootstrap_nokey_age
+
+    - name: Save whether the no-key run created an age key
+      ansible.builtin.copy:
+        content: "{{ bootstrap_nokey_age.stat.exists }}"
+        dest: "{{ bootstrap_results_dir }}/no-key/age-key.exists"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Stat the directories the no-key run created
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+      loop:
+        - { path: /etc/home-server, name: etc-home-server }
+        - { path: /var/lib/home-server, name: var-lib-home-server }
+        - { path: /var/lib/home-server/checkout, name: checkout }
+        - { path: /opt/home-server, name: opt-home-server }
+      register: bootstrap_nokey_stats
+
+    - name: Save the modes of the directories the no-key run created
+      ansible.builtin.copy:
+        content: >-
+          {{ item.stat.exists }} {{ item.stat.isdir }} {{ item.stat.uid }}
+          {{ item.stat.gid }} {{ item.stat.mode }}
+        dest: "{{ bootstrap_results_dir }}/no-key/modes/{{ item.item.name }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ bootstrap_nokey_stats.results }}"
+
+    # --- A pre-seeded tag HOME_SERVER_REF: the script refuses it before any checkout or pull (D4). ---
+    - name: Start the tag-ref case with clean home-server directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/home-server
+        - /var/lib/home-server
+        - /opt/home-server
+        - /run/home-server
+      changed_when: false
+
+    - name: Create the configuration directory for the tag-ref case
+      ansible.builtin.file:
+        path: /etc/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      changed_when: false
+
+    - name: Pre-seed pull.env with a tag ref for the tag-ref case
+      ansible.builtin.copy:
+        content: |
+          HOME_SERVER_REPO=https://example.com/old/home-server.git
+          HOME_SERVER_REF=v1.2.3
+        dest: /etc/home-server/pull.env
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+
+    - name: Clear the stub's logs before the tag-ref run
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ bootstrap_log_dir }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - cmd.log
+        - systemd-run.log
+        - ansible-pull.log
+      changed_when: false
+
+    - name: Run the bootstrap script's first step with a tag ref in pull.env
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      register: bootstrap_tag_ref
+      changed_when: false
+      failed_when: false
+
+    - name: Save the tag-ref run's exit code
+      ansible.builtin.copy:
+        content: "{{ bootstrap_tag_ref.rc }}"
+        dest: "{{ bootstrap_results_dir }}/tag-ref/rc"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Save the tag-ref run's output
+      ansible.builtin.copy:
+        content: "{{ (bootstrap_tag_ref.stdout ~ bootstrap_tag_ref.stderr) | trim }}"
+        dest: "{{ bootstrap_results_dir }}/tag-ref/out"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Snapshot the tag-ref run's logs
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - "{{ bootstrap_log_dir }}/cmd.log"
+        - "{{ bootstrap_log_dir }}/systemd-run.log"
+      register: bootstrap_tag_ref_snapshots
+
+    - name: Save the tag-ref run's logs
+      ansible.builtin.copy:
+        content: "{{ item.content | b64decode }}"
+        dest: "{{ bootstrap_results_dir }}/tag-ref/{{ item.item | basename }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ bootstrap_tag_ref_snapshots.results }}"
+
+    # --- A pre-seeded full SHA ref and host playbook: the first step keeps both and checks out the SHA. ---
+    - name: Start the pinned case with clean home-server directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/home-server
+        - /var/lib/home-server
+        - /opt/home-server
+        - /run/home-server
+      changed_when: false
+
+    - name: Create the configuration directory for the pinned case
+      ansible.builtin.file:
+        path: /etc/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      changed_when: false
+
+    - name: Seed an existing age identity for the pinned case
+      ansible.builtin.copy:
+        content: "changeme\n"
+        dest: /etc/home-server/age.key
+        owner: root
+        group: root
+        mode: "0400"
+      changed_when: false
+
+    - name: Pre-seed pull.env with a full SHA ref and the host playbook for the pinned case
+      ansible.builtin.copy:
+        content: |
+          HOME_SERVER_REPO=https://example.com/old/home-server.git
+          HOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567
+          HOME_SERVER_PLAYBOOK=playbooks/host.yml
+        dest: /etc/home-server/pull.env
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+
+    - name: Clear the stub's logs before the pinned run
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ bootstrap_log_dir }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - cmd.log
+        - systemd-run.log
+      changed_when: false
+
+    - name: Run the bootstrap script's first step with a pinned SHA and the host playbook
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      changed_when: false
+
+    - name: Snapshot the pinned run's pull.env and command log
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /etc/home-server/pull.env
+        - "{{ bootstrap_log_dir }}/cmd.log"
+      register: bootstrap_pinned_snapshots
+
+    - name: Save the pinned run's pull.env and command log
+      ansible.builtin.copy:
+        content: "{{ item.content | b64decode }}"
+        dest: "{{ bootstrap_results_dir }}/pinned/{{ item.item | basename }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ bootstrap_pinned_snapshots.results }}"

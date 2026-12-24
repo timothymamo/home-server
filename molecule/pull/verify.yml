@@ -67,6 +67,7 @@
         - { path: /var/lib/home-server/checkout, mode: "0700", isdir: true }
         - { path: /opt/home-server, mode: null, isdir: true }
         - { path: /opt/home-server/venv, mode: null, isdir: true }
+        - { path: /opt/home-server/collections, mode: null, isdir: true }
         - { path: /opt/home-server/stacks, mode: null, isdir: true }
       register: verify_path_stats
 
@@ -120,7 +121,10 @@
           - item is search('(?m)^RuntimeDirectory=home-server\s*$')
           - item is search('(?m)^RuntimeDirectoryMode=0700\s*$')
           - item is search('(?m)^RuntimeDirectoryPreserve=yes\s*$')
+          - item is search('(?m)^TimeoutStartSec=3h\s*$')
           - item is search('(?m)^EnvironmentFile=/etc/home-server/pull\.env\s*$')
+          - >-
+            item is search('(?m)^Environment=SOPS_AGE_KEY_FILE=/etc/home-server/age\.key\s*$')
       loop:
         - "{{ verify_pull_service }}"
         - "{{ verify_pull_full_service }}"

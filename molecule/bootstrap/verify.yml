@@ -7,6 +7,11 @@
       - /opt/bootstrap-test/results/nonroot/rc
       - /opt/bootstrap-test/results/nonroot/out
       - /opt/bootstrap-test/results/nonroot/pull-env.exists
+      - /opt/bootstrap-test/results/no-key/age-key.exists
+      - /opt/bootstrap-test/results/no-key/modes/etc-home-server
+      - /opt/bootstrap-test/results/no-key/modes/var-lib-home-server
+      - /opt/bootstrap-test/results/no-key/modes/checkout
+      - /opt/bootstrap-test/results/no-key/modes/opt-home-server
       - /opt/bootstrap-test/results/no-pull/pull.env
       - /opt/bootstrap-test/results/no-pull/age.key
       - /opt/bootstrap-test/results/no-pull/age-key.sha256.before
@@ -25,6 +30,12 @@
       - /opt/bootstrap-test/results/pull/systemd-run.log
       - /opt/bootstrap-test/results/pull/systemd-run.marker
       - /opt/bootstrap-test/results/pull/ansible-pull.log
+      - /opt/bootstrap-test/results/tag-ref/rc
+      - /opt/bootstrap-test/results/tag-ref/out
+      - /opt/bootstrap-test/results/tag-ref/cmd.log
+      - /opt/bootstrap-test/results/tag-ref/systemd-run.log
+      - /opt/bootstrap-test/results/pinned/pull.env
+      - /opt/bootstrap-test/results/pinned/cmd.log
       - /opt/bootstrap-test/fixtures/requirements-host.txt
   tasks:
     - name: Read the bootstrap scenario's snapshots
@@ -93,6 +104,50 @@
             verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/age-key.sha256.after'] | trim
           - verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/age.key'] == "changeme\n"
 
+    - name: Without an age key the script creates the root-only folders and no age key
+      ansible.builtin.assert:
+        that:
+          - verify_bootstrap_files['/opt/bootstrap-test/results/no-key/age-key.exists'] | trim == 'False'
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-key/modes/etc-home-server'].split()
+            == ['True', 'True', '0', '0', '0700']
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-key/modes/var-lib-home-server'].split()
+            == ['True', 'True', '0', '0', '0755']
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-key/modes/checkout'].split()
+            == ['True', 'True', '0', '0', '0700']
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-key/modes/opt-home-server'].split()
+            == ['True', 'True', '0', '0', '0755']
+
+    - name: A tag HOME_SERVER_REF in pull.env is refused before any git or systemd-run call (D4)
+      ansible.builtin.assert:
+        that:
+          - (verify_bootstrap_files['/opt/bootstrap-test/results/tag-ref/rc'] | trim | int) != 0
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/tag-ref/out']
+            is search('(?i)(HOME_SERVER_REF|v1\.2\.3)')
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/tag-ref/cmd.log']
+            | regex_findall('(?m)^git\b') | length == 0
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/tag-ref/systemd-run.log']
+            | trim == ''
+
+    - name: A pinned full SHA ref and the host playbook survive the first step and the SHA is checked out
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/pinned/pull.env']
+            is search('(?m)^HOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\s*$')
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/pinned/pull.env']
+            is search('(?m)^HOME_SERVER_PLAYBOOK=playbooks/host\.yml\s*$')
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/pinned/cmd.log']
+            is search('(?m)^git\b.*\bcheckout\b.*\s0123456789abcdef0123456789abcdef01234567\s*$')
+
     - name: With --host-only the script writes the host playbook and marker before the pull runs
       ansible.builtin.assert:
         that:
@@ -131,8 +186,8 @@
     - name: --pull runs systemd-run with the services' properties, the lock and literal environment values
       ansible.builtin.assert:
         that:
-          - item.args.count('BEGIN') == 1
-          - item.args.count('END') == 1
+          - item.args | select('equalto', 'BEGIN') | list | length == 1
+          - item.args | select('equalto', 'END') | list | length == 1
           - "'--wait' in item.args"
           - "'--pipe' in item.args"
           - "'--collect' in item.args"

@@ -4,17 +4,15 @@
 # driver playbooks start and remove (molecule/driver/), through nerdctl in the VM and docker in CI; molecule's
 # driver is "default", which runs those playbooks and nothing else.
 #
-# The converge playbook is playbooks/site.yml itself (playbooks.converge below), not a converge.yml that
-# imports it: ansible-lint runs a syntax check on every playbook under molecule/, so while playbooks/site.yml
-# does not exist yet a converge.yml importing it would fail lint as well as the scenario. Molecule runs the
-# same playbook either way.
+# The converge playbook is playbooks/site.yml itself (provisioner.playbooks.converge below), not a converge.yml
+# wrapper: the scenario exercises exactly the playbook ansible-pull applies to the host. Molecule runs the same
+# playbook either way.
 #
 # playbooks/site.yml targets the logical host homeserver. The linked inventory/hosts file below (the scenario's
-# inventory_hosts) defines homeserver as an alias of this scenario's container, so the playbooks' hosts:
-# works against the instance, and molecule's inventory links inventories/example/host_vars into the scenario
-# inventory, so the values are the example inventory's. The coder must create
-# inventories/example/host_vars/homeserver.yml with the example values (and must not override pull_ref,
-# pull_playbook or pull_interval there: verify.yml pins their defaults).
+# inventory_hosts) defines homeserver as an alias of this scenario's container, so the playbooks' hosts: works
+# against the instance, and molecule's inventory links inventories/example/host_vars into the scenario inventory,
+# so the values are the example inventory's. inventories/example/host_vars/homeserver.yml holds those example
+# values and must not override pull_ref, pull_playbook or pull_interval: verify.yml pins their defaults.
 driver:
   name: default
 

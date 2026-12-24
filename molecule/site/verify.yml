@@ -47,7 +47,8 @@
     - name: A fresh converge writes the documented defaults to pull.env and the timer
       ansible.builtin.assert:
         that:
-          - verify_site_env is search('(?m)^HOME_SERVER_REPO=\S+')
+          - >-
+            verify_site_env is search('(?m)^HOME_SERVER_REPO=https://example\.com/example/home-server\.git\s*$')
           - verify_site_env is search('(?m)^HOME_SERVER_REF=main\s*$')
           - verify_site_env is search('(?m)^HOME_SERVER_PLAYBOOK=playbooks/site\.yml\s*$')
           - verify_site_timer is search('(?m)^OnBootSec=5min\s*$')

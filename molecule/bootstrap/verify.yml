@@ -54,17 +54,21 @@
       - /opt/bootstrap-test/results/comment-blank/rc
       - /opt/bootstrap-test/results/comment-blank/out
       - /opt/bootstrap-test/results/comment-blank/pull.env
+      - /opt/bootstrap-test/results/comment-blank/cmd.log
       - /opt/bootstrap-test/results/comment-blank/systemd-run.log
       - /opt/bootstrap-test/results/no-final-lf/rc
       - /opt/bootstrap-test/results/no-final-lf/out
+      - /opt/bootstrap-test/results/no-final-lf/cmd.log
+      - /opt/bootstrap-test/results/no-key/cmd.log
+      - /opt/bootstrap-test/results/max-size/cmd.log
       - /opt/bootstrap-test/results/pinned/pull.env
       - /opt/bootstrap-test/results/pinned/cmd.log
       - /opt/bootstrap-test/fixtures/requirements-host.txt
     verify_grammar_cases:
       - name: continuation
-        line_token: "FOO=x\\"
+        line_token: "HOME_SERVER_REPO=https://example.com/x\\"
       - name: unterminated-quote
-        line_token: "FOO=\"x"
+        line_token: "HOME_SERVER_REPO=\"x"
       - name: leading-tab
         line_token: "\tHOME_SERVER_REF=main"
       - name: export
@@ -84,13 +88,19 @@
       - name: playbook-traversal
         line_token: "HOME_SERVER_PLAYBOOK=playbooks/../host.yml"
       - name: single-quote-open
-        line_token: "FOO='x"
+        line_token: "HOME_SERVER_REPO='x"
       - name: single-quote-in-value
-        line_token: "FOO=a'b"
+        line_token: "HOME_SERVER_REPO=a'b"
       - name: space-in-value
-        line_token: "FOO=bar baz"
+        line_token: "HOME_SERVER_REPO=bar baz"
       - name: tab-in-value
-        line_token: "FOO=bar\tbaz"
+        line_token: "HOME_SERVER_REPO=bar\tbaz"
+      - name: unknown-key-lc-all
+        line_token: "LC_ALL=C"
+      - name: unknown-key-path
+        line_token: "PATH=/tmp"
+      - name: unknown-key-foo
+        line_token: "FOO=bar"
     verify_byte_cases:
       - name: byte-latin1
         line_token: '# caf\xe9'
@@ -272,23 +282,49 @@
             verify_bootstrap_files['/opt/bootstrap-test/results/empty-ref-first-step/systemd-run.log']
             | trim == ''
 
-    - name: Every non-Ansible stub call saw LC_ALL=C and ansible-galaxy saw LC_ALL=C.UTF-8
+    - name: Every first-step stub call saw LC_ALL=C and ansible-galaxy saw LC_ALL=C.UTF-8
       ansible.builtin.assert:
         that:
+          - item.log | trim != ''
           - >-
-            verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/cmd.log']
-            | trim != ''
-          - >-
-            (verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/cmd.log']).splitlines()
+            (item.log).splitlines()
             | reject('match', '^ansible(-galaxy|-pull|-playbook)? ')
             | reject('search', '\\bLC_ALL=C(?: |$)') | list | length == 0
           - >-
-            (verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/cmd.log']).splitlines()
+            (item.log).splitlines()
             | select('match', '^ansible-galaxy ') | list | length > 0
           - >-
-            (verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/cmd.log']).splitlines()
+            (item.log).splitlines()
             | select('match', '^ansible-galaxy ')
             | reject('search', '\\bLC_ALL=C\\.UTF-8(?: |$)') | list | length == 0
+        fail_msg: >-
+          bootstrap.sh must keep LC_ALL=C for its own commands and run ansible-galaxy with a UTF-8 locale
+          (LC_ALL=C.UTF-8), since ansible-core refuses to start on the C locale
+      loop:
+        - name: no-pull
+          log: >-
+            {{ verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/cmd.log'] }}
+        - name: comment-blank
+          log: >-
+            {{ verify_bootstrap_files['/opt/bootstrap-test/results/comment-blank/cmd.log'] }}
+        - name: no-final-lf
+          log: >-
+            {{ verify_bootstrap_files['/opt/bootstrap-test/results/no-final-lf/cmd.log'] }}
+        - name: no-key
+          log: >-
+            {{ verify_bootstrap_files['/opt/bootstrap-test/results/no-key/cmd.log'] }}
+        - name: pinned
+          log: >-
+            {{ verify_bootstrap_files['/opt/bootstrap-test/results/pinned/cmd.log'] }}
+        - name: max-size
+          log: >-
+            {{ verify_bootstrap_files['/opt/bootstrap-test/results/max-size/cmd.log'] }}
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: The --pull run's stub call saw LC_ALL=C and ran systemd-run
+      ansible.builtin.assert:
+        that:
           - >-
             verify_bootstrap_files['/opt/bootstrap-test/results/pull/cmd.log']
             | trim != ''
@@ -299,9 +335,6 @@
           - >-
             verify_bootstrap_files['/opt/bootstrap-test/results/pull/cmd.log']
             is search('(?m)^systemd-run\\b')
-        fail_msg: >-
-          bootstrap.sh must keep LC_ALL=C for its own commands and run ansible-galaxy with a UTF-8 locale
-          (LC_ALL=C.UTF-8), since ansible-core refuses to start on the C locale
 
     - name: A valid pull.env with no final line feed is accepted by the first step
       ansible.builtin.assert:
@@ -549,6 +582,7 @@
           - item.log is search('(?m)^--directory\\n/var/lib/home-server/checkout\s*$')
           - item.log is search('(?m)^(--inventory|-i)\\ninventories/home/hosts\.yml\s*$')
           - item.log is search('(?m)^--limit\\nhomeserver\s*$')
+          - "'--full' in item.args"
           - >-
             '/opt/home-server/venv/bin/ansible-pull' in item.args
             and item.args.index('/opt/home-server/venv/bin/ansible-pull') >= 2

@@ -34,11 +34,14 @@
       HOME_SERVER_PLAYBOOK=playbooks/site.yml
     bootstrap_grammar_cases:
       - name: continuation
-        content: "HOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\nFOO=x\\\nHOME_SERVER_REF=main\n"
-        line_token: "FOO=x\\"
+        content: |
+          HOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567
+          HOME_SERVER_REPO=https://example.com/x\
+          HOME_SERVER_REF=main
+        line_token: "HOME_SERVER_REPO=https://example.com/x\\"
       - name: unterminated-quote
-        content: "FOO=\"x\nHOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\n\"\n"
-        line_token: "FOO=\"x"
+        content: "HOME_SERVER_REPO=\"x\nHOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\n\"\n"
+        line_token: "HOME_SERVER_REPO=\"x"
       - name: leading-tab
         content: "HOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\n\tHOME_SERVER_REF=main\n"
         line_token: "\tHOME_SERVER_REF=main"
@@ -67,17 +70,26 @@
         content: "HOME_SERVER_REF=main\nHOME_SERVER_PLAYBOOK=playbooks/../host.yml\n"
         line_token: "HOME_SERVER_PLAYBOOK=playbooks/../host.yml"
       - name: single-quote-open
-        content: "FOO='x\nHOME_SERVER_REF=main\n'\n"
-        line_token: "FOO='x"
+        content: "HOME_SERVER_REPO='x\nHOME_SERVER_REF=main\n'\n"
+        line_token: "HOME_SERVER_REPO='x"
       - name: single-quote-in-value
-        content: "HOME_SERVER_REF=main\nFOO=a'b\n"
-        line_token: "FOO=a'b"
+        content: "HOME_SERVER_REF=main\nHOME_SERVER_REPO=a'b\n"
+        line_token: "HOME_SERVER_REPO=a'b"
       - name: space-in-value
-        content: "HOME_SERVER_REF=main\nFOO=bar baz\n"
-        line_token: "FOO=bar baz"
+        content: "HOME_SERVER_REF=main\nHOME_SERVER_REPO=bar baz\n"
+        line_token: "HOME_SERVER_REPO=bar baz"
       - name: tab-in-value
-        content: "HOME_SERVER_REF=main\nFOO=bar\tbaz\n"
-        line_token: "FOO=bar\tbaz"
+        content: "HOME_SERVER_REF=main\nHOME_SERVER_REPO=bar\tbaz\n"
+        line_token: "HOME_SERVER_REPO=bar\tbaz"
+      - name: unknown-key-lc-all
+        content: "HOME_SERVER_REF=main\nLC_ALL=C\nHOME_SERVER_PLAYBOOK=playbooks/site.yml\n"
+        line_token: "LC_ALL=C"
+      - name: unknown-key-path
+        content: "HOME_SERVER_REF=main\nPATH=/tmp\nHOME_SERVER_PLAYBOOK=playbooks/site.yml\n"
+        line_token: "PATH=/tmp"
+      - name: unknown-key-foo
+        content: "HOME_SERVER_REF=main\nFOO=bar\nHOME_SERVER_PLAYBOOK=playbooks/site.yml\n"
+        line_token: "FOO=bar"
     bootstrap_byte_cases:
       - name: byte-latin1
         content_b64: "SE9NRV9TRVJWRVJfUkVGPTAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjcKIyBjYWbpCg=="
@@ -544,6 +556,19 @@
         - /run/home-server
       changed_when: false
 
+    - name: Clear the stub's logs before the no-key run
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ bootstrap_log_dir }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - cmd.log
+        - systemd-run.log
+        - ansible-pull.log
+      changed_when: false
+
     - name: Run the bootstrap script's first step with no age key
       ansible.builtin.command:
         argv:
@@ -562,6 +587,20 @@
       ansible.builtin.copy:
         content: "{{ bootstrap_nokey_age.stat.exists }}"
         dest: "{{ bootstrap_results_dir }}/no-key/age-key.exists"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Snapshot the no-key run's command log
+      ansible.builtin.slurp:
+        src: "{{ bootstrap_log_dir }}/cmd.log"
+      register: bootstrap_nokey_cmd_log
+      changed_when: false
+
+    - name: Save the no-key run's command log
+      ansible.builtin.copy:
+        content: "{{ bootstrap_nokey_cmd_log.content | b64decode }}"
+        dest: "{{ bootstrap_results_dir }}/no-key/cmd.log"
         owner: root
         group: root
         mode: "0644"
@@ -1067,6 +1106,7 @@
         src: "{{ item }}"
       loop:
         - /etc/home-server/pull.env
+        - "{{ bootstrap_log_dir }}/cmd.log"
         - "{{ bootstrap_log_dir }}/systemd-run.log"
       register: bootstrap_comment_blank_snapshots
       changed_when: false
@@ -1162,6 +1202,20 @@
       ansible.builtin.copy:
         content: "{{ (bootstrap_no_final_lf_run.stdout ~ bootstrap_no_final_lf_run.stderr) | trim }}"
         dest: "{{ bootstrap_results_dir }}/no-final-lf/out"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Snapshot the no-final-lf run's command log
+      ansible.builtin.slurp:
+        src: "{{ bootstrap_log_dir }}/cmd.log"
+      register: bootstrap_no_final_lf_cmd_log
+      changed_when: false
+
+    - name: Save the no-final-lf run's command log
+      ansible.builtin.copy:
+        content: "{{ bootstrap_no_final_lf_cmd_log.content | b64decode }}"
+        dest: "{{ bootstrap_results_dir }}/no-final-lf/cmd.log"
         owner: root
         group: root
         mode: "0644"

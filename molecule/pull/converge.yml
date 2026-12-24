@@ -22,11 +22,14 @@
       HOME_SERVER_PLAYBOOK=playbooks/site.yml
     pull_env_grammar_cases:
       - name: continuation
-        content: "HOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\nFOO=x\\\nHOME_SERVER_REF=main\n"
-        line_token: "FOO=x\\"
+        content: |
+          HOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567
+          HOME_SERVER_REPO=https://example.com/x\
+          HOME_SERVER_REF=main
+        line_token: "HOME_SERVER_REPO=https://example.com/x\\"
       - name: unterminated-quote
-        content: "FOO=\"x\nHOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\n\"\n"
-        line_token: "FOO=\"x"
+        content: "HOME_SERVER_REPO=\"x\nHOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\n\"\n"
+        line_token: "HOME_SERVER_REPO=\"x"
       - name: leading-tab
         content: "HOME_SERVER_REF=0123456789abcdef0123456789abcdef01234567\n\tHOME_SERVER_REF=main\n"
         line_token: "\tHOME_SERVER_REF=main"
@@ -55,17 +58,26 @@
         content: "HOME_SERVER_REF=main\nHOME_SERVER_PLAYBOOK=playbooks/../host.yml\n"
         line_token: "HOME_SERVER_PLAYBOOK=playbooks/../host.yml"
       - name: single-quote-open
-        content: "FOO='x\nHOME_SERVER_REF=main\n'\n"
-        line_token: "FOO='x"
+        content: "HOME_SERVER_REPO='x\nHOME_SERVER_REF=main\n'\n"
+        line_token: "HOME_SERVER_REPO='x"
       - name: single-quote-in-value
-        content: "HOME_SERVER_REF=main\nFOO=a'b\n"
-        line_token: "FOO=a'b"
+        content: "HOME_SERVER_REF=main\nHOME_SERVER_REPO=a'b\n"
+        line_token: "HOME_SERVER_REPO=a'b"
       - name: space-in-value
-        content: "HOME_SERVER_REF=main\nFOO=bar baz\n"
-        line_token: "FOO=bar baz"
+        content: "HOME_SERVER_REF=main\nHOME_SERVER_REPO=bar baz\n"
+        line_token: "HOME_SERVER_REPO=bar baz"
       - name: tab-in-value
-        content: "HOME_SERVER_REF=main\nFOO=bar\tbaz\n"
-        line_token: "FOO=bar\tbaz"
+        content: "HOME_SERVER_REF=main\nHOME_SERVER_REPO=bar\tbaz\n"
+        line_token: "HOME_SERVER_REPO=bar\tbaz"
+      - name: unknown-key-lc-all
+        content: "HOME_SERVER_REF=main\nLC_ALL=C\nHOME_SERVER_PLAYBOOK=playbooks/site.yml\n"
+        line_token: "LC_ALL=C"
+      - name: unknown-key-path
+        content: "HOME_SERVER_REF=main\nPATH=/tmp\nHOME_SERVER_PLAYBOOK=playbooks/site.yml\n"
+        line_token: "PATH=/tmp"
+      - name: unknown-key-foo
+        content: "HOME_SERVER_REF=main\nFOO=bar\nHOME_SERVER_PLAYBOOK=playbooks/site.yml\n"
+        line_token: "FOO=bar"
     pull_env_byte_cases:
       - name: byte-latin1
         content_b64: "SE9NRV9TRVJWRVJfUkVGPTAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjcKIyBjYWbpCg=="

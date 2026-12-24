@@ -117,6 +117,7 @@
           - item is search("(?m)^ExecStart=.*(--inventory|-i)\s+['\"]?inventories/home/hosts\.yml['\"]?")
           - item is search("(?m)^ExecStart=.*--limit\s+['\"]?homeserver['\"]?")
           - item is search('(?m)^ExecStart=.*\$\{?HOME_SERVER_PLAYBOOK\}?')
+          - item is search('(?m)^ExecStart=.*\s--full\b')
           - item is search('(?m)^OnFailure=home-server-pull-failure\.service\s*$')
           - item is search('(?m)^RuntimeDirectory=home-server\s*$')
           - item is search('(?m)^RuntimeDirectoryMode=0700\s*$')

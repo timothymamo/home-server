@@ -125,6 +125,7 @@
           - item is search('(?m)^EnvironmentFile=/etc/home-server/pull\.env\s*$')
           - >-
             item is search('(?m)^Environment=SOPS_AGE_KEY_FILE=/etc/home-server/age\.key\s*$')
+          - item is search('(?m)^Environment=LC_ALL=C\.UTF-8\s*$')
       loop:
         - "{{ verify_pull_service }}"
         - "{{ verify_pull_full_service }}"

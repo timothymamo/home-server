@@ -12,6 +12,27 @@ name="${0##*/}"
 mkdir -p "${log_dir}"
 printf '%s LC_ALL=%s %s\n' "${name}" "${LC_ALL-unset}" "$*" >> "${log_dir}/cmd.log"
 
+# ansible-core's CLI refuses to start unless the locale's encoding is UTF-8, so the stub refuses too: an Ansible
+# CLI called on the C locale fails here as it would on the host.
+case "${name}" in
+  ansible | ansible-pull | ansible-galaxy | ansible-playbook)
+    locale_name="${LC_ALL-}"
+    if [ -z "${locale_name}" ]; then
+      locale_name="${LC_CTYPE-}"
+    fi
+    if [ -z "${locale_name}" ]; then
+      locale_name="${LANG-}"
+    fi
+    case "${locale_name}" in
+      *.UTF-8 | *.utf8) ;;
+      *)
+        printf '%s\n' "${name}: Ansible requires the locale encoding to be UTF-8; detected None" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+esac
+
 # systemd-run: record the argv, and whether the restore-pending marker and pull.env exist at this moment.
 if [ "${name}" = "systemd-run" ]; then
   {

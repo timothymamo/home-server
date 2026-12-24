@@ -1,0 +1,156 @@
+---
+# One pull.env size case for bootstrap.sh's first step: clean directories, seed a valid pull.env padded with one
+# long # comment line to exactly the case's size in bytes, run the script and snapshot its exit code, output,
+# stub logs and pull.env checksums under results/<case name>.
+- name: Clean the size case's home-server directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/home-server
+    - /var/lib/home-server
+    - /opt/home-server
+    - /run/home-server
+  changed_when: false
+
+- name: Create the configuration directory for the size case
+  ansible.builtin.file:
+    path: /etc/home-server
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  changed_when: false
+
+- name: Create the size case's results directory
+  ansible.builtin.file:
+    path: "{{ bootstrap_results_dir }}/{{ bootstrap_size_case.name }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  changed_when: false
+
+- name: Seed a valid pull.env padded to the case's exact size with a comment
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/python3
+      - -c
+      - |
+        import pathlib
+        import sys
+        size = int(sys.argv[1])
+        base = (
+            b"HOME_SERVER_REPO=https://example.com/example/home-server.git\n"
+            b"HOME_SERVER_REF=main\n"
+            b"HOME_SERVER_PLAYBOOK=playbooks/site.yml\n"
+        )
+        body = base + b"#" + b"a" * (size - len(base) - 2) + b"\n"
+        assert len(body) == size
+        pathlib.Path(sys.argv[2]).write_bytes(body)
+      - "{{ bootstrap_size_case.size }}"
+      - /etc/home-server/pull.env
+  changed_when: false
+
+- name: Read the seeded size case pull.env
+  ansible.builtin.slurp:
+    src: /etc/home-server/pull.env
+  register: bootstrap_size_seed_bytes
+  changed_when: false
+
+- name: The seeded size case pull.env holds exactly the intended number of bytes
+  ansible.builtin.assert:
+    that:
+      - >-
+        (bootstrap_size_seed_bytes.content | b64decode | length)
+        == bootstrap_size_case.size | int
+    fail_msg: >-
+      the {{ bootstrap_size_case.name }} pull.env seed did not hold
+      {{ bootstrap_size_case.size }} bytes
+    quiet: true
+
+- name: Record the size case pull.env checksum before the run
+  ansible.builtin.stat:
+    path: /etc/home-server/pull.env
+    get_checksum: true
+  register: bootstrap_size_checksum_before
+  changed_when: false
+
+- name: Clear the stub's logs before the size case run
+  ansible.builtin.copy:
+    content: ""
+    dest: "{{ bootstrap_log_dir }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - cmd.log
+    - systemd-run.log
+    - systemd-run.marker
+    - ansible-pull.log
+  changed_when: false
+
+- name: Run the bootstrap script's first step for the size case
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ bootstrap_test_dir }}/bootstrap.sh"
+  environment:
+    PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+  register: bootstrap_size_run
+  changed_when: false
+  failed_when: false
+
+- name: Save the size case run's exit code
+  ansible.builtin.copy:
+    content: "{{ bootstrap_size_run.rc }}"
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_size_case.name }}/rc"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Save the size case run's output
+  ansible.builtin.copy:
+    content: "{{ (bootstrap_size_run.stdout ~ bootstrap_size_run.stderr) | trim }}"
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_size_case.name }}/out"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Record the size case pull.env checksum after the run
+  ansible.builtin.stat:
+    path: /etc/home-server/pull.env
+    get_checksum: true
+  register: bootstrap_size_checksum_after
+  changed_when: false
+
+- name: Save the size case pull.env checksums
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_size_case.name }}/{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - content: "{{ bootstrap_size_checksum_before.stat.checksum }}"
+      dest: pull-env.sha256.before
+    - content: "{{ bootstrap_size_checksum_after.stat.checksum }}"
+      dest: pull-env.sha256.after
+
+- name: Snapshot the size case run's stub logs
+  ansible.builtin.slurp:
+    src: "{{ bootstrap_log_dir }}/{{ item }}"
+  loop:
+    - cmd.log
+    - systemd-run.log
+  register: bootstrap_size_log_snapshots
+  changed_when: false
+
+- name: Save the size case run's stub logs
+  ansible.builtin.copy:
+    content: "{{ item.content | b64decode }}"
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_size_case.name }}/{{ item.item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ bootstrap_size_log_snapshots.results }}"

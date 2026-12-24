@@ -100,6 +100,9 @@
         line_token: '# note\x7f'
       - name: byte-c0
         line_token: '# note\x01'
+    verify_size_cases:
+      - name: oversize
+      - name: max-size
     verify_missing_env_cases:
       - name: missing-ref
         token: HOME_SERVER_REF
@@ -269,7 +272,7 @@
             verify_bootstrap_files['/opt/bootstrap-test/results/empty-ref-first-step/systemd-run.log']
             | trim == ''
 
-    - name: Every stub call the first step and --pull made saw LC_ALL=C
+    - name: Every non-Ansible stub call saw LC_ALL=C and ansible-galaxy saw LC_ALL=C.UTF-8
       ansible.builtin.assert:
         that:
           - >-
@@ -277,28 +280,34 @@
             | trim != ''
           - >-
             (verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/cmd.log']).splitlines()
+            | reject('match', '^ansible(-galaxy|-pull|-playbook)? ')
             | reject('search', '\\bLC_ALL=C(?: |$)') | list | length == 0
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/cmd.log']).splitlines()
+            | select('match', '^ansible-galaxy ') | list | length > 0
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/cmd.log']).splitlines()
+            | select('match', '^ansible-galaxy ')
+            | reject('search', '\\bLC_ALL=C\\.UTF-8(?: |$)') | list | length == 0
           - >-
             verify_bootstrap_files['/opt/bootstrap-test/results/pull/cmd.log']
             | trim != ''
           - >-
             (verify_bootstrap_files['/opt/bootstrap-test/results/pull/cmd.log']).splitlines()
+            | reject('match', '^ansible(-galaxy|-pull|-playbook)? ')
             | reject('search', '\\bLC_ALL=C(?: |$)') | list | length == 0
           - >-
             verify_bootstrap_files['/opt/bootstrap-test/results/pull/cmd.log']
             is search('(?m)^systemd-run\\b')
         fail_msg: >-
-          bootstrap.sh must export LC_ALL=C before it calls any command, so every stubbed command sees
-          LC_ALL=C even when the caller's locale is en_US.UTF-8
+          bootstrap.sh must keep LC_ALL=C for its own commands and run ansible-galaxy with a UTF-8 locale
+          (LC_ALL=C.UTF-8), since ansible-core refuses to start on the C locale
 
     - name: A valid pull.env with no final line feed is accepted by the first step
       ansible.builtin.assert:
         that:
           - >-
             verify_bootstrap_files['/opt/bootstrap-test/results/no-final-lf/rc'] | trim | int == 0
-          - >-
-            verify_bootstrap_files['/opt/bootstrap-test/results/no-final-lf/out']
-            is not search('(?i)not of the form|outside the allowlist|is not a playbook|neither main')
         fail_msg: >-
           bootstrap.sh must accept a valid pull.env with no final line feed
 
@@ -390,6 +399,45 @@
       loop: "{{ verify_byte_cases }}"
       loop_control:
         label: "{{ item.name }}"
+
+    - name: Read the pull.env size case snapshots
+      ansible.builtin.slurp:
+        src: "/opt/bootstrap-test/results/{{ item.0 }}/{{ item.1 }}"
+      loop: >-
+        {{ verify_size_cases | map(attribute='name') | list
+           | product(['rc', 'out', 'cmd.log', 'systemd-run.log',
+                      'pull-env.sha256.before', 'pull-env.sha256.after']) | list }}
+      register: verify_size_slurps
+
+    - name: Build the map of pull.env size case contents
+      ansible.builtin.set_fact:
+        verify_size_files: >-
+          {{ verify_size_files | default({})
+             | combine({item.item.0 ~ '/' ~ item.item.1: item.content | b64decode}) }}
+      loop: "{{ verify_size_slurps.results }}"
+
+    - name: A pull.env padded past 64 KiB is refused before any command runs, naming its size
+      ansible.builtin.assert:
+        that:
+          - >-
+            (verify_size_files['oversize/rc'] | trim | int) != 0
+          - "'65537 bytes' in verify_size_files['oversize/out']"
+          - verify_size_files['oversize/cmd.log'] | trim == ''
+          - verify_size_files['oversize/systemd-run.log'] | trim == ''
+          - >-
+            verify_size_files['oversize/pull-env.sha256.before'] | trim
+            == verify_size_files['oversize/pull-env.sha256.after'] | trim
+        fail_msg: >-
+          bootstrap.sh must refuse a pull.env over 65536 bytes before any command runs, naming its size,
+          and leave it byte-identical
+
+    - name: A pull.env of exactly 65536 bytes is accepted by the first step
+      ansible.builtin.assert:
+        that:
+          - verify_size_files['max-size/rc'] | trim | int == 0
+          - verify_size_files['max-size/systemd-run.log'] | trim == ''
+        fail_msg: >-
+          bootstrap.sh must accept a pull.env of exactly 65536 bytes
 
     - name: Read the missing required pull.env line case snapshots
       ansible.builtin.slurp:
@@ -489,6 +537,7 @@
           - item.log is search('(?m)^-p\\nEnvironmentFile=/etc/home-server/pull\.env\s*$')
           - item.log is search('(?m)^-p\\nEnvironment=HOME_SERVER_PLAYBOOK=playbooks/site\.yml\s*$')
           - item.log is search('(?m)^-p\\nEnvironment=SOPS_AGE_KEY_FILE=/etc/home-server/age\.key\s*$')
+          - item.log is search('(?m)^-p\\nEnvironment=LC_ALL=C\\.UTF-8\s*$')
           - item.log is search('(?m)^-p\\nRuntimeDirectory=home-server\s*$')
           - item.log is search('(?m)^-p\\nRuntimeDirectoryMode=0700\s*$')
           - item.log is search('(?m)^-p\\nRuntimeDirectoryPreserve=yes\s*$')

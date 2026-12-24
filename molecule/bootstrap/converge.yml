@@ -91,6 +91,11 @@
       - name: byte-c0
         content_b64: "SE9NRV9TRVJWRVJfUkVGPTAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjcKIyBub3RlAQo="
         line_token: '# note\x01'
+    bootstrap_size_cases:
+      - name: oversize
+        size: 65537
+      - name: max-size
+        size: 65536
     bootstrap_missing_env_cases:
       - name: missing-ref
         env_name: HOME_SERVER_REF
@@ -860,6 +865,15 @@
       loop_control:
         loop_var: bootstrap_grammar_case
         label: "{{ bootstrap_grammar_case.name }}"
+
+    # --- The 64 KiB ceiling: a valid pull.env padded past 65536 bytes with one comment line is refused, and
+    # one of exactly 65536 bytes is accepted. ---
+    - name: Run each pull.env size case
+      ansible.builtin.include_tasks: tasks/size_case.yml
+      loop: "{{ bootstrap_size_cases }}"
+      loop_control:
+        loop_var: bootstrap_size_case
+        label: "{{ bootstrap_size_case.name }}"
 
     # --- An empty HOME_SERVER_REF in pull.env: the first step refuses it before any command runs (D4). ---
     - name: Start the empty-ref first-step case with clean home-server directories

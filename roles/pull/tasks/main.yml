@@ -91,11 +91,12 @@
 # A ref or playbook already in pull.env is kept, so it is checked first, as pull_ref and pull_playbook are, and
 # with it the whole file, in the one strict grammar bootstrap.sh checks too (docs/guides/ansible-pull.md): only
 # printable ASCII, tab and line feed (so no carriage return, NUL or non-ASCII byte anywhere); every line empty, a
-# # comment (not ending in a backslash), or KEY=value with no space around = and no whitespace, quote or
-# backslash in the value; every HOME_SERVER_REF line main or a full commit SHA, every HOME_SERVER_PLAYBOOK line
-# a playbook under playbooks/. Why the whole file: systemd's EnvironmentFile= parser joins a line ending in a
-# backslash, or an open double quote, with the next line and takes a bare carriage return as a line end, so a
-# line that looks harmless here can hide an assignment there. The file is decoded as Latin-1, byte for byte, so
+# # comment (not ending in a backslash), or KEY=value with KEY one of HOME_SERVER_REPO, HOME_SERVER_REF and
+# HOME_SERVER_PLAYBOOK, no space around = and no whitespace, quote or backslash in the value; every
+# HOME_SERVER_REF line main or a full commit SHA, every HOME_SERVER_PLAYBOOK line a playbook under playbooks/.
+# Why the whole file: systemd's EnvironmentFile= parser joins a line ending in a backslash, or an open double
+# quote, with the next line and takes a bare carriage return as a line end, so a line that looks harmless here
+# can hide an assignment there. The file is decoded as Latin-1, byte for byte, so
 # that any byte outside the allowlist is seen and refused here rather than failing the decoding.
 - name: Check the ref and playbook already in pull.env
   ansible.builtin.assert:
@@ -107,8 +108,9 @@
     # Each offending line is shown printable: a byte outside the allowlist as an escape (\r, \x00, \xe9).
     fail_msg: >-
       pull: /etc/home-server/pull.env must hold only printable ASCII, tab and line feed (no carriage return,
-      NUL or non-ASCII byte anywhere), and only empty lines, # comments and lines KEY=value (no space around =,
-      no whitespace, quote or backslash in the value, no export), with every HOME_SERVER_REF main or a full
+      NUL or non-ASCII byte anywhere), and only empty lines, # comments and lines KEY=value with KEY one of
+      HOME_SERVER_REPO, HOME_SERVER_REF and HOME_SERVER_PLAYBOOK (no other key, no space around =, no
+      whitespace, quote or backslash in the value, no export), with every HOME_SERVER_REF main or a full
       40-character commit SHA, never a tag, a short SHA or empty (D4), and every HOME_SERVER_PLAYBOOK a playbook
       under playbooks/; correct or remove the offending lines:
       {%- for pull_env_line in (pull_env_byte_lines + pull_env_bad_lines + pull_env_bad_refs
@@ -134,7 +136,9 @@
     pull_env_json_u_pattern: '^\\u00'
     pull_env_json_x_shown: '\\x'
     pull_env_del_shown: '\x7f'
-    pull_env_line_pattern: '^[A-Z_][A-Z0-9_]*=[!#-&(-\[\]-~]*\Z'
+    # Only the three keys the services read: EnvironmentFile= overrides Environment=, so any other key (LC_ALL,
+    # PATH, PYTHONPATH) would silently change the run's own settings.
+    pull_env_line_pattern: '^HOME_SERVER_(REPO|REF|PLAYBOOK)=[!#-&(-\[\]-~]*\Z'
     pull_env_comment_pattern: '^#.*[^\\]\Z|^#\Z'
     pull_env_ref_pattern: '^HOME_SERVER_REF=(main|[0-9a-f]{40})\Z'
     pull_env_playbook_pattern: '^HOME_SERVER_PLAYBOOK=playbooks/[A-Za-z0-9_.-]+\.yml\Z'

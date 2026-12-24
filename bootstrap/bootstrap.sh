@@ -156,7 +156,8 @@ check_pull_env_bytes() {
 
 # Checks the whole of pull.env against the one strict grammar the pull role checks too
 # (docs/guides/ansible-pull.md): only printable ASCII, tab and line feed (check_pull_env_bytes); every line
-# empty, a # comment (not ending in a backslash), or KEY=value with no space around = and no whitespace, quote
+# empty, a # comment (not ending in a backslash), or KEY=value with KEY one of HOME_SERVER_REPO,
+# HOME_SERVER_REF and HOME_SERVER_PLAYBOOK and no space around = and no whitespace, quote
 # or backslash in the value; every HOME_SERVER_REF line main or a full 40-character commit SHA, never a tag, a
 # short SHA or empty (D4); every HOME_SERVER_PLAYBOOK line a playbook under playbooks/. Why the whole file:
 # systemd's EnvironmentFile= parser joins a line ending in a backslash, or an open double quote, with the next
@@ -165,8 +166,10 @@ check_pull_env_bytes() {
 # grammar runs in the C locale (LC_ALL=C, exported at the top), so its bracket ranges are the ASCII bytes they name.
 check_pull_env() {
   local line value n=0
-  # A value: printable ASCII but for space, " ' and \ (] first, so it is a member, not the end).
-  local -r line_re='^[A-Z_][A-Z0-9_]*=[]!#-&(-[^-~]*$'
+  # Only the three keys the services read: EnvironmentFile= overrides Environment=, so any other key (LC_ALL,
+  # PATH, PYTHONPATH) would silently change the run's own settings. A value: printable ASCII but for space,
+  # " ' and \ (] first, so it is a member, not the end).
+  local -r line_re='^HOME_SERVER_(REPO|REF|PLAYBOOK)=[]!#-&(-[^-~]*$'
   local -r playbook_re='^playbooks/[A-Za-z0-9_.-]+\.yml$'
   [ -f "${pull_env}" ] || return 0
   check_pull_env_bytes
@@ -178,8 +181,9 @@ check_pull_env() {
       '#'*) continue ;;
     esac
     if ! [[ "${line}" =~ ${line_re} ]]; then
-      die "line ${n} of ${pull_env}, '${line}', is not of the form KEY=value (no space around =, no export," \
-        "no whitespace, quote or backslash in the value): correct or remove it, then run this again"
+      die "line ${n} of ${pull_env}, '${line}', is not of the form KEY=value with KEY one of HOME_SERVER_REPO," \
+        "HOME_SERVER_REF and HOME_SERVER_PLAYBOOK (no other key, no space around =, no export, no whitespace," \
+        "quote or backslash in the value): correct or remove it, then run this again"
     fi
     value="${line#*=}"
     case "${line%%=*}" in
@@ -296,7 +300,8 @@ first_pull() {
   say "starting the first ansible-pull run under /run/home-server/pull.lock"
   # The ${...} values are single-quoted on purpose: systemd expands them from EnvironmentFile=, as in the pull
   # services, not this shell. HOME_SERVER_PLAYBOOK is the services' default; a value in pull.env overrides it,
-  # since EnvironmentFile= overrides Environment=, whatever the order.
+  # since EnvironmentFile= overrides Environment=, whatever the order. --full, as in the services: a depth-1
+  # fetch would leave the checkout's main unable to fast-forward once main moves on.
   # shellcheck disable=SC2016 # literal ${...}: systemd expands them, not the shell
   systemd-run --unit=home-server-pull-bootstrap --wait --pipe --collect \
     -p "Environment=HOME_SERVER_PLAYBOOK=${default_playbook}" \
@@ -307,7 +312,7 @@ first_pull() {
     -p "Environment=SOPS_AGE_KEY_FILE=${age_key}" \
     -p Environment=LC_ALL=C.UTF-8 \
     /usr/bin/flock /run/home-server/pull.lock /opt/home-server/venv/bin/ansible-pull \
-    --url '${HOME_SERVER_REPO}' --checkout '${HOME_SERVER_REF}' \
+    --url '${HOME_SERVER_REPO}' --checkout '${HOME_SERVER_REF}' --full \
     --directory "${checkout}" \
     --inventory inventories/home/hosts.yml --limit homeserver \
     '${HOME_SERVER_PLAYBOOK}'

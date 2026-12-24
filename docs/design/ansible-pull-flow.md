@@ -44,7 +44,7 @@ how it runs. The user guide [How ansible-pull runs](../guides/ansible-pull.md) i
      -p Environment=SOPS_AGE_KEY_FILE=/etc/home-server/age.key \
      -p Environment=LC_ALL=C.UTF-8 \
      /usr/bin/flock /run/home-server/pull.lock /opt/home-server/venv/bin/ansible-pull \
-     --url '${HOME_SERVER_REPO}' --checkout '${HOME_SERVER_REF}' ... '${HOME_SERVER_PLAYBOOK}'
+     --url '${HOME_SERVER_REPO}' --checkout '${HOME_SERVER_REF}' --full ... '${HOME_SERVER_PLAYBOOK}'
    ```
 
    The values are single-quoted so that systemd expands them from `EnvironmentFile=`, not the root shell;
@@ -84,13 +84,19 @@ locale, but runs `ansible-galaxy` with `LC_ALL=C.UTF-8` for the same reason):
 ```bash
 /usr/bin/flock /run/home-server/pull.lock \
   /opt/home-server/venv/bin/ansible-pull \
-  --url "$HOME_SERVER_REPO" --checkout "$HOME_SERVER_REF" \
+  --url "$HOME_SERVER_REPO" --checkout "$HOME_SERVER_REF" --full \
   --directory /var/lib/home-server/checkout \
   --inventory inventories/home/hosts.yml --limit homeserver \
   --only-if-changed \
   "$HOME_SERVER_PLAYBOOK"
 ```
 
+- **Full history.** `--full` keeps the checkout a full clone. Without it ansible-pull has the git module fetch
+  with `depth=1`, and the module moves the checkout's local `main` with `git merge --ff-only origin/main`
+  (no `--force`, on purpose): once `main` gains a commit, the shallow fetch cuts the history the fast-forward
+  needs and every run fails. With `--full`, a ref pinned to a full commit SHA is checked out detached after a
+  full fetch of every branch, and moving the pin back to `main` checks out the local `main` and fast-forwards
+  it to `origin/main`.
 - **Schedule.** `--only-if-changed` makes a 30-minute run with no new commit a no-op. The daily full run
   applies whether or not a commit arrived, so drift on the host (a file edited by hand, a container stopped)
   is put back within a day.

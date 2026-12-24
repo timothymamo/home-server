@@ -6,6 +6,8 @@
   file, each as one argument. SOPS_AGE_KEY_FILE names the host's age identity by its path, so the run decrypts
   with it without the key ever being in an environment or on a command line (#8). LC_ALL=C.UTF-8: ansible-core
   refuses to start unless the locale's encoding is UTF-8, so the run never depends on the host's locale.
+  --full: without it ansible-pull fetches depth=1 and the git module's `merge --ff-only origin/main` of the full
+  clone bootstrap.sh made fails once main moves on; no --force, so local commits are never thrown away.
 #}
 {% macro unit(description, only_if_changed) -%}
 # Managed by the home-server pull role (roles/pull): edits here are put back by the next run.
@@ -27,7 +29,7 @@ RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 TimeoutStartSec={{ pull_run_timeout }}
 ExecStart=/usr/bin/flock /run/home-server/pull.lock /opt/home-server/venv/bin/ansible-pull \
-  --url "${HOME_SERVER_REPO}" --checkout "${HOME_SERVER_REF}" \
+  --url "${HOME_SERVER_REPO}" --checkout "${HOME_SERVER_REF}" --full \
   --directory /var/lib/home-server/checkout \
   --inventory inventories/home/hosts.yml --limit homeserver \
 {% if only_if_changed %}

@@ -22,7 +22,9 @@ A merged PR reaches the host within about half an hour. Both services take the s
 (`flock /run/home-server/pull.lock`, in a folder only root can write), so when one fires while the other
 runs, it waits: two runs never overlap. Both run `ansible-pull` with `LC_ALL=C.UTF-8`
 (`Environment=LC_ALL=C.UTF-8`), since ansible-core refuses to start unless the locale's encoding is UTF-8, so a
-run never depends on the host's own locale.
+run never depends on the host's own locale. Both pass `--full`, so the checkout keeps the repository's whole
+history: without it ansible-pull fetches only the newest commit, and the checkout's `main` could no longer
+fast-forward once `main` moves on, so every run would fail.
 
 ## Everyday commands (on the host, as root)
 
@@ -66,9 +68,11 @@ strict grammar, and refuse the file, naming the offending line, unless:
 
 - it holds printable ASCII only, with tabs and line feeds: no carriage return (save it with Unix line ends),
   NUL, other control byte or non-ASCII character anywhere, comments included;
-- every line is empty, a `#` comment at the start of the line (not ending in `\`), or `KEY=value`: an upper-case
-  name at the start of the line, no space around `=`, no `export`, and no whitespace, quote or backslash in the
-  value;
+- every line is empty, a `#` comment at the start of the line (not ending in `\`), or `KEY=value` with `KEY`
+  one of `HOME_SERVER_REPO`, `HOME_SERVER_REF` and `HOME_SERVER_PLAYBOOK` at the start of the line, no space
+  around `=`, no `export`, and no whitespace, quote or backslash in the value. No other key: systemd's
+  `EnvironmentFile=` overrides the services' `Environment=`, so a stray `LC_ALL`, `PATH` or `PYTHONPATH` line
+  would silently change how the run starts;
 - every `HOME_SERVER_REF` line, not only the last, is `main` or a full 40-character commit SHA (never empty);
 - every `HOME_SERVER_PLAYBOOK` line is a playbook under `playbooks/`, such as `playbooks/site.yml`.
 

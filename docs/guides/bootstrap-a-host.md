@@ -143,7 +143,8 @@ with [#8](../../prds/8-secrets-backend.md). Only the maintainer does this, on th
    `LC_ALL=C.UTF-8` ansible-core needs), under the same lock
    (`flock /run/home-server/pull.lock`), so it waits for a timer run and a timer run waits for it, and with the
    same way of finding the age identity as the pull services (`SOPS_AGE_KEY_FILE=/etc/home-server/age.key`, a
-   path, never the key), and shows its output here. Its `'${HOME_SERVER_...}'` values are single-quoted, so
+   path, never the key) and the same `ansible-pull --full` (the whole history, so the checkout's `main` can
+   fast-forward on later runs), and shows its output here. Its `'${HOME_SERVER_...}'` values are single-quoted, so
    systemd fills them in from `pull.env`, not your shell.
 
    Read its output; a failure here is usually the key, the network, or a value missing from the secrets.

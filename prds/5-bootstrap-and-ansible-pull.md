@@ -91,6 +91,8 @@ logs to the journal, and tells the maintainer when a run fails. At this point th
   `systemctl list-timers` shows both timers, `journalctl -u home-server-pull` shows a successful run, a forced
   failure (a bad `HOME_SERVER_REF`) produces a notification, and starting both services at once shows the
   second waiting for the first.
+  Note: the notification is a mail through `mailutils`, which the `packages` role adds (#6); until #6 is
+  applied, a failure shows only in the journal, so check the forced failure there and the mail once #6 is in.
 
 ## Milestones
 

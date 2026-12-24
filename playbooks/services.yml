@@ -1,5 +1,5 @@
 ---
-# The services: docker, then compose_stacks, which arrive with their PRDs (#10, #11). Empty until then.
+# The services: docker, then compose_stacks, which arrive with their PRD (#10). Empty until then.
 - name: Deploy the services
   hosts: homeserver
   gather_facts: false

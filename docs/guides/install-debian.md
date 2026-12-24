@@ -224,7 +224,8 @@ On a **new host**, skip this: `bootstrap.sh` creates the identity and prints its
 
 ## 5. Run the bootstrap
 
-The last step here, and the first of [Bootstrap a host](bootstrap-a-host.md): check `/root/bootstrap.sh`
+The last step here, and step 2 of [Bootstrap a host](bootstrap-a-host.md#steps) (its step 1, logging in, you
+have done): check `/root/bootstrap.sh`
 against your own clone, read it, and run it as root. From then on, everything comes from ansible-pull.
 
 ```bash

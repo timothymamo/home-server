@@ -57,13 +57,29 @@ with [#8](../../prds/8-secrets-backend.md). Only the maintainer does this, on th
    bash /root/bootstrap.sh
    ```
 
-   The script refuses to run as anyone but root. `bash /root/bootstrap.sh --help` lists its three forms.
+   The script refuses to run as anyone but root. `bash /root/bootstrap.sh --help` lists its three forms (and
+   needs no root).
+
+   To install exactly the commit you checked, rather than whatever `main` holds by then, write it to
+   `pull.env` before running the script, which honours it (only `main` or a full 40-character commit SHA: it
+   refuses a tag or a short SHA before installing anything):
+
+   ```bash
+   install -d -m 0700 /etc/home-server
+   echo 'HOME_SERVER_REF=<full-commit-sha>' > /etc/home-server/pull.env
+   ```
+
+   The timers then stay on that commit until you change the line back to `main`
+   ([ansible-pull](ansible-pull.md)).
 3. The script installs `git` and `python3-venv`, clones the repository into ansible-pull's checkout
    (`/var/lib/home-server/checkout`, mode `0700`) at the ref `pull.env` pins, or `main`, creates
    `/opt/home-server/venv` with the ansible-core of `bootstrap/requirements-host.txt` (every package pinned by
    version and SHA-256, installed with `--require-hashes`: the same versions CI tests with), and installs the
    collections of `requirements.yml` into `/opt/home-server/collections`. `age` and a pinned `sops` come with
-   the key step (#8).
+   the key step (#8). After the checkout it prints `installed commit: <sha>` (`git rev-parse HEAD` of the
+   checkout): compare it with the commit you checked in your own clone in step 2. With `main` it can be a
+   later commit; check that one the same way (`git merge-base --is-ancestor <sha> origin/main`, and read what
+   changed since yours) before you go on.
 4. It sets `umask 077` before it writes anything, so no key file can ever exist with wider permissions. It
    never reads, writes or overwrites `/etc/home-server/age.key`, never reads a key from the terminal or its
    arguments, and never asks you to paste one. Planned with #8: if the file is there (your copy of a

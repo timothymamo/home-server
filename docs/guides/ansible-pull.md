@@ -35,6 +35,11 @@ cat /var/lib/home-server/last-success    # when a run last succeeded
 ## When a run fails
 
 1. Read the output: `journalctl -u home-server-pull -n 200`. Secrets never appear in it (`no_log`).
+
+   The failure mail carries the run's last 50 journal lines as they are, unfiltered, to wherever
+   `pull_notify_command` sends them: one more reason every task that handles a secret sets `no_log: true`.
+   The mail needs `mailutils`, which the `packages` role adds (#6): until #6 is applied, the notification
+   fails too and a failed run shows only in the journal (`systemctl --failed` lists it).
 2. A failed run stops where it failed; what it applied before stays applied, and every role is idempotent, so
    the next run carries on.
 3. Fix it through a PR. Once merged, `systemctl start home-server-pull`.

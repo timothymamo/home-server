@@ -19,22 +19,14 @@
       - pull_full_run_time | string is match(pull_clock_time_pattern)
       - pull_run_timeout | string is match(pull_time_span_pattern)
       - pull_run_timeout | string | regex_findall('[0-9]+') | map('int') | sum > 0
-      - pull_notify_command | length > 0
-      - "\"'\" not in pull_notify_command"
-      # systemd reads the command inside a quoted ExecStart= argument: no line break or backslash, and every %
-      # or $ doubled (%% or $$), so systemd expands no specifier or variable of its own in it.
-      - pull_notify_command is not search('[\r\n\\\\]')
-      - pull_notify_command | regex_replace('%%|\$\$', '') is not search('[%$]')
     fail_msg: >-
       pull: pull_repo_url must be non-empty without whitespace, a quote or a backslash, pull_ref main or a full
       commit SHA (never a tag), pull_playbook a playbook under playbooks/,
       pull_interval and pull_run_timeout non-zero time spans of integer terms with a unit (30min, 2h, 1h30min,
-      1h 30min; defaults/main.yml lists the units), pull_full_run_time HH:MM:SS,
-      and pull_notify_command non-empty, on one line, without a single quote or backslash, and with every % or $
-      written %% or $$; found pull_ref={{ pull_ref }}, pull_playbook={{ pull_playbook }},
+      1h 30min; defaults/main.yml lists the units), pull_full_run_time HH:MM:SS;
+      found pull_ref={{ pull_ref }}, pull_playbook={{ pull_playbook }},
       pull_interval={{ pull_interval }}, pull_run_timeout={{ pull_run_timeout }},
       pull_full_run_time={{ pull_full_run_time }}, pull_repo_url={{ pull_repo_url }}
-      (pull_notify_command is not shown: it may hold an address)
     quiet: true
   vars:
     # The patterns are single-quoted YAML, so they reach the regex as written; \Z, not $, so that a trailing
@@ -48,6 +40,46 @@
       (usec|us|msec|ms|seconds|second|sec|s|minutes|minute|min|m|hours|hour|hr|h|days|day|d|weeks|week|w)
     pull_time_span_pattern: >-
       ^[0-9]+ *{{ pull_time_span_unit }}( *[0-9]+ *{{ pull_time_span_unit }})*\Z
+
+# pull_notify_command may hold a real address (the mail recipient), so no task shows it (#30): this one, with
+# no_log, keeps only whether each rule holds, and the check below reads those booleans alone, so its refusal
+# can name the rule broken without the value.
+- name: Check the pull role's notify command against each of its rules
+  ansible.builtin.set_fact:
+    pull_notify_command_rules:
+      # Each key, its underscores read as spaces, is the rule as the refusal names it.
+      non_empty: "{{ pull_notify_command | string | length > 0 }}"
+      no_single_quote: "{{ pull_notify_command | string is not search(pull_notify_quote_pattern) }}"
+      # systemd reads the command inside a quoted ExecStart= argument: no line break or backslash, and every %
+      # or $ doubled (%% or $$), so systemd expands no specifier or variable of its own in it.
+      one_line_without_backslash: "{{ pull_notify_command | string is not search(pull_notify_line_pattern) }}"
+      every_percent_or_dollar_doubled: >-
+        {{ pull_notify_command | string | regex_replace(pull_notify_doubled_pattern, '')
+           is not search(pull_notify_single_pattern) }}
+  vars:
+    # The patterns but the first (a lone single quote) are single-quoted YAML: they reach the regex as written.
+    pull_notify_quote_pattern: "'"
+    pull_notify_line_pattern: '[\r\n\\]'
+    pull_notify_doubled_pattern: '%%|\$\$'
+    pull_notify_single_pattern: '[%$]'
+  no_log: true
+
+- name: Check the pull role's notify command
+  ansible.builtin.assert:
+    that:
+      - pull_notify_command_rules.non_empty | bool
+      - pull_notify_command_rules.no_single_quote | bool
+      - pull_notify_command_rules.one_line_without_backslash | bool
+      - pull_notify_command_rules.every_percent_or_dollar_doubled | bool
+    fail_msg: >-
+      pull: pull_notify_command must be non-empty, on one line, without a single quote or backslash, and with
+      every % or $ written %% or $$; it breaks the rules: {{ pull_notify_broken_rules }}
+      (the value is not shown: it may hold an address)
+    quiet: true
+  vars:
+    pull_notify_broken_rules: >-
+      {{ pull_notify_command_rules | dict2items | rejectattr('value', 'truthy', convert_bool=True)
+         | map(attribute='key') | map('replace', '_', ' ') | join(', ') }}
 
 - name: Create the root-only configuration folder
   ansible.builtin.file:
@@ -65,7 +97,8 @@
     group: root
     mode: "{{ item.mode }}"
   loop:
-    # The last-success stamp's folder: readable by monitoring's own uid (#12).
+    # The folder of the success stamps, last-success (every successful run) and last-full-success (the full
+    # run's alone): readable by monitoring's own uid (#12).
     - { path: /var/lib/home-server, mode: "0755" }
     # ansible-pull's working copy of the repository.
     - { path: /var/lib/home-server/checkout, mode: "0700" }
@@ -202,6 +235,8 @@
     - home-server-pull.timer
     - home-server-pull-full.timer
   register: pull_units
+  # home-server-pull-failure.service holds pull_notify_command, which may hold a real address (#30).
+  no_log: true
 
 # An instance without systemd (a molecule container) gets the files and nothing more.
 - name: Check whether systemd is running

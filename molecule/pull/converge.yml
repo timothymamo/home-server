@@ -220,6 +220,19 @@
         loop_var: pull_notify_command_case
         label: "{{ pull_notify_command_case | length }} characters"
 
+    - name: The pull role recorded a result for every bad pull_notify_command case
+      ansible.builtin.assert:
+        that:
+          - >-
+            (pull_notify_command_case_results | dict2items | length)
+            == (pull_notify_command_cases | length)
+          - >-
+            pull_notify_command_cases
+            | difference(pull_notify_command_case_results | dict2items | map(attribute='key') | list)
+            | length == 0
+        fail_msg: >-
+          every bad pull_notify_command case must record a refusal result, never a silent empty loop
+
     - name: The pull role rejects each bad pull_notify_command without echoing it, naming the rule
       ansible.builtin.assert:
         that:
@@ -234,7 +247,7 @@
         fail_msg: >-
           the pull role must reject a bad pull_notify_command without echoing the value, and the readable
           message must name pull_notify_command and the %% or $$ rule
-      loop: "{{ pull_notify_command_case_results | default({}) | dict2items }}"
+      loop: "{{ pull_notify_command_case_results | dict2items }}"
       loop_control:
         label: "{{ item.key | length }} characters"
 

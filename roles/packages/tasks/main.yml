@@ -39,10 +39,10 @@
   ansible.builtin.assert:
     that:
       - packages_locale is string
-      - packages_locale is match('^[A-Za-z]{2,3}(_[A-Za-z0-9]{2,3})?\.UTF-8(@[A-Za-z0-9]+)?\Z')
+      - packages_locale is match('^[A-Za-z]{2,3}(_[A-Za-z0-9]{2,3})?\.UTF-8\Z')
     fail_msg: >-
-      packages: packages_locale must be a UTF-8 locale as /etc/locale.gen names it (en_US.UTF-8, de_DE.UTF-8);
-      found packages_locale={{ packages_locale }}
+      packages: packages_locale must be a UTF-8 locale as /etc/locale.gen names it (en_US.UTF-8, de_DE.UTF-8),
+      with no modifier (@latin, @euro): a modifier is not accepted; found packages_locale={{ packages_locale }}
     quiet: true
 
 - name: Install the packages

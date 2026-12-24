@@ -9,6 +9,7 @@ packages_required:
   - unattended-upgrades
 
 # The locale's name as locale -a lists it: glibc normalises the codeset, so en_US.UTF-8 is listed as en_US.utf8.
+# The codeset ends the name, since the role refuses a locale with a modifier (@latin).
 packages_locale_listed: "{{ packages_locale | regex_replace('\\.UTF-8$', '.utf8') }}"
 
 # The units stopped, disabled and masked (A11): rpcbind, which nfs-common brings, listens on port 111 with no NFS

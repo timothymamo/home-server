@@ -4,6 +4,8 @@
   gather_facts: false
   vars:
     verify_packages_uplink_interface: eth0
+    verify_locale: en_US.UTF-8
+    verify_locale_name: en_US.utf8
     verify_d7_packages:
       - nfs-common
       - cifs-utils
@@ -62,6 +64,14 @@
           - "'samba' not in packages_role_defaults.packages_base"
           - "'speedtest' not in packages_role_defaults.packages_base"
 
+    - name: Packages_locale defaults to en_US.UTF-8
+      ansible.builtin.assert:
+        that:
+          - packages_role_defaults.packages_locale | default('') == verify_locale
+        fail_msg: >-
+          packages_locale must default to {{ verify_locale }}; found
+          {{ packages_role_defaults.packages_locale | default('<missing>') }}
+
     - name: Gather the installed package facts
       ansible.builtin.package_facts:
         manager: auto
@@ -79,6 +89,12 @@
       ansible.builtin.assert:
         that:
           - "'unattended-upgrades' in ansible_facts.packages"
+
+    - name: The locales package is installed
+      ansible.builtin.assert:
+        that:
+          - "'locales' in ansible_facts.packages"
+        fail_msg: "package locales is not installed"
 
     - name: Stat the unit links and the time zone symlink
       ansible.builtin.stat:
@@ -267,3 +283,68 @@
         that:
           - verify_dhcpcd_conf is search('(?m)^\s*noipv6rs\s*$')
           - verify_dhcpcd_conf is search('(?m)^\s*noipv6\s*$')
+
+    - name: Stat /etc/locale.gen
+      ansible.builtin.stat:
+        path: /etc/locale.gen
+      register: verify_locale_gen_stat
+
+    - name: Read /etc/locale.gen where it exists
+      ansible.builtin.slurp:
+        src: /etc/locale.gen
+      register: verify_locale_gen_slurp
+      when: verify_locale_gen_stat.stat.exists
+
+    - name: Stat /etc/default/locale
+      ansible.builtin.stat:
+        path: /etc/default/locale
+      register: verify_default_locale_stat
+
+    - name: Read /etc/default/locale where it exists
+      ansible.builtin.slurp:
+        src: /etc/default/locale
+      register: verify_default_locale_slurp
+      when: verify_default_locale_stat.stat.exists
+
+    - name: Record the locale files, empty when missing
+      ansible.builtin.set_fact:
+        verify_locale_gen: "{{ verify_locale_gen_slurp.content | default('') | b64decode }}"
+        verify_default_locale: "{{ verify_default_locale_slurp.content | default('') | b64decode }}"
+
+    - name: List the generated locales
+      ansible.builtin.command:
+        argv:
+          - locale
+          - -a
+      register: verify_locale_a
+      changed_when: false
+      failed_when: false
+
+    - name: /etc/locale.gen enables the default locale uncommented
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_locale_gen
+            is search('(?m)^' ~ (verify_locale | regex_escape) ~ ' UTF-8$')
+        fail_msg: >-
+          /etc/locale.gen must hold the uncommented line "{{ verify_locale }} UTF-8"; found:
+          {{ verify_locale_gen | default('<missing>') }}
+
+    - name: The default locale is generated
+      ansible.builtin.assert:
+        that:
+          - verify_locale_a.rc == 0
+          - verify_locale_name in (verify_locale_a.stdout_lines | default([]))
+        fail_msg: >-
+          locale -a must list {{ verify_locale_name }}; exit {{ verify_locale_a.rc }}, output:
+          {{ verify_locale_a.stdout_lines | default([]) | join(', ') }}
+
+    - name: /etc/default/locale sets LANG to the default locale
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_default_locale
+            is search('(?m)^LANG=' ~ (verify_locale | regex_escape) ~ '$')
+        fail_msg: >-
+          /etc/default/locale must set LANG={{ verify_locale }}; found:
+          {{ verify_default_locale | default('<missing>') }}

@@ -1,0 +1,35 @@
+{#
+  The two pull services, the same but for --only-if-changed. Both take /run/home-server/pull.lock, in a runtime
+  folder only root can write, so two runs never overlap; bootstrap.sh --pull takes the same lock.
+  HOME_SERVER_PLAYBOOK is set before EnvironmentFile=, so a pull.env without the line runs the default and one
+  with it overrides it. systemd expands ${...} from that file, each as one argument.
+#}
+{% macro unit(description, only_if_changed) -%}
+# Managed by the home-server pull role (roles/pull): edits here are put back by the next run.
+[Unit]
+Description=home-server: {{ description }}
+Documentation=https://github.com/timothymamo/home-server/blob/main/docs/guides/ansible-pull.md
+Wants=network-online.target
+After=network-online.target
+OnFailure=home-server-pull-failure.service
+
+[Service]
+Type=oneshot
+Environment=HOME_SERVER_PLAYBOOK={{ pull_playbook }}
+EnvironmentFile=/etc/home-server/pull.env
+RuntimeDirectory=home-server
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+TimeoutStartSec={{ pull_run_timeout }}
+ExecStart=/usr/bin/flock /run/home-server/pull.lock /opt/home-server/venv/bin/ansible-pull \
+  --url "${HOME_SERVER_REPO}" --checkout "${HOME_SERVER_REF}" \
+  --directory /var/lib/home-server/checkout \
+  --inventory inventories/home/hosts.yml --limit homeserver \
+{% if only_if_changed %}
+  --only-if-changed \
+{% endif %}
+  "${HOME_SERVER_PLAYBOOK}"
+# Runs only when ExecStart= succeeded: the time of the last successful run, root's, mode 0644 so monitoring's
+# own uid can read it (#12).
+ExecStartPost=/bin/sh -c 'umask 022; date --utc +%%Y-%%m-%%dT%%H:%%M:%%SZ > /var/lib/home-server/last-success.new && chmod 0644 /var/lib/home-server/last-success.new && mv -f /var/lib/home-server/last-success.new /var/lib/home-server/last-success'
+{%- endmacro %}

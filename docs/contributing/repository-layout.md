@@ -6,11 +6,13 @@ agents' environment. [Architecture](../architecture.md) explains why the code is
 The folders marked "planned" come with the migration PRDs ([design](../design/target-layout.md#target-layout)).
 
 ```
-bootstrap/                    The Debian installer's preseed (preseed.cfg); planned: the one-time bootstrap
-                              script and the host's pinned ansible-core
+bootstrap/                    The Debian installer's preseed (preseed.cfg), the one-time bootstrap script
+                              (bootstrap.sh) and the host's pinned ansible-core (requirements-host.txt)
 stacks/                       Planned: one Compose project per stack (proxy, monitoring, media, home_automation)
-roles/                        The roles; roles/example is the template's, to be replaced
-playbooks/, inventories/      Playbooks and inventories (when the project has them; never used by agents on real hosts)
+roles/                        The roles, one per concern of the host (pull so far)
+playbooks/, inventories/      site.yml (host.yml, then services.yml); inventories/example and inventories/home
+                              (never used by agents on real hosts)
+ansible.cfg, requirements.yml ansible-pull's settings on the host, and the pinned collections
 molecule/                     The tests: one folder per scenario (molecule.yml, converge.yml, verify.yml)
   driver/                     How scenarios get their containers: create.yml, destroy.yml, the pinned image
                               (Containerfile) and the connection plugin that reaches them
@@ -24,6 +26,8 @@ prds/                         Product requirements, one per feature
 mk/                           The language pack's make targets (lang.mk) and the gate check
 dev/worktree.sh               Creates the worktree for a branch (make worktree)
 dev/shellcheck.sh             shellcheck on every tracked shell script (make lint-core)
+dev/host-requirements.sh      Writes bootstrap/requirements-host.txt from tools/requirements.txt (make
+                              host-requirements), and checks the two agree (make check)
 dev/actionlint.sh             The pinned actionlint, on .github/workflows (make lint-core)
 dev/gitleaks.sh               The pinned gitleaks, on the git history (make lint-core)
 dev/gitleaks.toml             gitleaks' configuration, the default rules plus post-quantum and lower-case

@@ -5,8 +5,8 @@ How the maintainer installs Debian 13 (trixie) on the host
 the manual work comes first (filling in the preseed and writing the USB stick), the installer then runs on
 its own, and the last step is running `bootstrap/bootstrap.sh`, after which everything comes from
 ansible-pull ([Bootstrap a host](bootstrap-a-host.md)). Only the maintainer does this, on the host; no agent
-runs it. Planned: `bootstrap/preseed.cfg` exists, `bootstrap/bootstrap.sh` arrives with
-[#5](../../prds/5-bootstrap-and-ansible-pull.md).
+runs it. `bootstrap/preseed.cfg` and `bootstrap/bootstrap.sh` exist (the script came with
+[#5](../../prds/5-bootstrap-and-ansible-pull.md)).
 
 ## Why a preseed
 
@@ -218,8 +218,9 @@ The remote command first removes whatever is at `/dev/shm/age.key`, so it never 
 symlink left there. If any step fails, run `rm -f /dev/shm/age.key` on the host (or reboot it) before you
 try again.
 
-On a **new host**, skip this: `bootstrap.sh` creates the identity and prints its public key for `.sops.yaml`;
-[Bootstrap a host](bootstrap-a-host.md#steps) (step 6) says how to back the private key up.
+On a **new host**, skip this: `bootstrap.sh` creates the identity and prints its public key for `.sops.yaml`
+(its key step, planned with [#8](../../prds/8-secrets-backend.md)); save a copy of the new identity in your
+1Password as its backup, as [Bootstrap a host](bootstrap-a-host.md#steps) (step 6) says.
 
 ## 5. Run the bootstrap
 

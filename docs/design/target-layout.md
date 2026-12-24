@@ -25,7 +25,7 @@ inventories/
   example/                    Documentation values only (192.0.2.0/24, example.com): the docs and tests use it
   home/                       The inventory ansible-pull uses: one logical host, homeserver, reached with
                               ansible_connection: local; no address, no real name (see Decisions, D2)
-roles/                        (exists: roles/example, the template's, removed by the first role)
+roles/                        (exists: pull, #5)
   pull/                       The systemd services and timers that run ansible-pull, and their failure hook
   users/                      The admin user, groups, sudo
   ssh/                        sshd hardening and authorized keys

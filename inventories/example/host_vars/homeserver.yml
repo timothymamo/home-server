@@ -1,0 +1,9 @@
+---
+# The example host's values: made up, for the docs and the site scenario. The connection is not set here: the
+# site scenario's own hosts file reaches its container, and host_vars would override it.
+#
+# pull_ref, pull_playbook and pull_interval keep the pull role's defaults (main, playbooks/site.yml, 30min):
+# the site scenario checks those defaults.
+pull_repo_url: https://example.com/example/home-server.git
+pull_full_run_time: "03:00:00"
+pull_notify_command: '/usr/bin/mail -s "home-server: an ansible-pull run failed" admin@example.com'

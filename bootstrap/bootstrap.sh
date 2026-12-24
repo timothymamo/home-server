@@ -1,0 +1,193 @@
+#!/bin/bash
+# Brings a freshly installed host under management (docs/guides/bootstrap-a-host.md), in two steps. Only the
+# maintainer runs it, as root, on the host, after checking it against their own clone; never piped from the
+# network into a shell.
+#
+#   bash /root/bootstrap.sh                      first step: install git, python3-venv, the pinned ansible-core
+#                                                and the collections, write /etc/home-server/pull.env, and stop
+#   bash /root/bootstrap.sh --pull               second step: the first ansible-pull run, in the foreground
+#   bash /root/bootstrap.sh --pull --host-only   second step of a reinstall: the host play only (no Docker, no
+#                                                stack) and the restore-pending marker, until the restore is done
+#
+# The first step runs no ansible-pull and decrypts nothing. --pull starts the run as a transient systemd unit
+# with the pull services' properties, under their lock (/run/home-server/pull.lock), so it finds the age
+# identity the same way they do: by its path, SOPS_AGE_KEY_FILE, never the key in an environment or on a
+# command line.
+#
+# The host's age identity, /etc/home-server/age.key, is never read, written or overwritten here: the secrets
+# backend (#8) adds that step. A new host identity is backed up as a copy in the maintainer's 1Password (the
+# bootstrap guide says how, without the key passing through a terminal or a file).
+set -euo pipefail
+
+# Everything this script writes is root's alone unless it says otherwise, and no key file can ever exist with
+# wider permissions.
+umask 077
+
+readonly repo_url="https://github.com/timothymamo/home-server.git"
+readonly default_ref="main"
+readonly default_playbook="playbooks/site.yml"
+readonly host_playbook="playbooks/host.yml"
+readonly config_dir="/etc/home-server"
+readonly pull_env="${config_dir}/pull.env"
+readonly age_key="${config_dir}/age.key"
+readonly restore_marker="${config_dir}/restore-pending"
+readonly state_dir="/var/lib/home-server"
+readonly checkout="${state_dir}/checkout"
+readonly opt_dir="/opt/home-server"
+readonly venv="${opt_dir}/venv"
+readonly collections="${opt_dir}/collections"
+
+die() {
+  echo "bootstrap.sh: $*" >&2
+  exit 1
+}
+
+say() {
+  echo "bootstrap.sh: $*"
+}
+
+usage() {
+  sed -n '6,10s/^# \{0,1\}//p' "$0"
+}
+
+if [ "${EUID}" -ne 0 ]; then
+  die "run this as root (sudo -i, then bash /root/bootstrap.sh)"
+fi
+
+pull=0
+host_only=0
+for arg in "$@"; do
+  case "${arg}" in
+    --pull) pull=1 ;;
+    --host-only) host_only=1 ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *) die "unknown argument: ${arg} (see --help)" ;;
+  esac
+done
+if [ "${host_only}" -eq 1 ] && [ "${pull}" -eq 0 ]; then
+  die "--host-only goes with --pull: bash /root/bootstrap.sh --pull --host-only"
+fi
+
+# The value of NAME in pull.env, or nothing.
+env_value() {
+  local name="$1"
+  [ -f "${pull_env}" ] || return 0
+  grep -E "^${name}=" "${pull_env}" | tail -n 1 | cut -d= -f2- || true
+}
+
+# Sets NAME=VALUE in pull.env, replacing a line of that name or adding one, and leaves the other lines as
+# they are. The file is root's, mode 0644 (it holds no secret), replaced in one move.
+set_env_value() {
+  local name="$1" value="$2" tmp
+  tmp="$(mktemp "${config_dir}/pull.env.XXXXXX")"
+  if [ -f "${pull_env}" ]; then
+    grep -v -E "^${name}=" "${pull_env}" >"${tmp}" || true
+  fi
+  printf '%s=%s\n' "${name}" "${value}" >>"${tmp}"
+  chown root:root "${tmp}"
+  chmod 0644 "${tmp}"
+  mv -f "${tmp}" "${pull_env}"
+}
+
+# The first step: the tools, the pinned ansible-core and collections, and pull.env.
+prepare() {
+  say "installing git and python3-venv"
+  DEBIAN_FRONTEND=noninteractive apt-get update
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git python3-venv ca-certificates
+
+  install -d -o root -g root -m 0700 "${config_dir}"
+  install -d -o root -g root -m 0755 "${state_dir}"
+  install -d -o root -g root -m 0700 "${checkout}"
+  install -d -o root -g root -m 0755 "${opt_dir}"
+
+  # The ref to read the requirements from: the one pull.env pins, if the maintainer already wrote one, else
+  # main. A full commit SHA is checked out as it is; a branch from the remote.
+  local ref target
+  ref="$(env_value HOME_SERVER_REF)"
+  ref="${ref:-${default_ref}}"
+  case "${ref}" in
+    *[!0-9a-f]*) target="origin/${ref}" ;;
+    *) target="${ref}" ;;
+  esac
+  if [ ! -d "${checkout}/.git" ]; then
+    say "cloning ${repo_url} into ${checkout}"
+    git clone --quiet "${repo_url}" "${checkout}"
+  fi
+  git -C "${checkout}" fetch --quiet origin
+  git -C "${checkout}" checkout --quiet --detach "${target}"
+
+  say "installing ansible-core into ${venv} from bootstrap/requirements-host.txt (hash-pinned)"
+  if [ ! -x "${venv}/bin/python" ]; then
+    python3 -m venv "${venv}"
+  fi
+  "${venv}/bin/pip" install --quiet --disable-pip-version-check --no-input \
+    --require-hashes --only-binary :all: -r "${checkout}/bootstrap/requirements-host.txt"
+
+  say "installing the collections of requirements.yml into ${collections}"
+  install -d -o root -g root -m 0755 "${collections}"
+  "${venv}/bin/ansible-galaxy" collection install -r "${checkout}/requirements.yml" -p "${collections}"
+
+  # The age identity: never read, written or overwritten here (#8 adds the key step).
+  if [ -e "${age_key}" ]; then
+    say "${age_key} is there: left as it is"
+  else
+    say "no age identity at ${age_key}: this version does not create one (#8 adds the key step);" \
+      "a new host identity must be backed up as a copy in your 1Password (docs/guides/bootstrap-a-host.md)"
+  fi
+
+  # pull.env: the repository always; the ref and the playbook only where the file has none, so a pin or a
+  # reinstall's host playbook set there is kept.
+  set_env_value HOME_SERVER_REPO "${repo_url}"
+  if [ -z "$(env_value HOME_SERVER_REF)" ]; then
+    set_env_value HOME_SERVER_REF "${default_ref}"
+  fi
+  if [ -z "$(env_value HOME_SERVER_PLAYBOOK)" ]; then
+    set_env_value HOME_SERVER_PLAYBOOK "${default_playbook}"
+  fi
+  say "wrote ${pull_env}; stopping before any ansible-pull run."
+  say "next: with a new age identity, register it (docs/guides/bootstrap-a-host.md, step 6);" \
+    "then run: bash $0 --pull   (a reinstall: bash $0 --pull --host-only)"
+}
+
+# The second step: the first ansible-pull run, as a transient unit with the pull services' properties.
+first_pull() {
+  [ -f "${pull_env}" ] && [ -x "${venv}/bin/ansible-pull" ] ||
+    die "run the first step first: bash $0 (without --pull)"
+
+  if [ "${host_only}" -eq 1 ]; then
+    # Both before the run starts: the run, and every timer run after it, applies the host play alone, and the
+    # backup timer it installs never finds the marker missing.
+    set_env_value HOME_SERVER_PLAYBOOK "${host_playbook}"
+    if [ ! -e "${restore_marker}" ]; then
+      install -o root -g root -m 0600 /dev/null "${restore_marker}"
+    fi
+    say "reinstall: ${pull_env} runs ${host_playbook} and ${restore_marker} is there until the restore is done"
+  fi
+
+  say "starting the first ansible-pull run under /run/home-server/pull.lock"
+  # The ${...} values are single-quoted on purpose: systemd expands them from EnvironmentFile=, as in the pull
+  # services, not this shell. HOME_SERVER_PLAYBOOK is the services' default; a value in pull.env overrides it.
+  # shellcheck disable=SC2016 # literal ${...}: systemd expands them, not the shell
+  systemd-run --unit=home-server-pull-bootstrap --wait --pipe --collect \
+    -p "Environment=HOME_SERVER_PLAYBOOK=${default_playbook}" \
+    -p "EnvironmentFile=${pull_env}" \
+    -p RuntimeDirectory=home-server \
+    -p RuntimeDirectoryMode=0700 \
+    -p RuntimeDirectoryPreserve=yes \
+    -p "Environment=SOPS_AGE_KEY_FILE=${age_key}" \
+    /usr/bin/flock /run/home-server/pull.lock /opt/home-server/venv/bin/ansible-pull \
+    --url '${HOME_SERVER_REPO}' --checkout '${HOME_SERVER_REF}' \
+    --directory "${checkout}" \
+    --inventory inventories/home/hosts.yml --limit homeserver \
+    '${HOME_SERVER_PLAYBOOK}'
+  say "the first run is done: the pull timers keep the host in step from now on"
+}
+
+if [ "${pull}" -eq 1 ]; then
+  first_pull
+else
+  prepare
+fi

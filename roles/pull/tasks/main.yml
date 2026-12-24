@@ -1,0 +1,121 @@
+---
+# The pull role: the folders ansible-pull uses, /etc/home-server/pull.env, and the two pull services with their
+# timers and failure hook (docs/design/ansible-pull-flow.md). First in the play, so a later role that fails
+# never leaves the host without its timers.
+#
+# It never creates, changes or removes /etc/home-server/restore-pending (only bootstrap.sh --host-only and the
+# maintainer do), and never overwrites a HOME_SERVER_REF or HOME_SERVER_PLAYBOOK already in pull.env.
+
+- name: Check the pull role's variables
+  ansible.builtin.assert:
+    that:
+      - pull_repo_url | length > 0
+      - pull_ref == 'main' or pull_ref is match('^[0-9a-f]{40}$')
+      - pull_playbook is match('^playbooks/[A-Za-z0-9_.-]+\.yml$')
+      - pull_interval | string | length > 0
+      - pull_full_run_time is match('^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$')
+      - pull_run_timeout | string | length > 0
+      - pull_notify_command | length > 0
+      - "\"'\" not in pull_notify_command"
+    fail_msg: >-
+      pull: pull_ref must be main or a full commit SHA (never a tag), pull_full_run_time HH:MM:SS, and
+      pull_notify_command non-empty without a single quote
+    quiet: true
+
+- name: Create the root-only configuration folder
+  ansible.builtin.file:
+    path: /etc/home-server
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Create the folders ansible-pull and its runs use
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    # The last-success stamp's folder: readable by monitoring's own uid (#12).
+    - { path: /var/lib/home-server, mode: "0755" }
+    # ansible-pull's working copy of the repository.
+    - { path: /var/lib/home-server/checkout, mode: "0700" }
+    # What root runs: writable by root alone.
+    - { path: /opt/home-server, mode: "0755" }
+    - { path: /opt/home-server/venv, mode: "0755" }
+    - { path: /opt/home-server/collections, mode: "0755" }
+    - { path: /opt/home-server/stacks, mode: "0755" }
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Check for an existing pull.env
+  ansible.builtin.stat:
+    path: /etc/home-server/pull.env
+  register: pull_env_stat
+
+- name: Read the existing pull.env
+  ansible.builtin.slurp:
+    src: /etc/home-server/pull.env
+  register: pull_env_current
+  when: pull_env_stat.stat.exists
+
+- name: Write the repository to pull.env
+  ansible.builtin.lineinfile:
+    path: /etc/home-server/pull.env
+    regexp: "^HOME_SERVER_REPO="
+    line: "HOME_SERVER_REPO={{ pull_repo_url }}"
+    create: true
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Write the default ref and playbook to pull.env where it has none
+  ansible.builtin.lineinfile:
+    path: /etc/home-server/pull.env
+    regexp: "^{{ item.name }}="
+    line: "{{ item.name }}={{ item.value }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - { name: HOME_SERVER_REF, value: "{{ pull_ref }}" }
+    - { name: HOME_SERVER_PLAYBOOK, value: "{{ pull_playbook }}" }
+  loop_control:
+    label: "{{ item.name }}"
+  when: >-
+    (pull_env_current.content | default('') | b64decode)
+    is not search('(?m)^' ~ item.name ~ '=')
+
+- name: Install the pull units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - home-server-pull.service
+    - home-server-pull-full.service
+    - home-server-pull-failure.service
+    - home-server-pull.timer
+    - home-server-pull-full.timer
+  register: pull_units
+
+# An instance without systemd (a molecule container) gets the files and nothing more.
+- name: Check whether systemd is running
+  ansible.builtin.stat:
+    path: /run/systemd/system
+  register: pull_systemd
+
+- name: Enable and start the pull timers
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+    daemon_reload: "{{ pull_units is changed }}"
+  loop:
+    - home-server-pull.timer
+    - home-server-pull-full.timer
+  when: pull_systemd.stat.exists and pull_systemd.stat.isdir

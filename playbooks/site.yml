@@ -1,0 +1,8 @@
+---
+# The playbook ansible-pull runs on the host (docs/design/ansible-pull-flow.md): the host play, then the
+# services. During a reinstall the pull units run host.yml alone until the restore is done.
+- name: Configure the host
+  ansible.builtin.import_playbook: host.yml
+
+- name: Deploy the services
+  ansible.builtin.import_playbook: services.yml

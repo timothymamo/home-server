@@ -48,6 +48,21 @@ check: ## Everything CI gates on: lint-core, lint, test, vuln and check-extra; r
 	done; \
 	if [ -n "$$failed" ]; then echo "make check: failed steps:$$failed" >&2; exit 1; fi
 
+##@ Project
+
+# The host's pinned ansible-core (bootstrap/requirements-host.txt) is tools/requirements.txt's ansible-core with
+# its dependencies, the versions and hashes CI tests with (dev/host-requirements.sh). make check fails when the
+# two differ.
+.PHONY: host-requirements
+host-requirements: ## Write bootstrap/requirements-host.txt from tools/requirements.txt
+	@dev/host-requirements.sh
+
+.PHONY: host-requirements-check
+host-requirements-check:
+	@dev/host-requirements.sh --check
+
+check-extra: host-requirements-check
+
 ##@ Workflow
 
 .PHONY: worktree

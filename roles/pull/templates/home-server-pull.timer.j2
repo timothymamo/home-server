@@ -1,0 +1,12 @@
+# Managed by the home-server pull role (roles/pull): edits here are put back by the next run.
+[Unit]
+Description=home-server: start the incremental ansible-pull run every {{ pull_interval }}
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec={{ pull_interval }}
+RandomizedDelaySec=5min
+Unit=home-server-pull.service
+
+[Install]
+WantedBy=timers.target

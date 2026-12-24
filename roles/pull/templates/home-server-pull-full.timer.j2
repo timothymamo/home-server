@@ -1,0 +1,12 @@
+# Managed by the home-server pull role (roles/pull): edits here are put back by the next run.
+[Unit]
+Description=home-server: start the daily full ansible-pull run
+
+[Timer]
+OnCalendar=*-*-* {{ pull_full_run_time }}
+# A run missed while the host was off starts at the next boot.
+Persistent=true
+Unit=home-server-pull-full.service
+
+[Install]
+WantedBy=timers.target

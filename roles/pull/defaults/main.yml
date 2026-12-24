@@ -1,0 +1,31 @@
+---
+# The pull role's variables (docs/design/roles-and-playbooks.md). The role installs the units that run
+# ansible-pull and writes /etc/home-server/pull.env; docs/design/ansible-pull-flow.md says how they run.
+
+# The repository the host pulls: HOME_SERVER_REPO in pull.env, rewritten on every run. The project's public
+# repository, the one bootstrap.sh writes.
+pull_repo_url: https://github.com/timothymamo/home-server.git
+
+# The tracked ref written to a pull.env that has none: main (D4), or a full 40-character commit SHA, never a
+# tag. A HOME_SERVER_REF already in pull.env (the maintainer's pin) is kept.
+pull_ref: main
+
+# The playbook the pull services run, relative to the checkout: the default in both units
+# (Environment=HOME_SERVER_PLAYBOOK=...) and the value written to a pull.env that has none. A
+# HOME_SERVER_PLAYBOOK already in pull.env (playbooks/host.yml during a reinstall) is kept.
+pull_playbook: playbooks/site.yml
+
+# How often home-server-pull.timer starts the incremental run (--only-if-changed), as a systemd time span.
+pull_interval: 30min
+
+# When home-server-pull-full.timer starts the daily full run, as HH:MM:SS in the host's time zone.
+pull_full_run_time: "03:00:00"
+
+# How long a pull service may take, waiting for the lock included, before systemd stops it (TimeoutStartSec=).
+pull_run_timeout: 2h
+
+# The command home-server-pull-failure.service runs when a pull service fails (D11: mail, through mailutils,
+# which the packages role installs, #6). It reads the message on its standard input: the failed unit's name
+# and the end of its journal. It runs as root through /bin/sh inside a single-quoted systemd argument: no
+# single quote in it, and a literal % or $ is written %% or $$.
+pull_notify_command: '/usr/bin/mail -s "home-server: an ansible-pull run failed" root'

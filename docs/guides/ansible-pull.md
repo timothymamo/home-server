@@ -1,7 +1,7 @@
 # How ansible-pull runs
 
 How the host keeps itself in step with `main`, where to look when it does not, and how to hold it at a known
-commit. Planned: the `pull` role arrives with [#5](../../prds/5-bootstrap-and-ansible-pull.md); the
+commit. The `pull` role (`roles/pull/`) came with [#5](../../prds/5-bootstrap-and-ansible-pull.md); the
 decision is [ADR 0010](../adr/0010-sync-the-host-with-ansible-pull-and-no-control-machine.md) and the full
 design is in [the design](../design/ansible-pull-flow.md#the-ansible-pull-flow).
 
@@ -11,9 +11,12 @@ design is in [the design](../design/ansible-pull-flow.md#the-ansible-pull-flow).
 |---|---|---|
 | `home-server-pull.timer` | 5 minutes after boot, then every 30 minutes (up to 5 minutes' random delay) | Starts `home-server-pull.service` |
 | `home-server-pull.service` | From its timer, or by hand | `ansible-pull` of the playbook in `/etc/home-server/pull.env` (`playbooks/site.yml` by default) from the ref there, only if a new commit arrived |
-| `home-server-pull-full.timer` | Once a day | Starts `home-server-pull-full.service` |
+| `home-server-pull-full.timer` | Once a day at `pull_full_run_time` (03:00 by default; a run missed while the host was off starts at boot) | Starts `home-server-pull-full.service` |
 | `home-server-pull-full.service` | From its timer, or by hand | The same run without `--only-if-changed`, which puts back anything that drifted |
-| `home-server-pull-failure.service` | When either run fails | Notifies you (mail by default) with the failed unit and the end of its journal |
+| `home-server-pull-failure.service` | When either run fails | Runs `pull_notify_command` (mail to root by default, through `mailutils`, which the `packages` role installs, #6) with the failed unit's name and the last 50 lines of its journal on its standard input |
+
+Each successful run writes the time to `/var/lib/home-server/last-success` (root, mode `0644`), which
+monitoring reads. A run may take up to `pull_run_timeout` (2 hours by default), waiting for the lock included.
 
 A merged PR reaches the host within about half an hour. Both services take the same lock
 (`flock /run/home-server/pull.lock`, in a folder only root can write), so when one fires while the other

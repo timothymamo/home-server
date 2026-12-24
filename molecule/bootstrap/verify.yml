@@ -8,7 +8,7 @@
       - /opt/bootstrap-test/results/nonroot/out
       - /opt/bootstrap-test/results/nonroot/pull-env.exists
       - /opt/bootstrap-test/results/no-pull/pull.env
-      - /opt/bootstrap-test/results/no-pull/age-key
+      - /opt/bootstrap-test/results/no-pull/age.key
       - /opt/bootstrap-test/results/no-pull/age-key.sha256.before
       - /opt/bootstrap-test/results/no-pull/age-key.sha256.after
       - /opt/bootstrap-test/results/no-pull/systemd-run.log
@@ -50,9 +50,9 @@
       ansible.builtin.assert:
         that:
           - >-
-            verify_requirements_host.split('\n') | map('trim') | select | list | length > 0
+            verify_requirements_host.splitlines() | map('trim') | select | list | length > 0
           - >-
-            verify_requirements_host.split('\n') | map('trim') | select
+            verify_requirements_host.splitlines() | map('trim') | select
             | reject('match', '^#')
             | reject('match', '^[A-Za-z0-9_.-]+(\[[^]]*\])?==\S+.*--hash=sha256:[0-9a-f]{64}')
             | list | length == 0
@@ -91,7 +91,7 @@
             verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/age-key.sha256.before']
             | trim ==
             verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/age-key.sha256.after'] | trim
-          - verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/age-key'] == "changeme\n"
+          - verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/age.key'] == "changeme\n"
 
     - name: With --host-only the script writes the host playbook and marker before the pull runs
       ansible.builtin.assert:
@@ -160,7 +160,7 @@
       loop:
         - log: "{{ verify_bootstrap_files['/opt/bootstrap-test/results/pull/systemd-run.log'] }}"
           args: >-
-            {{ verify_bootstrap_files['/opt/bootstrap-test/results/pull/systemd-run.log'].split('\n') }}
+            {{ verify_bootstrap_files['/opt/bootstrap-test/results/pull/systemd-run.log'].splitlines() }}
         - log: "{{ verify_bootstrap_files['/opt/bootstrap-test/results/host-only/systemd-run.log'] }}"
           args: >-
-            {{ verify_bootstrap_files['/opt/bootstrap-test/results/host-only/systemd-run.log'].split('\n') }}
+            {{ verify_bootstrap_files['/opt/bootstrap-test/results/host-only/systemd-run.log'].splitlines() }}

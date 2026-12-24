@@ -109,7 +109,7 @@
         that:
           - >-
             item is search('(?m)^ExecStart=/usr/bin/flock /run/home-server/pull\.lock\s+'
-            ~ '/opt/home-server/venv/bin/ansible-pull\b')
+            ~ '/opt/home-server/venv/bin/ansible-pull\\b')
           - item is search("(?m)^ExecStart=.*--url\s+['\"]?\$\{?HOME_SERVER_REPO\}?['\"]?")
           - item is search("(?m)^ExecStart=.*--checkout\s+['\"]?\$\{?HOME_SERVER_REF\}?['\"]?")
           - item is search("(?m)^ExecStart=.*--directory\s+['\"]?/var/lib/home-server/checkout['\"]?")
@@ -148,7 +148,7 @@
     - name: The incremental pull service passes --only-if-changed
       ansible.builtin.assert:
         that:
-          - verify_pull_service is search('(?m)^ExecStart=.*--only-if-changed\b')
+          - verify_pull_service is search('(?m)^ExecStart=.*--only-if-changed\\b')
 
     - name: The full pull service does not pass --only-if-changed
       ansible.builtin.assert:

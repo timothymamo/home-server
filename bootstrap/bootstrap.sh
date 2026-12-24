@@ -18,6 +18,9 @@
 # backend (#8) adds that step. A new host identity is backed up as a copy in the maintainer's 1Password (the
 # bootstrap guide says how, without the key passing through a terminal or a file).
 set -euo pipefail
+# Every grep, regex, od and bracket range below runs in the C locale, whatever the caller's (sudo keeps LANG, and
+# the installer sets en_US.UTF-8): there a range like A-Z is the ASCII bytes it names, and nothing else.
+export LC_ALL=C
 
 # Everything this script writes is root's alone unless it says otherwise, and no key file can ever exist with
 # wider permissions.
@@ -111,10 +114,16 @@ set_env_value() {
 # return, a NUL, another control byte or a non-ASCII byte. Why: bash's read drops a NUL and grep can take such a
 # file for binary and print no line of it, so a pinned ref could be read as missing and replaced with main. The
 # bytes are read through od, never into a shell variable, and the offending line is shown printable, each byte
-# outside the allowlist as an escape (\r, \x00, \xe9).
+# outside the allowlist as an escape (\r, \x00, \xe9). A file over 64 KiB is refused before the bytes are read:
+# a pull.env is a few lines, and the loop below goes byte by byte.
 check_pull_env_bytes() {
-  local hex c shown='' n=1 bad=0
-  for hex in $(LC_ALL=C od -An -v -tx1 "${pull_env}"); do
+  local hex c size dump shown='' n=1 bad=0
+  size="$(wc -c <"${pull_env}")" || die "cannot read ${pull_env}"
+  if [ "${size}" -gt 65536 ]; then
+    die "${pull_env} is ${size} bytes, more than a pull.env's 64 KiB: correct it, then run this again"
+  fi
+  dump="$(od -An -v -tx1 "${pull_env}")" || die "cannot read ${pull_env}"
+  for hex in ${dump}; do
     case "${hex}" in
       0a)
         [ "${bad}" -eq 0 ] || break
@@ -149,7 +158,8 @@ check_pull_env_bytes() {
 # short SHA or empty (D4); every HOME_SERVER_PLAYBOOK line a playbook under playbooks/. Why the whole file:
 # systemd's EnvironmentFile= parser joins a line ending in a backslash, or an open double quote, with the next
 # line and takes a bare carriage return as a line end, so a line that looks harmless here can hide an
-# assignment there. Runs before anything is installed, cloned or started, and again before the first run.
+# assignment there. Runs before anything is installed, cloned or started, and again before the first run. The
+# grammar runs in the C locale (LC_ALL=C, exported at the top), so its bracket ranges are the ASCII bytes they name.
 check_pull_env() {
   local line value n=0
   # A value: printable ASCII but for space, " ' and \ (] first, so it is a member, not the end).

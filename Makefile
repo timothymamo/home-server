@@ -61,7 +61,14 @@ host-requirements: ## Write bootstrap/requirements-host.txt from tools/requireme
 host-requirements-check:
 	@dev/host-requirements.sh --check
 
-check-extra: host-requirements-check
+# The host's Python (Debian 13's CPython 3.13) is not the one CI and the VM run: this resolves
+# bootstrap/requirements-host.txt for it, wheels only and hash-pinned, without installing anything
+# (dev/host-wheels.sh). It downloads those wheels from PyPI into a temporary directory.
+.PHONY: host-wheels-check
+host-wheels-check:
+	@dev/host-wheels.sh
+
+check-extra: host-requirements-check host-wheels-check
 
 ##@ Workflow
 

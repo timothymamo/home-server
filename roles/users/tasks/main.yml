@@ -3,8 +3,9 @@
 # with a password), locks root's password, creates the services' account (PUID/PGID) and the appdata group, and
 # reserves the image uids with locked nologin system accounts (docs/design/ownership.md#accounts-and-groups).
 #
-# Every check runs before anything changes: a missing variable or a fixed uid or gid that another account or
-# group already holds fails the role on an untouched host. No task makes anything group-writable.
+# Every check runs before anything changes: a missing variable, a users_admin_groups naming docker or the
+# services' group (D15), or a fixed uid or gid that another account or group already holds fails the role on an
+# untouched host. No task makes anything group-writable.
 
 - name: Check the admin user's name
   ansible.builtin.assert:
@@ -24,6 +25,22 @@
     fail_msg: "users: users_admin_password_hash is required: a crypt hash (mkpasswd -m yescrypt), never a password"
     quiet: true
   no_log: true
+
+- name: Check the admin user's groups
+  ansible.builtin.assert:
+    that:
+      - users_admin_groups is sequence
+      - users_admin_groups is not string
+      - users_admin_groups_forbidden | length == 0
+    fail_msg: >-
+      users: users_admin_groups must be a list that names neither docker nor the services' group
+      {{ users_service_name }} (D15: the admin user uses sudo docker and reads the services' data through
+      {{ users_appdata_group }}); it names: {{ users_admin_groups_forbidden | join(', ') }}
+    quiet: true
+  vars:
+    users_admin_groups_forbidden: >-
+      {{ (users_admin_groups if users_admin_groups is sequence and users_admin_groups is not string else [])
+         | intersect(users_admin_forbidden_groups) }}
 
 - name: Check the fixed ids and names
   ansible.builtin.assert:
@@ -95,12 +112,20 @@
     name: "{{ users_appdata_group }}"
     gid: "{{ users_appdata_gid }}"
 
+# The admin user keeps every supplementary group it has (the installer's cdrom, audio, plugdev and the like), gains
+# users_admin_groups and the appdata group, and loses docker and the services' group (D15). The list is built from
+# the group database read above, so a second run finds the same groups and changes nothing.
 - name: Take over the admin user's groups and shell
   ansible.builtin.user:
     name: "{{ users_admin_name }}"
-    groups: "{{ users_admin_groups + [users_appdata_group] }}"
-    append: true
+    groups: "{{ users_admin_groups_kept | union(users_admin_groups + [users_appdata_group]) }}"
+    append: false
     shell: "{{ users_admin_shell }}"
+  vars:
+    users_admin_groups_kept: >-
+      {{ ansible_facts.getent_group | dict2items
+         | selectattr('value.2', 'search', '(^|,)' ~ (users_admin_name | regex_escape) ~ '(,|$)')
+         | map(attribute='key') | difference(users_admin_forbidden_groups) | list }}
 
 - name: Set the admin user's password hash
   ansible.builtin.user:

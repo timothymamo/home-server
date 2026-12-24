@@ -1,0 +1,6 @@
+# Managed by the home-server packages role: the uplink takes no global IPv6 address (A8). all does not reach
+# interfaces that already exist and default only those created later; the uplink's own key is applied again by
+# systemd's udev rule whenever the interface appears.
+net.ipv6.conf.all.accept_ra = 0
+net.ipv6.conf.default.accept_ra = 0
+net.ipv6.conf.{{ packages_uplink_interface }}.accept_ra = 0

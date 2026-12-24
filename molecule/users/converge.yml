@@ -1,0 +1,41 @@
+---
+# Applies the users role to the installer's admin account, after checking the failure case that needs the
+# service uid still free (another account holding users_service_uid), and then checks the missing
+# users_admin_name failure case in a play that omits the variable. Both failure cases are reset each converge so
+# molecule's idempotence run starts from the same state and reports no change.
+- name: Converge
+  hosts: all
+  gather_facts: false
+  vars:
+    users_admin_name: admin
+    users_admin_password_hash: '$5$homeserversalt$RW0ZqZNzUUze/aAPPDEGUXqaeNH/UqRXqyPxsHEabW4'
+  tasks:
+    - name: Read the local accounts before applying the users role
+      ansible.builtin.slurp:
+        src: /etc/passwd
+      register: users_passwd_before
+      changed_when: false
+
+    - name: Check whether the service account already exists
+      ansible.builtin.set_fact:
+        users_service_account_exists: >-
+          {{ (users_passwd_before.content | b64decode).splitlines()
+             | select('match', '^' ~ (users_service_name | regex_escape) ~ ':')
+             | list | length > 0 }}
+
+    - name: Check the users role refuses a taken service uid before converging it
+      ansible.builtin.include_tasks: tasks/uid_taken_case.yml
+      when: not (users_service_account_exists | bool)
+
+    - name: Apply the users role
+      ansible.builtin.include_role:
+        name: users
+
+- name: Refuse a missing admin user name
+  hosts: all
+  gather_facts: false
+  vars:
+    users_admin_password_hash: '$5$homeserversalt$RW0ZqZNzUUze/aAPPDEGUXqaeNH/UqRXqyPxsHEabW4'
+  tasks:
+    - name: Check the users role refuses a missing users_admin_name
+      ansible.builtin.include_tasks: tasks/missing_admin_name_case.yml

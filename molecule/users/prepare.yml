@@ -1,0 +1,34 @@
+---
+# Builds the starting state the users role must take over: the admin user the Debian installer creates (uid
+# 1000, primary group 1000, groups sudo and adm, bash shell, a different password hash) so the role changes its
+# shell and password hash in place.
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  vars:
+    users_admin_name: admin
+  tasks:
+    - name: Install sudo and zsh for the admin user takeover
+      ansible.builtin.apt:
+        name:
+          - sudo
+          - zsh
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Create the admin user's primary group as the installer does
+      ansible.builtin.group:
+        name: "{{ users_admin_name }}"
+        gid: 1000
+
+    - name: Create the admin user as the installer does
+      ansible.builtin.user:
+        name: "{{ users_admin_name }}"
+        uid: 1000
+        group: "{{ users_admin_name }}"
+        groups: "{{ users_admin_groups }}"
+        append: true
+        shell: /bin/bash
+        create_home: true
+        password: '$5$oldfixturesalt$BvGklGXC/aybA6g4GB4nONJDwUQN8cJQc5.BDseIUk7'

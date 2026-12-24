@@ -1,0 +1,53 @@
+---
+# The packages role's variables (docs/design/roles-and-playbooks.md).
+
+# The base packages: the old setup's list as it is (D7), then the admin tools installed by hand on the old host
+# (A12). samba, the Wi-Fi firmware and the vendor's speedtest CLI are dropped (A10, A12).
+packages_base:
+  # D7: the old setup's list.
+  - nfs-common
+  - cifs-utils
+  - rsync
+  - mailutils
+  - build-essential
+  - vim
+  - zsh
+  - zsh-autosuggestions
+  - zsh-syntax-highlighting
+  - fonts-powerline
+  - rsyslog
+  # A12: the admin tools.
+  - curl
+  - wget
+  - git
+  - gpg
+  - htop
+  - traceroute
+  - iperf3
+  - ethtool
+  - hdparm
+  - usbutils
+  - pciutils
+  - bash-completion
+  - zstd
+
+# More packages for this host, installed beside packages_base.
+packages_extra: []
+
+# The host's time zone, a name under /usr/share/zoneinfo; the stacks' TZ comes from it.
+packages_timezone: Europe/Amsterdam
+
+# The host's locale, set as LANG in /etc/default/locale: C.UTF-8, built into Debian's libc, or a UTF-8 locale as
+# /etc/locale.gen names it (en_US.UTF-8, de_DE.UTF-8), which is enabled there and generated. A modifier (@latin)
+# is refused.
+packages_locale: C.UTF-8
+
+# The console keyboard, written to /etc/default/keyboard: the XKB layout (nl, us, de) and model (pc105), with no
+# variant or options. No X11 is installed; the console applies the file at boot.
+packages_keyboard_layout: nl
+packages_keyboard_model: pc105
+
+# The uplink, the interface that must take no global IPv6 address (A8): the default route's interface (A17), so
+# the host needs no value typed for it. Needs the default IPv4 fact; the role fails when it is missing and no
+# value is set.
+packages_uplink_interface: "{{ ansible_default_ipv4.interface }}"

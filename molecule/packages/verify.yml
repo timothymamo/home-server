@@ -1,0 +1,514 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars:
+    verify_packages_uplink_interface: eth0
+    verify_locale: C.UTF-8
+    verify_locale_name: C.utf8
+    verify_non_default_locale: de_DE.UTF-8
+    verify_non_default_locale_name: de_DE.utf8
+    verify_timezone_default: Europe/Amsterdam
+    verify_keyboard_layout: nl
+    verify_keyboard_model: pc105
+    verify_timesyncd_link_path: /etc/systemd/system/sysinit.target.wants/systemd-timesyncd.service
+    verify_d7_packages:
+      - nfs-common
+      - cifs-utils
+      - rsync
+      - mailutils
+      - build-essential
+      - vim
+      - zsh
+      - zsh-autosuggestions
+      - zsh-syntax-highlighting
+      - fonts-powerline
+      - rsyslog
+    verify_a12_packages:
+      - curl
+      - wget
+      - git
+      - gpg
+      - htop
+      - traceroute
+      - iperf3
+      - ethtool
+      - hdparm
+      - usbutils
+      - pciutils
+      - bash-completion
+      - zstd
+    verify_sysctl_keys:
+      - net.ipv6.conf.all.accept_ra
+      - net.ipv6.conf.default.accept_ra
+      - "net.ipv6.conf.{{ verify_packages_uplink_interface }}.accept_ra"
+    verify_unit_paths:
+      - /etc/systemd/system/multi-user.target.wants/rsyslog.service
+      - /etc/systemd/system/rpcbind.service
+      - /etc/systemd/system/rpcbind.socket
+      - /etc/systemd/system/iperf3.service
+      - /etc/systemd/system/multi-user.target.wants/iperf3.service
+      - "{{ verify_timesyncd_link_path }}"
+      - /etc/localtime
+  tasks:
+    - name: Read the packages role's defaults
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../roles/packages/defaults/main.yml"
+        name: packages_role_defaults
+
+    - name: Packages_base holds every package of D7 and every A12 admin tool
+      ansible.builtin.assert:
+        that:
+          - item in packages_role_defaults.packages_base
+        fail_msg: "packages_base is missing {{ item }}"
+      loop: "{{ verify_d7_packages + verify_a12_packages }}"
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Packages_base drops samba and the vendor's speedtest CLI
+      ansible.builtin.assert:
+        that:
+          - "'samba' not in packages_role_defaults.packages_base"
+          - "'speedtest' not in packages_role_defaults.packages_base"
+
+    - name: Packages_locale defaults to C.UTF-8
+      ansible.builtin.assert:
+        that:
+          - packages_role_defaults.packages_locale | default('') == verify_locale
+        fail_msg: >-
+          packages_locale must default to {{ verify_locale }}; found
+          {{ packages_role_defaults.packages_locale | default('<missing>') }}
+
+    - name: Packages_timezone defaults to Europe/Amsterdam
+      ansible.builtin.assert:
+        that:
+          - packages_role_defaults.packages_timezone | default('') == verify_timezone_default
+        fail_msg: >-
+          packages_timezone must default to {{ verify_timezone_default }}; found
+          {{ packages_role_defaults.packages_timezone | default('<missing>') }}
+
+    - name: Packages_keyboard_layout and packages_keyboard_model default to nl and pc105
+      ansible.builtin.assert:
+        that:
+          - packages_role_defaults.packages_keyboard_layout | default('') == verify_keyboard_layout
+          - packages_role_defaults.packages_keyboard_model | default('') == verify_keyboard_model
+        fail_msg: >-
+          packages_keyboard_layout and packages_keyboard_model must default to
+          {{ verify_keyboard_layout }} and {{ verify_keyboard_model }}; found
+          {{ packages_role_defaults.packages_keyboard_layout | default('<missing>') }} and
+          {{ packages_role_defaults.packages_keyboard_model | default('<missing>') }}
+
+    - name: Gather the installed package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Every package in packages_base is installed
+      ansible.builtin.assert:
+        that:
+          - item in ansible_facts.packages
+        fail_msg: "package {{ item }} is not installed"
+      loop: "{{ packages_role_defaults.packages_base }}"
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Unattended-upgrades is installed
+      ansible.builtin.assert:
+        that:
+          - "'unattended-upgrades' in ansible_facts.packages"
+
+    - name: The locales package is installed
+      ansible.builtin.assert:
+        that:
+          - "'locales' in ansible_facts.packages"
+        fail_msg: "package locales is not installed"
+
+    - name: Systemd-timesyncd is installed
+      ansible.builtin.assert:
+        that:
+          - "'systemd-timesyncd' in ansible_facts.packages"
+        fail_msg: "package systemd-timesyncd is not installed"
+
+    - name: The keyboard-configuration package is installed
+      ansible.builtin.assert:
+        that:
+          - "'keyboard-configuration' in ansible_facts.packages"
+        fail_msg: "package keyboard-configuration is not installed"
+
+    - name: No X11 server package is installed
+      ansible.builtin.assert:
+        that:
+          - "'xserver-xorg-core' not in ansible_facts.packages"
+        fail_msg: "the X11 server package xserver-xorg-core must not be installed"
+
+    - name: Stat the unit links and the time zone symlink
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: "{{ verify_unit_paths }}"
+      register: verify_packages_stats
+
+    - name: Map the stats by path
+      ansible.builtin.set_fact:
+        verify_packages_stats_by_path: >-
+          {{ verify_packages_stats_by_path | default({})
+             | combine({item.item: item.stat}) }}
+      loop: "{{ verify_packages_stats.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Read the rsyslog enable symlink target
+      ansible.builtin.command:
+        argv:
+          - readlink
+          - /etc/systemd/system/multi-user.target.wants/rsyslog.service
+      register: verify_rsyslog_link
+      changed_when: false
+      failed_when: false
+
+    - name: Rsyslog is enabled for multi-user.target
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_packages_stats_by_path['/etc/systemd/system/multi-user.target.wants/rsyslog.service'].islnk
+          - verify_rsyslog_link.rc == 0
+          - (verify_rsyslog_link.stdout | trim) is search('rsyslog\.service$')
+
+    - name: Read the systemd-timesyncd enable symlink target
+      ansible.builtin.command:
+        argv:
+          - readlink
+          - "{{ verify_timesyncd_link_path }}"
+      register: verify_timesyncd_link
+      changed_when: false
+      failed_when: false
+
+    - name: Systemd-timesyncd is enabled for sysinit.target
+      ansible.builtin.assert:
+        that:
+          - verify_packages_stats_by_path[verify_timesyncd_link_path].islnk
+          - verify_timesyncd_link.rc == 0
+          - (verify_timesyncd_link.stdout | trim) is search('systemd-timesyncd\\.service$')
+        fail_msg: >-
+          systemd-timesyncd.service must be enabled through a link in
+          /etc/systemd/system/sysinit.target.wants, where Debian's unit is wanted
+
+    - name: Read the rpcbind mask symlink targets
+      ansible.builtin.command:
+        argv:
+          - readlink
+          - "{{ item }}"
+      loop:
+        - /etc/systemd/system/rpcbind.service
+        - /etc/systemd/system/rpcbind.socket
+      register: verify_rpcbind_links
+      changed_when: false
+      failed_when: false
+
+    - name: Rpcbind.service and rpcbind.socket are masked while nfs-common stays installed
+      ansible.builtin.assert:
+        that:
+          - "'nfs-common' in ansible_facts.packages"
+          - verify_packages_stats_by_path['/etc/systemd/system/rpcbind.service'].islnk
+          - verify_packages_stats_by_path['/etc/systemd/system/rpcbind.socket'].islnk
+          - item.rc == 0
+          - (item.stdout | trim) == '/dev/null'
+        fail_msg: "{{ item.item }} is not a mask symlink to /dev/null"
+      loop: "{{ verify_rpcbind_links.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Read the iperf3 mask symlink target
+      ansible.builtin.command:
+        argv:
+          - readlink
+          - /etc/systemd/system/iperf3.service
+      register: verify_iperf3_mask
+      changed_when: false
+      failed_when: false
+
+    - name: Iperf3.service is masked or disabled while the iperf3 client stays installed
+      ansible.builtin.assert:
+        that:
+          - "'iperf3' in ansible_facts.packages"
+          - >-
+            (verify_iperf3_mask.rc == 0 and (verify_iperf3_mask.stdout | trim) == '/dev/null')
+            or not verify_packages_stats_by_path['/etc/systemd/system/multi-user.target.wants/iperf3.service'].exists
+
+    - name: Read the localtime symlink target
+      ansible.builtin.command:
+        argv:
+          - readlink
+          - -m
+          - /etc/localtime
+      register: verify_localtime_link
+      changed_when: false
+      failed_when: false
+
+    - name: /etc/localtime is a symlink to the configured time zone
+      ansible.builtin.assert:
+        that:
+          - verify_packages_stats_by_path['/etc/localtime'].islnk
+          - verify_localtime_link.rc == 0
+          - (verify_localtime_link.stdout | trim) == '/usr/share/zoneinfo/' ~ packages_timezone
+
+    - name: List the apt configuration drop-ins
+      ansible.builtin.find:
+        paths: /etc/apt/apt.conf.d
+        file_type: file
+        hidden: true
+      register: verify_apt_conf_files
+
+    - name: Read the apt configuration drop-ins
+      ansible.builtin.slurp:
+        src: "{{ item.path }}"
+      loop: "{{ verify_apt_conf_files.files }}"
+      register: verify_apt_conf_slurps
+
+    - name: Map the apt configuration drop-ins by path
+      ansible.builtin.set_fact:
+        verify_apt_conf: >-
+          {{ verify_apt_conf | default({})
+             | combine({item.item.path: (item.content | b64decode)}) }}
+      loop: "{{ verify_apt_conf_slurps.results }}"
+      loop_control:
+        label: "{{ item.item.path }}"
+
+    - name: Check each apt configuration drop-in for an active security origin pattern
+      ansible.builtin.set_fact:
+        verify_apt_security_configured: >-
+          {{ verify_apt_security_configured | default(false)
+             or (
+               (item.value is search('(?m)^\s*Origins-Pattern\b'))
+               and (item.value.splitlines()
+                    | reject('match', '^\s*(//|#)')
+                    | select('search', '-security')
+                    | list | length > 0)
+             ) }}
+      loop: "{{ verify_apt_conf | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+
+    - name: Unattended upgrades are configured for security updates
+      ansible.builtin.assert:
+        that:
+          - "'/etc/apt/apt.conf.d/20auto-upgrades' in verify_apt_conf"
+          - >-
+            verify_apt_conf['/etc/apt/apt.conf.d/20auto-upgrades']
+            is search('(?m)^\s*APT::Periodic::Unattended-Upgrade\s+"1";\s*$')
+          - verify_apt_security_configured | default(false) | bool
+
+    - name: Read the IPv6 sysctl drop-in, network interfaces and dhcpcd configuration
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /etc/sysctl.d/60-home-server-ipv6.conf
+        - /etc/network/interfaces
+        - /etc/dhcpcd.conf
+      register: verify_network_slurps
+
+    - name: Decode the network configuration files
+      ansible.builtin.set_fact:
+        verify_ipv6_sysctl: >-
+          {{ (verify_network_slurps.results
+              | selectattr('item', 'equalto', '/etc/sysctl.d/60-home-server-ipv6.conf')
+              | map(attribute='content') | first | b64decode) }}
+        verify_network_interfaces: >-
+          {{ (verify_network_slurps.results | selectattr('item', 'equalto', '/etc/network/interfaces')
+              | map(attribute='content') | first | b64decode) }}
+        verify_dhcpcd_conf: >-
+          {{ (verify_network_slurps.results | selectattr('item', 'equalto', '/etc/dhcpcd.conf')
+              | map(attribute='content') | first | b64decode) }}
+
+    - name: The IPv6 sysctl drop-in disables accept_ra for all, default and the uplink
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_ipv6_sysctl
+            is search('(?m)^\s*' ~ (item | regex_escape) ~ '\s*=\s*0\s*$')
+        fail_msg: "the sysctl drop-in does not set {{ item }} = 0"
+      loop: "{{ verify_sysctl_keys }}"
+      loop_control:
+        label: "{{ item }}"
+
+    - name: /etc/network/interfaces keeps the IPv4 stanza and holds no IPv6 stanza for the uplink
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_network_interfaces
+            is search('(?m)^\s*iface\s+' ~ (verify_packages_uplink_interface | regex_escape)
+            ~ '\s+inet\s+dhcp\s*$')
+          - >-
+            verify_network_interfaces
+            is not search('(?m)^\s*iface\s+' ~ (verify_packages_uplink_interface | regex_escape)
+            ~ '\s+inet6\b')
+
+    - name: Dhcpcd is configured without IPv6
+      ansible.builtin.assert:
+        that:
+          - verify_dhcpcd_conf is search('(?m)^\s*noipv6rs\s*$')
+          - verify_dhcpcd_conf is search('(?m)^\s*noipv6\s*$')
+
+    - name: Stat /etc/locale.gen
+      ansible.builtin.stat:
+        path: /etc/locale.gen
+      register: verify_locale_gen_stat
+
+    - name: Read /etc/locale.gen where it exists
+      ansible.builtin.slurp:
+        src: /etc/locale.gen
+      register: verify_locale_gen_slurp
+      when: verify_locale_gen_stat.stat.exists
+
+    - name: Stat /etc/default/locale
+      ansible.builtin.stat:
+        path: /etc/default/locale
+      register: verify_default_locale_stat
+
+    - name: Read /etc/default/locale where it exists
+      ansible.builtin.slurp:
+        src: /etc/default/locale
+      register: verify_default_locale_slurp
+      when: verify_default_locale_stat.stat.exists
+
+    - name: Record the locale files, empty when missing
+      ansible.builtin.set_fact:
+        verify_locale_gen: "{{ verify_locale_gen_slurp.content | default('') | b64decode }}"
+        verify_default_locale: "{{ verify_default_locale_slurp.content | default('') | b64decode }}"
+
+    - name: List the generated locales
+      ansible.builtin.command:
+        argv:
+          - locale
+          - -a
+      register: verify_locale_a
+      changed_when: false
+      failed_when: false
+
+    - name: /etc/locale.gen enables the non-default locale uncommented
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_locale_gen
+            is search('(?m)^' ~ (verify_non_default_locale | regex_escape) ~ ' UTF-8$')
+        fail_msg: >-
+          /etc/locale.gen must hold the uncommented line "{{ verify_non_default_locale }} UTF-8"; found:
+          {{ verify_locale_gen | default('<missing>') }}
+
+    - name: The default C.UTF-8 locale is listed by locale -a
+      ansible.builtin.assert:
+        that:
+          - verify_locale_a.rc == 0
+          - verify_locale_name in (verify_locale_a.stdout_lines | default([]))
+        fail_msg: >-
+          locale -a must list {{ verify_locale_name }}; exit {{ verify_locale_a.rc }}, output:
+          {{ verify_locale_a.stdout_lines | default([]) | join(', ') }}
+
+    - name: The non-default locale is generated
+      ansible.builtin.assert:
+        that:
+          - verify_locale_a.rc == 0
+          - verify_non_default_locale_name in (verify_locale_a.stdout_lines | default([]))
+        fail_msg: >-
+          locale -a must list {{ verify_non_default_locale_name }}; exit {{ verify_locale_a.rc }}, output:
+          {{ verify_locale_a.stdout_lines | default([]) | join(', ') }}
+
+    - name: /etc/default/locale sets LANG to the default locale
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_default_locale
+            is search('(?m)^LANG=' ~ (verify_locale | regex_escape) ~ '$')
+        fail_msg: >-
+          /etc/default/locale must set LANG={{ verify_locale }}; found:
+          {{ verify_default_locale | default('<missing>') }}
+
+    - name: Stat /etc/default/keyboard
+      ansible.builtin.stat:
+        path: /etc/default/keyboard
+      register: verify_default_keyboard_stat
+
+    - name: Read /etc/default/keyboard where it exists
+      ansible.builtin.slurp:
+        src: /etc/default/keyboard
+      register: verify_default_keyboard_slurp
+      when: verify_default_keyboard_stat.stat.exists
+
+    - name: Record /etc/default/keyboard, empty when missing
+      ansible.builtin.set_fact:
+        verify_default_keyboard: "{{ verify_default_keyboard_slurp.content | default('') | b64decode }}"
+
+    - name: /etc/default/keyboard sets the keyboard model and layout with no variant or options
+      ansible.builtin.assert:
+        that:
+          - verify_default_keyboard_stat.stat.exists
+          - >-
+            verify_default_keyboard
+            is search('(?m)^XKBMODEL="' ~ (verify_keyboard_model | regex_escape) ~ '"\s*$')
+          - >-
+            verify_default_keyboard
+            is search('(?m)^XKBLAYOUT="' ~ (verify_keyboard_layout | regex_escape) ~ '"\s*$')
+          - verify_default_keyboard is search('(?m)^XKBVARIANT=""\s*$')
+          - verify_default_keyboard is search('(?m)^XKBOPTIONS=""\s*$')
+        fail_msg: >-
+          /etc/default/keyboard must hold XKBMODEL="{{ verify_keyboard_model }}",
+          XKBLAYOUT="{{ verify_keyboard_layout }}", XKBVARIANT="" and XKBOPTIONS=""; content:
+          {{ verify_default_keyboard | default('') }}
+
+    - name: Stat /etc/systemd/timesyncd.conf and its drop-in directory
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /etc/systemd/timesyncd.conf
+        - /etc/systemd/timesyncd.conf.d
+      register: verify_timesyncd_stats
+
+    - name: Map the timesyncd stats by path
+      ansible.builtin.set_fact:
+        verify_timesyncd_stats_by_path: >-
+          {{ verify_timesyncd_stats_by_path | default({})
+             | combine({item.item: item.stat}) }}
+      loop: "{{ verify_timesyncd_stats.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Read /etc/systemd/timesyncd.conf where it exists
+      ansible.builtin.slurp:
+        src: /etc/systemd/timesyncd.conf
+      register: verify_timesyncd_conf_slurp
+      when: verify_timesyncd_stats_by_path['/etc/systemd/timesyncd.conf'].exists
+
+    - name: List the timesyncd drop-ins where the drop-in directory exists
+      ansible.builtin.find:
+        paths: /etc/systemd/timesyncd.conf.d
+        patterns: "*.conf"
+        file_type: file
+      register: verify_timesyncd_dropin_files
+      when: >-
+        verify_timesyncd_stats_by_path['/etc/systemd/timesyncd.conf.d'].exists
+        and verify_timesyncd_stats_by_path['/etc/systemd/timesyncd.conf.d'].isdir
+
+    - name: Read the timesyncd drop-ins
+      ansible.builtin.slurp:
+        src: "{{ item.path }}"
+      loop: "{{ verify_timesyncd_dropin_files.files | default([]) }}"
+      register: verify_timesyncd_dropin_slurps
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Record the timesyncd configuration files
+      ansible.builtin.set_fact:
+        verify_timesyncd_conf: "{{ verify_timesyncd_conf_slurp.content | default('') | b64decode }}"
+        verify_timesyncd_dropins: >-
+          {{ verify_timesyncd_dropin_slurps.results | default([])
+             | map(attribute='content') | map('b64decode') | list }}
+
+    - name: The role does not configure NTP servers
+      ansible.builtin.assert:
+        that:
+          - verify_timesyncd_conf is not search('(?m)^\s*NTP\s*=')
+          - >-
+            verify_timesyncd_dropins
+            | select('search', '(?m)^\s*NTP\s*=')
+            | list | length == 0
+        fail_msg: >-
+          the packages role must not set NTP= in /etc/systemd/timesyncd.conf or a timesyncd.conf.d
+          drop-in; /etc/systemd/timesyncd.conf: {{ verify_timesyncd_conf | default('') }}

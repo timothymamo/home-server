@@ -1,0 +1,57 @@
+---
+# One users failure case: create another account that holds users_service_uid (before the role creates its
+# service account), apply the role and record the refusal and message, clean up the temporary account, then
+# require the refusal.
+- name: Create the temporary group for the uid holder
+  ansible.builtin.group:
+    name: uid-taken
+    gid: 2999
+  changed_when: false
+
+- name: Create a temporary account holding the service uid
+  ansible.builtin.user:
+    name: uid-taken
+    uid: "{{ users_service_uid }}"
+    group: uid-taken
+    shell: /usr/sbin/nologin
+    create_home: false
+  changed_when: false
+
+- name: Check the users role against the taken service uid
+  block:
+    - name: Apply the users role while another account holds users_service_uid
+      ansible.builtin.include_role:
+        name: users
+
+    - name: Record that the users role accepted a taken service uid
+      ansible.builtin.set_fact:
+        users_uid_taken_rejected: false
+  rescue:
+    - name: Record that the users role rejected the taken service uid
+      ansible.builtin.set_fact:
+        users_uid_taken_rejected: true
+        users_uid_taken_error: "{{ ansible_failed_result.msg | default('') }}"
+  always:
+    - name: Remove the temporary uid holder account
+      ansible.builtin.user:
+        name: uid-taken
+        state: absent
+        remove: true
+      changed_when: false
+
+    - name: Remove the temporary uid holder group
+      ansible.builtin.group:
+        name: uid-taken
+        state: absent
+      changed_when: false
+
+- name: The users role rejects a service uid already held by another account
+  ansible.builtin.assert:
+    that:
+      - users_uid_taken_rejected | default(false) | bool
+      - >-
+        (users_uid_taken_error | default(''))
+        is search('users_service_uid|' ~ (users_service_uid | string))
+    fail_msg: >-
+      the users role must fail with an assert message when users_service_uid is already taken by another
+      account; error: {{ users_uid_taken_error | default('') }}

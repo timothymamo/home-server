@@ -1,0 +1,7 @@
+# Managed by the home-server ssh role: changes here are overwritten.
+Port {{ ssh_port }}
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+AllowUsers {{ ssh_allow_users | join(' ') }}

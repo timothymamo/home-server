@@ -1,0 +1,28 @@
+---
+# The packages role's internal values.
+
+# What the role's own tasks need, beside packages_base and packages_extra: the time zone data, the locales,
+# unattended upgrades, the time sync client (Debian's default NTP servers, none configured here), and the console
+# keyboard: keyboard-configuration holds /etc/default/keyboard, console-setup's setupcon compiles it and loads it
+# on the console at boot (console-setup.service, through kbd).
+packages_required:
+  - tzdata
+  - locales
+  - unattended-upgrades
+  - systemd-timesyncd
+  - keyboard-configuration
+  - console-setup
+
+# The locale's name as locale -a lists it: glibc normalises the codeset, so en_US.UTF-8 is listed as en_US.utf8.
+# The codeset ends the name, since the role refuses a locale with a modifier (@latin).
+packages_locale_listed: "{{ packages_locale | regex_replace('\\.UTF-8$', '.utf8') }}"
+
+# C.UTF-8 is built into Debian's libc: it has no line in /etc/locale.gen and is never generated.
+packages_locale_builtin: "{{ packages_locale == 'C.UTF-8' }}"
+
+# The units stopped, disabled and masked (A11): rpcbind, which nfs-common brings, listens on port 111 with no NFS
+# mount at home; the iperf3 server, which Debian enables with the package, while the client stays.
+packages_masked_units:
+  - rpcbind.service
+  - rpcbind.socket
+  - iperf3.service

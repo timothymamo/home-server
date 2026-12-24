@@ -1,0 +1,273 @@
+---
+# The packages role: the base packages (D7, A12), unattended security upgrades, rsyslog enabled, the time zone,
+# time sync (systemd-timesyncd with Debian's default NTP servers), the locale (set as LANG; generated unless it
+# is C.UTF-8, built into libc), the console keyboard (/etc/default/keyboard, no X11), rpcbind and the iperf3
+# server disabled (A11), and no global IPv6 address on the uplink (A8): accept_ra=0 for all, default and the
+# uplink, no inet6 stanza for the uplink in /etc/network/interfaces, and no IPv6 in dhcpcd, the DHCP client
+# Debian 13's installer installs (dhcpcd-base), which does SLAAC itself and ignores accept_ra.
+#
+# Units are enabled, disabled and masked through systemd where it runs; an instance without systemd (a molecule
+# container) gets the same links under /etc/systemd/system written as files. Symbolic links state no owner or
+# mode: the file module would apply them to the link's target (/dev/null, the zone file).
+
+# The default reads ansible_default_ipv4, so this check comes first and does not show the value: on a host whose
+# facts have no default route, the default cannot be resolved.
+- name: Check the uplink interface
+  ansible.builtin.assert:
+    that:
+      - packages_uplink_interface is defined
+      - packages_uplink_interface is string
+      - packages_uplink_interface is match('^[A-Za-z0-9_-]{1,15}\Z')
+    fail_msg: >-
+      packages: packages_uplink_interface must name the uplink (an interface name without dots or spaces); its
+      default, the default route's interface (ansible_default_ipv4.interface), needs the gathered default IPv4
+      fact, which is missing: gather facts or set packages_uplink_interface
+    quiet: true
+
+- name: Check the time zone and package lists
+  ansible.builtin.assert:
+    that:
+      - packages_timezone is string
+      - packages_timezone is match('^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*\Z')
+      - packages_base is sequence and packages_base is not string
+      - packages_extra is sequence and packages_extra is not string
+    fail_msg: >-
+      packages: packages_timezone must be a time zone name (Europe/Amsterdam, Etc/UTC), and packages_base and
+      packages_extra lists; found packages_timezone={{ packages_timezone }}
+    quiet: true
+
+- name: Check the locale
+  ansible.builtin.assert:
+    that:
+      - packages_locale is string
+      - packages_locale is match('^(C|[A-Za-z]{2,3}(_[A-Za-z0-9]{2,3})?)\.UTF-8\Z')
+    fail_msg: >-
+      packages: packages_locale must be C.UTF-8 or a UTF-8 locale as /etc/locale.gen names it (en_US.UTF-8,
+      de_DE.UTF-8), with no modifier (@latin, @euro): a modifier is not accepted; found
+      packages_locale={{ packages_locale }}
+    quiet: true
+
+# The values are written into /etc/default/keyboard, which the console's scripts source as shell: only plain
+# XKB names pass (nl, us, pc105), no quote, space or $.
+- name: Check the keyboard layout and model
+  ansible.builtin.assert:
+    that:
+      - packages_keyboard_layout is string
+      - packages_keyboard_layout is match('^[a-z][a-z0-9_-]{0,31}\Z')
+      - packages_keyboard_model is string
+      - packages_keyboard_model is match('^[a-z][a-z0-9_-]{0,31}\Z')
+    fail_msg: >-
+      packages: packages_keyboard_layout and packages_keyboard_model must be XKB names in lower case (nl, us,
+      pc105); found packages_keyboard_layout={{ packages_keyboard_layout }},
+      packages_keyboard_model={{ packages_keyboard_model }}
+    quiet: true
+
+- name: Install the packages
+  ansible.builtin.apt:
+    name: "{{ packages_base + packages_extra + packages_required }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Check the time zone exists
+  ansible.builtin.stat:
+    path: "/usr/share/zoneinfo/{{ packages_timezone }}"
+  register: packages_timezone_file
+
+- name: Refuse an unknown time zone
+  ansible.builtin.assert:
+    that:
+      - packages_timezone_file.stat.exists
+      - packages_timezone_file.stat.isreg or packages_timezone_file.stat.islnk
+    fail_msg: "packages: packages_timezone {{ packages_timezone }} is not under /usr/share/zoneinfo"
+    quiet: true
+
+- name: Point /etc/localtime at the time zone
+  ansible.builtin.file:
+    src: "/usr/share/zoneinfo/{{ packages_timezone }}"
+    dest: /etc/localtime
+    state: link
+    force: true
+
+- name: Write the time zone's name
+  ansible.builtin.copy:
+    content: "{{ packages_timezone }}\n"
+    dest: /etc/timezone
+    owner: root
+    group: root
+    mode: "0644"
+
+# C.UTF-8 is built into libc, so it skips these: no line in /etc/locale.gen, nothing to generate.
+- name: Enable and generate the locale
+  when: not packages_locale_builtin
+  block:
+    # The locales package ships /etc/locale.gen with every locale commented out; the line is uncommented, or
+    # added.
+    - name: Enable the locale in /etc/locale.gen
+      ansible.builtin.lineinfile:
+        path: /etc/locale.gen
+        regexp: "^#?\\s*{{ packages_locale | regex_escape }}\\s+UTF-8\\s*$"
+        line: "{{ packages_locale }} UTF-8"
+        create: true
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: List the generated locales
+      ansible.builtin.command:
+        argv:
+          - locale
+          - -a
+      register: packages_locales_generated
+      changed_when: false
+
+    # locale-gen builds every locale /etc/locale.gen enables; it runs only while the locale is missing, so a
+    # second run changes nothing.
+    - name: Generate the locale
+      ansible.builtin.command:
+        argv:
+          - /usr/sbin/locale-gen
+      changed_when: true
+      when: packages_locale_listed not in packages_locales_generated.stdout_lines
+
+- name: Set the locale as the system's LANG
+  ansible.builtin.lineinfile:
+    path: /etc/default/locale
+    regexp: "^\\s*LANG="
+    line: "LANG={{ packages_locale }}"
+    create: true
+    owner: root
+    group: root
+    mode: "0644"
+
+# Written after the packages are installed: keyboard-configuration's postinst writes the file on its first
+# install, and this then replaces it. Its config script reads the file back into debconf on an upgrade or a
+# reconfigure, so a later run finds the same content and changes nothing.
+- name: Set the console keyboard
+  ansible.builtin.template:
+    src: keyboard.j2
+    dest: /etc/default/keyboard
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Enable the periodic unattended upgrades
+  ansible.builtin.copy:
+    src: 20auto-upgrades
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Limit unattended upgrades to Debian's security updates
+  ansible.builtin.copy:
+    src: 52home-server-unattended-upgrades
+    dest: /etc/apt/apt.conf.d/52home-server-unattended-upgrades
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Check whether systemd is running
+  ansible.builtin.stat:
+    path: /run/systemd/system
+  register: packages_systemd
+
+- name: Manage the units through systemd
+  when: packages_systemd.stat.exists and packages_systemd.stat.isdir
+  block:
+    - name: Enable and start rsyslog and the time sync
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        enabled: true
+        state: started
+      loop:
+        - rsyslog.service
+        - systemd-timesyncd.service
+
+    - name: Stop, disable and mask rpcbind and the iperf3 server
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        enabled: false
+        masked: true
+        state: stopped
+      loop: "{{ packages_masked_units }}"
+
+- name: Write the unit links where systemd does not run
+  when: not (packages_systemd.stat.exists and packages_systemd.stat.isdir)
+  block:
+    - name: Create the multi-user and sysinit targets' wants folders
+      ansible.builtin.file:
+        path: "/etc/systemd/system/{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - multi-user.target.wants
+        - sysinit.target.wants
+
+    # Each unit's link sits in the wants folder of the target its [Install] section names.
+    - name: Enable rsyslog and the time sync
+      ansible.builtin.file:
+        src: "/usr/lib/systemd/system/{{ item.unit }}"
+        dest: "/etc/systemd/system/{{ item.target }}.wants/{{ item.unit }}"
+        state: link
+        force: true
+      loop:
+        - unit: rsyslog.service
+          target: multi-user.target
+        - unit: systemd-timesyncd.service
+          target: sysinit.target
+      loop_control:
+        label: "{{ item.unit }}"
+
+    - name: Disable rpcbind and the iperf3 server
+      ansible.builtin.file:
+        path: "/etc/systemd/system/{{ item.1 }}/{{ item.0 }}"
+        state: absent
+      loop: "{{ packages_masked_units | product(['multi-user.target.wants', 'sockets.target.wants']) | list }}"
+
+    - name: Mask rpcbind and the iperf3 server
+      ansible.builtin.file:
+        src: /dev/null
+        dest: "/etc/systemd/system/{{ item }}"
+        state: link
+        force: true
+      loop: "{{ packages_masked_units }}"
+
+- name: Refuse router advertisements on every interface and the uplink
+  ansible.builtin.template:
+    src: 60-home-server-ipv6.conf.j2
+    dest: /etc/sysctl.d/60-home-server-ipv6.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Apply the IPv6 sysctls
+
+- name: Check for the installer's network interfaces file
+  ansible.builtin.stat:
+    path: /etc/network/interfaces
+  register: packages_interfaces
+
+# The stanza and its indented option lines; the IPv4 stanza and every other interface stay as they are.
+- name: Remove the uplink's IPv6 stanza from the network interfaces
+  ansible.builtin.replace:
+    path: /etc/network/interfaces
+    regexp: >-
+      (?m)^[ \t]*iface[ \t]+{{ packages_uplink_interface | regex_escape }}[ \t]+inet6\b[^\n]*(?:\n[ \t]+[^\n]*)*\n?
+    replace: ""
+  when: packages_interfaces.stat.exists
+
+- name: Keep dhcpcd from taking IPv6 addresses
+  ansible.builtin.lineinfile:
+    path: /etc/dhcpcd.conf
+    line: "{{ item }}"
+    regexp: "^\\s*{{ item }}\\s*$"
+    create: true
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    # No router solicitation (no SLAAC), and no DHCPv6.
+    - noipv6rs
+    - noipv6

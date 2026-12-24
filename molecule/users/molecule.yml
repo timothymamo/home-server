@@ -1,0 +1,59 @@
+---
+# The users scenario: the users role taking over the installer's admin account (uid 1000), creating the service
+# account (PUID/PGID 2000) and the appdata group (2001), and reserving the image uids 472 and 911, then
+# verifying every account and group property of PRD #6 from the files and getent. Its instance is a container
+# the project's own driver playbooks start and remove (molecule/driver/), through nerdctl in the VM and docker
+# in CI; molecule's driver is "default", which runs those playbooks and nothing else.
+#
+# prepare.yml installs sudo and zsh and creates the admin user as the installer does, so the role takes it over.
+# The failure cases live in converge's plays and tasks/: a missing users_admin_name, and a users_service_uid
+# already held by another account.
+driver:
+  name: default
+
+platforms:
+  - name: "${MOLECULE_INSTANCE:-molecule-instance}"
+
+provisioner:
+  name: ansible
+  playbooks:
+    create: ../driver/create.yml
+    destroy: ../driver/destroy.yml
+  env:
+    ANSIBLE_ROLES_PATH: "${MOLECULE_PROJECT_DIRECTORY}/roles"
+    ANSIBLE_CONNECTION_PLUGINS: "${MOLECULE_PROJECT_DIRECTORY}/molecule/driver/connection_plugins"
+  inventory:
+    group_vars:
+      all:
+        # Every task reaches the instance through the container CLI's exec, never over SSH.
+        ansible_connection: nerdctl
+        ansible_python_interpreter: /usr/local/bin/python3
+        # users_admin_name and users_admin_password_hash are set in the converge and verify plays: the
+        # missing-variable failure case must omit the former, and molecule interpolates dollar signs in this
+        # file.
+        users_admin_groups:
+          - sudo
+          - adm
+        users_admin_shell: /usr/bin/zsh
+        users_service_name: svc-stacks
+        users_service_uid: 2000
+        users_service_gid: 2000
+        users_appdata_group: appdata
+        users_appdata_gid: 2001
+
+verifier:
+  name: ansible
+
+# make test's steps (molecule test). Molecule's own list, with prepare after create for the installer's admin
+# account, and only the steps the scenario has: no dependency, cleanup or side-effect playbook exists, so those
+# steps have nothing to run.
+scenario:
+  test_sequence:
+    - destroy
+    - syntax
+    - create
+    - prepare
+    - converge
+    - idempotence
+    - verify
+    - destroy

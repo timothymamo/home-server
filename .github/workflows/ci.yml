@@ -27,7 +27,8 @@ jobs:
   check:
     name: make check
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # molecule's scenarios alone ran past 30 minutes on the runner (each packages converge about 9 minutes).
+    timeout-minutes: 90
     env:
       # renovate: datasource=github-releases depName=koalaman/shellcheck
       SHELLCHECK_VERSION: "v0.11.0"

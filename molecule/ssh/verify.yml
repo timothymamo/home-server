@@ -1,0 +1,80 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars:
+    users_admin_name: admin
+    ssh_authorized_keys:
+      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJC
+  tasks:
+    - name: Read the sshd drop-in
+      ansible.builtin.slurp:
+        src: /etc/ssh/sshd_config.d/10-home-server.conf
+      register: verify_sshd_dropin_slurp
+
+    - name: Decode the sshd drop-in
+      ansible.builtin.set_fact:
+        verify_sshd_dropin: "{{ verify_sshd_dropin_slurp.content | b64decode }}"
+
+    - name: The sshd drop-in forbids root and password logins and allows only the listed users
+      ansible.builtin.assert:
+        that:
+          - verify_sshd_dropin is search('(?mi)^\s*PermitRootLogin\s+no\s*$')
+          - verify_sshd_dropin is search('(?mi)^\s*PasswordAuthentication\s+no\s*$')
+          - >-
+            verify_sshd_dropin
+            is search('(?mi)^\s*AllowUsers\s+' ~ (ssh_allow_users | join(' ') | regex_escape) ~ '\s*$')
+
+    - name: Validate the sshd configuration with sshd -t
+      ansible.builtin.command:
+        argv:
+          - sshd
+          - -t
+      register: verify_sshd_test
+      changed_when: false
+      failed_when: false
+
+    - name: Sshd -t accepts the configuration
+      ansible.builtin.assert:
+        that:
+          - verify_sshd_test.rc == 0
+        fail_msg: "sshd -t failed: {{ verify_sshd_test.stderr | default('') }}"
+
+    - name: Read /etc/passwd
+      ansible.builtin.slurp:
+        src: /etc/passwd
+      register: verify_passwd_slurp
+
+    - name: Find the admin user's passwd entry
+      ansible.builtin.set_fact:
+        verify_admin_passwd_fields: >-
+          {{ (verify_passwd_slurp.content | b64decode).splitlines()
+             | select('match', '^' ~ (users_admin_name | regex_escape) ~ ':')
+             | first | default('') | split(':') }}
+
+    - name: Record the admin user's home, uid and primary gid
+      ansible.builtin.set_fact:
+        verify_admin_home: "{{ verify_admin_passwd_fields[5] | default('') }}"
+        verify_admin_uid: "{{ verify_admin_passwd_fields[2] | default(0) | int }}"
+        verify_admin_gid: "{{ verify_admin_passwd_fields[3] | default(0) | int }}"
+
+    - name: Stat the admin user's authorized_keys
+      ansible.builtin.stat:
+        path: "{{ verify_admin_home }}/.ssh/authorized_keys"
+      register: verify_authorized_keys_stat
+
+    - name: Read the admin user's authorized_keys
+      ansible.builtin.slurp:
+        src: "{{ verify_admin_home }}/.ssh/authorized_keys"
+      register: verify_authorized_keys_slurp
+
+    - name: The admin user's authorized_keys holds exactly ssh_authorized_keys, owned by the admin, mode 0600
+      ansible.builtin.assert:
+        that:
+          - verify_admin_passwd_fields | length == 7
+          - verify_authorized_keys_stat.stat.exists
+          - verify_authorized_keys_stat.stat.isreg
+          - verify_authorized_keys_stat.stat.uid == (verify_admin_uid | int)
+          - verify_authorized_keys_stat.stat.gid == (verify_admin_gid | int)
+          - verify_authorized_keys_stat.stat.mode == "0600"
+          - (verify_authorized_keys_slurp.content | b64decode).splitlines() == ssh_authorized_keys

@@ -1,0 +1,91 @@
+---
+# The ssh role: the sshd drop-in /etc/ssh/sshd_config.d/10-home-server.conf (no root login, no password login,
+# only the listed users), which the preseed first writes and the role takes over, and the key user's
+# authorized_keys, holding exactly ssh_authorized_keys.
+#
+# Lock-out guard: the keys are checked before anything disables password login, and installed before the drop-in
+# that does.
+
+- name: Check the authorized keys
+  ansible.builtin.assert:
+    that:
+      - ssh_authorized_keys is defined
+      - ssh_authorized_keys is sequence
+      - ssh_authorized_keys is not string
+      - ssh_authorized_keys | length > 0
+      - ssh_authorized_keys | reject('string') | list | length == 0
+      - ssh_authorized_keys | select('search', '[\r\n]') | list | length == 0
+      - ssh_authorized_keys | reject('match', '^\S+ \S+') | list | length == 0
+    fail_msg: >-
+      ssh: ssh_authorized_keys is required and must not be empty, one public key per entry on one line (type and
+      key): the role disables password login, so without a key nobody could log in
+    quiet: true
+
+- name: Check the allowed users and the port
+  ansible.builtin.assert:
+    that:
+      - ssh_allow_users is defined
+      - ssh_allow_users is sequence
+      - ssh_allow_users is not string
+      - ssh_allow_users | length > 0
+      - ssh_allow_users | reject('match', '^[a-z_][a-z0-9_-]*\Z') | list | length == 0
+      - ssh_key_user in ssh_allow_users
+      - ssh_port | int > 0
+      - ssh_port | int < 65536
+    fail_msg: >-
+      ssh: ssh_allow_users is required, a non-empty list of user names, ssh_key_user must be one of them, and
+      ssh_port a port number
+    quiet: true
+
+- name: Install the OpenSSH server
+  ansible.builtin.apt:
+    name: openssh-server
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Read the key user's account
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ ssh_key_user }}"
+
+- name: Create the key user's .ssh folder
+  ansible.builtin.file:
+    path: "{{ ssh_key_home }}/.ssh"
+    state: directory
+    owner: "{{ ssh_key_user }}"
+    group: "{{ ssh_key_gid }}"
+    mode: "0700"
+  vars:
+    ssh_key_home: "{{ ansible_facts.getent_passwd[ssh_key_user][4] }}"
+    ssh_key_gid: "{{ ansible_facts.getent_passwd[ssh_key_user][2] }}"
+
+- name: Install exactly the authorized keys
+  ansible.builtin.copy:
+    content: "{{ ssh_authorized_keys | join('\n') }}\n"
+    dest: "{{ ssh_key_home }}/.ssh/authorized_keys"
+    owner: "{{ ssh_key_user }}"
+    group: "{{ ssh_key_gid }}"
+    mode: "0600"
+  vars:
+    ssh_key_home: "{{ ansible_facts.getent_passwd[ssh_key_user][4] }}"
+    ssh_key_gid: "{{ ansible_facts.getent_passwd[ssh_key_user][2] }}"
+
+# sshd -t needs its privilege separation folder, which systemd creates only while sshd runs.
+- name: Create sshd's privilege separation folder
+  ansible.builtin.file:
+    path: /run/sshd
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Write the sshd drop-in
+  ansible.builtin.template:
+    src: 10-home-server.conf.j2
+    dest: /etc/ssh/sshd_config.d/10-home-server.conf
+    owner: root
+    group: root
+    mode: "0644"
+    validate: /usr/sbin/sshd -t -f %s
+  notify: Reload sshd

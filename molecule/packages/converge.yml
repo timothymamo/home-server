@@ -1,0 +1,99 @@
+---
+# Applies the packages role with a non-default locale first, so the scenario proves a locale other than
+# C.UTF-8 is still enabled in /etc/locale.gen and generated, then applies it with the defaults (the uplink
+# interface override and the scenario's time zone), then checks the failure case: with the role's default
+# packages_uplink_interface (the default route's interface) and ansible_default_ipv4 missing, the role must
+# fail with an assert message naming packages_uplink_interface.
+- name: Converge with a non-default locale
+  hosts: all
+  gather_facts: false
+  vars:
+    packages_uplink_interface: eth0
+    packages_locale: de_DE.UTF-8
+  tasks:
+    - name: List the generated locales before applying a non-default locale
+      ansible.builtin.command:
+        argv:
+          - locale
+          - -a
+      register: packages_non_default_locale_before
+      changed_when: false
+      failed_when: false
+
+    # The default play that follows sets LANG to C.UTF-8; skipping this play once de_DE.utf8 exists keeps
+    # molecule's idempotence run free of the two plays flipping LANG back and forth.
+    - name: Apply the packages role with a non-default locale
+      ansible.builtin.include_role:
+        name: packages
+      when: >-
+        packages_non_default_locale_before.rc != 0
+        or 'de_DE.utf8' not in (packages_non_default_locale_before.stdout_lines | default([]))
+
+- name: Converge
+  hosts: all
+  gather_facts: false
+  vars:
+    packages_uplink_interface: eth0
+  tasks:
+    - name: Apply the packages role
+      ansible.builtin.include_role:
+        name: packages
+
+- name: Refuse a missing uplink interface
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Check the packages role refuses the default uplink interface when the default IPv4 fact is missing
+      block:
+        - name: Apply the packages role with the default packages_uplink_interface
+          ansible.builtin.include_role:
+            name: packages
+
+        - name: Record that the packages role accepted the missing uplink interface
+          ansible.builtin.set_fact:
+            packages_missing_uplink_rejected: false
+      rescue:
+        - name: Record that the packages role rejected the missing uplink interface
+          ansible.builtin.set_fact:
+            packages_missing_uplink_rejected: true
+            packages_missing_uplink_error: "{{ ansible_failed_result.msg | default('') }}"
+
+    - name: The packages role rejects a missing default uplink interface naming packages_uplink_interface
+      ansible.builtin.assert:
+        that:
+          - packages_missing_uplink_rejected | default(false) | bool
+          - "'packages_uplink_interface' in (packages_missing_uplink_error | default(''))"
+        fail_msg: >-
+          the packages role must fail with an assert message naming packages_uplink_interface when its default
+          is used and ansible_default_ipv4 is missing; error: {{ packages_missing_uplink_error | default('') }}
+
+- name: Refuse a locale with a modifier
+  hosts: all
+  gather_facts: false
+  vars:
+    packages_uplink_interface: eth0
+    packages_locale: sr_RS.UTF-8@latin
+  tasks:
+    - name: Check the packages role rejects a locale with a modifier
+      block:
+        - name: Apply the packages role with a locale that has a modifier
+          ansible.builtin.include_role:
+            name: packages
+
+        - name: Record that the packages role accepted the locale modifier
+          ansible.builtin.set_fact:
+            packages_locale_modifier_rejected: false
+      rescue:
+        - name: Record that the packages role rejected the locale modifier
+          ansible.builtin.set_fact:
+            packages_locale_modifier_rejected: true
+            packages_locale_modifier_error: "{{ ansible_failed_result.msg | default('') }}"
+
+    - name: The packages role rejects a locale with a modifier naming packages_locale
+      ansible.builtin.assert:
+        that:
+          - packages_locale_modifier_rejected | default(false) | bool
+          - "'packages_locale' in (packages_locale_modifier_error | default(''))"
+        fail_msg: >-
+          the packages role must fail with an assert message naming packages_locale when packages_locale has a
+          modifier (sr_RS.UTF-8@latin); error: {{ packages_locale_modifier_error | default('') }}

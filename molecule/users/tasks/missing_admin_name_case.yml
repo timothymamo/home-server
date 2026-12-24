@@ -1,0 +1,26 @@
+---
+# One users failure case: apply the role with no users_admin_name (all other variables come from the scenario
+# inventory) and record the refusal and message.
+- name: Check the users role refuses a missing users_admin_name
+  block:
+    - name: Apply the users role without users_admin_name
+      ansible.builtin.include_role:
+        name: users
+
+    - name: Record that the users role accepted a missing users_admin_name
+      ansible.builtin.set_fact:
+        users_missing_admin_rejected: false
+  rescue:
+    - name: Record that the users role rejected a missing users_admin_name
+      ansible.builtin.set_fact:
+        users_missing_admin_rejected: true
+        users_missing_admin_error: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: The users role rejects a missing users_admin_name with a message naming it
+  ansible.builtin.assert:
+    that:
+      - users_missing_admin_rejected | default(false) | bool
+      - "'users_admin_name' in (users_missing_admin_error | default(''))"
+    fail_msg: >-
+      the users role must fail with an assert message naming users_admin_name when it is missing; error:
+      {{ users_missing_admin_error | default('') }}

@@ -1,0 +1,77 @@
+---
+# Applies the users role then the ssh role with one made-up authorized key, then checks the lock-out guard:
+# ssh_authorized_keys missing and empty must each fail with an assert message naming ssh_authorized_keys. The
+# failure plays change nothing, so molecule's idempotence run starts from the same state and reports no change.
+- name: Converge
+  hosts: all
+  gather_facts: false
+  vars:
+    users_admin_password_hash: '$5$homeserversalt$RW0ZqZNzUUze/aAPPDEGUXqaeNH/UqRXqyPxsHEabW4'
+    ssh_authorized_keys:
+      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJC
+  tasks:
+    - name: Apply the users role
+      ansible.builtin.include_role:
+        name: users
+
+    - name: Apply the ssh role
+      ansible.builtin.include_role:
+        name: ssh
+
+- name: Refuse a missing ssh_authorized_keys
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Check the ssh role refuses missing ssh_authorized_keys
+      block:
+        - name: Apply the ssh role without ssh_authorized_keys
+          ansible.builtin.include_role:
+            name: ssh
+
+        - name: Record that the ssh role accepted missing ssh_authorized_keys
+          ansible.builtin.set_fact:
+            ssh_missing_keys_rejected: false
+      rescue:
+        - name: Record that the ssh role rejected missing ssh_authorized_keys
+          ansible.builtin.set_fact:
+            ssh_missing_keys_rejected: true
+            ssh_missing_keys_error: "{{ ansible_failed_result.msg | default('') }}"
+
+    - name: The ssh role rejects missing ssh_authorized_keys with a message naming it
+      ansible.builtin.assert:
+        that:
+          - ssh_missing_keys_rejected | default(false) | bool
+          - "'ssh_authorized_keys' in (ssh_missing_keys_error | default(''))"
+        fail_msg: >-
+          the ssh role must fail with an assert message naming ssh_authorized_keys when it is missing; error:
+          {{ ssh_missing_keys_error | default('') }}
+
+- name: Refuse an empty ssh_authorized_keys
+  hosts: all
+  gather_facts: false
+  vars:
+    ssh_authorized_keys: []
+  tasks:
+    - name: Check the ssh role refuses an empty ssh_authorized_keys
+      block:
+        - name: Apply the ssh role with an empty ssh_authorized_keys list
+          ansible.builtin.include_role:
+            name: ssh
+
+        - name: Record that the ssh role accepted an empty ssh_authorized_keys
+          ansible.builtin.set_fact:
+            ssh_empty_keys_rejected: false
+      rescue:
+        - name: Record that the ssh role rejected an empty ssh_authorized_keys
+          ansible.builtin.set_fact:
+            ssh_empty_keys_rejected: true
+            ssh_empty_keys_error: "{{ ansible_failed_result.msg | default('') }}"
+
+    - name: The ssh role rejects an empty ssh_authorized_keys with a message naming it
+      ansible.builtin.assert:
+        that:
+          - ssh_empty_keys_rejected | default(false) | bool
+          - "'ssh_authorized_keys' in (ssh_empty_keys_error | default(''))"
+        fail_msg: >-
+          the ssh role must fail with an assert message naming ssh_authorized_keys when the list is empty;
+          error: {{ ssh_empty_keys_error | default('') }}

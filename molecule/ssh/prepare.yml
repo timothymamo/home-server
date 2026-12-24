@@ -1,0 +1,66 @@
+---
+# Builds the starting state the users and ssh roles must cope with: openssh-server installed, the admin user
+# the installer creates (uid 1000) with a stale authorized key line that the ssh role must replace.
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  vars:
+    users_admin_name: admin
+    ssh_stale_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk
+  tasks:
+    - name: Install sudo, zsh and the OpenSSH server
+      ansible.builtin.apt:
+        name:
+          - sudo
+          - zsh
+          - openssh-server
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Ensure the OpenSSH privilege separation directory exists for sshd -t
+      ansible.builtin.file:
+        path: /run/sshd
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Generate the OpenSSH host keys when the package did not
+      ansible.builtin.command:
+        argv:
+          - ssh-keygen
+          - -A
+        creates: /etc/ssh/ssh_host_ed25519_key
+
+    - name: Create the admin user's primary group as the installer does
+      ansible.builtin.group:
+        name: "{{ users_admin_name }}"
+        gid: 1000
+
+    - name: Create the admin user as the installer does
+      ansible.builtin.user:
+        name: "{{ users_admin_name }}"
+        uid: 1000
+        group: "{{ users_admin_name }}"
+        groups: "{{ users_admin_groups }}"
+        append: true
+        shell: /bin/bash
+        create_home: true
+        password: '$5$oldfixturesalt$BvGklGXC/aybA6g4GB4nONJDwUQN8cJQc5.BDseIUk7'
+
+    - name: Create the admin user's .ssh directory as the installer does
+      ansible.builtin.file:
+        path: "/home/{{ users_admin_name }}/.ssh"
+        state: directory
+        owner: "{{ users_admin_name }}"
+        group: "{{ users_admin_name }}"
+        mode: "0700"
+
+    - name: Seed a stale authorized key that the ssh role must remove
+      ansible.builtin.copy:
+        content: "{{ ssh_stale_key }}\n"
+        dest: "/home/{{ users_admin_name }}/.ssh/authorized_keys"
+        owner: "{{ users_admin_name }}"
+        group: "{{ users_admin_name }}"
+        mode: "0644"

@@ -7,3 +7,28 @@
 pull_repo_url: https://example.com/example/home-server.git
 pull_full_run_time: "03:00:00"
 pull_notify_command: '/usr/bin/mail -s "home-server: an ansible-pull run failed" admin@example.com'
+
+# users (#6). On the host, users_admin_name (real data, D2) and users_admin_password_hash (a secret, #8) come
+# from the secrets backend; these are made up. The fixed ids are the plan's (A17), not real data.
+users_admin_name: admin
+users_admin_password_hash: '$5$homeserversalt$RW0ZqZNzUUze/aAPPDEGUXqaeNH/UqRXqyPxsHEabW4'
+users_service_name: svc-home
+users_service_uid: 2000
+users_service_gid: 2000
+users_appdata_group: appdata
+users_appdata_gid: 2001
+
+# ssh (#6). A made-up public key; the host's keys, without their comments, are plain text in inventories/home/
+# (D2), and ssh_allow_users names the admin user.
+ssh_authorized_keys:
+  - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJC
+ssh_allow_users:
+  - admin
+
+# packages (#6). On the host packages_uplink_interface keeps its default, the default route's interface (A17);
+# the example names one, since the site scenario's container has no ip command and so no default-route fact.
+packages_timezone: Europe/Amsterdam
+packages_locale: C.UTF-8
+packages_keyboard_layout: nl
+packages_keyboard_model: pc105
+packages_uplink_interface: eth0

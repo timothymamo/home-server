@@ -15,13 +15,19 @@ pull_ref: main
 # HOME_SERVER_PLAYBOOK already in pull.env (playbooks/host.yml during a reinstall) is kept.
 pull_playbook: playbooks/site.yml
 
-# How often home-server-pull.timer starts the incremental run (--only-if-changed), as a systemd time span.
+# pull_interval and pull_run_timeout are time spans in the subset of systemd's syntax the role accepts: one or
+# more terms, each an integer and a unit, the terms written together or separated by spaces (30min, 2h,
+# 1h30min, 1h 30min). The units: us usec ms msec s sec second seconds m min minute minutes h hr hour hours
+# d day days w week weeks. A bare number, a fraction or another unit is refused, and so is zero (0min, 0h 0min).
+
+# How often home-server-pull.timer starts the incremental run (--only-if-changed), as a time span.
 pull_interval: 30min
 
 # When home-server-pull-full.timer starts the daily full run, as HH:MM:SS in the host's time zone.
 pull_full_run_time: "03:00:00"
 
-# How long a pull service may take, waiting for the lock included, before systemd stops it (TimeoutStartSec=).
+# How long a pull service may take, waiting for the lock included, before systemd stops it (TimeoutStartSec=),
+# as a time span.
 pull_run_timeout: 2h
 
 # The command home-server-pull-failure.service runs when a pull service fails (D11: mail, through mailutils,

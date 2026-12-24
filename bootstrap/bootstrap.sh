@@ -84,7 +84,9 @@ if [ "${host_only}" -eq 1 ] && [ "${pull}" -eq 0 ]; then
   die "--host-only goes with --pull: bash /root/bootstrap.sh --pull --host-only"
 fi
 
-# The value of NAME in pull.env, or nothing.
+# The value of NAME in pull.env, or nothing: the last canonical NAME=value line, the value as it stands (the
+# pull role reads it the same way). check_pull_env refuses every other line naming HOME_SERVER_REF or
+# HOME_SERVER_PLAYBOOK.
 env_value() {
   local name="$1"
   [ -f "${pull_env}" ] || return 0
@@ -107,9 +109,22 @@ set_env_value() {
 
 # Refuses a HOME_SERVER_REF or HOME_SERVER_PLAYBOOK already in pull.env that the pull services would not take:
 # the ref is main or a full 40-character commit SHA, never a tag or a short SHA (D4); the playbook one of
-# playbooks/. Runs before anything is installed, cloned or started.
+# playbooks/. Each must be on a canonical line, KEY=value at column 0 with no space around = and no quote or
+# trailing space: systemd's EnvironmentFile= also takes a line like HOME_SERVER_REF = v1.2.3, the last
+# assignment winning, so any other line naming either key is refused. Runs before anything is installed,
+# cloned or started.
 check_pull_env() {
-  local ref playbook
+  local name line ref playbook
+  if [ -f "${pull_env}" ]; then
+    for name in HOME_SERVER_REF HOME_SERVER_PLAYBOOK; do
+      line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?${name}[[:space:]]*=" "${pull_env}" |
+        grep -v -E "^${name}=[^[:space:]\"']*\$" | head -n 1 || true)"
+      if [ -n "${line}" ]; then
+        die "${name}: the line '${line}' in ${pull_env} is not of the form ${name}=value" \
+          "(no space around =, no quote, no trailing space): correct or remove it, then run this again"
+      fi
+    done
+  fi
   ref="$(env_value HOME_SERVER_REF)"
   if [ -n "${ref}" ] && [ "${ref}" != "main" ] && ! [[ "${ref}" =~ ^[0-9a-f]{40}$ ]]; then
     die "HOME_SERVER_REF=${ref} in ${pull_env} is neither main nor a full 40-character commit SHA" \
@@ -204,6 +219,10 @@ first_pull() {
     say "reinstall: ${pull_env} runs ${host_playbook} and ${restore_marker} is there until the restore is done"
   fi
 
+  # The ref this run checks out, read from pull.env now: an unpinned main is whatever main holds at this moment,
+  # not the commit the first step installed (the bootstrap guide, step 7).
+  say "this run checks out HOME_SERVER_REF=$(env_value HOME_SERVER_REF) from ${pull_env}" \
+    "(main is whatever main holds now; pin a full commit SHA there to run a checked commit)"
   say "starting the first ansible-pull run under /run/home-server/pull.lock"
   # The ${...} values are single-quoted on purpose: systemd expands them from EnvironmentFile=, as in the pull
   # services, not this shell. HOME_SERVER_PLAYBOOK is the services' default; a value in pull.env overrides it,

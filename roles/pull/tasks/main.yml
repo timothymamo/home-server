@@ -12,9 +12,12 @@
       - pull_repo_url | length > 0
       - pull_ref == 'main' or pull_ref is match('^[0-9a-f]{40}$')
       - pull_playbook is match('^playbooks/[A-Za-z0-9_.-]+\.yml$')
+      # A time span of defaults/main.yml's subset, and never zero (TimeoutStartSec=0 is no timeout at all).
       - pull_interval | string is match(pull_time_span_pattern)
+      - pull_interval | string | regex_findall('[0-9]+') | map('int') | sum > 0
       - pull_full_run_time | string is match('^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$')
       - pull_run_timeout | string is match(pull_time_span_pattern)
+      - pull_run_timeout | string | regex_findall('[0-9]+') | map('int') | sum > 0
       - pull_notify_command | length > 0
       - "\"'\" not in pull_notify_command"
       # systemd reads the command inside a quoted ExecStart= argument: no line break or backslash, and every %
@@ -23,12 +26,16 @@
       - pull_notify_command | regex_replace('%%|\$\$', '') is not search('[%$]')
     fail_msg: >-
       pull: pull_ref must be main or a full commit SHA (never a tag), pull_playbook a playbook under playbooks/,
-      pull_interval and pull_run_timeout systemd time spans (30min, 2h, 1h 30min), pull_full_run_time HH:MM:SS,
+      pull_interval and pull_run_timeout non-zero time spans of integer terms with a unit (30min, 2h, 1h30min,
+      1h 30min; defaults/main.yml lists the units), pull_full_run_time HH:MM:SS,
       and pull_notify_command non-empty, on one line, without a single quote or backslash, and with every % or $
       written %% or $$
     quiet: true
   vars:
-    pull_time_span_pattern: '^[0-9]+(us|ms|sec|s|min|m|hr|h|d|w)?( [0-9]+(us|ms|sec|s|min|m|hr|h|d|w)?)*$'
+    pull_time_span_unit: >-
+      (usec|us|msec|ms|seconds|second|sec|s|minutes|minute|min|m|hours|hour|hr|h|days|day|d|weeks|week|w)
+    pull_time_span_pattern: >-
+      ^[0-9]+ *{{ pull_time_span_unit }}( *[0-9]+ *{{ pull_time_span_unit }})*$
 
 - name: Create the root-only configuration folder
   ansible.builtin.file:
@@ -69,10 +76,14 @@
   register: pull_env_current
   when: pull_env_stat.stat.exists
 
-# A ref or playbook already in pull.env is kept, so it is checked first, as pull_ref and pull_playbook are.
+# A ref or playbook already in pull.env is kept, so it is checked first, as pull_ref and pull_playbook are. Each
+# is read from canonical lines only, KEY=value at column 0 with no space around = and no quote or trailing
+# space, as bootstrap.sh reads it; any other line naming either key is refused, since systemd's EnvironmentFile=
+# would also take a line like HOME_SERVER_REF = v1.2.3, the last assignment winning.
 - name: Check the ref and playbook already in pull.env
   ansible.builtin.assert:
     that:
+      - pull_env_noncanonical | length == 0
       - >-
         pull_env_kept_ref | length == 0
         or pull_env_kept_ref[-1] == 'main'
@@ -82,14 +93,21 @@
         or pull_env_kept_playbook[-1] is match('^playbooks/[A-Za-z0-9_.-]+\.yml$')
     fail_msg: >-
       pull: HOME_SERVER_REF in /etc/home-server/pull.env must be main or a full 40-character commit SHA, never a
-      tag or a short SHA (D4), and HOME_SERVER_PLAYBOOK a playbook under playbooks/; found
-      ref {{ pull_env_kept_ref[-1] | default('(none)') }} and
-      playbook {{ pull_env_kept_playbook[-1] | default('(none)') }}
+      tag or a short SHA (D4), and HOME_SERVER_PLAYBOOK a playbook under playbooks/, each on a line of the form
+      KEY=value (no space around =, no quote, no trailing space); found
+      HOME_SERVER_REF={{ pull_env_kept_ref[-1] | default('(none)') }},
+      HOME_SERVER_PLAYBOOK={{ pull_env_kept_playbook[-1] | default('(none)') }}
+      and lines not of that form: {{ pull_env_noncanonical | join(' | ') | default('(none)', true) }}
     quiet: true
   vars:
     pull_env_text: "{{ pull_env_current.content | default('') | b64decode }}"
-    pull_env_kept_ref: "{{ pull_env_text | regex_findall('(?m)^HOME_SERVER_REF=(.*?)\\s*$') }}"
-    pull_env_kept_playbook: "{{ pull_env_text | regex_findall('(?m)^HOME_SERVER_PLAYBOOK=(.*?)\\s*$') }}"
+    pull_env_kept_ref: "{{ pull_env_text | regex_findall('(?m)^HOME_SERVER_REF=(.*)$') }}"
+    pull_env_kept_playbook: "{{ pull_env_text | regex_findall('(?m)^HOME_SERVER_PLAYBOOK=(.*)$') }}"
+    pull_env_noncanonical: >-
+      {{ pull_env_text
+         | regex_findall('(?m)^[ \t]*(?:export[ \t]+)?(?:HOME_SERVER_REF|HOME_SERVER_PLAYBOOK)[ \t]*=.*$')
+         | reject('match', '^(HOME_SERVER_REF|HOME_SERVER_PLAYBOOK)=[^\s\x22\x27]*$')
+         | list }}
 
 - name: Write the repository to pull.env
   ansible.builtin.lineinfile:

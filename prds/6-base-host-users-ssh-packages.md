@@ -114,8 +114,9 @@ keyboard.
 
 - PR #33 merged milestones 1 to 3: the `packages`, `users` and `ssh` roles and their scenarios, with the time
   zone default, time sync, the locale and the console keyboard the maintainer asked for during its review.
-- Milestone 4 (#36, #37, #38) is on the branch `fix/36-base-host-follow-ups`.
-- Left to the maintainer: the apply checks on the host above.
+- Milestone 4 (#36, #37, #38) is done: the admin user out of `docker` and the services' group, the console's
+  keymap rebuilt on a change, and this PRD in line with `main`.
+- Milestones 1 to 4 are done. Left to the maintainer: the apply checks on the host above.
 
 ## Decisions and open questions
 

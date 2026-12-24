@@ -8,9 +8,10 @@
 # is not running (no /run/systemd/system), so the scenario sets no extra variable for that.
 #
 # The role takes its values from variables (converge.yml's role and verify.yml both read these from the
-# inventory's group_vars). The scenario sets a non-default pull_interval and pull_run_timeout to prove the timer
-# and both services use the variables, and prepare.yml pre-seeds pull.env with a different ref and playbook so
-# the converge must keep them, and the restore-pending marker so the converge must leave it alone.
+# inventory's group_vars). The scenario sets a non-default pull_interval (1h30min, a compound time span) and
+# pull_run_timeout to prove the timer and both services use the variables, and prepare.yml pre-seeds pull.env
+# with a different ref and playbook so the converge must keep them, and the restore-pending marker so the
+# converge must leave it alone.
 driver:
   name: default
 
@@ -32,7 +33,7 @@ provisioner:
         ansible_connection: nerdctl
         ansible_python_interpreter: /usr/local/bin/python3
         pull_repo_url: https://example.com/example/home-server.git
-        pull_interval: 45min
+        pull_interval: 1h30min
         pull_run_timeout: 3h
         pull_full_run_time: "03:15:00"
         pull_notify_command: "/usr/local/bin/home-server-notify --to admin@example.com"
@@ -41,8 +42,8 @@ verifier:
   name: ansible
 
 # make test's steps (molecule test). Molecule's own list, with prepare after create for the pre-seeded pull.env
-# and restore-pending marker, and without the steps the scenario has nothing for (as molecule/default/molecule.yml
-# explains).
+# and restore-pending marker, and only the steps the scenario has: no dependency, cleanup or side-effect
+# playbook exists, so those steps have nothing to run.
 scenario:
   test_sequence:
     - destroy

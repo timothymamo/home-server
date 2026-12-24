@@ -51,6 +51,8 @@
         - "{{ bootstrap_results_dir }}/no-key"
         - "{{ bootstrap_results_dir }}/no-key/modes"
         - "{{ bootstrap_results_dir }}/tag-ref"
+        - "{{ bootstrap_results_dir }}/short-ref"
+        - "{{ bootstrap_results_dir }}/noncanonical-ref"
         - "{{ bootstrap_results_dir }}/pinned"
         - "{{ bootstrap_results_dir }}/host-only"
         - "{{ bootstrap_results_dir }}/pull"
@@ -572,6 +574,170 @@
         group: root
         mode: "0644"
       loop: "{{ bootstrap_tag_ref_snapshots.results }}"
+
+    # --- A pre-seeded short SHA HOME_SERVER_REF: the script refuses it before any command runs (D4). ---
+    - name: Start the short-ref case with clean home-server directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/home-server
+        - /var/lib/home-server
+        - /opt/home-server
+        - /run/home-server
+      changed_when: false
+
+    - name: Create the configuration directory for the short-ref case
+      ansible.builtin.file:
+        path: /etc/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      changed_when: false
+
+    - name: Pre-seed pull.env with a short SHA ref for the short-ref case
+      ansible.builtin.copy:
+        content: |
+          HOME_SERVER_REPO=https://example.com/old/home-server.git
+          HOME_SERVER_REF=0123456
+        dest: /etc/home-server/pull.env
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+
+    - name: Clear the stub's command log before the short-ref run
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ bootstrap_log_dir }}/cmd.log"
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+
+    - name: Run the bootstrap script's first step with a short SHA ref in pull.env
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      register: bootstrap_short_ref
+      changed_when: false
+      failed_when: false
+
+    - name: Save the short-ref run's exit code
+      ansible.builtin.copy:
+        content: "{{ bootstrap_short_ref.rc }}"
+        dest: "{{ bootstrap_results_dir }}/short-ref/rc"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Save the short-ref run's output
+      ansible.builtin.copy:
+        content: "{{ (bootstrap_short_ref.stdout ~ bootstrap_short_ref.stderr) | trim }}"
+        dest: "{{ bootstrap_results_dir }}/short-ref/out"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Snapshot the short-ref run's command log
+      ansible.builtin.slurp:
+        src: "{{ bootstrap_log_dir }}/cmd.log"
+      register: bootstrap_short_ref_cmd_log
+
+    - name: Save the short-ref run's command log
+      ansible.builtin.copy:
+        content: "{{ bootstrap_short_ref_cmd_log.content | b64decode }}"
+        dest: "{{ bootstrap_results_dir }}/short-ref/cmd.log"
+        owner: root
+        group: root
+        mode: "0644"
+
+    # --- A canonical HOME_SERVER_REF followed by a non-canonical line: the script refuses the line before any
+    # command runs, since systemd's EnvironmentFile parser would take the later assignment. ---
+    - name: Start the noncanonical-ref case with clean home-server directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/home-server
+        - /var/lib/home-server
+        - /opt/home-server
+        - /run/home-server
+      changed_when: false
+
+    - name: Create the configuration directory for the noncanonical-ref case
+      ansible.builtin.file:
+        path: /etc/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      changed_when: false
+
+    - name: Pre-seed pull.env with a canonical ref and a later non-canonical line for the noncanonical-ref case
+      ansible.builtin.copy:
+        content: |
+          HOME_SERVER_REPO=https://example.com/old/home-server.git
+          HOME_SERVER_REF=main
+          HOME_SERVER_REF = v1.2.3
+        dest: /etc/home-server/pull.env
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+
+    - name: Clear the stub's command log before the noncanonical-ref run
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ bootstrap_log_dir }}/cmd.log"
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+
+    - name: Run the bootstrap script's first step with a non-canonical ref line in pull.env
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      register: bootstrap_noncanonical_ref
+      changed_when: false
+      failed_when: false
+
+    - name: Save the noncanonical-ref run's exit code
+      ansible.builtin.copy:
+        content: "{{ bootstrap_noncanonical_ref.rc }}"
+        dest: "{{ bootstrap_results_dir }}/noncanonical-ref/rc"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Save the noncanonical-ref run's output
+      ansible.builtin.copy:
+        content: "{{ (bootstrap_noncanonical_ref.stdout ~ bootstrap_noncanonical_ref.stderr) | trim }}"
+        dest: "{{ bootstrap_results_dir }}/noncanonical-ref/out"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Snapshot the noncanonical-ref run's command log
+      ansible.builtin.slurp:
+        src: "{{ bootstrap_log_dir }}/cmd.log"
+      register: bootstrap_noncanonical_ref_cmd_log
+
+    - name: Save the noncanonical-ref run's command log
+      ansible.builtin.copy:
+        content: "{{ bootstrap_noncanonical_ref_cmd_log.content | b64decode }}"
+        dest: "{{ bootstrap_results_dir }}/noncanonical-ref/cmd.log"
+        owner: root
+        group: root
+        mode: "0644"
 
     # --- A pre-seeded full SHA ref and host playbook: the first step keeps both and checks out the SHA. ---
     - name: Start the pinned case with clean home-server directories

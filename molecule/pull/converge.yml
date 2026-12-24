@@ -1,18 +1,107 @@
 ---
-# Applies the pull role to the instance, then checks that the role refuses a tag HOME_SERVER_REF seeded in
-# pull.env (D4: main or a full 40-hex commit SHA only) and restores the good pull.env, so the idempotence run
-# starts from the same state and reports no change.
+# Applies the pull role to the instance, then checks the cases it must accept or refuse while keeping the
+# converged state in place: the compound pull_interval 1h30min accepted, a tag ref, a short SHA and a
+# non-canonical HOME_SERVER_REF line in pull.env refused (D4 and the canonical pull.env grammar), and a zero
+# run timeout and an unescaped % in the notify command refused. Every seed and restore reports no change, so
+# the idempotence run starts from the same state and reports no change.
 - name: Converge
   hosts: all
   gather_facts: false
-  roles:
-    - pull
   tasks:
-    - name: Read the converged pull.env before the tag-ref check
+    # --- Role variable checks: a compound time span accepted, a zero run timeout (TimeoutStartSec=0 means no
+    # timeout in systemd) and an unescaped % (expanded by systemd itself) refused at the variable-check task. ---
+    - name: The pull role accepts pull_interval 1h30min in its variable check
+      block:
+        - name: Apply the pull role with pull_interval 1h30min
+          ansible.builtin.include_role:
+            name: pull
+          vars:
+            pull_interval: 1h30min
+
+        - name: Record that the pull role accepted pull_interval 1h30min
+          ansible.builtin.set_fact:
+            pull_interval_span_accepted: true
+      rescue:
+        - name: Record that the pull role rejected pull_interval 1h30min and the failed task
+          ansible.builtin.set_fact:
+            pull_interval_span_accepted: false
+            pull_interval_span_failed_task: "{{ ansible_failed_task.name }}"
+
+    - name: If the pull role rejected pull_interval 1h30min, the variable-check task failed
+      ansible.builtin.assert:
+        that:
+          - >-
+            pull_interval_span_failed_task | default('')
+            == "Check the pull role's variables"
+      when: not (pull_interval_span_accepted | default(false) | bool)
+
+    - name: The pull role accepts pull_interval 1h30min
+      ansible.builtin.assert:
+        that:
+          - pull_interval_span_accepted | default(false) | bool
+        fail_msg: >-
+          the pull role must accept pull_interval=1h30min in its variable check
+
+    - name: The pull role refuses a zero pull_run_timeout
+      block:
+        - name: Apply the pull role with a zero run timeout
+          ansible.builtin.include_role:
+            name: pull
+          vars:
+            pull_run_timeout: "0"
+
+        - name: Record that the pull role accepted a zero run timeout
+          ansible.builtin.set_fact:
+            pull_zero_timeout_rejected: false
+      rescue:
+        - name: Record that the pull role rejected a zero run timeout and the failed task
+          ansible.builtin.set_fact:
+            pull_zero_timeout_rejected: true
+            pull_zero_timeout_failed_task: "{{ ansible_failed_task.name }}"
+
+    - name: The pull role rejects a zero pull_run_timeout in its variable check
+      ansible.builtin.assert:
+        that:
+          - pull_zero_timeout_rejected | default(false) | bool
+          - >-
+            pull_zero_timeout_failed_task | default('')
+            == "Check the pull role's variables"
+        fail_msg: >-
+          the pull role must reject pull_run_timeout=0 (TimeoutStartSec=0 means no timeout) in its variable check
+
+    - name: The pull role refuses an unescaped % in pull_notify_command
+      block:
+        - name: Apply the pull role with an unescaped % in the notify command
+          ansible.builtin.include_role:
+            name: pull
+          vars:
+            pull_notify_command: "/usr/local/bin/home-server-notify --to admin@example.com --tag 100%"
+
+        - name: Record that the pull role accepted an unescaped % in the notify command
+          ansible.builtin.set_fact:
+            pull_percent_notify_rejected: false
+      rescue:
+        - name: Record that the pull role rejected an unescaped % and the failed task
+          ansible.builtin.set_fact:
+            pull_percent_notify_rejected: true
+            pull_percent_notify_failed_task: "{{ ansible_failed_task.name }}"
+
+    - name: The pull role rejects an unescaped % in pull_notify_command in its variable check
+      ansible.builtin.assert:
+        that:
+          - pull_percent_notify_rejected | default(false) | bool
+          - >-
+            pull_percent_notify_failed_task | default('')
+            == "Check the pull role's variables"
+        fail_msg: >-
+          the pull role must reject an unescaped % in pull_notify_command in its variable check
+
+    - name: Read the converged pull.env before the refusal checks
       ansible.builtin.slurp:
         src: /etc/home-server/pull.env
       register: pull_env_good
 
+    # --- A tag HOME_SERVER_REF in pull.env (D4: main or a full 40-hex commit SHA only). ---
     - name: Seed a tag HOME_SERVER_REF in pull.env
       ansible.builtin.copy:
         content: >-
@@ -34,9 +123,10 @@
           ansible.builtin.set_fact:
             pull_tag_ref_rejected: false
       rescue:
-        - name: Record that the pull role rejected the tag ref and its message
+        - name: Record that the pull role rejected the tag ref, the failed task and its message
           ansible.builtin.set_fact:
             pull_tag_ref_rejected: true
+            pull_tag_ref_failed_task: "{{ ansible_failed_task.name }}"
             pull_tag_ref_error: "{{ ansible_failed_result.msg | default('') }}"
       always:
         - name: Restore the good pull.env after the tag-ref check
@@ -48,10 +138,120 @@
             mode: "0644"
           changed_when: false
 
-    - name: The pull role rejects a tag HOME_SERVER_REF and leaves the good pull.env in place
+    - name: The pull role rejects a tag HOME_SERVER_REF in its pull.env check and names the key and value
       ansible.builtin.assert:
         that:
           - pull_tag_ref_rejected | default(false) | bool
-          - pull_tag_ref_error | default('') is search('(?i)ref|tag|commit|sha')
+          - >-
+            pull_tag_ref_failed_task | default('')
+            == 'Check the ref and playbook already in pull.env'
+          - >-
+            'HOME_SERVER_REF' in (pull_tag_ref_error | default(''))
+          - >-
+            'v1.2.3' in (pull_tag_ref_error | default(''))
         fail_msg: >-
-          the pull role accepted HOME_SERVER_REF=v1.2.3 in pull.env (D4 keeps main or a full commit SHA only)
+          the pull role must refuse HOME_SERVER_REF=v1.2.3 in its kept-pull.env check, naming the key and value
+
+    # --- A non-canonical HOME_SERVER_REF line after a canonical one (systemd's EnvironmentFile would take the
+    # last assignment, so a line like HOME_SERVER_REF = v1.2.3 could get a tag past the check). ---
+    - name: Seed a non-canonical HOME_SERVER_REF line after a canonical one
+      ansible.builtin.copy:
+        content: |
+          {{ pull_env_good.content | b64decode | trim }}
+          HOME_SERVER_REF = v1.2.3
+        dest: /etc/home-server/pull.env
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+
+    - name: The pull role refuses a non-canonical HOME_SERVER_REF line already in pull.env
+      block:
+        - name: Apply the pull role against the non-canonical ref line
+          ansible.builtin.include_role:
+            name: pull
+
+        - name: Record that the pull role accepted the non-canonical ref line
+          ansible.builtin.set_fact:
+            pull_noncanonical_ref_rejected: false
+      rescue:
+        - name: Record that the pull role rejected the non-canonical ref line, the failed task and its message
+          ansible.builtin.set_fact:
+            pull_noncanonical_ref_rejected: true
+            pull_noncanonical_ref_failed_task: "{{ ansible_failed_task.name }}"
+            pull_noncanonical_ref_error: "{{ ansible_failed_result.msg | default('') }}"
+      always:
+        - name: Restore the good pull.env after the non-canonical ref check
+          ansible.builtin.copy:
+            content: "{{ pull_env_good.content | b64decode }}"
+            dest: /etc/home-server/pull.env
+            owner: root
+            group: root
+            mode: "0644"
+          changed_when: false
+
+    - name: The pull role rejects a non-canonical HOME_SERVER_REF line and names it
+      ansible.builtin.assert:
+        that:
+          - pull_noncanonical_ref_rejected | default(false) | bool
+          - >-
+            pull_noncanonical_ref_failed_task | default('')
+            == 'Check the ref and playbook already in pull.env'
+          - >-
+            'HOME_SERVER_REF' in (pull_noncanonical_ref_error | default(''))
+          - >-
+            'v1.2.3' in (pull_noncanonical_ref_error | default(''))
+        fail_msg: >-
+          the pull role must refuse a non-canonical HOME_SERVER_REF line (HOME_SERVER_REF = v1.2.3) in its
+          kept-pull.env check, naming the key and the offending value
+
+    # --- A short SHA HOME_SERVER_REF in pull.env (D4: a full 40-hex commit SHA only). ---
+    - name: Seed a short SHA HOME_SERVER_REF in pull.env
+      ansible.builtin.copy:
+        content: >-
+          {{ (pull_env_good.content | b64decode)
+             | regex_replace('(?m)^HOME_SERVER_REF=.*$', 'HOME_SERVER_REF=0123456') }}
+        dest: /etc/home-server/pull.env
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+
+    - name: The pull role refuses a short SHA HOME_SERVER_REF already in pull.env
+      block:
+        - name: Apply the pull role against the short SHA ref
+          ansible.builtin.include_role:
+            name: pull
+
+        - name: Record that the pull role accepted the short SHA ref
+          ansible.builtin.set_fact:
+            pull_short_sha_rejected: false
+      rescue:
+        - name: Record that the pull role rejected the short SHA ref, the failed task and its message
+          ansible.builtin.set_fact:
+            pull_short_sha_rejected: true
+            pull_short_sha_failed_task: "{{ ansible_failed_task.name }}"
+            pull_short_sha_error: "{{ ansible_failed_result.msg | default('') }}"
+      always:
+        - name: Restore the good pull.env after the short SHA check
+          ansible.builtin.copy:
+            content: "{{ pull_env_good.content | b64decode }}"
+            dest: /etc/home-server/pull.env
+            owner: root
+            group: root
+            mode: "0644"
+          changed_when: false
+
+    - name: The pull role rejects a short SHA HOME_SERVER_REF in its pull.env check and names the key and value
+      ansible.builtin.assert:
+        that:
+          - pull_short_sha_rejected | default(false) | bool
+          - >-
+            pull_short_sha_failed_task | default('')
+            == 'Check the ref and playbook already in pull.env'
+          - >-
+            'HOME_SERVER_REF' in (pull_short_sha_error | default(''))
+          - >-
+            '0123456' in (pull_short_sha_error | default(''))
+        fail_msg: >-
+          the pull role must refuse the short SHA 0123456 in its kept-pull.env check, naming the key and value

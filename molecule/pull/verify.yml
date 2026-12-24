@@ -163,7 +163,7 @@
       ansible.builtin.assert:
         that:
           - verify_pull_timer is search('(?m)^OnBootSec=5min\s*$')
-          - verify_pull_timer is search('(?m)^OnUnitActiveSec=45min\s*$')
+          - verify_pull_timer is search('(?m)^OnUnitActiveSec=1h30min\s*$')
           - verify_pull_timer is search('(?m)^RandomizedDelaySec=5min\s*$')
           - verify_pull_timer is search('(?m)^Unit=home-server-pull\.service\s*$')
 

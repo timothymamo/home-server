@@ -34,8 +34,8 @@ provisioner:
 verifier:
   name: ansible
 
-# make test's steps (molecule test). Molecule's own list, without the steps the scenario has nothing for, as
-# molecule/default/molecule.yml explains.
+# make test's steps (molecule test). Molecule's own list, with only the steps the scenario has: no dependency,
+# prepare, cleanup or side-effect playbook exists, so those steps have nothing to run.
 scenario:
   test_sequence:
     - destroy

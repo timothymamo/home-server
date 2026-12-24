@@ -1,0 +1,15 @@
+---
+# The packages role's internal values.
+
+# What the role's own tasks need, beside packages_base and packages_extra: the time zone data and unattended
+# upgrades.
+packages_required:
+  - tzdata
+  - unattended-upgrades
+
+# The units stopped, disabled and masked (A11): rpcbind, which nfs-common brings, listens on port 111 with no NFS
+# mount at home; the iperf3 server, which Debian enables with the package, while the client stays.
+packages_masked_units:
+  - rpcbind.service
+  - rpcbind.socket
+  - iperf3.service

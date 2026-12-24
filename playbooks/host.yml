@@ -1,8 +1,12 @@
 ---
 # The base host, with no Docker and no stack: what bootstrap.sh --pull --host-only applies during a reinstall.
 # pull comes first, so a later role that fails never leaves the host without its timers
-# (docs/design/roles-and-playbooks.md); users, ssh, packages, dotfiles, mounts and backup follow with their PRDs.
+# (docs/design/roles-and-playbooks.md); users, ssh and packages follow (#6), and dotfiles, mounts and backup
+# with their PRDs. The facts are gathered: packages_uplink_interface defaults to the default route's interface.
 - name: Configure the host
   hosts: homeserver
   roles:
     - role: pull
+    - role: users
+    - role: ssh
+    - role: packages

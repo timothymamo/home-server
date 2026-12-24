@@ -25,9 +25,9 @@ that accepts only keys and only the listed users, and the base packages with una
 
 ## Acceptance criteria
 
-- [ ] Given the `users` scenario with `users_admin_name: admin`, then the user exists with the listed groups
+- [x] Given the `users` scenario with `users_admin_name: admin`, then the user exists with the listed groups
   and shell, and `/etc/sudoers.d/` holds a drop-in for it without `NOPASSWD`, which `visudo -c` accepts.
-- [ ] Then the services' account (`users_service_name`, the stacks' `PUID`/`PGID`) exists with the uid
+- [x] Then the services' account (`users_service_name`, the stacks' `PUID`/`PGID`) exists with the uid
   `users_service_uid` and primary gid `users_service_gid`, a `nologin` shell, no sudoers entry and no
   `docker` membership, its uid differs from the admin user's uid and its gid from every group of the admin
   user's; the group `users_appdata_group` exists with gid `users_appdata_gid`, different from
@@ -35,7 +35,7 @@ that accepts only keys and only the listed users, and the base packages with una
   assert message if a fixed uid or gid is already taken by another account or group. Whoever runs as `PUID` reads `/proc/<pid>/environ` and
   `/proc/<pid>/root` of every `PUID` container and the secret files readable by `PUID`, so the admin user
   must not be that account (keeping 1000 was the option D15 did not take).
-- [ ] Then the image uids `472` and `911`, in Debian's dynamic system range, are reserved: each is a locked
+- [x] Then the image uids `472` and `911`, in Debian's dynamic system range, are reserved: each is a locked
   system account with a `nologin` shell and a system group of the same number (example names `img-grafana`
   and `img-lsio`), and `getent passwd 472 911` and `getent group 472 911` name only those accounts and
   groups ([ownership plan](../docs/design/ownership.md#accounts-and-groups)).
@@ -44,31 +44,31 @@ that accepts only keys and only the listed users, and the base packages with una
   (#15, #16), `sudo find /srv/appdata -mindepth 1 -type d -perm -g+w` lists nothing but a listed exception
   ([ownership plan](../docs/design/ownership.md#appdata)). Group write would let the admin user change Home
   Assistant's configuration, a privileged container on the host network, without `sudo`.
-- [ ] Given the `ssh` scenario, then `/etc/ssh/sshd_config.d/10-home-server.conf` sets `PermitRootLogin no`,
+- [x] Given the `ssh` scenario, then `/etc/ssh/sshd_config.d/10-home-server.conf` sets `PermitRootLogin no`,
   `PasswordAuthentication no` and `AllowUsers` to the listed users, `sshd -t` passes, and the admin user's
   `authorized_keys` holds exactly `ssh_authorized_keys`, mode `0600`.
-- [ ] Given the `packages` scenario, then `packages_base` defaults to the old setup's list, nothing trimmed
+- [x] Given the `packages` scenario, then `packages_base` defaults to the old setup's list, nothing trimmed
   (D7), plus the admin tools `curl`, `wget`, `git`, `gpg`, `htop`, `traceroute`, `iperf3`, `ethtool`,
   `hdparm`, `usbutils`, `pciutils`, `bash-completion` and `zstd` (A12), every package in it is installed,
   `samba` and the vendor's `speedtest` are not in it, `rsyslog` is
   enabled, `/etc/localtime` points at `packages_timezone`, and unattended upgrades are configured for
   security updates.
-- [ ] Then `rpcbind.service` and `rpcbind.socket` are disabled and masked (or stopped and disabled, as the
+- [x] Then `rpcbind.service` and `rpcbind.socket` are disabled and masked (or stopped and disabled, as the
   first milestone records) while `nfs-common` stays installed, and `iperf3.service`, which Debian enables
   with the package, is disabled while the `iperf3` client stays installed (A11); the scenario asserts each
   unit's state where the instance runs systemd, and the files that state it otherwise.
-- [ ] Then `packages_uplink_interface` defaults to the default route's interface
+- [x] Then `packages_uplink_interface` defaults to the default route's interface
   (`{{ ansible_default_ipv4.interface }}`, A17), so the host needs no value typed for it (Debian 13 names it
   differently from DietPi's `eth0`); the role fails with an assert message when the default is used and the
   fact is missing, and the scenario passes the example `eth0` explicitly.
-- [ ] Then `/etc/sysctl.d/60-home-server-ipv6.conf` sets `accept_ra = 0` for `all`, `default` and
+- [x] Then `/etc/sysctl.d/60-home-server-ipv6.conf` sets `accept_ra = 0` for `all`, `default` and
   `packages_uplink_interface` (the scenario asserts all three keys), and `/etc/network/interfaces` holds no
   `inet6` stanza for
   `packages_uplink_interface`; if the first milestone finds the preseed installs `dhcpcd` as the DHCP
   client, `/etc/dhcpcd.conf` holds `noipv6rs` and `noipv6` (or the client runs with `-4`, and the scenario
   asserts that instead).
-- [ ] Given any of the three, when converged twice, the second run reports no change.
-- [ ] Given a missing required variable (`users_admin_name`, `ssh_authorized_keys`), then the role fails
+- [x] Given any of the three, when converged twice, the second run reports no change.
+- [x] Given a missing required variable (`users_admin_name`, `ssh_authorized_keys`), then the role fails
   with an assert message naming it.
 - [ ] The maintainer's apply: SSH as the admin user with a key works, as root and with a password it is
   refused, `sudo` asks for the password, `/var/log/auth.log` is written, and the uplink has no global IPv6
@@ -86,9 +86,9 @@ that accepts only keys and only the listed users, and the base packages with una
 
 ## Milestones
 
-1. [ ] `packages` and `molecule/packages/`; records which DHCP client the preseed installs (below).
-2. [ ] `users` and `molecule/users/`.
-3. [ ] `ssh` and `molecule/ssh/` (after `users`: `AllowUsers` names the admin user).
+1. [x] `packages` and `molecule/packages/`; records which DHCP client the preseed installs (below).
+2. [x] `users` and `molecule/users/`.
+3. [x] `ssh` and `molecule/ssh/` (after `users`: `AllowUsers` names the admin user).
 
 ## Decisions and open questions
 
@@ -162,5 +162,20 @@ that accepts only keys and only the listed users, and the base packages with una
   on the uplink there is no IPv6 path around it
   ([#16](16-cut-over-and-decommission.md#acceptance-criteria) checks it, and stops the cut-over if one is
   there).
+- **The DHCP client (milestone 1): dhcpcd.** `bootstrap/preseed.cfg` names no DHCP client
+  (`pkgsel/include` is `openssh-server curl ca-certificates sudo`), so the host gets the installer's own
+  choice, which on Debian 13 is `dhcpcd-base` (ifupdown's DHCP client there). The
+  `packages` role therefore writes `noipv6rs` and `noipv6` to `/etc/dhcpcd.conf` (creating it if missing,
+  keeping every other line), and the scenario asserts both lines.
+- **Values the maintainer supplies.** `users_admin_name` (real data, D2) and `users_admin_password_hash` (a
+  secret) from the secrets backend (#8); `ssh_authorized_keys` (without comments) and `ssh_allow_users` in
+  plain text in `inventories/home/`. `inventories/example/` holds made-up values for all four; the example
+  also sets `packages_uplink_interface: eth0`, since the site scenario's container has no `ip` command and so
+  no default-route fact, while the host keeps the default.
+- **Taken over by the roles beyond the scenarios:** `users` installs `sudo` and the admin shell's package
+  (`users_admin_shell_package`, `zsh`) before it sets the shell, so the admin user never has a missing login
+  shell even if `packages` fails later in the run, and locks root's password; `ssh` installs
+  `openssh-server` and writes `Port` (`ssh_port`, `22`) in the drop-in. Without systemd (a container) the
+  units' links are written as files; with it, `systemd_service` stops, disables and masks them.
 - Lock-out guard: the `ssh` role asserts `ssh_authorized_keys` is not empty before it disables password
   login.

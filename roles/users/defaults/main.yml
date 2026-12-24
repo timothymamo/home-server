@@ -1,0 +1,36 @@
+---
+# The users role's variables (docs/design/roles-and-playbooks.md, docs/design/ownership.md#accounts-and-groups).
+
+# The admin user the installer created (bootstrap/preseed.cfg), taken over by the role. Required, and real data
+# (D2): the maintainer's value comes from the secrets backend, never from git in plain text.
+# users_admin_name:
+
+# The admin user's password hash (mkpasswd -m yescrypt), the one sudo asks for. Required, and a secret: it
+# comes from the secrets backend (#8) and never has a default.
+# users_admin_password_hash:
+
+# The admin user's supplementary groups, added to those it already has (the appdata group is added too).
+users_admin_groups:
+  - sudo
+  - adm
+
+# The admin user's login shell (the old setup's chsh to zsh), and the package that provides it: the role
+# installs the package before it sets the shell, so the admin user never has a shell that is not there.
+users_admin_shell: /usr/bin/zsh
+users_admin_shell_package: zsh
+
+# The services' account, the stacks' PUID and PGID: a fixed uid and gid, the same on every reinstall (A17), no
+# login shell, no sudo, not in docker, never the admin user's uid or one of its groups.
+users_service_name: svc-home
+users_service_uid: 2000
+users_service_gid: 2000
+
+# The appdata group: the admin user reads the services' data through it, never writes (A2, A17).
+users_appdata_group: appdata
+users_appdata_gid: 2001
+
+# The image uids in Debian's dynamic system range, reserved by locked nologin system accounts and groups of the
+# same number, so no package takes them (docs/design/ownership.md#accounts-and-groups).
+users_reserved_image_ids:
+  - { name: img-grafana, id: 472 }
+  - { name: img-lsio, id: 911 }

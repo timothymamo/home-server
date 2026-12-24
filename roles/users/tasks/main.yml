@@ -1,0 +1,165 @@
+---
+# The users role: takes over the admin user the installer created (its groups, shell, password hash and sudo
+# with a password), locks root's password, creates the services' account (PUID/PGID) and the appdata group, and
+# reserves the image uids with locked nologin system accounts (docs/design/ownership.md#accounts-and-groups).
+#
+# Every check runs before anything changes: a missing variable or a fixed uid or gid that another account or
+# group already holds fails the role on an untouched host. No task makes anything group-writable.
+
+- name: Check the admin user's name
+  ansible.builtin.assert:
+    that:
+      - users_admin_name is defined
+      - users_admin_name is string
+      - users_admin_name | length > 0
+    fail_msg: "users: users_admin_name is required: the admin user the installer created"
+    quiet: true
+
+- name: Check the admin user's password hash
+  ansible.builtin.assert:
+    that:
+      - users_admin_password_hash is defined
+      - users_admin_password_hash is string
+      - users_admin_password_hash is match('^\$')
+    fail_msg: "users: users_admin_password_hash is required: a crypt hash (mkpasswd -m yescrypt), never a password"
+    quiet: true
+  no_log: true
+
+- name: Check the fixed ids and names
+  ansible.builtin.assert:
+    that:
+      - users_service_name | length > 0
+      - users_appdata_group | length > 0
+      - users_service_uid | int > 999
+      - users_service_gid | int > 999
+      - users_appdata_gid | int > 999
+      - users_appdata_gid | int != users_service_gid | int
+      - users_appdata_group != users_service_name
+      - users_admin_name != users_service_name
+    fail_msg: >-
+      users: users_service_name and users_appdata_group must be set and differ from each other and from
+      users_admin_name, users_service_uid, users_service_gid and users_appdata_gid must be above 999, and
+      users_appdata_gid must differ from users_service_gid
+    quiet: true
+
+- name: Read the local accounts
+  ansible.builtin.getent:
+    database: passwd
+
+- name: Read the local groups
+  ansible.builtin.getent:
+    database: group
+
+# Each fixed uid and gid may be held only by the account or group the role gives it: another holder would
+# share its files with the services (or an image) without anyone noticing.
+- name: Check no other account or group holds a fixed uid or gid
+  ansible.builtin.assert:
+    that:
+      - users_id_conflicts | length == 0
+    fail_msg: >-
+      users: a fixed uid or gid is already held by another account or group; free it or choose another value:
+      {{ users_id_conflicts }}
+    quiet: true
+  vars:
+    users_id_conflicts: >-
+      {%- set conflicts = [] -%}
+      {%- for fixed in users_fixed_uids -%}
+      {%- for holder in ansible_facts.getent_passwd | dict2items
+            | selectattr('value.1', 'equalto', fixed.id | string)
+            | map(attribute='key') | reject('equalto', fixed.name) -%}
+      {%- set _ = conflicts.append('uid ' ~ fixed.id ~ ' (' ~ fixed.variable ~ ') is held by account ' ~ holder
+            ~ ', not ' ~ fixed.name) -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- for fixed in users_fixed_gids -%}
+      {%- for holder in ansible_facts.getent_group | dict2items
+            | selectattr('value.1', 'equalto', fixed.id | string)
+            | map(attribute='key') | reject('equalto', fixed.name) -%}
+      {%- set _ = conflicts.append('gid ' ~ fixed.id ~ ' (' ~ fixed.variable ~ ') is held by group ' ~ holder
+            ~ ', not ' ~ fixed.name) -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ conflicts | join('; ') }}
+
+- name: Install sudo and the admin user's shell
+  ansible.builtin.apt:
+    name:
+      - sudo
+      - "{{ users_admin_shell_package }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Create the appdata group
+  ansible.builtin.group:
+    name: "{{ users_appdata_group }}"
+    gid: "{{ users_appdata_gid }}"
+
+- name: Take over the admin user's groups and shell
+  ansible.builtin.user:
+    name: "{{ users_admin_name }}"
+    groups: "{{ users_admin_groups + [users_appdata_group] }}"
+    append: true
+    shell: "{{ users_admin_shell }}"
+
+- name: Set the admin user's password hash
+  ansible.builtin.user:
+    name: "{{ users_admin_name }}"
+    password: "{{ users_admin_password_hash }}"
+    update_password: always
+  no_log: true
+
+- name: Let the admin user use sudo with its password
+  ansible.builtin.copy:
+    content: |
+      # Managed by the home-server users role: sudo asks for the admin user's password.
+      {{ users_admin_name }} ALL=(ALL:ALL) ALL
+    dest: /etc/sudoers.d/10-home-server-admin
+    owner: root
+    group: root
+    mode: "0440"
+    validate: /usr/sbin/visudo -cf %s
+
+- name: Lock root's password
+  ansible.builtin.user:
+    name: root
+    password_lock: true
+
+- name: Create the services' group
+  ansible.builtin.group:
+    name: "{{ users_service_name }}"
+    gid: "{{ users_service_gid }}"
+
+- name: Create the services' account
+  ansible.builtin.user:
+    name: "{{ users_service_name }}"
+    uid: "{{ users_service_uid }}"
+    group: "{{ users_service_name }}"
+    groups: []
+    shell: /usr/sbin/nologin
+    home: /nonexistent
+    create_home: false
+    password_lock: true
+
+- name: Reserve the image gids
+  ansible.builtin.group:
+    name: "{{ item.name }}"
+    gid: "{{ item.id }}"
+    system: true
+  loop: "{{ users_reserved_image_ids }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Reserve the image uids
+  ansible.builtin.user:
+    name: "{{ item.name }}"
+    uid: "{{ item.id }}"
+    group: "{{ item.name }}"
+    shell: /usr/sbin/nologin
+    home: /nonexistent
+    create_home: false
+    system: true
+    password_lock: true
+  loop: "{{ users_reserved_image_ids }}"
+  loop_control:
+    label: "{{ item.name }}"

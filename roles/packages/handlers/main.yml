@@ -1,0 +1,9 @@
+---
+# An instance without systemd (a molecule container) cannot set kernel parameters: the file is all it gets.
+- name: Apply the IPv6 sysctls
+  ansible.builtin.command:
+    argv:
+      - /usr/sbin/sysctl
+      - --load=/etc/sysctl.d/60-home-server-ipv6.conf
+  changed_when: true
+  when: packages_systemd.stat.exists and packages_systemd.stat.isdir

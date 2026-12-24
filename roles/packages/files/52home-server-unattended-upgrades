@@ -1,0 +1,8 @@
+// Managed by the home-server packages role: unattended-upgrade installs Debian's security updates. Read after
+// the package's 50unattended-upgrades, whose own security origin this repeats, so the host keeps it whatever
+// that file says.
+Unattended-Upgrade {
+        Origins-Pattern {
+                "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
+        };
+};

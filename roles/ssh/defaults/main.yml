@@ -1,0 +1,16 @@
+---
+# The ssh role's variables (docs/design/roles-and-playbooks.md).
+
+# The public keys that may log in, one per entry, without their comments. Required and never empty: the role
+# disables password login, so with no key the host would lock everyone out. Public keys are not secrets (D2):
+# the maintainer's are in plain text in inventories/home/, where review sees them.
+# ssh_authorized_keys:
+
+# The users sshd lets in (AllowUsers). Required, never empty: the admin user, as the preseed writes it.
+# ssh_allow_users:
+
+# The user whose ~/.ssh/authorized_keys holds ssh_authorized_keys, exactly: the first allowed user.
+ssh_key_user: "{{ ssh_allow_users | first }}"
+
+# The port sshd listens on.
+ssh_port: 22

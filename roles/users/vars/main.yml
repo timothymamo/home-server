@@ -1,0 +1,12 @@
+---
+# The users role's internal values, built from its variables: each fixed uid and gid with the one account or
+# group that may hold it, checked before anything is created.
+users_fixed_uids: >-
+  {{ [{'variable': 'users_service_uid', 'id': users_service_uid | int, 'name': users_service_name}]
+     + users_reserved_image_ids
+       | map('combine', {'variable': 'users_reserved_image_ids'}) | list }}
+users_fixed_gids: >-
+  {{ [{'variable': 'users_service_gid', 'id': users_service_gid | int, 'name': users_service_name},
+      {'variable': 'users_appdata_gid', 'id': users_appdata_gid | int, 'name': users_appdata_group}]
+     + users_reserved_image_ids
+       | map('combine', {'variable': 'users_reserved_image_ids'}) | list }}

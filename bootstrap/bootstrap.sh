@@ -208,8 +208,13 @@ prepare() {
   check_pull_env
 
   say "installing git and python3-venv"
-  DEBIAN_FRONTEND=noninteractive apt-get update
-  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git python3-venv ca-certificates
+  # apt and dpkg keep the caller's umask: under 077 the packages' maintainer scripts (the CA bundle, ldconfig's
+  # cache, Python bytecode) would write root-only files, so apt-get alone runs under 022.
+  (
+    umask 022
+    DEBIAN_FRONTEND=noninteractive apt-get update
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git python3-venv ca-certificates
+  )
 
   install -d -o root -g root -m 0700 "${config_dir}"
   install -d -o root -g root -m 0755 "${state_dir}"

@@ -3,8 +3,9 @@
 How every service keeps working after the migration, when the files it reads and writes change hands. It
 follows decision [D15](decisions.md#decisions-for-the-maintainer): the admin user is not in the `docker` group,
 and `PUID`/`PGID` is a dedicated service account, never the admin user. Every name and number on this page is
-a variable with an example value; the real numbers and the exception list come from the maintainer's
-inventory of the mini-PC, which is read-only input, never committed, and filled in during the cut-over
+a variable with an example value. The uid and gid numbers are decided, and the host uses the example ones
+([A17](decisions.md#answers-to-the-plans-open-points)); the exception list comes from the maintainer's
+inventory of the mini-PC, which is read-only input, never committed, and is filled in during the cut-over
 ([#16](../../prds/16-cut-over-and-decommission.md)).
 
 ## Today
@@ -43,8 +44,11 @@ The `users` role ([#6](../../prds/6-base-host-users-ssh-packages.md)) creates:
 | Its primary group (`PGID`) | `users_service_gid` | `2000` | A fixed gid; never one of the admin user's groups, so the admin user cannot read the secret files a stack renders `root:<PGID>` `0640` ([Compose stacks](compose-stacks.md#compose-stacks)) |
 | The appdata group | `users_appdata_group`, `users_appdata_gid` | `appdata`, `2001` | A fixed gid, different from `PGID`; the admin user is a member, the service account is not. It is how the admin user reads the services' data without `sudo` |
 
-Choosing the numbers (the real ones are the maintainer's, set in the inventory in the cut-over, #16; the
-examples above satisfy every rule):
+The numbers are decided ([A17](decisions.md#answers-to-the-plans-open-points)): the service account is
+`2000`:`2000` and the appdata gid `2001`, the example values, on the host too. They are not real data, so
+they stay in plain text in `inventories/home/`. They clear
+the old host's uids and gids (`1000`, `1001`). The rules they were chosen by, which any later change must
+keep:
 
 - Outside Debian's system range (`0` to `999`, where the packages' accounts and groups such as `docker`,
   `render`, `video` and `dialout` are allocated) and not `1000` (the admin user, the first account the
@@ -82,6 +86,8 @@ serves them.
   folder is `2755` only where a service that is neither its owner nor in its group must read it, and only as
   a listed [exception](#ownership-exceptions); no folder under `/srv/appdata` has group write except a listed
   exception.
+- The maintainer accepted this read access, with the [exceptions](#ownership-exceptions) below
+  ([A2](decisions.md#answers-to-the-plans-open-points)).
 - The admin user reads through the group and changes anything with `sudo`, never directly. Group write would
   let the admin user, or anything running as it, change a service's configuration without the password: Home
   Assistant's configuration, for one, can run commands in a privileged container on the host network, so
@@ -236,8 +242,8 @@ Where the admin user can read, and where it is kept out on purpose:
 
 The admin user reaches the two kept-out folders only through `sudo`.
 
-The real list is the maintainer's: the same paths, with `group` the real `users_appdata_gid`, filled in with
-the uid and gid numbers in the cut-over ([#16](../../prds/16-cut-over-and-decommission.md)).
+The real list is the maintainer's: the same paths, with `group` the appdata gid, `2001` on the host as in
+the example (A17), filled in during the cut-over ([#16](../../prds/16-cut-over-and-decommission.md)).
 
 ## Unmapped folders
 
@@ -247,7 +253,9 @@ the old Compose file, an earlier fail2ban configuration, and runtime leftovers (
 in Traefik's folder, which Docker created when a file mount's source was missing). The restore copies its
 whole source, so the cut-over prepares the source first: it restores from a copy of the snapshot that holds
 only the layout's paths, and the unmapped folders stay in the snapshot on the NAS, where the maintainer can
-fetch any of them later. A folder that becomes a service again comes back with that service's PR (a row of
+fetch any of them later. The maintainer confirmed this ([A13](decisions.md#answers-to-the-plans-open-points)):
+only the mapped paths are restored, and the snapshot is kept until each unmapped folder is kept or dropped.
+A folder that becomes a service again comes back with that service's PR (a row of
 the layout).
 
 The old backup's folder on the NAS (the old `<host folder>/config`) still holds the unmapped folders. Were
@@ -266,7 +274,7 @@ had left open. Each is written into the page or PRD named:
 
 - **Ownership exceptions:** the list and its reasons above; Authelia and InfluxDB move to `PUID` (#11, #12).
 - **The uid and gid numbers:** the rules under [accounts](#accounts-and-groups); the example values satisfy
-  them, and the real numbers are a step of the cut-over (#16).
+  them, and the maintainer chose them for the host too (`2000`:`2000`, appdata gid `2001`, A17).
 - **The NAS mounts:** `forceuid`/`forcegid`, `${MEDIA_ROOT}` a folder inside the data share, the backup in
   this host's own folder of a shared backup share ([NAS mounts](#nas-mounts), #9, #15).
 - **Devices:** the Zigbee stick is the only USB device a service uses (by its `/dev/serial/by-id/` path,

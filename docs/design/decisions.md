@@ -3,7 +3,8 @@
 The maintainer decided each of these on **2026-12-23** (issue
 [#4](https://github.com/timothymamo/home-server/issues/4)). The table records what was decided, the options
 not taken and the PRDs that build it. A decision changes only through a new issue and, where an ADR records
-it, a new ADR that supersedes the old one.
+it, a new ADR that supersedes the old one. The maintainer's answers to the plan's remaining open points
+follow the table ([A1 to A17](#answers-to-the-plans-open-points)).
 
 | # | Decision | Decided | Options not taken | Affects |
 |---|---|---|---|---|
@@ -18,7 +19,7 @@ it, a new ADR that supersedes the old one.
 | D9 | The `dclean` alias, which prunes all images and volumes | **Drop**, as recommended: a volume prune deletes named volumes' data | Keep; rename | #7 |
 | D10 | Backup method | **rsync first**, as recommended (parity; the cut-over relies on the NAS copy's layout); restic with snapshots as a later PRD | restic now | #15 |
 | D11 | Failure notification | **Mail**, as recommended, through `mailutils` (the host already sends it); a push service later | A push service now | #5 |
-| D12 | Transport of the names reached only at home or over the VPN (the old `.home` suffix), and their admin UIs ([security model](security-model.md#exposure)) | **(a) plain HTTP** for those names, recorded as an accepted risk with its reasoning in the [security model](security-model.md#accepted-risk-plain-http-at-home-and-over-the-vpn). The one name reachable from the internet, wg-easy's web UI behind Authelia, is on HTTPS with a certificate for that name. **(b) is noted as a possible later PRD**: HTTPS on those names with split DNS (names under the public domain resolved only at home) and a wildcard DNS-challenge certificate (`*.<domain>`), so the names never appear in the public Certificate Transparency logs | (b) now; (c) HTTPS from an internal CA, its root installed on every client | #11, #12, #13, #14 |
+| D12 | Transport of the names reached only at home or over the VPN (the old `.home` suffix), and their admin UIs ([security model](security-model.md#exposure)) | **(a) plain HTTP** for those names, recorded as an accepted risk with its reasoning in the [security model](security-model.md#accepted-risk-plain-http-at-home-and-over-the-vpn). The one name reachable from the internet, wg-easy's web UI behind Authelia, is on HTTPS with a certificate for that name (by [A1](#answers-to-the-plans-open-points), the wildcard `*.<domain>` from DuckDNS's DNS challenge). **(b) is noted as a possible later PRD**: HTTPS on those names with split DNS (names under the public domain resolved only at home) and the same wildcard DNS-challenge certificate (`*.<domain>`), so the names never appear in the public Certificate Transparency logs | (b) now; (c) HTTPS from an internal CA, its root installed on every client | #11, #12, #13, #14 |
 | D13 | The Docker socket in Traefik and Telegraf ([security model](security-model.md#containers-with-host-access)) | **(a)**, as recommended: a filtering socket proxy per stack that needs one (the proxy stack for Traefik, a second instance in the monitoring stack for Telegraf), each on an `internal: true` network only it and its client join, allowing only `GET` on `/_ping`, `/version`, `/info`, `/containers/json`, `/containers/{id}/json`, `/containers/{id}/stats` (Telegraf's proxy only), `/networks`, `/networks/{id}` and `/events`, by method and exact path; the client's `DOCKER_HOST` points at it. It does not stop the disclosure of every container's environment (`GET /containers/{id}/json` returns `Config.Env`), so stacks pass secrets as files where the image allows | (b) the socket mounted as today, as an accepted risk | #10, #11, #12 |
 | D14 | Privileged containers, host networking and added capabilities (Home Assistant, ESPHome, Plex, fail2ban, wg-easy, gluetun) | **(a)**, as recommended: carried over as today, recorded as accepted debt; each stack PRD lists what it keeps, and a hardening PRD follows #16. Telegraf is outside this decision: #12 drops its `privileged`, runs it as a dedicated non-root uid (never `PUID`) and replaces the `/` mount with `/proc`, `/sys` and `/etc/os-release` read-only | (b) narrow each in its stack's PRD now | #11, #13, #14 |
 | D15 | The admin user in the `docker` group (root without a password) | **(a)**, as recommended: no member by default (`docker_users: []`), the maintainer uses `sudo docker`; `PUID`/`PGID` is a dedicated service account with a fixed uid and gid, and the admin user reads the services' data through a group of its own ([ownership plan](ownership.md#service-account-and-file-ownership)) | (b) the admin user in `docker`, as today; `PUID`/`PGID` kept at the admin user's 1000 | #6, #9, #10, #15, #16 |
@@ -27,3 +28,41 @@ it, a new ADR that supersedes the old one.
 
 Also settled with these: the `PIHOLE_PASSWORD` in the old repository's history was a dummy value, so there is
 nothing to rotate for it; the variable is simply not carried over (#12).
+
+## Answers to the plan's open points
+
+The plan (PR #18) left seventeen points for the maintainer, most of them raised by the maintainer's inventory
+of the mini-PC. The maintainer answered each on **2026-12-24** (issue
+[#19](https://github.com/timothymamo/home-server/issues/19)). They refine D1 to D17 and change none of them.
+Each answer is written into the pages and PRDs it names; a real value it mentions (the domain) is the
+maintainer's, set in the secrets backend, and the docs use `example.duckdns.org`.
+
+| # | Point | Answer | Where it is recorded |
+|---|---|---|---|
+| A1 | The public names and their certificate | A wildcard under the maintainer's DuckDNS domain (`*.<domain>`, `DOMAIN`, a real value in the backend). Authelia's portal is `auth.<domain>` (`AUTHELIA_HOST`), wg-easy's UI `wg-easy.<domain>` (`WG_UI_HOST`). The certificate is the wildcard, from DuckDNS's DNS challenge with `DUCKDNS_TOKEN` (already a key of the live `.env`). The home-only names stay on plain HTTP (D12(a)) | [Security model](security-model.md#exposure), #11 |
+| A2 | The appdata group gives the admin user read access | **Accepted**, with the [exceptions](ownership.md#ownership-exceptions) of the ownership plan | [Ownership plan](ownership.md#appdata), #6 |
+| A3 | The Traefik dashboard | **On during the migration**, a home-only name like the others (reached at home or over the VPN only), and **turned off a week after the cut-over**, once everything works | [Security model](security-model.md#exposure), #11, #16 (the guide's step) |
+| A4 | Rewording "Never commit real data" in #8's wiring PR | **Accepted** | #8 |
+| A5 | Plex's remote-access settings | **None needed**: the maintainer only signs in to Plex with their account, and Plex Relay works without a forwarded port | [Security model](security-model.md#exposure), #13 |
+| A6 | A new host's age identity | Generated on the host (ADR 0012), and **the maintainer also stores a copy in 1Password** as its backup | [Secrets](secrets.md#secrets), [ADR 0012](../adr/0012-choose-the-secrets-backend-sops-and-age-or-1password.md), #8 (which adds the step to the bootstrap guide) |
+| A7 | Authelia's access policy as a file in `stacks/proxy/authelia/` | **Accepted** | [Compose stacks](compose-stacks.md#compose-stacks), #11 |
+| A8 | No global IPv6 address on the uplink | **Accepted** | [Security model](security-model.md#the-routers-port-forwards), #6, #16 |
+| A9 | gluetun's published ports | **Publish none.** They came from gluetun's own setup example, some are leftovers; Transmission is the only service behind gluetun, and no device uses its HTTP proxy or Shadowsocks. Transmission's web UI is reached through Traefik under the home and VPN allowlist, like every other service, as the old Compose file already routes it (the network that route uses is #13's to record) | [Security model](security-model.md#exposure), #13 |
+| A10 | The old host's `samba` server | **Dropped.** It held only Debian's default shares (`[homes]`, `[printers]`, `[print$]`), with no connection, no locked file and only empty per-client logs | [Old setup](old-setup.md#on-the-old-host-but-not-in-the-old-repository), #6, #16 |
+| A11 | `rpcbind` and `iperf3` | **Accepted**: `rpcbind` and its socket disabled; the `iperf3` client kept, its server disabled | #6 |
+| A12 | Packages installed by hand on the old host | Add the admin tools (`curl`, `wget`, `git`, `gpg`, `htop`, `traceroute`, `iperf3`, `ethtool`, `hdparm`, `usbutils`, `pciutils`, `bash-completion`, `zstd`) to `packages_base`, beside D7's list. Drop the Wi-Fi firmware, `samba`, the vendor's `speedtest` CLI and DietPi's own packages. Microcode and Ethernet firmware are the installer's | #6 |
+| A13 | Restoring only the mapped appdata paths | **Confirmed.** The NAS snapshot is kept until each unmapped folder is kept or dropped | [Ownership plan](ownership.md#unmapped-folders), #16 |
+| A14 | Docker's log driver | **journald**, as today: **accepted** | #10 |
+| A15 | Plex hardware transcoding | **A later PR**, not part of the migration: **accepted** | [Compose stacks](compose-stacks.md#host-path-allowlist), #13 |
+| A16 | `WG_PASSWORD`, in the live `.env` and read by nothing | **Accepted**: the key is not carried over, and the maintainer rotates the password | #11, #16 (the rotation checklist) |
+| A17 | Values | `packages_uplink_interface` defaults to the default route's interface (`ansible_default_ipv4.interface`), since Debian 13 names it differently from DietPi's `eth0`; the appdata gid (`users_appdata_gid`, `APPDATA_GID`) is `2001`; the service account (`users_service_uid`, `users_service_gid`) is `2000`:`2000`, clear of the old host's uids and gids (`1000`, `1001`); `backup_max_delete` is `1000`. None is real data | [Ownership plan](ownership.md#accounts-and-groups), #6, #11, #15, #16 |
+
+Two gaps were found while answering, and are fixed in the same pages:
+
+- **InfluxDB's configuration folder.** The image declares `/etc/influxdb2` as a volume the plan did not mount,
+  so it would stay an anonymous volume, outside the backup. #12 mounts it from
+  `${APPDATA}/influxdb2-config` ([appdata layout](compose-stacks.md#appdata-layout)), so #15 backs it up,
+  and #16 copies the old anonymous volume's content into it.
+- **The old host's risks the maintainer asked about** (root SSH login, fail2ban's bans, no host firewall,
+  secret files readable by every user, the InfluxDB backup) are answered one by one in the
+  [security model](security-model.md#the-old-hosts-risks-and-their-answers).

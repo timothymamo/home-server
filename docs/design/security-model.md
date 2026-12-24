@@ -88,9 +88,17 @@ What can be reached from where, decided with D12 (issue
 
 | Reached from | What | How |
 |---|---|---|
-| The internet | **wg-easy only**: its WireGuard port (UDP), and its web UI behind **Authelia** | The router forwards the WireGuard port to the host, and the HTTPS port (443) to Traefik, which routes only wg-easy's public name (and Authelia's login portal, which the forward-auth redirect needs) on its HTTPS entrypoint, with a certificate for those names from the DNS challenge |
+| The internet | **wg-easy only**: its WireGuard port (UDP), and its web UI behind **Authelia** | The router forwards the WireGuard port to the host, and the HTTPS port (443) to Traefik, which routes only wg-easy's public name (`wg-easy.<domain>`, `WG_UI_HOST`) and Authelia's login portal (`auth.<domain>`, `AUTHELIA_HOST`, which the forward-auth redirect needs) on its HTTPS entrypoint, with a wildcard certificate (`*.<domain>`) from DuckDNS's DNS challenge |
 | The internet, through a vendor's relay | Home Assistant, through Nabu Casa's cloud relay; Plex, through [Plex Relay](https://support.plex.tv/articles/216766168-accessing-a-server-through-relay/) | Outbound connections the services open themselves; **no port is forwarded for either** |
 | Home, or the WireGuard VPN | Every other service, and Home Assistant and Plex directly | Through Traefik on the names reached only at home or over the VPN, on plain HTTP (D12(a)), with **no Authelia**: each service's own login, where it has one |
+
+The public names ([A1](decisions.md#answers-to-the-plans-open-points)): `<domain>` (`DOMAIN`) is the
+maintainer's DuckDNS domain, a real value in the secrets backend (`example.duckdns.org` in the docs and the
+example inventory). The certificate is the wildcard `*.<domain>`, requested alone (not with the bare
+`<domain>` beside it: DuckDNS holds one TXT record per domain, so a certificate for both would need two at
+once), through Traefik's DuckDNS DNS-challenge provider with `DUCKDNS_TOKEN`. Only the two public names are
+routed on the HTTPS entrypoint; the wildcard also keeps the names out of the public Certificate Transparency
+logs.
 
 Rules that follow:
 
@@ -112,11 +120,18 @@ Rules that follow:
   logins) is on, and wg-easy keeps its own password as a second layer behind Authelia.
 - **No Authelia middleware on the HTTP entrypoint.** Authelia over HTTP protects nothing: its login, session
   cookie and forward-auth headers could be read and replayed by anyone on the path.
-- **The Traefik dashboard stays off** unless the maintainer turns it on, and then it is a home-only name like
-  the others.
+- **The Traefik dashboard is on only during the migration**
+  ([A3](decisions.md#answers-to-the-plans-open-points)): a home-only name like the others (on the HTTP
+  entrypoint with `home-only`, never on HTTPS), reached at home or over the VPN only, and turned off a week
+  after the cut-over once everything works (#16's guide has the step). Off is the default; the switch is the
+  proxy stack's `TRAEFIK_DASHBOARD` (#11).
 - **Plex never opens a port by itself:** UPnP and NAT-PMP are off on the router and Plex is given no manual
-  public port, so from outside Plex's apps reach it through the relay (Plex's "Enable Relay" setting on).
-  Which of Plex's remote-access settings the relay needs is checked on the maintainer's apply of #13.
+  public port, so from outside Plex's apps reach it through the relay. No Plex setting is needed for it
+  ([A5](decisions.md#answers-to-the-plans-open-points)): the maintainer only signs in to Plex with their
+  account, and Plex Relay works without a forwarded port.
+- **gluetun publishes no port** ([A9](decisions.md#answers-to-the-plans-open-points)). Transmission, the
+  only service behind it, is reached through Traefik under `home-only`, as the old file already routes
+  it; nothing uses gluetun's HTTP proxy or Shadowsocks.
 - **Any port a service publishes besides the router's two binds `127.0.0.1`** or is reached only at home
   (Plex's and Home Assistant's, on the host network): fail2ban calls back to its UI on `127.0.0.1`, and Home
   Assistant reaches InfluxDB there. The loopback binding holds only on Docker Engine 28.0 or later: before
@@ -159,7 +174,8 @@ exposure model holds as it is, and the cut-over's check of the forwards changes 
 adds is inside the home network: gluetun publishes several ports on every address of the host, against the
 loopback rule above, and fail2ban's bans for Traefik block nothing, since they sit on the `input` hook and
 the published ports pass `forward`
-([defects 14 and 15](old-setup.md#defects-of-the-old-setup-that-the-migration-fixes)); #13 and #11 fix them.
+([defects 14 and 15](old-setup.md#defects-of-the-old-setup-that-the-migration-fixes)); #13 (no gluetun port
+at all, A9) and #11 fix them.
 
 ### Accepted risk: plain HTTP at home and over the VPN
 
@@ -188,8 +204,65 @@ maintainer accepts that risk, for these reasons:
   reopens the decision.
 
 **Later:** D12(b), HTTPS on these names with split DNS (names under the public domain, resolved to the host
-only at home and over the VPN) and a wildcard certificate from the DNS challenge (`*.<domain>`, so the names
-never appear in the public Certificate Transparency logs), is a possible later PRD. It needs no change to the
-stacks' files beyond their routers' entrypoints, and would let Authelia protect the admin UIs at home too.
-Home Assistant and fail2ban-ui, whose sessions are worth root on the host (above), are its first
-candidates.
+only at home and over the VPN) and the wildcard certificate the public names already use (`*.<domain>`, so
+the names never appear in the public Certificate Transparency logs), is a possible later PRD. It needs no
+change to the stacks' files beyond their routers' entrypoints, and would let Authelia protect the admin UIs
+at home too. Home Assistant and fail2ban-ui, whose sessions are worth root on the host (above), are its
+first candidates.
+
+## The old host's risks and their answers
+
+The maintainer asked about five risks the inventory of the mini-PC shows on the old host. Each answer says
+what the old host does, what the new host does instead, and what is left.
+
+1. **Root login over SSH.** The old host's sshd permits root login (keys only, port 22), although the old
+   script sets `PermitRootLogin no`: the running sshd never applied it
+   ([defect 13](old-setup.md#defects-of-the-old-setup-that-the-migration-fixes)). Until the cut-over, only a
+   holder of a key that root's account accepts can use it. On the new host the `ssh` role's drop-in sets
+   `PermitRootLogin no`, `PasswordAuthentication no` and `AllowUsers` the admin user, the preseed locks root's
+   password, and the maintainer's apply checks the setting sshd really uses with `sudo sshd -T`, not only the
+   file ([#6](../../prds/6-base-host-users-ssh-packages.md#acceptance-criteria)). Left: nothing; the admin
+   user reaches root through `sudo` with a password.
+2. **fail2ban's bans block nothing for Traefik.** Its Traefik jails reject banned addresses in a chain on the
+   `input` hook, but the packets for Traefik's published ports are translated to the container and pass the
+   `forward` hook, so a banned address still reaches Traefik
+   ([defect 14](old-setup.md#defects-of-the-old-setup-that-the-migration-fixes)). On the new host the Traefik
+   jails' action works on Docker's `DOCKER-USER` chain (or an nftables chain on the `forward` hook) and
+   matches the original destination port; the sshd jail stays on `input`; the maintainer's apply bans a test
+   address and checks that it gets no answer on 443 ([#11](../../prds/11-proxy-stack.md#decisions-and-open-questions)).
+   Left: the only public routes are wg-easy's UI and Authelia's portal, where Authelia's `regulation` locks an
+   account after failed logins whatever fail2ban does.
+3. **No host firewall.** The old host filters nothing on the `input` hook beyond fail2ban's chain, so at
+   home every listening port answers: sshd, the SMB server, the `iperf3` server, `rpcbind`, gluetun's
+   published ports and the host-network services. The new host has no host firewall either: it is not part
+   of the migration, and would be a PRD of its own. What it does instead is listen on less. From the
+   internet, the router's NAT forwards only wg-easy's two ports ([the list](#the-routers-port-forwards)), and
+   the uplink takes no global IPv6 address, so there is no IPv6 path around the NAT
+   ([A8](decisions.md#answers-to-the-plans-open-points)). At home, the SMB server is gone (A10), the `iperf3`
+   server and `rpcbind` are disabled (A11), gluetun publishes no port (A9), the admin UIs are reached only
+   through Traefik's `home-only` routers or on `127.0.0.1`, and the ports published on loopback stay there
+   because Docker Engine is 28.0 or later (D6). Left: sshd (keys only) and the host-network services
+   (Home Assistant, ESPHome, Plex, fail2ban's own) answer any device at home, as they do today; D14 carries
+   them over as accepted debt.
+4. **Secret files readable by every user.** The old setup keeps its secrets in plain files in a user's home
+   (the Compose `.env`, the SMB credentials) beside the services' config data, written with default modes,
+   so files that hold secrets can be read by every local user. On the new host every file that holds a secret is root's or the service's
+   alone: each stack's `.env` is root, `0600`, and its secret files `root:<PGID>` `0640`
+   ([Compose stacks](compose-stacks.md#compose-stacks)); the SMB credentials are
+   `/etc/home-server/smb-credentials`, root, `0600` (#9, whose apply checks that the credentials appear in no
+   world-readable file); the age identity is root, `0400`, in `/etc/home-server`, `0700`
+   ([secrets](secrets.md#secrets)); `/srv/appdata` is root, the appdata group, `0750`, so no user outside the
+   group even lists it, and its folders are `2750` ([ownership plan](ownership.md#appdata)). In git the
+   secrets exist only encrypted. Left: the admin user reads the appdata, its secrets included (Authelia's
+   configuration, Home Assistant's `secrets.yaml`), through the appdata group, as accepted in
+   [A2](decisions.md#answers-to-the-plans-open-points), except Traefik's and fail2ban-ui's folders; it reads
+   no `.env`, no secret file and no key without `sudo`.
+5. **The InfluxDB backup.** The old backup copies InfluxDB's data while the database writes it, so the copy
+   may not open ([defect 6](old-setup.md#defects-of-the-old-setup-that-the-migration-fixes)), and InfluxDB's
+   configuration folder, `/etc/influxdb2`, is an anonymous Docker volume that is not backed up at all. On the
+   new host the backup stops InfluxDB (with every other service that writes a database, D16(a)) for the copy
+   and starts it after ([#15](../../prds/15-backup.md)); its configuration folder is mounted from
+   `${APPDATA}/influxdb2-config` ([#12](../../prds/12-monitoring-stack.md)), so it is in the backup like
+   its data; and the cut-over copies the old anonymous volume's content into that folder before the old disk
+   is wiped ([#16](../../prds/16-cut-over-and-decommission.md)). Left: a few minutes of missing metrics each
+   night while InfluxDB is stopped; versioned backups are restic's later PRD (D10).

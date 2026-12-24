@@ -82,7 +82,7 @@ The host's devices, from the maintainer's inventory: the Zigbee stick is its onl
 integrated GPU (`/dev/dri/card0`, `/dev/dri/renderD128`, groups `video` and `render`) is used by no service
 today: Plex transcodes in software. Giving Plex the render node (hardware transcoding) would be a row here
 (`PLEX_RENDER_DEVICE`, a device) and the `render` group for Plex, added by the PR that turns it on; it is not
-part of the migration. No Z-Wave stick is attached; Bluetooth reaches Home Assistant only through
+part of the migration (accepted, [A15](decisions.md#answers-to-the-plans-open-points)). No Z-Wave stick is attached; Bluetooth reaches Home Assistant only through
 `HOST_DBUS_DIR`, as today.
 
 Dropped from the old file: notifiarr's `/var/run/utmp` mount (it only shows logged-in users) and
@@ -93,7 +93,10 @@ stack (runtime state, neither restored nor backed up).
 
 Every old `config/<path>` volume source keeps its relative path under `/srv/appdata`, so the restore in the
 cut-over is a copy with no renames, and each stack mounts `${APPDATA}/<path>` with the same `<path>`. This
-table is the mapping #16 restores and every stack PRD's mounts must match.
+table is the mapping #16 restores and every stack PRD's mounts must match. One row has no old `config/`
+source: `influxdb2-config`, InfluxDB's configuration folder, an anonymous volume on the old host that the
+plan now mounts so the backup holds it (a gap found with the
+[answers to the plan's open points](decisions.md#answers-to-the-plans-open-points)).
 
 | Old source (`~/config/...`) | New source | Stack: service |
 |---|---|---|
@@ -104,7 +107,8 @@ table is the mapping #16 restores and every stack PRD's mounts must match.
 | `fail2ban-ui` | `/srv/appdata/fail2ban-ui` | proxy: `fail2ban-ui` |
 | `fail2ban-run` | not restored: a named volume | proxy: `fail2ban`, `fail2ban-ui` |
 | `wireguard` | `/srv/appdata/wireguard` | proxy: `wg-easy` |
-| `influxdb2` | `/srv/appdata/influxdb2` | monitoring: `influxdb` |
+| `influxdb2` | `/srv/appdata/influxdb2` | monitoring: `influxdb` (its data, `/var/lib/influxdb2`) |
+| none: the old host's anonymous volume for `/etc/influxdb2` | `/srv/appdata/influxdb2-config` | monitoring: `influxdb` (its configuration, `/etc/influxdb2`); new, so the backup holds it; the cut-over copies the old volume's content into it |
 | `grafana` | `/srv/appdata/grafana` | monitoring: `grafana` |
 | `speedtest` | `/srv/appdata/speedtest` | monitoring: `speedtest-tracker` |
 | `gluetun` | `/srv/appdata/gluetun` | media: `gluetun` |

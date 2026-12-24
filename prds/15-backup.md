@@ -45,7 +45,8 @@ exits non-zero, deleting and copying nothing, at the first that fails:
 4. `dest` is on the share itself: `findmnt -n -o TARGET -T "$dest"` (or `stat -c %m -- "$dest"`) equals
    `mount`.
 
-As a second layer, `rsync` runs with `--max-delete` set to `backup_max_delete` (default `1000`; a run that
+As a second layer, `rsync` runs with `--max-delete` set to `backup_max_delete` (default `1000`, the host's
+value too, A17; a run that
 would delete more stops with an error, and the maintainer looks before raising it once), so a destination
 that passed the checks by mistake cannot empty the share.
 
@@ -116,7 +117,12 @@ that passed the checks by mistake cannot empty the share.
 ## Decisions and open questions
 
 - Decided ([design](../docs/design/decisions.md#decisions-for-the-maintainer)): D10 (rsync first, restic a
-  later PRD) and D16(a) (stop the database writers for the copy).
+  later PRD) and D16(a) (stop the database writers for the copy); `backup_max_delete` is `1000` on the host
+  too, the default ([A17](../docs/design/decisions.md#answers-to-the-plans-open-points)).
+- InfluxDB's configuration folder (`/etc/influxdb2`), an anonymous volume on the old host and so never
+  backed up, is mounted from `${APPDATA}/influxdb2-config` by #12: it is under `backup_source` and in the copy
+  like every other appdata folder, written while InfluxDB is stopped (it is in `backup_quiesce`). Nothing in
+  this role names it.
 - The destination keeps the old layout, and `/srv/appdata` keeps the old relative paths
   ([appdata layout](../docs/design/compose-stacks.md#appdata-layout)), so the copy the old setup made is the one the cut-over
   restores.
@@ -129,8 +135,9 @@ that passed the checks by mistake cannot empty the share.
   its owners with the restore script before the stacks start, or the services cannot write to it after the
   switch ([ownership plan](../docs/design/ownership.md#service-account-and-file-ownership)). The exception
   list's paths follow from the maintainer's inventory of the mini-PC
-  ([exceptions](../docs/design/ownership.md#ownership-exceptions)); its real gid is the maintainer's, in the
-  cut-over (#16).
+  ([exceptions](../docs/design/ownership.md#ownership-exceptions)); its gid is the appdata gid, `2001`
+  ([A17](../docs/design/decisions.md#answers-to-the-plans-open-points)), and the list itself is the
+  maintainer's, in the cut-over (#16).
 - The backup share is shared with other machines (the maintainer's inventory): its top holds this host's
   folder, another machine's backup and the NAS's recycle bin. Hence `backup_destination_mount` beside
   `backup_destination`, and the refusal of a destination at or outside the share's top. `RequiresMountsFor=`

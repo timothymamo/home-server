@@ -19,9 +19,9 @@ that accepts only keys and only the listed users, and the base packages with una
 
 | | In scope | Out of scope |
 |---|---|---|
-| `users` | Admin user (taken over from the installer), groups, login shell, sudoers drop-in requiring a password, password hash variable; the services' account for `PUID`/`PGID` with a fixed uid and gid (no login, no `sudo`, not in `docker`); the appdata group, with the admin user in it; locked `nologin` system accounts and groups reserving the image uids `472` and `911` ([ownership plan](../docs/design/ownership.md#accounts-and-groups)) | The shell's dotfiles (#7); the hash's real value (#8); the real uid and gid numbers (the maintainer, #16) |
+| `users` | Admin user (taken over from the installer), groups, login shell, sudoers drop-in requiring a password, password hash variable; the services' account for `PUID`/`PGID` with a fixed uid and gid (no login, no `sudo`, not in `docker`); the appdata group, with the admin user in it; locked `nologin` system accounts and groups reserving the image uids `472` and `911` ([ownership plan](../docs/design/ownership.md#accounts-and-groups)) | The shell's dotfiles (#7); the hash's real value (#8). The uid and gid numbers are decided: `2000`, `2000` and `2001` (A17) |
 | `ssh` | `sshd_config.d` drop-in `10-home-server.conf` (no root login, no password login, `AllowUsers`), the file the preseed first writes; authorized keys | Port knocking, 2FA |
-| `packages` | The old package list as it is (decision D7: `nfs-common`, `cifs-utils`, `rsync`, `mailutils`, `build-essential`, `vim`, `zsh` and its plugins, the font, `rsyslog`), unattended upgrades, `rsyslog` enabled, time zone, locale | Docker (#10); starship and vim plugins (#7) |
+| `packages` | The old package list as it is (decision D7: `nfs-common`, `cifs-utils`, `rsync`, `mailutils`, `build-essential`, `vim`, `zsh` and its plugins, the font, `rsyslog`) plus the admin tools installed by hand on the old host (A12: `curl`, `wget`, `git`, `gpg`, `htop`, `traceroute`, `iperf3`, `ethtool`, `hdparm`, `usbutils`, `pciutils`, `bash-completion`, `zstd`), unattended upgrades, `rsyslog` enabled, time zone, locale; `rpcbind` and its socket disabled, and the `iperf3` server disabled (A11); the uplink's IPv6 settings | Docker (#10); starship and vim plugins (#7); `samba`, the Wi-Fi firmware, the vendor's `speedtest` CLI and DietPi's packages (dropped, A10, A12); microcode and Ethernet firmware (the installer's, A12) |
 
 ## Acceptance criteria
 
@@ -48,9 +48,19 @@ that accepts only keys and only the listed users, and the base packages with una
   `PasswordAuthentication no` and `AllowUsers` to the listed users, `sshd -t` passes, and the admin user's
   `authorized_keys` holds exactly `ssh_authorized_keys`, mode `0600`.
 - [ ] Given the `packages` scenario, then `packages_base` defaults to the old setup's list, nothing trimmed
-  (D7), every package in it is installed, `rsyslog` is
+  (D7), plus the admin tools `curl`, `wget`, `git`, `gpg`, `htop`, `traceroute`, `iperf3`, `ethtool`,
+  `hdparm`, `usbutils`, `pciutils`, `bash-completion` and `zstd` (A12), every package in it is installed,
+  `samba` and the vendor's `speedtest` are not in it, `rsyslog` is
   enabled, `/etc/localtime` points at `packages_timezone`, and unattended upgrades are configured for
   security updates.
+- [ ] Then `rpcbind.service` and `rpcbind.socket` are disabled and masked (or stopped and disabled, as the
+  first milestone records) while `nfs-common` stays installed, and `iperf3.service`, which Debian enables
+  with the package, is disabled while the `iperf3` client stays installed (A11); the scenario asserts each
+  unit's state where the instance runs systemd, and the files that state it otherwise.
+- [ ] Then `packages_uplink_interface` defaults to the default route's interface
+  (`{{ ansible_default_ipv4.interface }}`, A17), so the host needs no value typed for it (Debian 13 names it
+  differently from DietPi's `eth0`); the role fails with an assert message when the default is used and the
+  fact is missing, and the scenario passes the example `eth0` explicitly.
 - [ ] Then `/etc/sysctl.d/60-home-server-ipv6.conf` sets `accept_ra = 0` for `all`, `default` and
   `packages_uplink_interface` (the scenario asserts all three keys), and `/etc/network/interfaces` holds no
   `inet6` stanza for
@@ -71,6 +81,8 @@ that accepts only keys and only the listed users, and the base packages with una
   `ip -6 addr show dev <uplink> scope global`, with `<uplink>` as above, exits with status 0 and prints
   nothing (an address taken by SLAAC before the key applied would survive until the reboot, so only this
   check after it shows the key's effect).
+- [ ] The maintainer's apply: `ss -tulpn` shows nothing listening on port 111 (`rpcbind`), 445 or 139
+  (`samba`) or 5201 (`iperf3`'s server), and `iperf3 --version` still runs (the client).
 
 ## Milestones
 
@@ -84,7 +96,13 @@ that accepts only keys and only the listed users, and the base packages with una
   as it is, nothing trimmed), D8 (no SSH key pair generated on the host), D2 (the user name is real data,
   encrypted with the secrets; SSH public keys are not,
   [ADR 0015](../docs/adr/0015-keep-the-real-host-values-with-the-secrets.md)) and D15 (a dedicated service
-  account, the admin user not in `docker`).
+  account, the admin user not in `docker`); the maintainer's answers A2 (the appdata group's read access,
+  accepted), A8 (no global IPv6 on the uplink, accepted), A10 (`samba` dropped), A11 (`rpcbind` disabled,
+  the `iperf3` client kept and its server disabled), A12 (the admin tools added to `packages_base`) and A17
+  (the values below) ([answers](../docs/design/decisions.md#answers-to-the-plans-open-points)).
+- **Values (A17).** `users_service_uid` and `users_service_gid` are `2000` and `users_appdata_gid` `2001` on
+  the host as in the example inventory; they are not real data, and they clear the old host's uids and gids
+  (`1000`, `1001`). `packages_uplink_interface` defaults to `ansible_default_ipv4.interface`.
 - The scenarios pass a made-up password hash and a made-up public key. On the host, the password hash comes
   from the secrets backend (#8); the public keys, without their comments, are plain text in
   `inventories/home/` where review sees them.
@@ -97,34 +115,32 @@ that accepts only keys and only the listed users, and the base packages with una
   image's own uid or the maintainer's own user, and uid 1000 is the admin user on the new host. The migration
   (#16) and every restore (#15) set its owners per the
   [ownership plan](../docs/design/ownership.md#restore), or the services cannot write to it after the
-  switch. The uid and gid numbers are fixed, so a reinstall gives the same owners; the maintainer chooses
-  them in the cut-over (#16) by the [ownership plan's rules](../docs/design/ownership.md#accounts-and-groups)
-  (outside `0`–`999` and `1000`, and none of the image uids `472`, `911`, `1000`, `1883` or Telegraf's), and
-  the example inventory uses `2000`, `2000` and `2001`, which satisfy them.
+  switch. The uid and gid numbers are fixed, so a reinstall gives the same owners: `2000`, `2000` and
+  `2001` (A17), which satisfy the [ownership plan's rules](../docs/design/ownership.md#accounts-and-groups)
+  (outside `0`–`999` and `1000`, and none of the image uids `472`, `911`, `1000`, `1883` or Telegraf's).
 - **The old host's sshd permits root login** (keys only, port 22), as the maintainer's inventory shows,
   although the old script meant to forbid it ([defect 13](../docs/design/old-setup.md#defects-of-the-old-setup-that-the-migration-fixes)).
   The `ssh` role's drop-in fixes it; the maintainer's apply checks it with `sudo sshd -T`, which shows the
   setting sshd really uses, and not only with the file.
 - **Packages installed by hand on the old host** (from the inventory's `apt-mark showmanual`), beyond the old
-  list and beyond what Debian's installer and DietPi's base bring. D7 keeps the old list as it is, so none is
-  added unless the maintainer says so in this PRD's first milestone. Recommendation for each group:
+  list and beyond what Debian's installer and DietPi's base bring. Decided by the maintainer (A12), group by
+  group:
   - Admin tools: `curl`, `wget`, `git`, `gpg`, `htop`, `traceroute`, `iperf3`, `ethtool`, `hdparm`,
-    `usbutils`, `pciutils`, `bash-completion`, `zstd`. Recommended: add them to `packages_base` (`git` and
-    `curl` the bootstrap needs anyway). `iperf3` as a client tool only: Debian enables an `iperf3` server
-    service when the package is installed, which the role disables (the old host runs one).
-  - Hardware: `intel-microcode` and the Ethernet adapter's firmware. Recommended: let the installer choose
-    them (Debian 13's installer installs the firmware and microcode the hardware needs) and add none by hand.
-  - Wi-Fi firmware (several `firmware-*` packages). Recommended: drop; Wi-Fi is off on the host.
-  - `samba` (its `smbd` and `nmbd` are enabled on the old host, though no script or service mentions them).
-    Recommended: drop, unless the maintainer names what it serves; then it is a role and a PRD of its own.
-  - `speedtest`, the vendor's speed test CLI from the vendor's own apt repository. Recommended: drop;
+    `usbutils`, `pciutils`, `bash-completion`, `zstd`: **added** to `packages_base`, beside D7's list (`git`
+    and `curl` the bootstrap needs anyway). `iperf3` as a client tool only: Debian enables an `iperf3` server
+    service when the package is installed, which the role disables (A11; the old host runs one).
+  - Hardware: `intel-microcode` and the Ethernet adapter's firmware: **left to the installer** (Debian 13's
+    installer installs the firmware and microcode the hardware needs); none added by hand.
+  - Wi-Fi firmware (several `firmware-*` packages): **dropped**; Wi-Fi is off on the host.
+  - `samba`: **dropped** (A10). The maintainer checked the old host: only Debian's default shares
+    (`[homes]`, `[printers]`, `[print$]`), no connection, no locked file and only empty per-client logs.
+  - `speedtest`, the vendor's speed test CLI from the vendor's own apt repository: **dropped**;
     speedtest-tracker (#12) measures the line, and a third-party apt repository is a supply-chain source the
-    plan would otherwise not need.
-  - DietPi's and the installer's own (`fake-hwclock`, `dhcpcd-base`, `ifupdown`, old kernels): dropped with
-    DietPi.
-- `nfs-common` (D7) brings `rpcbind`, enabled on the old host with no NFS mount. Recommended: keep the
-  package (D7) and disable `rpcbind` and its socket, so nothing listens on port 111 at home; the role does it
-  only if the maintainer agrees in the first milestone.
+    plan does not need.
+  - DietPi's and the installer's own (`fake-hwclock`, `dhcpcd-base`, `ifupdown`, old kernels): **dropped**
+    with DietPi.
+- `nfs-common` (D7) brings `rpcbind`, enabled on the old host with no NFS mount. Decided (A11): the package
+  stays (D7), and the role disables `rpcbind` and its socket, so nothing listens on port 111 at home.
 - DietPi's sysctls (`vm.swappiness`, `ping_group_range`, `kernel.printk`) are not carried over: the old host
   had no swap, the new host has the swap volume the installer's `atomic` recipe creates
   (`bootstrap/preseed.cfg`) and keeps Debian's default `vm.swappiness`, and the rest are DietPi's choices,

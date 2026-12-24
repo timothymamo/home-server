@@ -42,8 +42,12 @@ HTTP without Authelia; from outside, Plex is reached through Plex Relay, with no
 - [ ] Then every secret whose image reads it from a file is passed as a file, not an environment variable.
 - [ ] Then every image is pinned by tag and digest.
 - [ ] Then the services that keep host networking or a capability (`plex`: host network; `gluetun`:
-  `NET_ADMIN`) are listed in this PRD as kept, accepted debt per D14(a), and every port the stack publishes
-  (gluetun's, as today) is listed here with its reason.
+  `NET_ADMIN`) are listed in this PRD as kept, accepted debt per D14(a).
+- [ ] Then no service of the stack has a `ports:` key: gluetun publishes nothing, not its HTTP proxy,
+  Shadowsocks, Transmission's web UI or peer port, nor 8090 (A9). Transmission's web UI is reached only
+  through its Traefik router (to gluetun, port 9091), as the old file routes it, and its
+  router follows the criterion below. Plex, on the host network, publishes nothing either; its own port is
+  reached at home and over the VPN.
 - [ ] Then every Traefik router of the stack is on the HTTP entrypoint only, on a name under `${HOME_DOMAIN}`,
   with the `home-only` middleware and without Authelia; none is on the HTTPS entrypoint (D12(a)).
 - [ ] Then no `depends_on` names a service of another stack.
@@ -53,7 +57,8 @@ HTTP without Authelia; from outside, Plex is reached through Plex Relay, with no
 - [ ] The maintainer's apply: gluetun connects, Transmission's traffic leaves through it, and Plex and the
   \*arr services see their libraries, at home and over the VPN; from outside without the VPN, a Plex app
   plays through Plex Relay while the router forwards no port for Plex and has UPnP and NAT-PMP off, and none
-  of the stack's names answers.
+  of the stack's names answers; from a device at home, none of gluetun's old ports (8888, 8388, 9091, 51413,
+  8090) answers on the host's address, and Transmission's web UI answers on its home-only name.
 
 ## Milestones
 
@@ -65,10 +70,13 @@ HTTP without Authelia; from outside, Plex is reached through Plex Relay, with no
 
 - Decided ([design](../docs/design/decisions.md#decisions-for-the-maintainer)): D14(a), privileges carried
   over, so Plex keeps host networking, as today; D12(a), plain HTTP at home and over the VPN.
+- Answered by the maintainer ([answers](../docs/design/decisions.md#answers-to-the-plans-open-points)): A5
+  (no Plex setting needed), A9 (gluetun publishes no port) and A15 (hardware transcoding in a later PR,
+  accepted).
 - Plex from outside: [Plex Relay](https://support.plex.tv/articles/216766168-accessing-a-server-through-relay/),
-  which is bandwidth-limited, so remote streams are transcoded down. Plex's "Enable Relay" setting stays on;
-  which of Plex's remote-access settings the relay needs, with no port mapped, is checked on the maintainer's
-  apply. Plex's settings are its config data, not this repository's.
+  which is bandwidth-limited, so remote streams are transcoded down. **Closed (A5):** no Plex setting is
+  needed. The maintainer only signs in to Plex with their account, and Plex Relay works without a forwarded
+  port. Plex's settings are its config data, not this repository's.
 - The \*arr services, SABnzbd, Transmission, Tautulli, Audiobookshelf and Notifiarr's UIs keep their own
   logins, which travel over plain HTTP at home (the
   [accepted risk](../docs/design/security-model.md#accepted-risk-plain-http-at-home-and-over-the-vpn)).
@@ -80,16 +88,18 @@ HTTP without Authelia; from outside, Plex is reached through Plex Relay, with no
     (8888/tcp), Shadowsocks (8388/tcp and udp), Transmission's web UI (9091/tcp), Transmission's peer port
     (51413/tcp and udp) and 8090/tcp, which no service of the file explains
     ([defect 15](../docs/design/old-setup.md#defects-of-the-old-setup-that-the-migration-fixes)). The router
-    forwards none of them, so they are reached at home only. Recommendation, for the maintainer to settle in
-    the first milestone: publish none. Transmission's UI is reached through Traefik (its route already points
-    at gluetun on `media-net`); the peer port is useless unless the VPN provider forwards it, which it does
-    not here; the proxy and Shadowsocks only if a device at home uses them, and then on the home address
-    with the reason listed here; 8090 dropped unless the maintainer names its use. The acceptance criterion
-    on published ports lists what stays.
+    forwards none of them, so they are reached at home only. **Decided (A9): publish none.** They come from
+    gluetun's own setup example, and some are old leftovers. Transmission is the only service that uses
+    gluetun, and no device uses its HTTP proxy or Shadowsocks. Transmission's web UI is reached through
+    Traefik under the home and VPN allowlist, like every other service, as the old Compose file already
+    routes it (`transmission.home`). The maintainer's answer names `proxy-net`; the old file's route reaches
+    gluetun on `media-net`, which Traefik also joins. The first milestone keeps the network the old route
+    uses and records it here, and adds no network to gluetun for it. The peer port is useless unless the VPN
+    provider forwards it, which it does not here.
   - **`MEDIA_ROOT`** is the media folder inside the data share, not its mount point
     ([ownership plan](../docs/design/ownership.md#nas-mounts)); every media path today is under it.
   - **No hardware transcoding.** The host has an integrated GPU, but Plex is given no device today and the
-    migration keeps it so; turning it on is a later PR with its own allowlist row
+    migration keeps it so (A15, accepted); turning it on is a later PR with its own allowlist row
     ([host-path allowlist](../docs/design/compose-stacks.md#host-path-allowlist)).
   - **The live `.env`'s keys of this stack, by name**, beyond the old `.env-example`: `DN_API_KEY` and
     `DN_UI_PASSWORD`, Notifiarr's (now `NOTIFIARR_API_KEY` and `NOTIFIARR_UI_PASSWORD`, both secret).

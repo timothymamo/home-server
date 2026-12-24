@@ -25,7 +25,7 @@ archived with a pointer here, and every real credential that was ever in it or o
 |---|---|---|
 | Runbook | `docs/guides/cut-over.md`, in this order: the maintainer's inventory of the mini-PC turned into values (below); the router's current port forwards written down; final backup; a snapshot or copy of the NAS's backup share, taken on the NAS; reinstall from the preseed ([Install Debian on the host](../docs/guides/install-debian.md)), with the host's SSH key fingerprint checked on its console before the first `ssh`, and the age identity, if it already exists, streamed once over `ssh` into the host's memory; `bootstrap.sh`, then `bootstrap.sh --pull --host-only` (the host play only: no Docker, no stack; creates `/etc/home-server/restore-pending`, so no backup runs); restore of `/srv/appdata` from that snapshot or copy with `home-server-restore` (#15), which sets the owners; `access_control` and `regulation` removed from the restored `${APPDATA}/authelia/configuration.yml`, so the proxy stack's policy file is their only source (#11); the new `backup_destination` folder created on the backup share, mounted by the host play (`sudo mkdir <backup_destination>`, with `<backup_destination>` typed as the variable's value; #15's role does not create it and its script refuses a missing destination), before the marker is removed and so before the first backup; set `HOME_SERVER_PLAYBOOK=playbooks/site.yml` in `pull.env`, remove the marker and `systemctl start home-server-pull-full` (the services play, on the restored data); the router's forwards checked against the list below; the host's IPv6 exposure checked ([below](#decisions-and-open-questions)); service checks; rollback | Automating the BIOS, the USB stick, the router or the reinstall's manual steps ([install guide](../docs/guides/install-debian.md#what-is-automated-and-what-stays-manual)) |
 | Data | Restore of the old `config/` copy into `/srv/appdata`, path for path, per the table below, with owners set per the [ownership plan](../docs/design/ownership.md#restore) | Media on the NAS (untouched) |
-| Ownership and host values | The maintainer fills in, from the mini-PC inventory, in commits of their own (encrypted where they are real data): `users_service_uid`, `users_service_gid` and `users_appdata_gid` by the [ownership plan's rules](../docs/design/ownership.md#accounts-and-groups); `backup_restore_ownership_exceptions` with the [plan's paths](../docs/design/ownership.md#ownership-exceptions) and the real appdata gid; `HA_SERIAL_DEVICE` (the Zigbee stick's `by-id` link); `MEDIA_ROOT` (the media folder inside the data share); `backup_destination` (a new folder for the new host inside this host's folder in the backup share, not the old backup's folder, which still holds the [unmapped folders](../docs/design/ownership.md#unmapped-folders): see the [first backup](#decisions-and-open-questions)) | Committing the inventory itself (read-only input, never committed) |
+| Ownership and host values | The maintainer fills in, from the mini-PC inventory, in commits of their own (encrypted where they are real data): `users_service_uid`, `users_service_gid` and `users_appdata_gid`, decided as `2000`, `2000` and `2001` (A17, by the [ownership plan's rules](../docs/design/ownership.md#accounts-and-groups); not real data); `backup_restore_ownership_exceptions` with the [plan's paths](../docs/design/ownership.md#ownership-exceptions) and the appdata gid `2001`; `HA_SERIAL_DEVICE` (the Zigbee stick's `by-id` link); `MEDIA_ROOT` (the media folder inside the data share); `backup_destination` (a new folder for the new host inside this host's folder in the backup share, not the old backup's folder, which still holds the [unmapped folders](../docs/design/ownership.md#unmapped-folders): see the [first backup](#decisions-and-open-questions)) | Committing the inventory itself (read-only input, never committed) |
 | Router | The port forwards end as the [security model's list](../docs/design/security-model.md#the-routers-port-forwards): the WireGuard port (UDP) and 443 to the host, for wg-easy only; checked to be exactly those two, any other removed (port 80 included), which today means no change; UPnP and NAT-PMP off; no unsolicited inbound IPv6 reaches the host | The router's other settings |
 | Old repository | A README pointing here; archiving it on GitHub (the maintainer) | Rewriting its history |
 | Credentials | A rotation checklist (the maintainer) | |
@@ -47,7 +47,8 @@ each path; the two must stay equal.
 | `fail2ban-ui` | `/srv/appdata/fail2ban-ui` | |
 | `fail2ban-run` | not restored | Runtime socket folder; a named volume now |
 | `wireguard` | `/srv/appdata/wireguard` | wg-easy's peers |
-| `influxdb2` | `/srv/appdata/influxdb2` | The `influxdb` service |
+| `influxdb2` | `/srv/appdata/influxdb2` | The `influxdb` service's data |
+| none: the old host's anonymous volume for `/etc/influxdb2` | `/srv/appdata/influxdb2-config` | The `influxdb` service's configuration (#12). Not in the NAS copy: the guide copies the volume's content out before the final backup and into this folder after the restore, before the full run |
 | `grafana` | `/srv/appdata/grafana` | |
 | `speedtest` | `/srv/appdata/speedtest` | The `speedtest-tracker` service |
 | `gluetun` | `/srv/appdata/gluetun` | |
@@ -89,6 +90,11 @@ each path; the two must stay equal.
 - [ ] Then, before the final backup, the guide lists the old host's anonymous Docker volumes and the
   container that uses each (`docker ps -a --filter volume=<name>`), and copies out anything in them the
   maintainer wants kept: they are not in the appdata backup and the reinstall removes them.
+- [ ] Then the guide copies the content of InfluxDB's anonymous volume (the one mounted on `/etc/influxdb2`
+  in the `influxdb` container) to the NAS before the final backup, outside the backup's destination, and,
+  after the restore and before the full run, into `/srv/appdata/influxdb2-config` (#12), then sets its owner
+  as the restore does (`PUID`, the appdata group, folders `2750`), and checks the folder is not empty; if the
+  volume is empty, the guide records it and creates the folder empty.
 - [ ] Then the guide restores from a copy of the snapshot that holds only the
   [restore mapping](#restore-mapping)'s paths; the [unmapped folders](../docs/design/ownership.md#unmapped-folders)
   stay in the snapshot on the NAS.
@@ -123,6 +129,13 @@ each path; the two must stay equal.
   and its script refuses a missing destination.
 - [ ] Then the guide, after the restore and before the full run, removes `access_control` and `regulation`
   from `${APPDATA}/authelia/configuration.yml` and checks neither key is left in it.
+- [ ] Then the guide keeps the Traefik dashboard on during the migration (`TRAEFIK_DASHBOARD=true`, a
+  home-only name, #11) and has a step **a week after the cut-over**, once every service check still passes:
+  the maintainer turns the dashboard off (`TRAEFIK_DASHBOARD=false` in the home inventory, and
+  `api.dashboard` in Traefik's static configuration if #11 records it there), and checks that its name no
+  longer answers at home or over the VPN (A3).
+- [ ] Then the guide's rotation checklist (outside the repository) includes the WireGuard password the live
+  `.env` holds as `WG_PASSWORD`, though nothing reads it (A16).
 - [ ] The maintainer's apply: every check in the guide passes on the host, a run of `ansible-pull` after the
   cut-over reports no change, the night's backup completes (into the new `backup_destination` the guide created, deleting
   nothing outside it), every service writes to its appdata (each one's
@@ -160,8 +173,10 @@ each path; the two must stay equal.
   forwards' target does not change.
 - **Ports reached at home only.** The old host has no firewall on the `input` hook beyond fail2ban's, so at
   home every listening port answers: sshd, an SMB server, an `iperf3` server, `rpcbind`, gluetun's published
-  ports, and the host-network services. The new host drops the SMB and `iperf3` servers unless the maintainer
-  keeps them (#6), and gluetun's ports (#13). A host firewall is not part of the migration: the router keeps
+  ports, and the host-network services. The new host drops the SMB server (A10), disables the `iperf3`
+  server and `rpcbind` (A11, #6) and publishes none of gluetun's ports (A9, #13); the
+  [security model](../docs/design/security-model.md#the-old-hosts-risks-and-their-answers) answers each of
+  the old host's risks the maintainer asked about. A host firewall is not part of the migration: the router keeps
   the internet out, as today. That holds for IPv4 through NAT; for IPv6 it holds only because the uplink has
   no global IPv6 address: #6 sets `accept_ra=0` for `all`, `default` and the uplink itself, leaves the uplink no `inet6`
   stanza and keeps the DHCP client from doing IPv6 (no SLAAC, no DHCPv6), so the uplink takes no global
@@ -169,8 +184,9 @@ each path; the two must stay equal.
   address from `WG_SUBNET_V6` by design). If the maintainer later wants IPv6 on the uplink, the
   router must drop unsolicited inbound IPv6 first ([security model](../docs/design/security-model.md#the-routers-port-forwards)).
 - **Unmapped folders.** The NAS's copy holds folders of services not in the old Compose file; they are not
-  restored ([unmapped folders](../docs/design/ownership.md#unmapped-folders)). Recommendation for the
-  maintainer: keep the snapshot on the NAS until each has been kept or dropped.
+  restored ([unmapped folders](../docs/design/ownership.md#unmapped-folders)). Confirmed by the maintainer
+  ([A13](../docs/design/decisions.md#answers-to-the-plans-open-points)): only the mapped paths are restored,
+  and the snapshot stays on the NAS until each unmapped folder has been kept or dropped.
 - **The first backup.** The old backup's folder on the NAS still holds the unmapped folders, so a first
   `rsync --delete` into it would stop at `--max-delete` and fail. Recommended, and what the guide does:
   `backup_destination` is a new folder for the new host, which the maintainer creates on the mounted share

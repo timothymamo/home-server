@@ -20,12 +20,14 @@ itself with `ansible-pull`, with no control machine. This page is the design; th
 7. [The ansible-pull flow](ansible-pull-flow.md#the-ansible-pull-flow)
 8. [Secrets](secrets.md#secrets)
 9. [Security model](security-model.md#security-model), including [what is exposed](security-model.md#exposure)
+   and [the old host's risks and their answers](security-model.md#the-old-hosts-risks-and-their-answers)
 10. [Service account and file ownership](ownership.md#service-account-and-file-ownership)
 11. [Testing](testing.md#testing)
 12. [Later: GitOps for Compose](compose-stacks.md#later-gitops-for-compose)
 13. [Mapping from the old setup](old-setup.md#mapping-from-the-old-setup)
 14. [Defects of the old setup that the migration fixes](old-setup.md#defects-of-the-old-setup-that-the-migration-fixes)
-15. [Decisions for the maintainer](decisions.md#decisions-for-the-maintainer): what the maintainer decided
+15. [Decisions for the maintainer](decisions.md#decisions-for-the-maintainer): what the maintainer decided,
+    and [the answers to the plan's open points](decisions.md#answers-to-the-plans-open-points)
 16. [Milestones](#milestones)
 
 ## Goals and non-goals

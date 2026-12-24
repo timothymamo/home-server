@@ -35,11 +35,17 @@ packages_base:
 packages_extra: []
 
 # The host's time zone, a name under /usr/share/zoneinfo; the stacks' TZ comes from it.
-packages_timezone: Etc/UTC
+packages_timezone: Europe/Amsterdam
 
-# The host's locale, a UTF-8 locale as /etc/locale.gen names it (en_US.UTF-8, de_DE.UTF-8), with no modifier
-# (@latin is refused): generated, and set as LANG in /etc/default/locale.
-packages_locale: en_US.UTF-8
+# The host's locale, set as LANG in /etc/default/locale: C.UTF-8, built into Debian's libc, or a UTF-8 locale as
+# /etc/locale.gen names it (en_US.UTF-8, de_DE.UTF-8), which is enabled there and generated. A modifier (@latin)
+# is refused.
+packages_locale: C.UTF-8
+
+# The console keyboard, written to /etc/default/keyboard: the XKB layout (nl, us, de) and model (pc105), with no
+# variant or options. No X11 is installed; the console applies the file at boot.
+packages_keyboard_layout: nl
+packages_keyboard_model: pc105
 
 # The uplink, the interface that must take no global IPv6 address (A8): the default route's interface (A17), so
 # the host needs no value typed for it. Needs the default IPv4 fact; the role fails when it is missing and no

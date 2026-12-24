@@ -27,6 +27,8 @@ ssh_allow_users:
 
 # packages (#6). On the host packages_uplink_interface keeps its default, the default route's interface (A17);
 # the example names one, since the site scenario's container has no ip command and so no default-route fact.
-packages_timezone: Etc/UTC
-packages_locale: en_US.UTF-8
+packages_timezone: Europe/Amsterdam
+packages_locale: C.UTF-8
+packages_keyboard_layout: nl
+packages_keyboard_model: pc105
 packages_uplink_interface: eth0

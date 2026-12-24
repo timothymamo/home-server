@@ -2,7 +2,8 @@
 # Applies the pull role to the instance, then checks the cases it must accept or refuse while keeping the
 # converged state in place: the compound pull_interval 1h30min accepted, a tag ref, a short SHA, an empty ref
 # and a non-canonical HOME_SERVER_REF line in pull.env refused (D4 and the canonical pull.env grammar), a zero
-# run timeout, a bad variable and an unescaped % in the notify command refused, and every whole-file pull.env
+# run timeout, a bad variable and an unescaped %, a single quote or a line break in the notify command refused,
+# and every whole-file pull.env
 # grammar rule pinned with the faulty line the only fault. Every seed and restore reports no change, so the
 # idempotence run starts from the same state and reports no change.
 - name: Converge
@@ -104,6 +105,9 @@
         pull_repo_url: "https://example.com/bad path/home-server.git"
       - name: repo-url-trailing-newline
         pull_repo_url: "https://example.com/example/home-server.git\n"
+    pull_notify_command_cases:
+      - "/usr/local/bin/home-server-notify --to admin@example.com --tag it's"
+      - "/usr/local/bin/home-server-notify --to admin@example.com --tag line1\nline2"
   tasks:
     - name: Create the byte fixture directory
       ansible.builtin.file:
@@ -180,20 +184,59 @@
           ansible.builtin.set_fact:
             pull_percent_notify_rejected: false
       rescue:
-        - name: Record that the pull role rejected an unescaped % and the failed task
+        - name: Record that the pull role rejected an unescaped %, the failed task and its message
           ansible.builtin.set_fact:
             pull_percent_notify_rejected: true
             pull_percent_notify_failed_task: "{{ ansible_failed_task.name }}"
+            pull_percent_notify_error: "{{ ansible_failed_result.msg | default('') }}"
 
-    - name: The pull role rejects an unescaped % in pull_notify_command in its variable check
+    - name: The pull role rejects an unescaped % in pull_notify_command without echoing it, naming the rule
       ansible.builtin.assert:
         that:
           - pull_percent_notify_rejected | default(false) | bool
           - >-
             pull_percent_notify_failed_task | default('')
-            == "Check the pull role's variables"
+            is match("Check the pull role's")
+          - (pull_percent_notify_error | default('')) | length > 0
+          - >-
+            'the output has been hidden'
+            not in (pull_percent_notify_error | default(''))
+          - >-
+            'admin@example.com'
+            not in (pull_percent_notify_error | default(''))
+          - >-
+            '/usr/local/bin/home-server-notify --to admin@example.com --tag 100%'
+            not in (pull_percent_notify_error | default(''))
+          - "'pull_notify_command' in (pull_percent_notify_error | default(''))"
+          - "'%%' in (pull_percent_notify_error | default(''))"
         fail_msg: >-
-          the pull role must reject an unescaped % in pull_notify_command in its variable check
+          the pull role must reject an unescaped % in pull_notify_command without echoing the value, and the
+          readable message must name pull_notify_command and the %% or $$ rule
+
+    - name: The pull role refuses each other bad pull_notify_command
+      ansible.builtin.include_tasks: tasks/notify_command_case.yml
+      loop: "{{ pull_notify_command_cases }}"
+      loop_control:
+        loop_var: pull_notify_command_case
+        label: "{{ pull_notify_command_case | length }} characters"
+
+    - name: The pull role rejects each bad pull_notify_command without echoing it, naming the rule
+      ansible.builtin.assert:
+        that:
+          - item.value.rejected | bool
+          - (item.value.failed_task | default('')) is match("Check the pull role's")
+          - (item.value.error | default('')) | length > 0
+          - "'the output has been hidden' not in (item.value.error | default(''))"
+          - "'admin@example.com' not in (item.value.error | default(''))"
+          - item.key not in (item.value.error | default(''))
+          - "'pull_notify_command' in (item.value.error | default(''))"
+          - "'%%' in (item.value.error | default(''))"
+        fail_msg: >-
+          the pull role must reject a bad pull_notify_command without echoing the value, and the readable
+          message must name pull_notify_command and the %% or $$ rule
+      loop: "{{ pull_notify_command_case_results | default({}) | dict2items }}"
+      loop_control:
+        label: "{{ item.key | length }} characters"
 
     - name: The pull role refuses each bad variable value
       ansible.builtin.include_tasks: tasks/variable_case.yml

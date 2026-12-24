@@ -161,6 +161,108 @@
         that:
           - verify_pull_full_service is not search('(?m)^ExecStart=.*--only-if-changed')
 
+    - name: The full pull service keeps its own full-run success stamp and the incremental one never touches it
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_pull_full_service is search('(?m)^ExecStartPost='
+            ~ '(?=.*/var/lib/home-server/last-full-success)(?=.*0644)')
+          - verify_pull_full_service is not search('(?m)^ExecStart=.*last-full-success')
+          - verify_pull_service is not search('last-full-success')
+        fail_msg: >-
+          the full pull service must stamp /var/lib/home-server/last-full-success (0644) in ExecStartPost only,
+          and the incremental service must never mention it
+
+    - name: Seed the full-run success stamp before running the services' ExecStartPost commands
+      ansible.builtin.copy:
+        content: "2000-01-01T00:00:00Z\n"
+        dest: /var/lib/home-server/last-full-success
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+
+    - name: Run the incremental pull service's ExecStartPost commands
+      ansible.builtin.command:
+        argv:
+          - /bin/sh
+          - -c
+          - "{{ item }}"
+      loop: >-
+        {{ verify_pull_service | regex_findall('(?m)^ExecStartPost=(.*)$')
+           | map('replace', '%%', '%') | list }}
+      loop_control:
+        label: "{{ item }}"
+      changed_when: false
+
+    - name: Stat the success stamps after the incremental service's ExecStartPost commands
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /var/lib/home-server/last-success
+        - /var/lib/home-server/last-full-success
+      register: verify_incremental_stamp_stats
+
+    - name: Slurp the success stamps after the incremental service's ExecStartPost commands
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /var/lib/home-server/last-success
+        - /var/lib/home-server/last-full-success
+      register: verify_incremental_stamp_slurps
+
+    - name: The incremental service's success stamp leaves the full-run stamp untouched
+      ansible.builtin.assert:
+        that:
+          - verify_incremental_stamp_stats.results[0].stat.exists
+          - >-
+            (verify_incremental_stamp_slurps.results | selectattr('item', 'equalto',
+             '/var/lib/home-server/last-full-success') | map(attribute='content') | first | b64decode)
+            == "2000-01-01T00:00:00Z\n"
+        fail_msg: >-
+          an incremental pull's success must write last-success and must not touch last-full-success
+
+    - name: Run the full pull service's ExecStartPost commands
+      ansible.builtin.command:
+        argv:
+          - /bin/sh
+          - -c
+          - "{{ item }}"
+      loop: >-
+        {{ verify_pull_full_service | regex_findall('(?m)^ExecStartPost=(.*)$')
+           | map('replace', '%%', '%') | list }}
+      loop_control:
+        label: "{{ item }}"
+      changed_when: false
+
+    - name: Stat the success stamps after the full service's ExecStartPost commands
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /var/lib/home-server/last-success
+        - /var/lib/home-server/last-full-success
+      register: verify_full_stamp_stats
+
+    - name: Slurp the full-run success stamp after the full service's ExecStartPost commands
+      ansible.builtin.slurp:
+        src: /var/lib/home-server/last-full-success
+      register: verify_full_stamp_slurp
+
+    - name: The full pull service updates its own full-run stamp with a 0644 UTC ISO timestamp
+      ansible.builtin.assert:
+        that:
+          - verify_full_stamp_stats.results[0].stat.exists
+          - verify_full_stamp_stats.results[1].stat.exists
+          - verify_full_stamp_stats.results[1].stat.mode == "0644"
+          - >-
+            (verify_full_stamp_slurp.content | b64decode) != "2000-01-01T00:00:00Z\n"
+          - >-
+            (verify_full_stamp_slurp.content | b64decode)
+            is match('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\n\Z')
+        fail_msg: >-
+          a full pull's success must write last-success and update last-full-success with a 0644 UTC ISO
+          timestamp
+
     - name: The incremental timer boots, repeats every pull_interval and starts the incremental service
       ansible.builtin.assert:
         that:

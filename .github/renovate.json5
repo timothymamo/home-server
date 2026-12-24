@@ -53,14 +53,15 @@
       // tools/requirements.txt: ansible-core, ansible-lint, yamllint and molecule with every dependency, each
       // pinned by version and hashes. The VM installs its own copy of the list, which agents-host moves.
       // bootstrap/requirements-host.txt, the host's ansible-core, is the same packages' subset
-      // (dev/host-requirements.sh): it moves in the same PR, so the host runs what CI tests with.
+      // (dev/host-requirements.sh): it moves in the same PR, so the host runs what CI tests with. Every package
+      // of the list is classified there as the host's or the tools' only; one in neither fails make check.
       description: 'Ansible tools: batch the updates of tools/requirements.txt and the host\'s ansible-core into one PR',
       matchManagers: ['pip_requirements'],
       matchFileNames: ['tools/requirements.txt', 'bootstrap/requirements-host.txt'],
       groupName: 'Ansible tools',
       prBodyNotes: [
         '**Before merging:** `make check` must pass in CI, which installs exactly this list with `--require-hashes`. If the install fails because a new release needs a dependency the list lacks, resolve the list again (the command is in the header of `tools/requirements.txt`) after moving the versions in `tools/requirements.in`. New findings a linter reports are fixed in this PR. The VM keeps its own copy of the list until agents-host moves `lima/packs/ansible.yaml`.',
-        '**The host:** `bootstrap/requirements-host.txt` must equal what `make host-requirements` writes from `tools/requirements.txt` (`make check` fails otherwise); a host already bootstrapped keeps its ansible-core until the maintainer reinstalls the venv from the new list.',
+        '**The host:** `bootstrap/requirements-host.txt` must equal what `make host-requirements` writes from `tools/requirements.txt` (`make check` fails otherwise). When a release brings in a new package, `make check` names it: add it to the host\'s list (`packages`, when ansible-core or a host package requires it) or to `tools_only` in `dev/host-requirements.sh`, then run `make host-requirements`. A host already bootstrapped keeps its ansible-core until the maintainer reinstalls the venv from the new list.',
       ],
     },
     {

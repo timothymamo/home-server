@@ -47,8 +47,25 @@ say() {
 }
 
 usage() {
-  sed -n '6,10s/^# \{0,1\}//p' "$0"
+  cat <<'EOF'
+Usage, as root on the host:
+  bash /root/bootstrap.sh                      first step: install git, python3-venv, the pinned ansible-core
+                                               and the collections, write /etc/home-server/pull.env, and stop
+  bash /root/bootstrap.sh --pull               second step: the first ansible-pull run, in the foreground
+  bash /root/bootstrap.sh --pull --host-only   second step of a reinstall: the host play only (no Docker, no
+                                               stack) and the restore-pending marker, until the restore is done
+EOF
 }
+
+# --help first: it needs no root and writes nothing.
+for arg in "$@"; do
+  case "${arg}" in
+    -h | --help)
+      usage
+      exit 0
+      ;;
+  esac
+done
 
 if [ "${EUID}" -ne 0 ]; then
   die "run this as root (sudo -i, then bash /root/bootstrap.sh)"
@@ -60,10 +77,6 @@ for arg in "$@"; do
   case "${arg}" in
     --pull) pull=1 ;;
     --host-only) host_only=1 ;;
-    -h | --help)
-      usage
-      exit 0
-      ;;
     *) die "unknown argument: ${arg} (see --help)" ;;
   esac
 done
@@ -92,8 +105,27 @@ set_env_value() {
   mv -f "${tmp}" "${pull_env}"
 }
 
+# Refuses a HOME_SERVER_REF or HOME_SERVER_PLAYBOOK already in pull.env that the pull services would not take:
+# the ref is main or a full 40-character commit SHA, never a tag or a short SHA (D4); the playbook one of
+# playbooks/. Runs before anything is installed, cloned or started.
+check_pull_env() {
+  local ref playbook
+  ref="$(env_value HOME_SERVER_REF)"
+  if [ -n "${ref}" ] && [ "${ref}" != "main" ] && ! [[ "${ref}" =~ ^[0-9a-f]{40}$ ]]; then
+    die "HOME_SERVER_REF=${ref} in ${pull_env} is neither main nor a full 40-character commit SHA" \
+      "(never a tag or a short SHA): correct or remove the line, then run this again"
+  fi
+  playbook="$(env_value HOME_SERVER_PLAYBOOK)"
+  if [ -n "${playbook}" ] && ! [[ "${playbook}" =~ ^playbooks/[A-Za-z0-9_.-]+\.yml$ ]]; then
+    die "HOME_SERVER_PLAYBOOK=${playbook} in ${pull_env} is not a playbook under playbooks/:" \
+      "correct or remove the line, then run this again"
+  fi
+}
+
 # The first step: the tools, the pinned ansible-core and collections, and pull.env.
 prepare() {
+  check_pull_env
+
   say "installing git and python3-venv"
   DEBIAN_FRONTEND=noninteractive apt-get update
   DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git python3-venv ca-certificates
@@ -104,20 +136,24 @@ prepare() {
   install -d -o root -g root -m 0755 "${opt_dir}"
 
   # The ref to read the requirements from: the one pull.env pins, if the maintainer already wrote one, else
-  # main. A full commit SHA is checked out as it is; a branch from the remote.
+  # main. check_pull_env has made sure it is main or a full commit SHA: main from the remote, a SHA as it is.
   local ref target
   ref="$(env_value HOME_SERVER_REF)"
   ref="${ref:-${default_ref}}"
-  case "${ref}" in
-    *[!0-9a-f]*) target="origin/${ref}" ;;
-    *) target="${ref}" ;;
-  esac
+  if [ "${ref}" = "main" ]; then
+    target="origin/main"
+  else
+    target="${ref}"
+  fi
   if [ ! -d "${checkout}/.git" ]; then
     say "cloning ${repo_url} into ${checkout}"
     git clone --quiet "${repo_url}" "${checkout}"
   fi
   git -C "${checkout}" fetch --quiet origin
   git -C "${checkout}" checkout --quiet --detach "${target}"
+  # The maintainer compares this with the commit they checked in their own clone (the bootstrap guide).
+  say "installed commit: $(git -C "${checkout}" rev-parse HEAD)" \
+    "(compare it with the commit you checked in your own clone)"
 
   say "installing ansible-core into ${venv} from bootstrap/requirements-host.txt (hash-pinned)"
   if [ ! -x "${venv}/bin/python" ]; then
@@ -156,6 +192,7 @@ prepare() {
 first_pull() {
   [ -f "${pull_env}" ] && [ -x "${venv}/bin/ansible-pull" ] ||
     die "run the first step first: bash $0 (without --pull)"
+  check_pull_env
 
   if [ "${host_only}" -eq 1 ]; then
     # Both before the run starts: the run, and every timer run after it, applies the host play alone, and the
@@ -169,7 +206,8 @@ first_pull() {
 
   say "starting the first ansible-pull run under /run/home-server/pull.lock"
   # The ${...} values are single-quoted on purpose: systemd expands them from EnvironmentFile=, as in the pull
-  # services, not this shell. HOME_SERVER_PLAYBOOK is the services' default; a value in pull.env overrides it.
+  # services, not this shell. HOME_SERVER_PLAYBOOK is the services' default; a value in pull.env overrides it,
+  # since EnvironmentFile= overrides Environment=, whatever the order.
   # shellcheck disable=SC2016 # literal ${...}: systemd expands them, not the shell
   systemd-run --unit=home-server-pull-bootstrap --wait --pipe --collect \
     -p "Environment=HOME_SERVER_PLAYBOOK=${default_playbook}" \

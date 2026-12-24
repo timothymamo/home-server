@@ -15,16 +15,16 @@ nothing watches whether the host's own `ansible-pull` runs succeed.
 ([ADR 0011](../docs/adr/0011-deploy-one-compose-project-per-stack-with-ansible.md)), Telegraf reaches InfluxDB
 directly on `monitoring-net`, runs unprivileged as a dedicated non-root uid with narrow read-only host mounts, it
 reaches Docker through the stack's own filtering socket proxy (`DOCKER_HOST`, D13(a)) with no socket mounted
-and no Docker group ID, Telegraf reports the age of
-`/var/lib/home-server/last-success`, and Grafana's and InfluxDB's UIs are reached only at home or over
-WireGuard, through Traefik on plain HTTP with their own logins and no Authelia (D12(a)).
+and no Docker group ID, Telegraf reports the age of the full run's stamp
+`/var/lib/home-server/last-full-success` (#28) and an alert fires when it is older than about 26 hours, and
+Grafana's and InfluxDB's UIs are reached only at home or over WireGuard, through Traefik on plain HTTP with their own logins and no Authelia (D12(a)).
 
 ## Scope
 
 | | In scope | Out of scope |
 |---|---|---|
 | Services | `influxdb`, `telegraf`, `grafana`, `speedtest-tracker` at the old pinned tags, now with digests; the stack's own filtering Docker socket proxy for Telegraf (D13(a)) | Grafana dashboards (config data) |
-| Files | `stacks/monitoring/telegraf/telegraf.conf` (the old one, output URL changed, `HOST_PROC`/`HOST_SYS` paths, one input for the last-success stamp) | |
+| Files | `stacks/monitoring/telegraf/telegraf.conf` (the old one, output URL changed, `HOST_PROC`/`HOST_SYS` paths, one input for the full run's success stamp, `last-full-success`) | |
 | Mounts | `${APPDATA}/<path>` per the design's [appdata layout](../docs/design/compose-stacks.md#appdata-layout) (`influxdb2`, `influxdb2-config`, `grafana`, `speedtest`); host paths only from the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist): `HOST_PROC`, `HOST_SYS`, `HOST_OS_RELEASE`, `LAST_SUCCESS_FILE`, `HOST_ROOTFS` only if the disk input needs it (this PRD says why), and `DOCKER_SOCKET` (mounted by the socket proxy only) | Telegraf's `privileged` (dropped) |
 | Networks | `monitoring-net` and `proxy-net` (speedtest-tracker) as external; the stack's own `internal: true` network that only the socket proxy and Telegraf join | A network shared with the proxy stack's socket proxy (no cross-stack dependency, ADR 0011) |
 | Variables | `.env`: `TZ`, `APPDATA`, `PUID`, `PGID`, `TELEGRAF_UID` and `TELEGRAF_GID` (unless the image's own `telegraf` user is used), `HOME_DOMAIN`, `HOST_PROC`, `HOST_SYS`, `HOST_OS_RELEASE`, `HOST_ROOTFS` (if kept), `DOCKER_SOCKET`, `DOCKER_HOST` (the stack's socket proxy's `tcp://` address), `LAST_SUCCESS_FILE`, `INFLUXDB_USER`, `INFLUXDB_PASSWORD` (secret), `TELEGRAF_INFLUXDB_TOKEN` (secret), `TELEGRAF_INFLUXDB_ORG`, `TELEGRAF_INFLUXDB_BUCKET`, the `SPEEDTEST_MAIL_*` values (password secret), `SPEEDTEST_APP_KEY` (secret) | The unused `TELEGRAF_DB_PASSWORD` and `PIHOLE_PASSWORD` (the latter a dummy value in the old repository's history: nothing to rotate) |
@@ -58,8 +58,11 @@ WireGuard, through Traefik on plain HTTP with their own logins and no Authelia (
   lists here the volumes the pinned image declares (its `Config.Volumes`), each the target of one of them.
 - [ ] Then every secret whose image reads it from a file is passed as a file, not an environment variable.
 - [ ] Then `telegraf.conf`'s InfluxDB output URL is `http://influxdb:8086`.
-- [ ] Then `telegraf.conf` has a file-age input on the last-success stamp, mounted read-only from
-  `${LAST_SUCCESS_FILE}`.
+- [ ] Then `telegraf.conf` has a file-age input on the full run's success stamp,
+  `/var/lib/home-server/last-full-success` (written by the daily full run on its own success only, #28),
+  mounted read-only from `${LAST_SUCCESS_FILE}`, and an alert fires when the stamp is older than about 26 hours
+  (the daily run plus slack for the run's length and the timers' delays), so a failed full run stays visible
+  after a later incremental run succeeds (that run updates only `last-success`, which monitoring does not read).
 - [ ] Then Grafana, InfluxDB and speedtest-tracker are routed by Traefik only on the HTTP entrypoint, on
   names under `${HOME_DOMAIN}`, with the proxy stack's `home-only` middleware and without Authelia (D12(a),
   the [exposure model](../docs/design/security-model.md#exposure)); none is on the HTTPS entrypoint; and they
@@ -74,7 +77,7 @@ WireGuard, through Traefik on plain HTTP with their own logins and no Authelia (
   Docker endpoint is `${DOCKER_HOST}` and it mounts no socket.
 - [ ] Given the `compose_stacks` scenario with the stack enabled, then its `.env` holds exactly the variables
   above, mode `0600`.
-- [ ] The maintainer's apply: Grafana shows the host's metrics and the last-success age, at home and over the
+- [ ] The maintainer's apply: Grafana shows the host's metrics and the full run's success-stamp age, at home and over the
   VPN, and none of the stack's names answers from the internet.
 
 ## Milestones
@@ -97,8 +100,11 @@ WireGuard, through Traefik on plain HTTP with their own logins and no Authelia (
 - The socket proxy's path rules are anchored at both ends, allow the optional `/v1.NN` prefix and match the
   path after normalisation (no `..` or `//` route to `archive`); the refusal checks include the versioned
   form (`/v1.47/containers/{id}/archive`).
-- The last-success stamp is a single-file bind mount, which keeps the old inode if the file is replaced by a
-  rename: the backup writes it in place, or the scenario asserts the metric updates.
+- The full run's success stamp (`last-full-success`) is a single-file bind mount, which keeps the old inode if
+  the file is replaced by a rename, and the pull role does replace it so (a `.new` file moved into place with
+  `mv -f`): this PRD either mounts the stamp's folder `/var/lib/home-server` read-only instead (its checkout
+  is root's, mode `0700`, so Telegraf's uid reads only the stamps), or its scenario asserts the metric updates
+  after the stamp is replaced.
 - Home Assistant's InfluxDB variables (`HA_INFLUXDB_BUCKET`, `HA_INFLUXDB_ORG`, `HA_INFLUXDB_TOKEN`) are in
   the old `.env-example` and the live `.env` (the maintainer's inventory of the mini-PC), but the Compose
   file passes them to no service: Home Assistant's InfluxDB settings, if any, are in its own config data

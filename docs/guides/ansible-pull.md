@@ -15,8 +15,8 @@ design is in [the design](../design/ansible-pull-flow.md#the-ansible-pull-flow).
 | `home-server-pull-full.service` | From its timer, or by hand | The same run without `--only-if-changed`, which puts back anything that drifted |
 | `home-server-pull-failure.service` | When either run fails | Runs `pull_notify_command` (mail to root by default, through `mailutils`, which the `packages` role installs, #6) with the failed unit's name and the last 50 lines of its journal on its standard input |
 
-Each successful run writes the time to `/var/lib/home-server/last-success` (root, mode `0644`), which
-monitoring reads. A run may take up to `pull_run_timeout` (2 hours by default), waiting for the lock included.
+Each successful run writes the time to `/var/lib/home-server/last-success` (root, mode `0644`), and the full
+run, on its own success only, to `/var/lib/home-server/last-full-success` too, which monitoring reads. A run may take up to `pull_run_timeout` (2 hours by default), waiting for the lock included.
 
 A merged PR reaches the host within about half an hour. Both services take the same lock
 (`flock /run/home-server/pull.lock`, in a folder only root can write), so when one fires while the other
@@ -34,6 +34,7 @@ systemctl start home-server-pull-full    # apply now, whatever changed
 journalctl -u home-server-pull -u home-server-pull-full -n 100   # the last runs' output
 systemctl list-timers 'home-server-*'    # when the next runs are
 cat /var/lib/home-server/last-success    # when a run last succeeded
+cat /var/lib/home-server/last-full-success    # when the full run last succeeded
 ```
 
 ## When a run fails

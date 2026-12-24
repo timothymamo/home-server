@@ -79,9 +79,14 @@ class Connection(ConnectionBase):
         super().put_file(in_path, out_path)
         if not os.path.isfile(in_path):
             raise AnsibleFileNotFound(f"file or module does not exist: {in_path}")
+        # An empty file is created without reading standard input: `nerdctl exec -i` passes the end of its
+        # input on only after some data, so a cat given none waits for ever (copy with content: "").
+        command = "cat > " + shlex.quote(out_path)
+        if os.path.getsize(in_path) == 0:
+            command = ": > " + shlex.quote(out_path)
         with open(in_path, "rb") as source:
             process = subprocess.run(
-                self._exec_argv("cat > " + shlex.quote(out_path)),
+                self._exec_argv(command),
                 stdin=source,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

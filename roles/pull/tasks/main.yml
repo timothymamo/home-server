@@ -12,15 +12,23 @@
       - pull_repo_url | length > 0
       - pull_ref == 'main' or pull_ref is match('^[0-9a-f]{40}$')
       - pull_playbook is match('^playbooks/[A-Za-z0-9_.-]+\.yml$')
-      - pull_interval | string | length > 0
-      - pull_full_run_time is match('^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$')
-      - pull_run_timeout | string | length > 0
+      - pull_interval | string is match(pull_time_span_pattern)
+      - pull_full_run_time | string is match('^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$')
+      - pull_run_timeout | string is match(pull_time_span_pattern)
       - pull_notify_command | length > 0
       - "\"'\" not in pull_notify_command"
+      # systemd reads the command inside a quoted ExecStart= argument: no line break or backslash, and every %
+      # or $ doubled (%% or $$), so systemd expands no specifier or variable of its own in it.
+      - pull_notify_command is not search('[\r\n\\\\]')
+      - pull_notify_command | regex_replace('%%|\$\$', '') is not search('[%$]')
     fail_msg: >-
-      pull: pull_ref must be main or a full commit SHA (never a tag), pull_full_run_time HH:MM:SS, and
-      pull_notify_command non-empty without a single quote
+      pull: pull_ref must be main or a full commit SHA (never a tag), pull_playbook a playbook under playbooks/,
+      pull_interval and pull_run_timeout systemd time spans (30min, 2h, 1h 30min), pull_full_run_time HH:MM:SS,
+      and pull_notify_command non-empty, on one line, without a single quote or backslash, and with every % or $
+      written %% or $$
     quiet: true
+  vars:
+    pull_time_span_pattern: '^[0-9]+(us|ms|sec|s|min|m|hr|h|d|w)?( [0-9]+(us|ms|sec|s|min|m|hr|h|d|w)?)*$'
 
 - name: Create the root-only configuration folder
   ansible.builtin.file:
@@ -60,6 +68,28 @@
     src: /etc/home-server/pull.env
   register: pull_env_current
   when: pull_env_stat.stat.exists
+
+# A ref or playbook already in pull.env is kept, so it is checked first, as pull_ref and pull_playbook are.
+- name: Check the ref and playbook already in pull.env
+  ansible.builtin.assert:
+    that:
+      - >-
+        pull_env_kept_ref | length == 0
+        or pull_env_kept_ref[-1] == 'main'
+        or pull_env_kept_ref[-1] is match('^[0-9a-f]{40}$')
+      - >-
+        pull_env_kept_playbook | length == 0
+        or pull_env_kept_playbook[-1] is match('^playbooks/[A-Za-z0-9_.-]+\.yml$')
+    fail_msg: >-
+      pull: HOME_SERVER_REF in /etc/home-server/pull.env must be main or a full 40-character commit SHA, never a
+      tag or a short SHA (D4), and HOME_SERVER_PLAYBOOK a playbook under playbooks/; found
+      ref {{ pull_env_kept_ref[-1] | default('(none)') }} and
+      playbook {{ pull_env_kept_playbook[-1] | default('(none)') }}
+    quiet: true
+  vars:
+    pull_env_text: "{{ pull_env_current.content | default('') | b64decode }}"
+    pull_env_kept_ref: "{{ pull_env_text | regex_findall('(?m)^HOME_SERVER_REF=(.*?)\\s*$') }}"
+    pull_env_kept_playbook: "{{ pull_env_text | regex_findall('(?m)^HOME_SERVER_PLAYBOOK=(.*?)\\s*$') }}"
 
 - name: Write the repository to pull.env
   ansible.builtin.lineinfile:

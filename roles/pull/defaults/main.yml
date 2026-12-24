@@ -27,5 +27,6 @@ pull_run_timeout: 2h
 # The command home-server-pull-failure.service runs when a pull service fails (D11: mail, through mailutils,
 # which the packages role installs, #6). It reads the message on its standard input: the failed unit's name
 # and the end of its journal. It runs as root through /bin/sh inside a single-quoted systemd argument: no
-# single quote in it, and a literal % or $ is written %% or $$.
+# single quote, backslash or line break in it, and a literal % or $ is written %% or $$ (the role refuses any
+# other % or $, which systemd would expand itself).
 pull_notify_command: '/usr/bin/mail -s "home-server: an ansible-pull run failed" root'

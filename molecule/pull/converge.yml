@@ -11,6 +11,12 @@
   gather_facts: false
   vars:
     pull_env_fixture_dir: /var/tmp/pull-env-fixture
+    pull_age_key_target: /var/tmp/pull-age-key-target
+    pull_age_key_kind_cases:
+      - name: symlink
+        kind: symlink
+      - name: directory
+        kind: directory
     pull_env_comment_blank: |
       HOME_SERVER_REPO=https://example.com/example/home-server.git
       # a comment line
@@ -196,6 +202,31 @@
         mode: "0644"
       changed_when: false
       when: not pull_age_key_probe.stat.exists
+
+    # --- A symlink or a directory at /etc/home-server/age.key: the pull role must refuse it with a message
+    # naming the path and leave it (and a symlink's target) unchanged; the regular key is restored after each
+    # case, so the rest of the scenario and the idempotence converge see the same starting state. ---
+    - name: The pull role refuses each non-regular age key path
+      ansible.builtin.include_tasks: tasks/age_key_kind_case.yml
+      loop: "{{ pull_age_key_kind_cases }}"
+      loop_control:
+        loop_var: pull_age_key_kind_case
+        label: "{{ pull_age_key_kind_case.name }}"
+
+    - name: The pull role refuses a symlink or directory at the age key path and leaves it unchanged
+      ansible.builtin.assert:
+        that:
+          - item.value.rejected | bool
+          - item.value.failed_task == "Check that the host's age identity is a regular file"
+          - "'/etc/home-server/age.key' in item.value.error"
+          - item.value.unchanged | bool
+          - item.value.target_unchanged | bool
+        fail_msg: >-
+          the pull role must refuse a {{ item.key }} at /etc/home-server/age.key with a message naming the
+          path, leave it and any symlink target unchanged, and never read or rewrite it
+      loop: "{{ pull_age_key_kind_results | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
 
     - name: The pull role refuses each zero pull_run_timeout
       ansible.builtin.include_tasks: tasks/zero_timeout_case.yml

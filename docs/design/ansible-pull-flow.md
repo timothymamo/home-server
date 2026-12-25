@@ -21,11 +21,12 @@ how it runs. The user guide [How ansible-pull runs](../guides/ansible-pull.md) i
    and that the script's `sha256sum` equals that of `git show <sha>:bootstrap/bootstrap.sh`, reads it, and
    runs it as root. Never pipe it from the network into a shell (the old setup's `wget -O - ... | bash`).
 3. **First step, `bootstrap.sh`:** it sets `umask 077` before it writes anything and checks
-   `/etc/home-server/pull.env`, if the maintainer wrote one, against its grammar. If `/etc/home-server/age.key`
-   is already there (the copy of a reinstall), it checks, before it installs anything, that it is a regular
-   file (not a symlink or a folder) owned by root with mode `0400`, in `/etc/home-server` owned by root with
-   mode `0700`, and refuses with a message naming what to fix otherwise; it never changes or overwrites it.
-   It then installs `git`, `python3-venv`, `curl` and Debian's `age` with apt, and `sops` from its GitHub
+   `/etc/home-server/pull.env`, if the maintainer wrote one, against its grammar. Before any command runs, it
+   checks `/etc/home-server` when it is there, with or without a key: a folder (not a symlink) owned by root
+   with mode `0700`; `/etc/home-server/age.key` when it is there (the copy of a reinstall): a regular file
+   (not a symlink or a folder) owned by root with mode `0400`; and `/usr/local/bin/sops` when it is there: a
+   regular file, never a folder or a symlink (not followed). It refuses with a message naming what to fix
+   otherwise, and never changes or overwrites any of them. It then installs `git`, `python3-venv`, `curl` and Debian's `age` with apt, and `sops` from its GitHub
    release, pinned by version and by the SHA-256 of the binary for the host's architecture, checked with
    `sha256sum -c` before it is installed as `/usr/local/bin/sops` (root, mode `0755`). It clones the
    repository into ansible-pull's checkout at the ref `pull.env` pins, or `main`, creates
@@ -38,6 +39,8 @@ how it runs. The user guide [How ansible-pull runs](../guides/ansible-pull.md) i
    the script never reads a key from the terminal or its arguments, and never sends the key anywhere: the
    backup copy in 1Password is the maintainer's step (A6, [secrets](secrets.md)). The identity is X25519:
    Debian 13's `age` (1.2.1) cannot generate a post-quantum one ([PRD #8](../../prds/8-secrets-backend.md)).
+   On a rerun with a valid key there, it keeps the key and prints its public key again, from the key file's
+   `# public key:` comment line (never the key), with the reminder of step 5's backup and registration.
 5. It writes `/etc/home-server/pull.env`, root's, mode `0644`, with three keys: `HOME_SERVER_REPO` (always),
    and `HOME_SERVER_REF=main` and `HOME_SERVER_PLAYBOOK=playbooks/site.yml` where the file has none, so a pin
    or a reinstall's host playbook is kept; and **stops**, before any run that decrypts. With a new age

@@ -221,26 +221,30 @@ check_pull_env() {
   done <"${pull_env}"
 }
 
-# Checks the host's age identity when there is one (the maintainer's copy of a reinstall, or one a first step
-# generated): a regular file, not a symlink or anything else, owned by root:root with mode 0400, in
-# /etc/home-server, a folder owned by root with mode 0700. Refuses anything else with a message naming the path
-# and what to fix, and changes nothing: neither the key nor the folder, so the maintainer sees what was wrong.
-# Runs before anything is installed. Reads the file's metadata only, never the key.
+# Checks /etc/home-server when it is there, with or without a key in it: a folder, not a symbolic link or
+# anything else, owned by root with mode 0700. Then the host's age identity when there is one (the maintainer's
+# copy of a reinstall, or one a first step generated): a regular file, not a symlink or anything else, owned by
+# root:root with mode 0400. Refuses anything else with a message naming the path and what to fix, and changes
+# nothing: neither the key nor the folder, so the maintainer sees what was wrong. Runs before any command does.
+# Reads metadata only, never the key.
 check_age_key() {
   local meta owner group mode
-  if [ ! -e "${age_key}" ] && [ ! -L "${age_key}" ]; then
+  if [ ! -e "${config_dir}" ] && [ ! -L "${config_dir}" ]; then
     return 0
   fi
   if [ -L "${config_dir}" ] || [ ! -d "${config_dir}" ]; then
     die "${config_dir} must be a folder owned by root with mode 0700, not a symbolic link or a file:" \
-      "correct it, then run this again (${age_key} is left as it is)"
+      "correct it, then run this again (nothing was changed)"
   fi
   meta="$(stat -c '%u %a' -- "${config_dir}")" || die "cannot read ${config_dir}"
   read -r owner mode <<<"${meta}"
   if [ "${owner}" != 0 ] || [ "${mode}" != 700 ]; then
     die "${config_dir} is owned by uid ${owner} with mode ${mode}: it must be owned by root with mode 0700" \
       "(chown root:root ${config_dir}; chmod 0700 ${config_dir}), then run this again" \
-      "(${age_key} is left as it is)"
+      "(nothing was changed)"
+  fi
+  if [ ! -e "${age_key}" ] && [ ! -L "${age_key}" ]; then
+    return 0
   fi
   if [ -L "${age_key}" ]; then
     die "${age_key} is a symbolic link: it must be a regular file holding the host's age identity, owned by" \
@@ -261,6 +265,21 @@ check_age_key() {
   fi
 }
 
+# Refuses /usr/local/bin/sops when it is there and is not a regular file: a directory, a symbolic link (never
+# followed, whatever it points at) or anything else. Why: install_sops would keep or replace what is there, and
+# mv onto a directory moves the download into it and reports success. Runs before any command does, and
+# changes nothing.
+check_sops_bin() {
+  if [ -L "${sops_bin}" ]; then
+    die "${sops_bin} is a symbolic link: it must be the sops binary itself, a regular file; remove the link" \
+      "(rm ${sops_bin}), then run this again, which installs the pinned sops there"
+  fi
+  if [ -e "${sops_bin}" ] && [ ! -f "${sops_bin}" ]; then
+    die "${sops_bin} is not a regular file (a directory or another kind of file): it must be the sops binary;" \
+      "move it out of the way, then run this again, which installs the pinned sops there"
+  fi
+}
+
 # Installs sops from its GitHub release, the version and SHA-256 pinned above for the host's architecture: the
 # download is checked with sha256sum -c before it is installed, and one that does not match is removed and
 # installs nothing. A sops already installed that matches the pin is kept.
@@ -278,6 +297,7 @@ install_sops() {
       ;;
     *) die "no sops binary is pinned for this machine's architecture (${machine}): only amd64 and arm64" ;;
   esac
+  check_sops_bin
   if [ -f "${sops_bin}" ] && [ ! -L "${sops_bin}" ] &&
     printf '%s  %s\n' "${sha}" "${sops_bin}" | sha256sum -c --strict --status - 2>/dev/null; then
     say "sops ${sops_version} is installed at ${sops_bin}"
@@ -322,6 +342,7 @@ generate_age_key() {
 prepare() {
   check_pull_env
   check_age_key
+  check_sops_bin
 
   say "installing git, python3-venv, curl and age"
   # apt and dpkg keep the caller's umask: under 077 the packages' maintainer scripts (the CA bundle, ldconfig's
@@ -382,17 +403,29 @@ prepare() {
   fi
   say "wrote ${pull_env}; stopping before any ansible-pull run."
   if [ "${new_identity}" -eq 1 ]; then
-    # The public key alone, from the comment line age-keygen writes above the key: the key line is never
-    # printed.
     say "the host's new age identity is in ${age_key}; its public key:"
-    LC_ALL=C grep -a -m 1 -E '^# public key: age1[0-9a-z]+$' "${age_key}" | cut -d' ' -f4 ||
+    print_public_key ||
       die "cannot find the public key in ${age_key}'s comment; it is printed above (Public key: ...)"
     say "next (docs/guides/bootstrap-a-host.md, step 6): store a copy of it in your 1Password, streamed over" \
       "ssh, and check the copy; then register this public key in .sops.yaml, re-encrypt and merge;" \
       "then run: bash $0 --pull"
   else
-    say "next: run bash $0 --pull   (a reinstall: bash $0 --pull --host-only)"
+    # A rerun (a first step that stopped part way, or a reinstall with the maintainer's copy): the key is kept,
+    # and its public key and step 6 are repeated, since the first run's output may be gone.
+    say "the host's age identity in ${age_key} is kept; its public key:"
+    print_public_key ||
+      say "(${age_key} has no '# public key:' comment line; the key is left as it is)"
+    say "next: if this public key is not yet in .sops.yaml (a new host; docs/guides/bootstrap-a-host.md," \
+      "step 6): store a copy of the identity in your 1Password, streamed over ssh, and check the copy; then" \
+      "register the public key in .sops.yaml, re-encrypt and merge; then run: bash $0 --pull." \
+      "A reinstall whose key is registered already: bash $0 --pull --host-only"
   fi
+}
+
+# Prints the host's public key alone, from the comment line age-keygen writes above the key: the key line is
+# never printed or read into the shell. Fails when there is no such line.
+print_public_key() {
+  LC_ALL=C grep -a -m 1 -E '^# public key: age1[0-9a-z]+$' "${age_key}" | cut -d' ' -f4
 }
 
 # The second step: the first ansible-pull run, as a transient unit with the pull services' properties.

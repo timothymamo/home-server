@@ -103,19 +103,31 @@ came with [#5](../../prds/5-bootstrap-and-ansible-pull.md), and its key step (st
 4. It sets `umask 077` before it writes anything, so no key file can ever exist with wider permissions. It
    never reads a key from the terminal or its arguments, never asks you to paste one, and never sends the key
    anywhere.
-   - If `/etc/home-server/age.key` is there (your copy of a reinstall), it checks, before it installs
-     anything, that it is a regular file (not a symlink or a folder) owned by root with mode `0400`, in
-     `/etc/home-server` owned by root with mode `0700`. If not, it stops with a message naming the path and
-     what to fix (it changes neither: fix them yourself, for example `chown root:root` and `chmod 0400` on the
-     key, `chmod 0700` on the folder, then run it again). It never overwrites the key.
-   - If not (a new host), it generates the host's age identity there with
+   Before it runs any command, it checks what is already there, and stops with a message naming the path and
+   what to fix if anything is wrong. It changes nothing it refuses: fix it yourself, then run it again.
+   - If `/etc/home-server` is there, with or without a key in it, it must be a folder (not a symlink or a
+     file) owned by root with mode `0700` (`chown root:root` and `chmod 0700` on it).
+   - If `/etc/home-server/age.key` is there (your copy of a reinstall), it must be a regular file (not a
+     symlink or a folder) owned by root with mode `0400` (`chown root:root` and `chmod 0400` on it). It never
+     overwrites the key.
+   - If `/usr/local/bin/sops` is there, it must be a regular file, not a folder or a symlink (a symlink is
+     refused whatever it points at): move it out of the way. A regular file that does not match the pinned
+     SHA-256 is replaced by the pinned release (step 3).
+
+   Then:
+   - If there is no `/etc/home-server/age.key` (a new host), it generates the host's age identity there with
      `age-keygen -o /etc/home-server/age.key` under `umask 077`, makes it root's with mode `0400`, and prints
      its **public** key (`age1...`), which you need in step 6. It is an X25519 identity: Debian 13's `age`
      cannot generate a post-quantum one ([PRD #8](../../prds/8-secrets-backend.md#decisions-and-open-questions)).
+   - If the key is there and valid, it keeps it and prints its public key again, from the key file's
+     `# public key:` comment line (never the key itself), with a reminder of step 6: a run that stopped part
+     way, after it generated the key, can lose the first run's output, and the key it keeps is the one to back
+     up and register. A reinstall whose key is already a recipient skips step 6.
 5. It writes `/etc/home-server/pull.env` (`HOME_SERVER_REPO`, and `HOME_SERVER_REF=main` and
    `HOME_SERVER_PLAYBOOK=playbooks/site.yml` where the file has none: a pin you wrote there is kept) and
    **stops**, before any `ansible-pull` run. Nothing has decrypted yet.
-6. With a newly generated age identity only. Do these in order: the backup first, so that the identity the
+6. With a newly generated age identity only (on a rerun, the one the first run generated and this run kept).
+   Do these in order: the backup first, so that the identity the
    encrypted files are re-encrypted to is never one you could lose.
 
    1. **Back it up.** Store a copy of the private key in your 1Password, streamed from the host over `ssh`

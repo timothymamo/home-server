@@ -86,6 +86,31 @@
       loop_control:
         label: "{{ item.item.path }}"
 
+    - name: Stat and read /etc/home-server/age.key
+      ansible.builtin.stat:
+        path: /etc/home-server/age.key
+      register: verify_age_key_stat
+
+    - name: Read /etc/home-server/age.key
+      ansible.builtin.slurp:
+        src: /etc/home-server/age.key
+      register: verify_age_key_slurp
+
+    - name: The pull role keeps the age key a root-owned 0400 regular file with its content unchanged
+      ansible.builtin.assert:
+        that:
+          - verify_age_key_stat.stat.exists
+          - verify_age_key_stat.stat.isreg
+          - verify_age_key_stat.stat.uid == 0
+          - verify_age_key_stat.stat.gid == 0
+          - verify_age_key_stat.stat.mode == "0400"
+          - >-
+            (verify_age_key_slurp.content | b64decode)
+            == "AGE-SECRET-KEY-PLACEHOLDER\n"
+        fail_msg: >-
+          the pull role must keep /etc/home-server/age.key a root-owned regular file with mode 0400 and its
+          content unchanged, and never overwrite it
+
     - name: Find everything under /opt/home-server
       ansible.builtin.find:
         paths: /opt/home-server

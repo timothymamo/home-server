@@ -151,6 +151,52 @@
         fail_msg: >-
           the pull role must accept pull_interval=1h30min in its variable check
 
+    # --- The age identity: the role must not create /etc/home-server/age.key when it is absent, and when the
+    # maintainer or bootstrap.sh placed one there (with a wider mode, 0644), it must keep it a root-owned 0400
+    # regular file with its content unchanged. The probe runs once per scenario; the idempotence converge finds
+    # the marker and leaves the age key alone, so every task reports no change. ---
+    - name: Check whether the age key probe already ran
+      ansible.builtin.stat:
+        path: /var/tmp/pull-age-key-probe
+      register: pull_age_key_probe
+      changed_when: false
+
+    - name: Stat /etc/home-server/age.key after the pull role ran with none seeded
+      ansible.builtin.stat:
+        path: /etc/home-server/age.key
+      register: pull_age_key_absent_stat
+      changed_when: false
+      when: not pull_age_key_probe.stat.exists
+
+    - name: The pull role does not create /etc/home-server/age.key when it is absent
+      ansible.builtin.assert:
+        that:
+          - not pull_age_key_absent_stat.stat.exists
+        fail_msg: >-
+          the pull role must not create /etc/home-server/age.key when it is absent; bootstrap.sh generates it
+          or the maintainer copies it there
+      when: not pull_age_key_probe.stat.exists
+
+    - name: Seed a made-up age key with a wrong mode before the next pull role run
+      ansible.builtin.copy:
+        content: "AGE-SECRET-KEY-PLACEHOLDER\n"
+        dest: /etc/home-server/age.key
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+      when: not pull_age_key_probe.stat.exists
+
+    - name: Mark the age key probe as done
+      ansible.builtin.copy:
+        content: "done\n"
+        dest: /var/tmp/pull-age-key-probe
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+      when: not pull_age_key_probe.stat.exists
+
     - name: The pull role refuses each zero pull_run_timeout
       ansible.builtin.include_tasks: tasks/zero_timeout_case.yml
       loop:

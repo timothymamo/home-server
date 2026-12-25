@@ -270,7 +270,7 @@ holds, decisions and the unit branches of waiting PRs). The skill refers to thes
 |---|---|
 | Orchestration | `home-server` |
 | CLI | `~/.local/bin/dot-agent-deck` |
-| Unit limit | 3 running units (2 when the VM has 8 GiB or less): a unit is closed once its PR is verified and reported ready |
+| Unit limit | By the VM's size, the most that both its CPUs (`nproc`) and its memory reach: 1 running unit, 2 from 5 CPUs and 10 GiB, 3 from 8 CPUs and 16 GiB, 4 from 10 CPUs and 20 GiB, never more than 4 (`free -g` prints the memory's total just under it: 9 for 10 GiB; read both at a session's start and when the maintainer says the VM was resized): a unit is closed once its PR is verified and reported ready |
 | Review limit | 10 PRs waiting for the maintainer's review or merge from 09:30 until 20:00, 20 from 20:00 until 09:30 (the local clock of the machine the deck runs on; counted as the sentence below the table says), not counting Renovate's PRs (author `app/renovate`; their label `dependencies` alone excludes nothing) or, with the release App, release-please's release PR (author `app/home-server-release`, head branch `release-please--branches--*` and label `autorelease: pending`, never the label alone) |
 | Checks on a merged scratch tree | `make check` |
 | Maintainer notes directory | `.notes/` in the repository root (git-ignored) |

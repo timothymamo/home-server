@@ -10,10 +10,6 @@ the skill names (`<cli>`, `<unit limit>`, `<review limit>`, `<notes dir>`, ...) 
   (root-owned). The skill's "Notify the maintainer" section says when to call it; never read its files or
   run it with `on`, `off`, `send` or `test`.
 
-## Units
-
-- One unit runs at a time, whatever `<unit limit>` allows.
-
 ## After a merge
 
 - When the maintainer says a PR merged, first check that it did (`gh pr view <n> --json state` shows

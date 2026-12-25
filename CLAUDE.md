@@ -75,7 +75,8 @@ make help              # every target
 `make test` is the only way Ansible runs here, and only against molecule's containers (Project rules below):
 nerdctl starts them in the VM, docker in CI. The tools are the ones `tools/requirements.txt` pins, with every
 dependency, by version and SHA-256; the VM and CI install from that file, and nothing is fetched when a target
-runs except the container image `molecule/driver/Containerfile` pins by digest.
+runs except the container image `molecule/driver/Containerfile` pins by digest and the hash-pinned wheels of
+`bootstrap/requirements-host.txt`, which `make check` downloads to check them, installing nothing.
 
 ## Testing
 
@@ -97,8 +98,10 @@ runs except the container image `molecule/driver/Containerfile` pins by digest.
 
 The project's own rules, which the general rules below do not cover:
 
-- **Never commit real data.** Data from real systems stays out of git. Fixtures are sanitised (`192.0.2.0/24`,
-  `example.com`).
+- **Never commit real data in plain text.** Data from real systems stays out of git, but encrypted: real values
+  and secrets are committed only encrypted with SOPS in a `*.sops.yaml` file, by the maintainer in commits of
+  their own, never by an agent ([ADR 0015](docs/adr/0015-keep-the-real-host-values-with-the-secrets.md)).
+  Fixtures are sanitised (`192.0.2.0/24`, `example.com`).
 - **Never run a playbook against a real host.** Agents run Ansible only through molecule (`make test`), whose
   instances are containers in the VM. Never run `ansible-playbook`, `ansible`, `ansible-pull` or
   `ansible-console` yourself, with any inventory, and never point molecule or an inventory at a machine that is

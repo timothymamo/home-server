@@ -153,6 +153,11 @@
     mode: "0644"
   notify: Rebuild the console's cached keymap
 
+# The rebuild runs now, not at the end of the play: a later task that fails would drop the notification, and the
+# next run, finding /etc/default/keyboard already written, would never rebuild the cached keymap (#45).
+- name: Rebuild the cached keymap before any later task can fail
+  ansible.builtin.meta: flush_handlers
+
 - name: Enable the periodic unattended upgrades
   ansible.builtin.copy:
     src: 20auto-upgrades

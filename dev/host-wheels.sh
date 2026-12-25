@@ -12,8 +12,10 @@
 #
 # This download from PyPI is the one fetch the script makes, and it needs it: only PyPI's index says which
 # wheels a release has. What it fetches is exactly the files the requirements pin by SHA-256. pip runs with
-# --isolated and PyPI's index named, so no pip configuration file or PIP_* variable changes where it fetches
-# from or whether it checks TLS.
+# PyPI's index named, --isolated (which ignores the PIP_* variables and the user's configuration file) and
+# PIP_CONFIG_FILE=/dev/null (with which pip loads no configuration file at all: not the global ones, such as
+# /etc/pip.conf, nor the virtual environment's), so no pip configuration file or PIP_* variable changes where it
+# fetches from or whether it checks TLS.
 #
 # Usage, from the repository root:
 #   dev/host-wheels.sh [requirements file]   (make check, through make host-wheels-check; the file defaults to
@@ -52,7 +54,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
 
 echo "host-wheels: resolving ${requirements} for CPython ${python_version} on Linux x86_64, wheels only"
-if ! "${python}" -m pip download --isolated --index-url https://pypi.org/simple \
+if ! PIP_CONFIG_FILE=/dev/null "${python}" -m pip download --isolated --index-url https://pypi.org/simple \
   --quiet --disable-pip-version-check --no-input \
   --python-version "${python_version}" --implementation cp \
   --abi "${abi}" --abi abi3 --abi none "${platforms[@]}" \

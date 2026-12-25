@@ -1,0 +1,29 @@
+---
+# One users failure case: apply the role with users_appdata_group naming a group the appdata group must not be
+# (docker or the service account's group) and record the refusal and message.
+- name: Check the users role refuses a forbidden appdata group
+  block:
+    - name: Apply the users role with users_appdata_group naming a forbidden group
+      ansible.builtin.include_role:
+        name: users
+      vars:
+        users_appdata_group: "{{ users_forbidden_appdata.group }}"
+        users_appdata_gid: "{{ users_forbidden_appdata.gid }}"
+
+    - name: Record that the users role accepted a forbidden appdata group
+      ansible.builtin.set_fact:
+        users_forbidden_appdata_rejected: false
+  rescue:
+    - name: Record that the users role rejected a forbidden appdata group
+      ansible.builtin.set_fact:
+        users_forbidden_appdata_rejected: true
+        users_forbidden_appdata_error: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: The users role rejects a forbidden appdata group with a message naming it
+  ansible.builtin.assert:
+    that:
+      - users_forbidden_appdata_rejected | default(false) | bool
+      - users_forbidden_appdata.group in (users_forbidden_appdata_error | default(''))
+    fail_msg: >-
+      the users role must fail with an assert message naming {{ users_forbidden_appdata.group }} when
+      users_appdata_group names it; error: {{ users_forbidden_appdata_error | default('') }}

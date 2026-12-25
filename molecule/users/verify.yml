@@ -296,3 +296,13 @@
       loop_control:
         loop_var: users_forbidden_group
         label: "{{ users_forbidden_group }}"
+
+    - name: Check the users role refuses a users_appdata_group naming docker or the service group
+      ansible.builtin.include_tasks:
+        file: tasks/forbidden_appdata_group_case.yml
+      loop:
+        - { group: docker, gid: 2002 }
+        - { group: "{{ users_service_name }}", gid: "{{ users_appdata_gid }}" }
+      loop_control:
+        loop_var: users_forbidden_appdata
+        label: "{{ users_forbidden_appdata.group }}"

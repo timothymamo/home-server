@@ -20,18 +20,30 @@ how it runs. The user guide [How ansible-pull runs](../guides/ansible-pull.md) i
 2. The maintainer checks, in their own clone, that the commit is on `main` (`git merge-base --is-ancestor`)
    and that the script's `sha256sum` equals that of `git show <sha>:bootstrap/bootstrap.sh`, reads it, and
    runs it as root. Never pipe it from the network into a shell (the old setup's `wget -O - ... | bash`).
-3. **First step, `bootstrap.sh`:** it installs `git`, `python3-venv`, `age` and `sops` (at a pinned version
-   and checksum), creates `/opt/home-server/venv` from `bootstrap/requirements-host.txt` (ansible-core pinned
-   by hash, the version CI tests with), and installs the collections of `requirements.yml` into it.
-4. It sets `umask 077` before it writes anything secret. If `/etc/home-server/age.key` is already there (the
-   copy of a reinstall), it checks that the file is owned by root with mode `0400` in `/etc/home-server`
-   (mode `0700`), refusing otherwise, and never overwrites it. If not, on a new host, it creates the host's
-   age identity there with those modes and prints its **public** key. The key never passes through a file in
-   the repository, the terminal or a command line.
-5. It writes `/etc/home-server/pull.env` (repository URL, ref, playbook, inventory, limit) and **stops**,
-   before any run that decrypts. With a new age identity the maintainer now adds its public key to
-   `.sops.yaml` and re-encrypts (`sops updatekeys`) in a commit of their own, and merges it; with a copied
-   identity that is already a recipient there is nothing to merge.
+3. **First step, `bootstrap.sh`:** it sets `umask 077` before it writes anything and checks
+   `/etc/home-server/pull.env`, if the maintainer wrote one, against its grammar. If `/etc/home-server/age.key`
+   is already there (the copy of a reinstall), it checks, before it installs anything, that it is a regular
+   file (not a symlink or a folder) owned by root with mode `0400`, in `/etc/home-server` owned by root with
+   mode `0700`, and refuses with a message naming what to fix otherwise; it never changes or overwrites it.
+   It then installs `git`, `python3-venv`, `curl` and Debian's `age` with apt, and `sops` from its GitHub
+   release, pinned by version and by the SHA-256 of the binary for the host's architecture, checked with
+   `sha256sum -c` before it is installed as `/usr/local/bin/sops` (root, mode `0755`). It clones the
+   repository into ansible-pull's checkout at the ref `pull.env` pins, or `main`, creates
+   `/opt/home-server/venv` from `bootstrap/requirements-host.txt` (ansible-core pinned by hash, the version CI
+   tests with), and installs the collections of `requirements.yml` (`community.sops` among them) into
+   `/opt/home-server/collections`.
+4. On a new host, with no `/etc/home-server/age.key`, it generates the host's age identity there with
+   `age-keygen -o /etc/home-server/age.key` under `umask 077`, makes it root's with mode `0400`, and prints
+   its **public** key. The key never passes through the terminal, a command line or a file in the repository;
+   the script never reads a key from the terminal or its arguments, and never sends the key anywhere: the
+   backup copy in 1Password is the maintainer's step (A6, [secrets](secrets.md)). The identity is X25519:
+   Debian 13's `age` (1.2.1) cannot generate a post-quantum one ([PRD #8](../../prds/8-secrets-backend.md)).
+5. It writes `/etc/home-server/pull.env`, root's, mode `0644`, with three keys: `HOME_SERVER_REPO` (always),
+   and `HOME_SERVER_REF=main` and `HOME_SERVER_PLAYBOOK=playbooks/site.yml` where the file has none, so a pin
+   or a reinstall's host playbook is kept; and **stops**, before any run that decrypts. With a new age
+   identity the maintainer now stores its backup copy in 1Password and checks it, then adds its public key to
+   `.sops.yaml` and re-encrypts (`sops updatekeys`) in a signed commit of their own, and merges it; with a
+   copied identity that is already a recipient there is nothing to merge.
 6. **Second step, `bootstrap.sh --pull`:** it runs the first `ansible-pull` in the foreground, so the
    maintainer sees its output, but as a transient systemd unit with the same properties as the pull
    services, not as a child of the maintainer's shell:

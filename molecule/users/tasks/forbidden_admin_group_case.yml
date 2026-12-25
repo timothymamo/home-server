@@ -1,0 +1,29 @@
+---
+# One users failure case: apply the role with users_admin_groups naming a group the admin user must not be in
+# (docker or the service account's group) and record the refusal and message.
+- name: Check the users role refuses a forbidden admin group
+  block:
+    - name: Apply the users role with users_admin_groups naming a forbidden group
+      ansible.builtin.include_role:
+        name: users
+      vars:
+        users_admin_groups:
+          - "{{ users_forbidden_group }}"
+
+    - name: Record that the users role accepted a forbidden admin group
+      ansible.builtin.set_fact:
+        users_forbidden_group_rejected: false
+  rescue:
+    - name: Record that the users role rejected a forbidden admin group
+      ansible.builtin.set_fact:
+        users_forbidden_group_rejected: true
+        users_forbidden_group_error: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: The users role rejects a forbidden admin group with a message naming it
+  ansible.builtin.assert:
+    that:
+      - users_forbidden_group_rejected | default(false) | bool
+      - users_forbidden_group in (users_forbidden_group_error | default(''))
+    fail_msg: >-
+      the users role must fail with an assert message naming {{ users_forbidden_group }} when
+      users_admin_groups names it; error: {{ users_forbidden_group_error | default('') }}

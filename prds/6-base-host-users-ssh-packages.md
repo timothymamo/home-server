@@ -11,17 +11,18 @@ when a setting drifts.
 
 ## Outcome
 
-The `users`, `ssh` and `packages` roles give the host its admin user (with a password for `sudo`), an sshd
-that accepts only keys and only the listed users, and the base packages with unattended security updates,
-`rsyslog`, the time zone and the locale.
+The `users`, `ssh` and `packages` roles give the host its admin user (with a password for `sudo`, and in
+neither `docker` nor the services' group), an sshd that accepts only keys and only the listed users, and the
+base packages with unattended security updates, `rsyslog`, the time zone, time sync, the locale and the console
+keyboard.
 
 ## Scope
 
 | | In scope | Out of scope |
 |---|---|---|
-| `users` | Admin user (taken over from the installer), groups, login shell, sudoers drop-in requiring a password, password hash variable; the services' account for `PUID`/`PGID` with a fixed uid and gid (no login, no `sudo`, not in `docker`); the appdata group, with the admin user in it; locked `nologin` system accounts and groups reserving the image uids `472` and `911` ([ownership plan](../docs/design/ownership.md#accounts-and-groups)) | The shell's dotfiles (#7); the hash's real value (#8). The uid and gid numbers are decided: `2000`, `2000` and `2001` (A17) |
+| `users` | Admin user (taken over from the installer), groups (never `docker` or the services' group: refused in `users_admin_groups` and removed if the user is a member, D15, #36), login shell, sudoers drop-in requiring a password, password hash variable; the services' account for `PUID`/`PGID` with a fixed uid and gid (no login, no `sudo`, not in `docker`); the appdata group, with the admin user in it; locked `nologin` system accounts and groups reserving the image uids `472` and `911` ([ownership plan](../docs/design/ownership.md#accounts-and-groups)) | The shell's dotfiles (#7); the hash's real value (#8). The uid and gid numbers are decided: `2000`, `2000` and `2001` (A17) |
 | `ssh` | `sshd_config.d` drop-in `10-home-server.conf` (no root login, no password login, `AllowUsers`), the file the preseed first writes; authorized keys | Port knocking, 2FA |
-| `packages` | The old package list as it is (decision D7: `nfs-common`, `cifs-utils`, `rsync`, `mailutils`, `build-essential`, `vim`, `zsh` and its plugins, the font, `rsyslog`) plus the admin tools installed by hand on the old host (A12: `curl`, `wget`, `git`, `gpg`, `htop`, `traceroute`, `iperf3`, `ethtool`, `hdparm`, `usbutils`, `pciutils`, `bash-completion`, `zstd`), unattended upgrades, `rsyslog` enabled, time zone, locale; `rpcbind` and its socket disabled, and the `iperf3` server disabled (A11); the uplink's IPv6 settings | Docker (#10); starship and vim plugins (#7); `samba`, the Wi-Fi firmware, the vendor's `speedtest` CLI and DietPi's packages (dropped, A10, A12); microcode and Ethernet firmware (the installer's, A12) |
+| `packages` | The old package list as it is (decision D7: `nfs-common`, `cifs-utils`, `rsync`, `mailutils`, `build-essential`, `vim`, `zsh` and its plugins, the font, `rsyslog`) plus the admin tools installed by hand on the old host (A12: `curl`, `wget`, `git`, `gpg`, `htop`, `traceroute`, `iperf3`, `ethtool`, `hdparm`, `usbutils`, `pciutils`, `bash-completion`, `zstd`), unattended upgrades, `rsyslog` enabled, the time zone (`packages_timezone`, default `Europe/Amsterdam`), time sync (`systemd-timesyncd` installed and enabled, Debian's default servers), the locale (`packages_locale`, default `C.UTF-8`; any other locale enabled in `/etc/locale.gen` and generated only when missing), the console keyboard (`/etc/default/keyboard` from `packages_keyboard_layout`, default `nl`, and `packages_keyboard_model`, default `pc105`, through `keyboard-configuration` and `console-setup`, whose cached keymap is rebuilt when the file changes, #37); `rpcbind` and its socket disabled, and the `iperf3` server disabled (A11); the uplink's IPv6 settings | Docker (#10); starship and vim plugins (#7); `samba`, the Wi-Fi firmware, the vendor's `speedtest` CLI and DietPi's packages (dropped, A10, A12); microcode and Ethernet firmware (the installer's, A12) |
 
 ## Acceptance criteria
 
@@ -35,6 +36,10 @@ that accepts only keys and only the listed users, and the base packages with una
   assert message if a fixed uid or gid is already taken by another account or group. Whoever runs as `PUID` reads `/proc/<pid>/environ` and
   `/proc/<pid>/root` of every `PUID` container and the secret files readable by `PUID`, so the admin user
   must not be that account (keeping 1000 was the option D15 did not take).
+- [x] Then the admin user is in neither `docker` nor the services' group (`users_service_name`), also when the
+  scenario's `prepare.yml` made it a member of both before the converge (D15, #36): `sudo` with a password
+  means nothing while the admin user can run `docker` without it. Given a `users_admin_groups` that names
+  either group, the role fails before it changes anything, with an assert message naming the group.
 - [x] Then the image uids `472` and `911`, in Debian's dynamic system range, are reserved: each is a locked
   system account with a `nologin` shell and a system group of the same number (example names `img-grafana`
   and `img-lsio`), and `getent passwd 472 911` and `getent group 472 911` name only those accounts and
@@ -53,6 +58,16 @@ that accepts only keys and only the listed users, and the base packages with una
   `samba` and the vendor's `speedtest` are not in it, `rsyslog` is
   enabled, `/etc/localtime` points at `packages_timezone`, and unattended upgrades are configured for
   security updates.
+- [x] Then `packages_timezone` defaults to `Europe/Amsterdam` and the role refuses a zone that is not under
+  `/usr/share/zoneinfo`; `systemd-timesyncd` is installed and enabled, with no `NTP=` set, so it uses Debian's
+  default servers; `packages_locale` defaults to `C.UTF-8` (built into libc, set as `LANG` in
+  `/etc/default/locale`), and any other UTF-8 locale is enabled in `/etc/locale.gen` and generated only when
+  `locale -a` does not list it, a locale with a modifier (`@latin`) refused.
+- [x] Then `/etc/default/keyboard` sets `XKBLAYOUT` to `packages_keyboard_layout` (default `nl`) and
+  `XKBMODEL` to `packages_keyboard_model` (default `pc105`), `keyboard-configuration` and `console-setup` are
+  installed and no X11 server is; a change of the file runs `setupcon --save-only`, which rebuilds the cached
+  keymap under `/etc/console-setup` that `console-setup.service` loads at boot (#37), and an unchanged run
+  leaves the cache alone.
 - [x] Then `rpcbind.service` and `rpcbind.socket` are disabled and masked (or stopped and disabled, as the
   first milestone records) while `nfs-common` stays installed, and `iperf3.service`, which Debian enables
   with the package, is disabled while the `iperf3` client stays installed (A11); the scenario asserts each
@@ -75,12 +90,14 @@ that accepts only keys and only the listed users, and the base packages with una
   address: `ip -6 addr show dev <uplink> scope global`, with `<uplink>` typed as the value of
   `packages_uplink_interface` (not a shell variable, which would be empty on the host), exits with status 0
   and prints nothing (a non-zero status, such as an unknown device, is a failure, not a pass; Docker's `wg`
-  bridge has a global address by design once #11 runs).
+  bridge has a global address by design once #11 runs). `id <admin user>` names neither `docker` nor the
+  services' group.
 - [ ] The maintainer's apply, after a reboot: `sysctl net.ipv6.conf.<uplink>.accept_ra`, with `<uplink>`
   as above, exits with status 0 and prints `net.ipv6.conf.<uplink>.accept_ra = 0`, and
   `ip -6 addr show dev <uplink> scope global`, with `<uplink>` as above, exits with status 0 and prints
   nothing (an address taken by SLAAC before the key applied would survive until the reboot, so only this
-  check after it shows the key's effect).
+  check after it shows the key's effect). The console, at the host's own screen and keyboard, types with the
+  `packages_keyboard_layout` layout (`nl`) after the reboot.
 - [ ] The maintainer's apply: `ss -tulpn` shows nothing listening on port 111 (`rpcbind`), 445 or 139
   (`samba`) or 5201 (`iperf3`'s server), and `iperf3 --version` still runs (the client).
 
@@ -89,6 +106,17 @@ that accepts only keys and only the listed users, and the base packages with una
 1. [x] `packages` and `molecule/packages/`; records which DHCP client the preseed installs (below).
 2. [x] `users` and `molecule/users/`.
 3. [x] `ssh` and `molecule/ssh/` (after `users`: `AllowUsers` names the admin user).
+4. [x] Follow-ups of PR #33: the admin user kept out of `docker` and the services' group (#36), the console's
+   cached keymap rebuilt when `/etc/default/keyboard` changes (#37), and this PRD brought in line with `main`
+   (#38).
+
+## Progress
+
+- PR #33 merged milestones 1 to 3: the `packages`, `users` and `ssh` roles and their scenarios, with the time
+  zone default, time sync, the locale and the console keyboard the maintainer asked for during its review.
+- Milestone 4 (#36, #37, #38) is done: the admin user out of `docker` and the services' group, the console's
+  keymap rebuilt on a change, and this PRD in line with `main`.
+- Milestones 1 to 4 are done. Left to the maintainer: the apply checks on the host above.
 
 ## Decisions and open questions
 

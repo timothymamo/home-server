@@ -41,7 +41,7 @@ The `users` role ([#6](../../prds/6-base-host-users-ssh-packages.md)) creates:
 | What | Variable | Example | Rule |
 |---|---|---|---|
 | The service account (`PUID`) | `users_service_name`, `users_service_uid` | `svc-home`, `2000` | A fixed uid, the same on every reinstall, so restored files keep matching it; no login shell, no `sudo`, not in `docker`; never the admin user's uid |
-| Its primary group (`PGID`) | `users_service_gid` | `2000` | A fixed gid; never one of the admin user's groups, so the admin user cannot read the secret files a stack renders `root:<PGID>` `0640` ([Compose stacks](compose-stacks.md#compose-stacks)) |
+| Its primary group (`PGID`) | `users_service_gid` | `2000` | A fixed gid; never one of the admin user's groups, so the admin user cannot read the secret files a stack renders `root:<PGID>` `0640` ([Compose stacks](compose-stacks.md#compose-stacks)). The role refuses it, and `docker` (D15), in `users_admin_groups`, and removes the admin user from both if it is a member |
 | The appdata group | `users_appdata_group`, `users_appdata_gid` | `appdata`, `2001` | A fixed gid, different from `PGID`; the admin user is a member, the service account is not. It is how the admin user reads the services' data without `sudo` |
 
 The numbers are decided ([A17](decisions.md#answers-to-the-plans-open-points)): the service account is

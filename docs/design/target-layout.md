@@ -58,8 +58,10 @@ On the host:
 /etc/home-server/restore-pending    Only during a reinstall: written by bootstrap.sh --host-only, removed by
                                     the maintainer after the restore; the backup refuses to run while it exists
 /var/lib/home-server/checkout/      ansible-pull's working copy of this repository: root, mode 0700
-/var/lib/home-server/last-success   Timestamp of the last successful run: root, mode 0644, so Telegraf's own
-                                    uid can read it (read by monitoring)
+/var/lib/home-server/last-success   Timestamp of the last successful run of either pull service: root, mode 0644
+/var/lib/home-server/last-full-success
+                                    Timestamp of the last successful full run: root, mode 0644, so Telegraf's
+                                    own uid can read it (read by monitoring)
 /run/home-server/                   Root only, mode 0700 (RuntimeDirectory= of the pull units)
 /run/home-server/pull.lock          The lock both pull services and bootstrap.sh --pull take, so two runs
                                     never overlap

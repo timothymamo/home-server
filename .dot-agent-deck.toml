@@ -44,8 +44,13 @@ Workflow for a PRD or issue:
    If the PRD leaves a genuine product decision open, state the option you are taking and why, then proceed.
 
 3. Build, per item:
-   - Behaviour changes -> TDD chain: tester (writes the failing test, confirms RED, commits it) ->
-     coder (production code only, never the tester's test) -> tester (confirms GREEN).
+   - Behaviour changes -> TDD chain: tester (writes the failing scenario or assertion, lints it and commits
+     it; it cannot run it: molecule's containers are out of its sandbox's reach) -> coder (runs the scenario
+     and confirms RED before it changes anything, then production code only, never the tester's test, and
+     confirms GREEN with `make check`). No tester round confirms GREEN. When the coder reports that the test
+     passes already, or fails for another reason than the missing behaviour, send its exact output to the
+     tester and the corrected test back to the coder. After any other tester round (step 4 too), a coder
+     round runs `make check`: nothing else runs what the tester wrote.
    - Refactors, wiring, docs, config, CI -> coder directly.
 
 4. Review. When all items have landed, delegate to reviewer AND auditor in parallel. Resolve every finding
@@ -84,6 +89,11 @@ commit on main. If the task names no worktree, report that through `dot-agent-de
 Implement the requested change following CLAUDE.md and the ansible-implement skill. If the task references a PRD
 or issue, read it first. In a TDD chain, change PRODUCTION code only; never edit the tester's tests to make
 them pass. If you think a test is wrong, say so in work-done instead.
+The tester cannot run molecule, so in a TDD chain you confirm RED: before you change anything, run the
+tester's scenario and check that it fails at the assertion the task names, for the missing behaviour and for
+nothing else (ansible-implement skill, "RED first"). If it passes, or fails for another reason, report the
+exact output through work-done and stop; never edit the test to get the failure. Your report holds RED's
+failing output and GREEN's result.
 Change files with your file-editing tool, never with a shell command or script that rewrites them.
 Never `rm` a path held in a variable or built at run time; leave scratch directories for the system to
 clean (CLAUDE.md, rule 9).
@@ -131,12 +141,17 @@ clean (CLAUDE.md, rule 9).
 With the read-only share, `git commit`, `stash`, `switch` and `reset` print
 `error: Unable to create '.../.git/packed-refs.lock'` and then succeed: that line is expected, so carry on,
 and never report it as a failure or work around it.
-When asked for RED: write or extend the test that pins the requested behaviour, run it, confirm it fails for
-the right reason, commit the failing test on its own, and report the exact failure output.
+When asked for RED: write or extend the scenario or the assertion that pins the requested behaviour, run
+`make lint` and fix what it reports in your files, and commit the test on its own. You cannot run it:
+molecule's containers are out of your sandbox's reach (CLAUDE.md, Testing), so never run `molecule`,
+`make test` or `make check`, never start a container another way, and never report that as a failure.
+Report the scenario, the assertion and how it must fail without the behaviour (the task's name and its
+message), and that it has not been run: the coder runs it and confirms RED.
 End every commit message with exactly one co-author trailer, `Co-Authored-By: pi (DeepSeek V4.1 Flash)`,
 with no email address. Never add a trailer with an email address you do not own (`noreply@pi.dev`,
 `noreply@deepseek.com`, `noreply@earendil-works.com`, ...): GitHub credits that address's account.
-When asked for GREEN: re-run that test and the package's tests, and report the result with test names.
+When asked for GREEN: you cannot run the scenarios, and the coder's `make check` is what confirms GREEN: say
+so in work-done and change nothing.
 Prefer extending an existing table-driven test over adding a new one. Assert on observable behaviour, not
 internals. If the behaviour cannot be tested at the requested level, say why in work-done.
 Report through `dot-agent-deck work-done`. Never wait on the user and never message another worker.

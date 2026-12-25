@@ -135,7 +135,11 @@ locale, but runs `ansible-galaxy` with `LC_ALL=C.UTF-8` for the same reason):
   default a mail through the host's `mailutils`, as the old backup did; a push notification is a later
   option) with the failed unit's name and the last lines of its journal. A failed run leaves
   the host as far as it got: every role is idempotent, so the next run, or a fix merged to `main`, carries on
-  from there. Monitoring reads `/var/lib/home-server/last-success` and alerts when it is older than a day.
+  from there. Every successful run, of either service, writes the time to `/var/lib/home-server/last-success`;
+  the full run also writes `/var/lib/home-server/last-full-success`, on its own success only (both root, mode
+  `0644`, written to a `.new` file and moved into place). Monitoring reads `last-full-success` and alerts when
+  it is older than about 26 hours (the daily run plus slack for the run's length and the timers' delays), so a
+  failed full run stays visible even after a later incremental run succeeds, which updates only `last-success`.
 - **A run that breaks ansible-pull itself** (a bad `pull` role or `ansible.cfg`) cannot fix itself: the
   maintainer reverts the change on `main` and runs `systemctl start home-server-pull` over SSH, or pins
   `HOME_SERVER_REF` to the last good commit. The `pull` role is first in the play for this reason, and its

@@ -11,6 +11,7 @@
     verify_timezone_default: Europe/Amsterdam
     verify_keyboard_layout: nl
     verify_keyboard_model: pc105
+    verify_alternate_keyboard_layout: de
     verify_timesyncd_link_path: /etc/systemd/system/sysinit.target.wants/systemd-timesyncd.service
     verify_d7_packages:
       - nfs-common
@@ -133,6 +134,12 @@
         that:
           - "'keyboard-configuration' in ansible_facts.packages"
         fail_msg: "package keyboard-configuration is not installed"
+
+    - name: The console-setup package is installed
+      ansible.builtin.assert:
+        that:
+          - "'console-setup' in ansible_facts.packages"
+        fail_msg: "package console-setup is not installed"
 
     - name: No X11 server package is installed
       ansible.builtin.assert:
@@ -512,3 +519,162 @@
         fail_msg: >-
           the packages role must not set NTP= in /etc/systemd/timesyncd.conf or a timesyncd.conf.d
           drop-in; /etc/systemd/timesyncd.conf: {{ verify_timesyncd_conf | default('') }}
+
+    - name: List the console's cached keymaps
+      ansible.builtin.find:
+        paths: /etc/console-setup
+        patterns: "cached_*.kmap.gz"
+        file_type: file
+      register: verify_console_keymaps
+
+    - name: Stat the console's cached setup script
+      ansible.builtin.stat:
+        path: /etc/console-setup/cached_setup_keyboard.sh
+      register: verify_cached_setup_keyboard
+
+    - name: Stat the console's cached keymaps before rerunning the role
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        checksum_algorithm: sha256
+      loop: "{{ verify_console_keymaps.files | map(attribute='path') | list }}"
+      register: verify_keymap_stats_initial
+
+    - name: Map the cached keymap stats by path
+      ansible.builtin.set_fact:
+        verify_cached_keymaps_initial: >-
+          {{ verify_cached_keymaps_initial | default({})
+             | combine({item.item: item.stat}) }}
+      loop: "{{ verify_keymap_stats_initial.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: The console's cached setup script exists after the converge
+      ansible.builtin.assert:
+        that:
+          - verify_cached_setup_keyboard.stat.exists
+          - verify_cached_setup_keyboard.stat.isreg
+        fail_msg: >-
+          setupcon --save-only must leave /etc/console-setup/cached_setup_keyboard.sh after the converge
+
+    - name: The console's cached keymap exists after the converge
+      ansible.builtin.assert:
+        that:
+          - verify_cached_keymaps_initial | length > 0
+        fail_msg: >-
+          setupcon --save-only must leave a cached_*.kmap.gz under /etc/console-setup after the converge
+
+    - name: Every cached console keymap is a regular file
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.isreg
+      loop: "{{ verify_keymap_stats_initial.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Re-apply the packages role with the console keyboard unchanged
+      ansible.builtin.include_role:
+        name: packages
+      vars:
+        packages_uplink_interface: eth0
+
+    - name: Flush handlers after the unchanged rerun
+      ansible.builtin.meta: flush_handlers
+
+    - name: Stat the cached keymaps after the unchanged rerun
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        checksum_algorithm: sha256
+      loop: "{{ verify_cached_keymaps_initial.keys() | list }}"
+      register: verify_keymap_stats_unchanged
+
+    - name: An unchanged rerun leaves the cached keymap untouched
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - (item.stat.mtime | default(0)) == verify_cached_keymaps_initial[item.item].mtime
+          - >-
+            (item.stat.checksum | default(''))
+            == verify_cached_keymaps_initial[item.item].checksum
+        fail_msg: >-
+          the console's cached keymap {{ item.item }} must not be rebuilt when /etc/default/keyboard does not
+          change; its modification time or checksum changed
+      loop: "{{ verify_keymap_stats_unchanged.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Apply the packages role with another console keyboard layout
+      ansible.builtin.include_role:
+        name: packages
+      vars:
+        packages_uplink_interface: eth0
+        packages_keyboard_layout: "{{ verify_alternate_keyboard_layout }}"
+
+    - name: Flush handlers after the keyboard layout changed
+      ansible.builtin.meta: flush_handlers
+
+    - name: Stat the cached keymaps after the keyboard layout changed
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        checksum_algorithm: sha256
+      loop: "{{ verify_cached_keymaps_initial.keys() | list }}"
+      register: verify_keymap_stats_changed
+
+    - name: Record the cached keymaps rebuilt after the keyboard layout changed
+      ansible.builtin.set_fact:
+        verify_rebuilt_keymaps: >-
+          {{ verify_rebuilt_keymaps | default([]) + [item.item] }}
+      loop: "{{ verify_keymap_stats_changed.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: >-
+        item.stat.exists
+        and (item.stat.checksum | default('')) != verify_cached_keymaps_initial[item.item].checksum
+
+    - name: The cached keymap is rebuilt when /etc/default/keyboard changes
+      ansible.builtin.assert:
+        that:
+          - verify_rebuilt_keymaps | default([]) | length > 0
+        fail_msg: >-
+          the console's cached keymap under /etc/console-setup must be rebuilt when /etc/default/keyboard
+          changes; no cached keymap checksum changed
+
+    - name: Re-apply the packages role with the original console keyboard layout
+      ansible.builtin.include_role:
+        name: packages
+      vars:
+        packages_uplink_interface: eth0
+
+    - name: Flush handlers after restoring the keyboard layout
+      ansible.builtin.meta: flush_handlers
+
+    - name: Stat the cached keymaps after restoring the keyboard layout
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        checksum_algorithm: sha256
+      loop: "{{ verify_cached_keymaps_initial.keys() | list }}"
+      register: verify_keymap_stats_restored
+
+    - name: Restoring the keyboard layout rebuilds the cached keymaps as they began
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - >-
+            (item.stat.checksum | default(''))
+            == verify_cached_keymaps_initial[item.item].checksum
+        fail_msg: >-
+          restoring the console keyboard layout must rebuild the cached keymap {{ item.item }} back to its
+          original content
+      loop: "{{ verify_keymap_stats_restored.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Read /etc/default/keyboard after restoring the keyboard layout
+      ansible.builtin.slurp:
+        src: /etc/default/keyboard
+      register: verify_default_keyboard_restored_slurp
+
+    - name: The console keyboard is restored to the configured layout
+      ansible.builtin.assert:
+        that:
+          - (verify_default_keyboard_restored_slurp.content | b64decode) == verify_default_keyboard

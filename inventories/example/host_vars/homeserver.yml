@@ -2,14 +2,23 @@
 # The example host's values: made up, for the docs and the site scenario. The connection is not set here: the
 # site scenario's own hosts file reaches its container, and host_vars would override it.
 #
+# On the host, every value marked "encrypted" below is a secret or real data (D2, ADR 0015): the maintainer puts
+# it, under the same name, in inventories/home/host_vars/homeserver/secrets.sops.yaml, encrypted with sops
+# (docs/guides/add-a-secret.md), and only the maintainer writes that file. Every other value here is neither,
+# and the host keeps the role's default or a plain value in inventories/home/.
+#
 # pull_ref, pull_playbook and pull_interval keep the pull role's defaults (main, playbooks/site.yml, 30min):
 # the site scenario checks those defaults.
+
+# pull (#5). pull_repo_url: not encrypted; the host keeps the role's default, the public repository.
 pull_repo_url: https://example.com/example/home-server.git
 pull_full_run_time: "03:00:00"
+# Encrypted: the mail address the failure notice goes to is real data. The role's default mails root and names
+# no address; it needs no encrypted value unless the maintainer sets one with an address.
 pull_notify_command: '/usr/bin/mail -s "home-server: an ansible-pull run failed" admin@example.com'
 
-# users (#6). On the host, users_admin_name (real data, D2) and users_admin_password_hash (a secret, #8) come
-# from the secrets backend; these are made up. The fixed ids are the plan's (A17), not real data.
+# users (#6). Encrypted: users_admin_name (real data, D2) and users_admin_password_hash (a secret, the first in
+# the backend). The fixed ids and names below them are the plan's (A17), not real data, and not encrypted.
 users_admin_name: admin
 users_admin_password_hash: '$5$homeserversalt$RW0ZqZNzUUze/aAPPDEGUXqaeNH/UqRXqyPxsHEabW4'
 users_service_name: svc-home
@@ -18,23 +27,24 @@ users_service_gid: 2000
 users_appdata_group: appdata
 users_appdata_gid: 2001
 
-# ssh (#6). A made-up public key; the host's keys, without their comments, are plain text in inventories/home/
-# (D2), and ssh_allow_users names the admin user.
+# ssh (#6). ssh_authorized_keys: a made-up public key; the host's keys, without their comments, are plain text
+# in inventories/home/ (D2), not encrypted. Encrypted: ssh_allow_users, which names the admin user (real data).
 ssh_authorized_keys:
   - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJC
 ssh_allow_users:
   - admin
 
-# packages (#6). On the host packages_uplink_interface keeps its default, the default route's interface (A17);
-# the example names one, since the site scenario's container has no ip command and so no default-route fact.
+# packages (#6). None is real data: not encrypted. On the host packages_uplink_interface keeps its default, the
+# default route's interface (A17); the example names one, since the site scenario's container has no ip command
+# and so no default-route fact.
 packages_timezone: Europe/Amsterdam
 packages_locale: C.UTF-8
 packages_keyboard_layout: nl
 packages_keyboard_model: pc105
 packages_uplink_interface: eth0
 
-# dotfiles (#7). On the host dotfiles_user, dotfiles_git_name, dotfiles_git_email and the SSH aliases' hosts are
-# real data (D2) from the secrets backend; these are made up. The vim plugins keep the role's pinned defaults.
+# dotfiles (#7). Encrypted: dotfiles_user, dotfiles_git_name, dotfiles_git_email and dotfiles_ssh_aliases (the
+# aliases' names and destinations are real data, D2). The vim plugins keep the role's pinned defaults.
 dotfiles_user: admin
 dotfiles_git_name: Example Admin
 dotfiles_git_email: admin@example.com

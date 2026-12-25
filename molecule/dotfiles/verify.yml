@@ -18,6 +18,9 @@
     verify_zsh_autosuggestions_file: /usr/share/zsh-autosuggestions/zsh-autosuggestions.zsh
     verify_vim_plug_path: "{{ verify_dotfiles_home }}/.vim/autoload/plug.vim"
     verify_vim_plugins_root: "{{ verify_dotfiles_home }}/.vim/plugged"
+    verify_canary_paths:
+      - /srv/dotfiles-canary-config
+      - /srv/dotfiles-canary-vim
   tasks:
     # verify_dotfiles_vim_plugins is the role's own default, never passed by converge.yml: a list of dicts with
     # at least name, repo and version (a full 40-character commit SHA).
@@ -298,3 +301,68 @@
         fail_msg: >-
           no dotfile may mention DietPi or /boot/dietpi; found:
           {{ verify_dotfile_contents | dict2items | selectattr('value', 'search', '(?i)dietpi') | list }}
+
+    - name: Stat the root-owned canary folders without following symlinks
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+      loop: "{{ verify_canary_paths }}"
+      register: verify_canary_stats
+
+    - name: Map the canary stats by path
+      ansible.builtin.set_fact:
+        verify_canary_stats_by_path: >-
+          {{ verify_canary_stats_by_path | default({})
+             | combine({item.item: item.stat}) }}
+      loop: "{{ verify_canary_stats.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Each canary folder is still owned by root:root with mode 0755
+      ansible.builtin.assert:
+        that:
+          - verify_canary_stats_by_path[item].exists
+          - verify_canary_stats_by_path[item].isdir
+          - not verify_canary_stats_by_path[item].islnk
+          - verify_canary_stats_by_path[item].uid == 0
+          - verify_canary_stats_by_path[item].gid == 0
+          - verify_canary_stats_by_path[item].mode == "0755"
+        fail_msg: >-
+          the dotfiles role wrote through a symlink the user planted in their home into a root-owned folder:
+          {{ item }} must stay owned by root:root with mode 0755; found
+          {{ verify_canary_stats_by_path[item] }}
+      loop: "{{ verify_canary_paths }}"
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Find everything inside the root-owned canary folders
+      ansible.builtin.find:
+        paths: "{{ item }}"
+        recurse: true
+        file_type: any
+        hidden: true
+      loop: "{{ verify_canary_paths }}"
+      register: verify_canary_finds
+
+    - name: Map the canary entries by canary path
+      ansible.builtin.set_fact:
+        verify_canary_entries: >-
+          {{ verify_canary_entries | default({})
+             | combine({item.item: (item.files | default([])
+                 | map(attribute='path')
+                 | reject('equalto', item.item)
+                 | list)}) }}
+      loop: "{{ verify_canary_finds.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Neither canary folder contains any file or folder
+      ansible.builtin.assert:
+        that:
+          - verify_canary_entries[item] | length == 0
+        fail_msg: >-
+          the dotfiles role wrote through a symlink the user planted in their home into a root-owned folder:
+          {{ item }} must stay empty; found {{ verify_canary_entries[item] }}
+      loop: "{{ verify_canary_paths }}"
+      loop_control:
+        label: "{{ item }}"

@@ -19,3 +19,29 @@
     - name: Apply the dotfiles role
       ansible.builtin.include_role:
         name: dotfiles
+
+# The victim's home has .config and .vim symlinked to root-owned canary folders; the role must never write
+# through them or chown them, whether it fails or skips. The outcome is recorded, not asserted here, so the
+# idempotence step still sees no change and verify.yml checks the root-owned canaries directly.
+- name: Attempt to write through symlinks planted in the victim's home
+  hosts: all
+  gather_facts: false
+  vars:
+    dotfiles_user: victim
+    dotfiles_git_name: Example Victim
+    dotfiles_git_email: victim@example.com
+  tasks:
+    - name: Apply the dotfiles role to the victim's symlinked home
+      block:
+        - name: Apply the dotfiles role to the victim
+          ansible.builtin.include_role:
+            name: dotfiles
+
+        - name: Record that the dotfiles role did not fail on the planted symlinks
+          ansible.builtin.set_fact:
+            dotfiles_victim_symlink_rejected: false
+      rescue:
+        - name: Record that the dotfiles role failed on the planted symlinks
+          ansible.builtin.set_fact:
+            dotfiles_victim_symlink_rejected: true
+            dotfiles_victim_symlink_error: "{{ ansible_failed_result.msg | default('') }}"

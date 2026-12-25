@@ -31,3 +31,42 @@
         create_home: true
         home: "/home/{{ prepare_admin_user }}"
         password: '$5$oldfixturesalt$BvGklGXC/aybA6g4GB4nONJDwUQN8cJQc5.BDseIUk7'
+
+    - name: Create the root-owned canary folders the victim's symlinks point to
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - /srv/dotfiles-canary-config
+        - /srv/dotfiles-canary-vim
+
+    - name: Create the victim user's primary group
+      ansible.builtin.group:
+        name: victim
+
+    - name: Create the victim user whose home the role must not write through symlinks
+      ansible.builtin.user:
+        name: victim
+        group: victim
+        shell: /bin/sh
+        create_home: true
+        home: /home/victim
+
+    - name: Plant a symlinked .config in the victim's home pointing at a root-owned canary
+      ansible.builtin.file:
+        src: /srv/dotfiles-canary-config
+        dest: /home/victim/.config
+        state: link
+        owner: victim
+        group: victim
+
+    - name: Plant a symlinked .vim in the victim's home pointing at a root-owned canary
+      ansible.builtin.file:
+        src: /srv/dotfiles-canary-vim
+        dest: /home/victim/.vim
+        state: link
+        owner: victim
+        group: victim

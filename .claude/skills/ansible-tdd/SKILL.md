@@ -1,6 +1,6 @@
 ---
 name: ansible-tdd
-description: Test-first workflow and molecule testing conventions for home-server. Use when writing or changing tests, when asked to produce a failing (RED) test for a behaviour, or when confirming a test passes (GREEN) after implementation.
+description: Test-first workflow and molecule testing conventions for home-server. Use when writing or changing tests, or when asked to produce a failing (RED) test for a behaviour. The tester writes and lints a scenario; the coder runs it.
 ---
 
 # Ansible test-driven development
@@ -14,6 +14,15 @@ clean (CLAUDE.md, rule 9).
 
 **Never run a playbook against a real host** (CLAUDE.md, Project rules). Ansible runs only through molecule,
 against its own containers: never `ansible-playbook`, `ansible` or `ansible-pull` yourself, with any inventory.
+
+## You write and lint; the coder runs
+
+Your sandbox holds no container runtime (CLAUDE.md, "Multi-agent workflow" and "Testing"), and molecule's
+instances are containers, so no scenario runs where you work: `molecule`, `make test` and `make check` fail
+before an instance starts. That is by design: not a fault to report, and not one to work around. Never run
+them, never change the driver (`molecule/driver/`), a scenario's `driver` or its connection to get a run, and
+never start a container another way. What you run is `make lint`. The coder, who has the runtime, runs your
+scenario: it confirms RED before it implements, and GREEN after.
 
 ## RED: pin the behaviour
 
@@ -31,16 +40,20 @@ against its own containers: never `ansible-playbook`, `ansible` or `ansible-pull
    A scenario copies `molecule/default/molecule.yml` and keeps its `driver`, `provisioner.playbooks` and
    `provisioner.env` as they are: the instances are containers `molecule/driver/` starts, and nothing else.
 
-3. Write the assertion, run only that scenario (`make test` runs all; one alone is
-   `molecule test -s <scenario>` with the environment `make test` prints) and confirm it fails **for the right
-   reason**: the assertion on the missing behaviour, not a syntax error, a missing variable or a container that
-   did not start.
-4. Commit the failing test alone: `test(<role>): pin <behaviour>` (trailer: see Commits below). Report
-   the exact failure output.
+3. Write the assertion so that the coder can tell the right failure from a wrong one: the task's name states
+   what is checked, and its `ansible.builtin.assert` has a `fail_msg` that names the missing behaviour.
+4. Run `make lint` and fix what it reports in your files. It does not tell you that the scenario converges, so
+   read your `converge.yml`, its variables and every path once more against the role.
+5. Commit the test alone: `test(<role>): pin <behaviour>` (trailer: see Commits below). Report the scenario,
+   the task and its `fail_msg`, how the run must fail without the behaviour (which task, with which message),
+   and that the test has not been run.
 
-## GREEN: confirm
+## GREEN: the coder's
 
-Re-run the scenario, then `make test`, and report the scenarios, the assertions and the idempotence result.
+The coder re-runs the scenario and `make check`, and reports the scenarios, the assertions and the
+idempotence result. A task that asks you to confirm GREEN gets one line back: you cannot run the scenarios.
+A task that brings a run's output because your test failed for the wrong reason (a syntax error, a missing
+variable, an assertion that cannot hold) is yours: correct the test, lint it, commit it and report as in RED.
 Never edit production code in this role: `roles/`, `playbooks/` and `inventories/` are the coder's.
 Signal only what you started (CLAUDE.md rule 10): stop a run of your own only through your agent's tool or by the pid and start time you noted; never a process found by name, never a group yourself.
 
@@ -73,6 +86,8 @@ file on a line of its own, with a comment saying whose it is.
   `changed_when: false`), `service_facts`, `package_facts`, then `ansible.builtin.assert` with one condition
   per behaviour. No testinfra or other test framework unless the project adds it as a pinned tool.
 - A verify task changes nothing on the instance, and every task has a name that states what is checked.
+  Every `ansible.builtin.assert` has a `fail_msg` that names the behaviour that is missing when it fails: the
+  coder confirms RED by it.
 - Variables a scenario sets go in its `converge.yml` (`vars:`) or its `molecule.yml`
   (`provisioner.inventory.host_vars`), never in the role's defaults.
 - A starting state the role must cope with (a file already there, an older configuration) is built in the

@@ -1,6 +1,6 @@
 ---
 name: ansible-implement
-description: Implementation conventions for home-server Ansible code - roles, variables, idempotence, secrets, dependencies. Use when writing or changing roles, playbooks or inventories, especially when making a failing test pass.
+description: Implementation conventions for home-server Ansible code - roles, variables, idempotence, secrets, dependencies. Use when writing or changing roles, playbooks or inventories, especially when making a failing test pass: the coder runs the tester's scenario first and confirms that it fails.
 ---
 
 # Implementing Ansible code
@@ -22,6 +22,22 @@ If the task needs a tool the VM does not have, report that and stop: never insta
 **Never run a playbook against a real host** (CLAUDE.md, Project rules). Ansible runs only through molecule,
 against its own containers: never `ansible-playbook`, `ansible` or `ansible-pull` yourself, with any inventory.
 
+## RED first: you run the tester's test
+
+The tester cannot run molecule: its sandbox holds no container runtime (CLAUDE.md, Testing). Its test reaches
+you committed and linted, and never run. In a TDD chain, before you change production code:
+
+1. Run the scenario the task names, alone: the command line `make test` prints, with `-s <scenario>` in place
+   of `--all`.
+2. Confirm RED: the run fails at the task the tester named, with that task's `fail_msg`, because the behaviour
+   is missing. A syntax error, a missing variable, a container that did not start, or a failure in a task
+   that is not the new assertion is not RED.
+3. If the scenario passes, or fails for another reason, stop and report the exact output through work-done.
+   The test is the tester's: never edit `molecule/` (the driver too) to get the failure you expected.
+4. Implement (below), then confirm GREEN: the scenario, then `make check`.
+
+Report both: RED's failing output, and GREEN's scenarios, assertions and idempotence result.
+
 ## Structure
 
 Follow the layout in CLAUDE.md's Architecture section. The usual shape:
@@ -32,7 +48,7 @@ Follow the layout in CLAUDE.md's Architecture section. The usual shape:
 - `playbooks/`: thin. A playbook names hosts and roles and sets variables; it holds no task logic of its own.
 - `inventories/`: only examples and documentation values. An inventory of real machines is the maintainer's
   and is never committed.
-- `molecule/`: the tests, which are the tester's.
+- `molecule/`: the tests, which are the tester's to write and yours to run.
 
 ## Conventions
 

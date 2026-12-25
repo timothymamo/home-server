@@ -3,9 +3,9 @@
 # with a password), locks root's password, creates the services' account (PUID/PGID) and the appdata group, and
 # reserves the image uids with locked nologin system accounts (docs/design/ownership.md#accounts-and-groups).
 #
-# Every check runs before anything changes: a missing variable, a users_admin_groups naming docker or the
-# services' group (D15), or a fixed uid or gid that another account or group already holds fails the role on an
-# untouched host. No task makes anything group-writable.
+# Every check runs before anything changes: a missing variable, a users_admin_groups or users_appdata_group
+# naming docker or the services' group (D15), or a fixed uid or gid that another account or group already holds
+# fails the role on an untouched host. No task makes anything group-writable.
 
 - name: Check the admin user's name
   ansible.builtin.assert:
@@ -41,6 +41,17 @@
     users_admin_groups_forbidden: >-
       {{ (users_admin_groups if users_admin_groups is sequence and users_admin_groups is not string else [])
          | intersect(users_admin_forbidden_groups) }}
+
+# The admin user is made a member of the appdata group, so it may be neither group the admin user is never in.
+- name: Check the appdata group
+  ansible.builtin.assert:
+    that:
+      - users_appdata_group is string
+      - users_appdata_group not in users_admin_forbidden_groups
+    fail_msg: >-
+      users: users_appdata_group must name neither docker nor the services' group {{ users_service_name }} (D15:
+      the admin user is a member of the appdata group); it names: {{ users_appdata_group }}
+    quiet: true
 
 - name: Check the fixed ids and names
   ansible.builtin.assert:

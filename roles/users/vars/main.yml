@@ -1,7 +1,8 @@
 ---
 # The groups the admin user is never in (D15): docker, whose members are root on the host without a password (the
 # maintainer uses sudo docker), and the services' group (PGID), which can read the secret files a stack renders
-# root:<PGID> 0640. The role refuses them in users_admin_groups and removes a membership the user already has.
+# root:<PGID> 0640. The role refuses them in users_admin_groups and as users_appdata_group, and removes a
+# membership the user already has.
 users_admin_forbidden_groups:
   - docker
   - "{{ users_service_name }}"

@@ -89,6 +89,36 @@
     group: root
     mode: "0700"
 
+# The host's age identity, which the pull services name by path (SOPS_AGE_KEY_FILE): bootstrap.sh generates it
+# or the maintainer copies it there, so the role never creates, reads or rewrites it. When it is there, it is
+# kept a regular file of root's, mode 0400; anything else at that path (a symlink, a folder) is refused, since
+# root's runs would read the key through it.
+- name: Check for the host's age identity
+  ansible.builtin.stat:
+    path: /etc/home-server/age.key
+    follow: false
+    get_checksum: false
+  register: pull_age_key
+
+- name: Check that the host's age identity is a regular file
+  ansible.builtin.assert:
+    that:
+      - pull_age_key.stat.isreg
+    fail_msg: >-
+      pull: /etc/home-server/age.key must be a regular file (not a symlink or a folder): replace it with the
+      host's age identity as a regular file of root's, mode 0400
+    quiet: true
+  when: pull_age_key.stat.exists
+
+- name: Keep the host's age identity root's own, mode 0400
+  ansible.builtin.file:
+    path: /etc/home-server/age.key
+    state: file
+    owner: root
+    group: root
+    mode: "0400"
+  when: pull_age_key.stat.exists
+
 - name: Create the folders ansible-pull and its runs use
   ansible.builtin.file:
     path: "{{ item.path }}"

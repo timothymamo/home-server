@@ -93,7 +93,7 @@
         create_home: true
         home: /home/victimfile
 
-    - name: Create the second victim's real .config, .vim and .vim/vim-plug folders
+    - name: Create the second victim's real .config, .vim and .vim/autoload folders
       ansible.builtin.file:
         path: "{{ item }}"
         state: directory
@@ -103,12 +103,12 @@
       loop:
         - /home/victimfile/.config
         - /home/victimfile/.vim
-        - /home/victimfile/.vim/vim-plug
+        - /home/victimfile/.vim/autoload
 
-    - name: Plant a symlinked plug.vim in the second victim's home pointing at a root-owned canary file
+    - name: Plant a symlinked plug.vim in the second victim's autoload folder pointing at a root-owned canary file
       ansible.builtin.file:
         src: /srv/dotfiles-canary-plug-vim
-        dest: /home/victimfile/.vim/vim-plug/plug.vim
+        dest: /home/victimfile/.vim/autoload/plug.vim
         state: link
         owner: victimfile
         group: victimfile

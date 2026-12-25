@@ -220,10 +220,11 @@
             dotfiles_victim_symlink_rejected: true
             dotfiles_victim_symlink_error: "{{ ansible_failed_result.msg | default('') }}"
 
-# The second victim's .config and .vim are real folders, so the role reaches its later tasks; its
-# ~/.vim/vim-plug/plug.vim is a symlink to a root-owned canary file, so the role must refuse or replace the link
-# without following it. The outcome is recorded, not asserted here, so the idempotence step still sees no change
-# and verify.yml checks the root-owned canary file and the link directly.
+# The second victim's .config and .vim are real folders and .vim/vim-plug is absent, so the role reaches the
+# vim-plug checkout and then its copy task that writes ~/.vim/autoload/plug.vim, a symlink to a root-owned canary
+# file. The copy must replace or refuse that link without following it into the canary; an empty plugin list keeps
+# the run short. The outcome is recorded here, so the idempotence step still sees no change, and verify.yml checks
+# the root-owned canary file and the plug.vim path directly.
 - name: Attempt to write through a symlinked plug.vim planted in the second victim's home
   hosts: all
   gather_facts: false
@@ -237,12 +238,41 @@
         - name: Apply the dotfiles role to the second victim
           ansible.builtin.include_role:
             name: dotfiles
+          vars:
+            dotfiles_vim_plugins: []
 
         - name: Record that the dotfiles role did not fail on the symlinked plug.vim
           ansible.builtin.set_fact:
             dotfiles_victim_file_rejected: false
+            dotfiles_victim_file_failed_task: ''
+            dotfiles_victim_file_error: ''
       rescue:
         - name: Record that the dotfiles role failed on the symlinked plug.vim
           ansible.builtin.set_fact:
             dotfiles_victim_file_rejected: true
+            dotfiles_victim_file_failed_task: "{{ ansible_failed_task.name }}"
             dotfiles_victim_file_error: "{{ ansible_failed_result.msg | default('') }}"
+
+    - name: Stat the second victim's symlinked plug.vim without following it
+      ansible.builtin.stat:
+        path: /home/victimfile/.vim/autoload/plug.vim
+        follow: false
+      register: dotfiles_victim_file_stat
+
+    - name: The dotfiles role reaches the plug.vim copy task and refuses or replaces the planted symlink
+      ansible.builtin.assert:
+        that:
+          - >-
+            (dotfiles_victim_file_rejected | bool
+             and dotfiles_victim_file_failed_task
+                 == "Install vim-plug's plug.vim from its checkout")
+            or (not (dotfiles_victim_file_rejected | bool)
+                and dotfiles_victim_file_stat.stat.exists
+                and dotfiles_victim_file_stat.stat.isreg
+                and not dotfiles_victim_file_stat.stat.islnk)
+        fail_msg: >-
+          the dotfiles role must reach "Install vim-plug's plug.vim from its checkout" and either refuse the
+          planted symlink there or replace it with a regular file owned by the user, not fail at the vim-plug
+          git checkout; failed task: {{ dotfiles_victim_file_failed_task | default('') }}, error:
+          {{ dotfiles_victim_file_error | default('') }}, stat:
+          {{ dotfiles_victim_file_stat.stat | default({}) }}

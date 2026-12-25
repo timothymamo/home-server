@@ -23,7 +23,7 @@
       - /srv/dotfiles-canary-vim
     verify_victimfile_user: victimfile
     verify_victimfile_home: "/home/{{ verify_victimfile_user }}"
-    verify_victimfile_plug_vim: "{{ verify_victimfile_home }}/.vim/vim-plug/plug.vim"
+    verify_victimfile_plug_vim: "{{ verify_victimfile_home }}/.vim/autoload/plug.vim"
     verify_canary_file: /srv/dotfiles-canary-plug-vim
     verify_dotfiles_ssh_alias_lines:
       - "alias ssh_nas='ssh -i ~/.ssh/id_ed25519 example@192.0.2.10'"
@@ -500,6 +500,12 @@
         follow: false
       register: verify_victimfile_plug_stat
 
+    - name: Slurp the second victim's plug.vim without failing on a missing one
+      ansible.builtin.slurp:
+        src: "{{ verify_victimfile_plug_vim }}"
+      register: verify_victimfile_plug_slurp
+      failed_when: false
+
     - name: The symlinked plug.vim is refused or replaced by a file owned by the second victim, never followed
       ansible.builtin.assert:
         that:
@@ -512,6 +518,25 @@
                 and verify_victimfile_plug_stat.stat.uid == (verify_victimfile_uid | int)
                 and verify_victimfile_plug_stat.stat.gid == (verify_victimfile_gid | int))
         fail_msg: >-
-          the dotfiles role must refuse or replace the symlinked {{ verify_victimfile_plug_vim }} without
-          following it into {{ verify_canary_file }}; found
-          {{ verify_victimfile_plug_stat.stat | default({}) }}
+          the dotfiles role must refuse the symlinked {{ verify_victimfile_plug_vim }} at its plug.vim copy task
+          or replace the link with a regular file owned by the second victim, never follow it into
+          {{ verify_canary_file }}; found {{ verify_victimfile_plug_stat.stat | default({}) }}
+
+    - name: A replaced plug.vim holds the copied file's content, not the root-owned canary's
+      ansible.builtin.assert:
+        that:
+          - >-
+            not verify_victimfile_plug_stat.stat.isreg
+            or ((verify_victimfile_plug_slurp.content | default('')) | b64decode) != "changeme\n"
+          - >-
+            not verify_victimfile_plug_stat.stat.isreg
+            or 'changeme'
+            not in ((verify_victimfile_plug_slurp.content | default('')) | b64decode)
+          - >-
+            not verify_victimfile_plug_stat.stat.isreg
+            or ((verify_victimfile_plug_slurp.content | default('')) | b64decode | length) > 0
+        fail_msg: >-
+          the dotfiles role must replace the symlinked {{ verify_victimfile_plug_vim }} with plug.vim's own
+          copied content, never write through the link into the root-owned canary file {{ verify_canary_file }}
+          or leave it holding the canary's content; found
+          {{ (verify_victimfile_plug_slurp.content | default('')) | b64decode }}

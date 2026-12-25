@@ -1,0 +1,29 @@
+---
+# One pull notify command case: apply the pull role with one bad pull_notify_command and record the refusal
+# and its failure message. Called in a loop from converge.yml with pull_notify_command_case set.
+- name: Check the pull role against a bad pull_notify_command
+  block:
+    - name: Apply the pull role with the bad notify command
+      ansible.builtin.include_role:
+        name: pull
+      vars:
+        pull_notify_command: "{{ pull_notify_command_case }}"
+
+    - name: Record that the pull role accepted the bad notify command
+      ansible.builtin.set_fact:
+        pull_notify_case_rejected: false
+  rescue:
+    - name: Record that the pull role rejected the bad notify command, the failed task and its message
+      ansible.builtin.set_fact:
+        pull_notify_case_rejected: true
+        pull_notify_case_failed_task: "{{ ansible_failed_task.name }}"
+        pull_notify_case_error: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: Record the bad notify command refusal result
+  ansible.builtin.set_fact:
+    pull_notify_command_case_results: >-
+      {{ pull_notify_command_case_results | default({})
+         | combine({pull_notify_command_case: {
+              'rejected': pull_notify_case_rejected | default(false) | bool,
+              'failed_task': pull_notify_case_failed_task | default(''),
+              'error': pull_notify_case_error | default('')}}) }}

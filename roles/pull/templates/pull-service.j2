@@ -36,7 +36,12 @@ ExecStart=/usr/bin/flock /run/home-server/pull.lock /opt/home-server/venv/bin/an
   --only-if-changed \
 {% endif %}
   "${HOME_SERVER_PLAYBOOK}"
-# Runs only when ExecStart= succeeded: the time of the last successful run, root's, mode 0644 so monitoring's
-# own uid can read it (#12).
+# Runs only when ExecStart= succeeded: the time of the last successful run of either service, root's, mode 0644
+# so monitoring's own uid can read it (#12).
 ExecStartPost=/bin/sh -c 'umask 022; date --utc +%%Y-%%m-%%dT%%H:%%M:%%SZ > /var/lib/home-server/last-success.new && chmod 0644 /var/lib/home-server/last-success.new && mv -f /var/lib/home-server/last-success.new /var/lib/home-server/last-success'
+{% if not only_if_changed %}
+# The full run's own stamp, written the same way and only on its own success: an incremental run never touches
+# it, so a failed full run stays visible to monitoring (#12, #28) after a later incremental run succeeds.
+ExecStartPost=/bin/sh -c 'umask 022; date --utc +%%Y-%%m-%%dT%%H:%%M:%%SZ > /var/lib/home-server/last-full-success.new && chmod 0644 /var/lib/home-server/last-full-success.new && mv -f /var/lib/home-server/last-full-success.new /var/lib/home-server/last-full-success'
+{% endif %}
 {%- endmacro %}

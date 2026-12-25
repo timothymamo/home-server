@@ -4,9 +4,9 @@
 # project's own driver playbooks start and remove (molecule/driver/), through nerdctl in the VM and docker in
 # CI; molecule's driver is "default", which runs those playbooks and nothing else.
 #
-# The image has no systemd and no network is used: commands the script may call by name (some for #8's key and
-# sops steps still to come) are stub symlinks to molecule/bootstrap/files/stub.sh in /opt/bootstrap-test/bin,
-# placed first on PATH by converge.yml.
+# The image has no systemd and no network is used: commands the script may call by name (among them age-keygen,
+# curl and sha256sum for #8's key and sops steps) are stub symlinks to molecule/bootstrap/files/stub.sh in
+# /opt/bootstrap-test/bin, placed first on PATH by converge.yml.
 # The script must resolve those commands by name, not by absolute path; /usr/bin/flock and the venv's
 # ansible-pull appear only as literals in systemd-run's argv, which the systemd-run stub records without
 # running them.

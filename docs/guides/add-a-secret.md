@@ -109,16 +109,18 @@ The diff shows the key you added and an encrypted value. How it reaches `main` i
 [design](../design/decisions.md#decisions-for-the-maintainer): a ruleset bypass for your account alone, in the
 mode "for pull requests only". Let CI run, and merge the PR on GitHub yourself **only once its checks pass**:
 `make check` (gitleaks), "Encrypted values" (every value in every `*.sops.yaml` is encrypted) and "Encrypted
-files author (base)" (you opened the PR and signed each commit of it that touches an encrypted file), without
+files author (base)" (you opened the PR and signed each commit of it that adds encrypted content), without
 a second review. Never push to `main` directly: CI would not run first, and the commit would not carry
 GitHub's web-flow signature that commit verification (D5) expects. The bypass covers your account everywhere
 in the repository and every token of it, so keep 2FA on and no classic personal access token with `repo`
 scope on a shared machine.
 
-Never press "Update branch" or resolve a conflict on GitHub in such a PR unless the merge brings `main`'s
-version of each encrypted file in unchanged: GitHub signs that commit as web-flow for whoever pressed it, and
-the author check passes it only as a merge by you that adds nothing to an encrypted file. Otherwise rebase the
-branch locally (`git rebase origin/main`), sign the result and push it.
+"Update branch" is safe when the merge is clean: a merge that takes each encrypted file unchanged from one
+of its parents adds no encrypted content, so the author check does not count it, in your PR or an agent's.
+Never resolve a conflict in an encrypted file on GitHub, or edit one there: GitHub makes that commit as
+web-flow, which says nothing about who wrote it, and the author check fails any web-flow commit that adds
+encrypted content of its own. Resolve such a conflict locally (`git merge origin/main`), sign the merge
+(`git commit -S`) and push it.
 
 The host decrypts the value on its next run with its own identity.
 

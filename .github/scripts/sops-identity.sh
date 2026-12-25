@@ -5,16 +5,21 @@
 # checkout, with the pull request's commits fetched as objects under refs/remotes/pull/head and never checked out.
 #
 # It trusts only what a pusher cannot forge, never a commit's author name or e-mail (whoever pushes sets them):
-# - The pull request touches an encrypted file when its file list names one (as the file or, for a rename, as
-#   the file it was renamed from: a rename and a deletion count), or when any of its commits changes one against
-#   any of its parents. A pull request that touches none passes.
-# - Otherwise its author (the API's user.login) must be the maintainer, and every commit that touches one must
-#   be signed with verification.verified true and resolve, by the API's author.login, to the maintainer's
-#   account, its committer too, with one exception:
-# - A commit GitHub signed (committer web-flow: "Update branch", a conflict resolved on GitHub, the web editor,
-#   the contents API, for any user) passes only if its author resolves to the maintainer AND it is a merge
-#   commit in which every encrypted file it changes equals that file's blob in one of its parents (absent
-#   counts as a blob): it brings a parent's version in unchanged and adds no content of its own.
+# - The pull request touches an encrypted file when its file list (the net diff against main) names one (as the
+#   file or, for a rename, as the file it was renamed from: a rename and a deletion count), or when any of its
+#   commits introduces encrypted content: a path whose blob differs from that path's blob in EVERY parent of the
+#   commit (absent counts as a blob; a root commit introduces each of its paths, a commit of one parent each
+#   path it changes). A merge that takes each encrypted file from one of its parents unchanged (a clean merge of
+#   main, local or GitHub's "Update branch", whoever made it) introduces nothing. A pull request that touches
+#   none passes.
+# - Otherwise its author (the API's user.login) must be the maintainer, and every commit that introduces
+#   encrypted content must be signed with verification.verified true and resolve, by the API's author.login, to
+#   the maintainer's account, its committer too. A commit GitHub made (committer web-flow: a conflict resolved
+#   on GitHub, the web editor, the contents API) that introduces encrypted content fails, whoever its author:
+#   for web-flow, author.login is only the account GitHub maps the commit's author e-mail to, which a pusher
+#   sets, so it is advisory and never lets such a commit through.
+# - A merge that brings in an older version of an encrypted file (a rollback) introduces nothing, but the net
+#   diff names the file: that gate is what stops it, by the pull request's author.
 # - The API lists at most 250 commits of a pull request, and 3000 files: a pull request past either fails
 #   closed, never checked in part. So does anything the check cannot read or that does not add up (a head that
 #   moved while it ran, a commit count the list does not match): the new push's own run reports.
@@ -159,33 +164,31 @@ blob_of() {
   blob="$(git_ rev-parse --verify --quiet "$1:$2" 2>/dev/null)" || blob='absent'
 }
 
-# The web-flow exception: a merge commit whose every changed encrypted file (changed_paths, set for it) equals
-# that file in one of its parents.
-brings_a_parents_version() {
-  local sha="$1" path parent own found
+# Succeeds when the commit introduces encrypted content: one of its changed encrypted files (changed_paths, set
+# for it) has a blob that differs from that file's blob in every parent. A root commit has no parent, so each
+# of its paths does; a commit of one parent changed each path against it, so each does too.
+introduces_content() {
+  local sha="$1" path parent own
   local -a parents
   read -r -a parents <<<"${c_parents[${sha}]}"
-  [ "${#parents[@]}" -ge 2 ] || return 1
+  [ "${#changed_paths[@]}" -gt 0 ] || return 1
+  [ "${#parents[@]}" -ge 2 ] || return 0
   for path in "${changed_paths[@]}"; do
     blob_of "${sha}" "${path}"
     own="${blob}"
-    found=0
     for parent in "${parents[@]}"; do
       blob_of "${parent}" "${path}"
-      if [ "${blob}" = "${own}" ]; then
-        found=1
-        break
-      fi
+      [ "${blob}" != "${own}" ] || continue 2
     done
-    [ "${found}" -eq 1 ] || return 1
+    return 0
   done
-  return 0
+  return 1
 }
 
 touching=()
 for sha in "${shas[@]}"; do
   collect_changed "${sha}"
-  if [ "${#changed_paths[@]}" -gt 0 ]; then
+  if introduces_content "${sha}"; then
     touching+=("${sha}")
     touched=1
   fi
@@ -211,21 +214,18 @@ for sha in "${touching[@]}"; do
   author="${c_author[${sha}]}"
   committer="${c_committer[${sha}]}"
   if [ "${c_verified[${sha}]}" != "true" ]; then
-    problem "commit ${sha} touches an encrypted file and its signature is not verified by GitHub:" \
+    problem "commit ${sha} adds encrypted content and its signature is not verified by GitHub:" \
       "sign it (git commit -S) with a key registered on ${maintainer}'s account"
   fi
   if [ "${author}" != "${maintainer}" ]; then
-    problem "commit ${sha} touches an encrypted file and its author resolves to" \
+    problem "commit ${sha} adds encrypted content and its author resolves to" \
       "$(shown_login "${author:-(no account)}"), not ${maintainer}"
   fi
   if [ "${committer}" = "${web_flow}" ]; then
-    collect_changed "${sha}"
-    if ! brings_a_parents_version "${sha}"; then
-      problem "commit ${sha} was made on GitHub (web-flow) and touches an encrypted file without being a merge" \
-        "that brings a parent's version of each in unchanged: rebase the branch locally and sign the result"
-    fi
+    problem "commit ${sha} was made on GitHub (web-flow) and adds encrypted content of its own (a conflict" \
+      "resolved on GitHub, or an edit there): make that commit locally and sign it"
   elif [ "${committer}" != "${maintainer}" ]; then
-    problem "commit ${sha} touches an encrypted file and its committer resolves to" \
+    problem "commit ${sha} adds encrypted content and its committer resolves to" \
       "$(shown_login "${committer:-(no account)}"), not ${maintainer}"
   fi
 done
@@ -234,4 +234,4 @@ if [ "${problems}" -ne 0 ]; then
   fail "only the maintainer changes encrypted files, in signed commits of their own (CLAUDE.md, Project rules)"
 fi
 echo "sops-identity: the maintainer opened the pull request and made each of its ${#touching[@]} commit(s) that" \
-  "touch an encrypted file"
+  "introduce encrypted content"

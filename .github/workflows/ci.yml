@@ -9,7 +9,8 @@ name: CI
 # shellcheck is the release pinned below, the VM's (agents-host's lima/base.yaml), downloaded and checked by
 # SHA-256, so CI reports what the VM's make check does; actionlint and gitleaks are the releases
 # dev/actionlint.sh and dev/gitleaks.sh pin, downloaded and checked by SHA-256 on first use. Renovate moves a
-# version and its digest together.
+# version and its digest together. make check's scripts-test (the CI scripts' own tests) needs jq, which the
+# runner image has, as the VM does.
 
 on:
   push:

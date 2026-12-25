@@ -113,11 +113,18 @@
         env_name: HOME_SERVER_REF
       - name: missing-repo
         env_name: HOME_SERVER_REPO
+    bootstrap_pull_key_cases:
+      - name: pull-no-key
+        kind: missing
+      - name: pull-key-mode
+        kind: mode
     bootstrap_sops_cases:
       - name: sops-install
         bad_checksum: false
       - name: bad-checksum
         bad_checksum: true
+      - name: sops-directory
+        kind: directory
     bootstrap_invalid_key_cases:
       - name: key-mode
         kind: file
@@ -134,6 +141,12 @@
       - name: config-dir-mode
         kind: file
         mode: "0400"
+        dir_mode: "0755"
+      - name: config-dir-symlink-no-key
+        kind: none
+        dir_kind: symlink
+      - name: config-dir-mode-no-key
+        kind: none
         dir_mode: "0755"
     bootstrap_stub_commands:
       - apt-get
@@ -171,6 +184,7 @@
         - "{{ bootstrap_results_dir }}/no-pull"
         - "{{ bootstrap_results_dir }}/no-key"
         - "{{ bootstrap_results_dir }}/no-key/modes"
+        - "{{ bootstrap_results_dir }}/key-rerun"
         - "{{ bootstrap_results_dir }}/tag-ref"
         - "{{ bootstrap_results_dir }}/short-ref"
         - "{{ bootstrap_results_dir }}/noncanonical-ref"
@@ -746,6 +760,100 @@
         group: root
         mode: "0644"
       loop: "{{ bootstrap_nokey_stats.results }}"
+
+    # --- A second first-step run when a valid identity is already there (the first step stopped part way): it
+    # keeps the key, prints its public key from the key file's comment and the step-6 reminder, and runs no pull.
+    - name: Start the key-rerun case with clean home-server directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/home-server
+        - /var/lib/home-server
+        - /opt/home-server
+        - /run/home-server
+        - /usr/local/bin/sops
+      changed_when: false
+
+    - name: Create the configuration directory for the key-rerun case
+      ansible.builtin.file:
+        path: /etc/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      changed_when: false
+
+    - name: Seed a valid age identity with its public key comment for the key-rerun case
+      ansible.builtin.copy:
+        content: |
+          # created: 2000-01-01T00:00:00Z
+          # public key: age1examplepublickeyexample
+          AGE-SECRET-KEY-PLACEHOLDER
+        dest: /etc/home-server/age.key
+        owner: root
+        group: root
+        mode: "0400"
+      changed_when: false
+
+    - name: Clear the stub's logs before the key-rerun run
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ bootstrap_log_dir }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - cmd.log
+        - systemd-run.log
+        - ansible-pull.log
+      changed_when: false
+
+    - name: Run the bootstrap script's first step with an existing age identity
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      register: bootstrap_key_rerun_run
+      changed_when: false
+      failed_when: false
+
+    - name: Save the key-rerun run's exit code
+      ansible.builtin.copy:
+        content: "{{ bootstrap_key_rerun_run.rc }}"
+        dest: "{{ bootstrap_results_dir }}/key-rerun/rc"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Save the key-rerun run's output
+      ansible.builtin.copy:
+        content: "{{ (bootstrap_key_rerun_run.stdout ~ bootstrap_key_rerun_run.stderr) | trim }}"
+        dest: "{{ bootstrap_results_dir }}/key-rerun/out"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Snapshot the key-rerun run's files
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /etc/home-server/age.key
+        - "{{ bootstrap_log_dir }}/systemd-run.log"
+        - "{{ bootstrap_log_dir }}/ansible-pull.log"
+      register: bootstrap_key_rerun_snapshots
+      changed_when: false
+
+    - name: Save the key-rerun run's files
+      ansible.builtin.copy:
+        content: "{{ item.content | b64decode }}"
+        dest: "{{ bootstrap_results_dir }}/key-rerun/{{ item.item | basename }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ bootstrap_key_rerun_snapshots.results }}"
 
     # --- A pre-seeded tag HOME_SERVER_REF: the script refuses it before any checkout or pull (D4). ---
     - name: Start the tag-ref case with clean home-server directories
@@ -1348,6 +1456,14 @@
       loop_control:
         loop_var: bootstrap_missing_env_case
         label: "{{ bootstrap_missing_env_case.name }}"
+
+    # --- --pull with no age key or a key of mode 0644: refuses before systemd-run and names the path. ---
+    - name: Run each --pull age key case
+      ansible.builtin.include_tasks: tasks/pull_key_case.yml
+      loop: "{{ bootstrap_pull_key_cases }}"
+      loop_control:
+        loop_var: bootstrap_pull_key_case
+        label: "{{ bootstrap_pull_key_case.name }}"
 
     # --- An empty HOME_SERVER_REF in pull.env after a good first step: --pull refuses it before any command. ---
     - name: Start the empty-ref case with clean home-server directories

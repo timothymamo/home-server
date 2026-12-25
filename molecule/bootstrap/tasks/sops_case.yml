@@ -24,6 +24,16 @@
     mode: "0700"
   changed_when: false
 
+- name: Seed /usr/local/bin/sops as a directory for the directory case
+  ansible.builtin.file:
+    path: /usr/local/bin/sops
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: bootstrap_sops_case.kind | default('') == 'directory'
+  changed_when: false
+
 - name: Seed a valid age identity for the sops case
   ansible.builtin.copy:
     content: "changeme\n"

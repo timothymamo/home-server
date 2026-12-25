@@ -36,12 +36,14 @@
       - dotfiles_ssh_aliases | rejectattr('name', 'defined') | list | length == 0
       - dotfiles_ssh_aliases | rejectattr('destination', 'defined') | list | length == 0
       - dotfiles_ssh_aliases | rejectattr('identity', 'defined') | list | length == 0
-      - dotfiles_ssh_aliases | map(attribute='name') | reject('match', '^[a-z0-9_]+\Z') | list | length == 0
       - >-
-        dotfiles_ssh_aliases | map(attribute='destination')
+        dotfiles_ssh_aliases | map(attribute='name', default='')
+        | reject('match', '^[a-z0-9_]+\Z') | list | length == 0
+      - >-
+        dotfiles_ssh_aliases | map(attribute='destination', default='')
         | reject('match', '^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+\Z') | list | length == 0
       - >-
-        dotfiles_ssh_aliases | map(attribute='identity')
+        dotfiles_ssh_aliases | map(attribute='identity', default='')
         | reject('match', '^(~/|/)[A-Za-z0-9._/-]+\Z') | list | length == 0
     fail_msg: >-
       dotfiles: each dotfiles_ssh_aliases entry needs name (lower-case letters, digits and _), destination
@@ -55,15 +57,24 @@
       - dotfiles_vim_plugins | rejectattr('name', 'defined') | list | length == 0
       - dotfiles_vim_plugins | rejectattr('repo', 'defined') | list | length == 0
       - dotfiles_vim_plugins | rejectattr('version', 'defined') | list | length == 0
-      - dotfiles_vim_plugins | map(attribute='name') | reject('match', '^[A-Za-z0-9._-]+\Z') | list | length == 0
-      - dotfiles_vim_plugins | map(attribute='name') | select('in', ['.', '..']) | list | length == 0
-      - dotfiles_vim_plugins | map(attribute='repo') | reject('match', '^https://[^\s\x27]+\Z') | list | length == 0
-      - dotfiles_vim_plugins | map(attribute='version') | reject('match', '^[0-9a-f]{40}\Z') | list | length == 0
-      - dotfiles_vim_plug_repo is match('^https://\S+\Z')
+      - >-
+        dotfiles_vim_plugins | map(attribute='name', default='')
+        | reject('match', '^[A-Za-z0-9._-]+\Z') | list | length == 0
+      - dotfiles_vim_plugins | map(attribute='name', default='') | select('in', ['.', '..']) | list | length == 0
+      - >-
+        dotfiles_vim_plugins | map(attribute='repo', default='')
+        | reject('match', '^https://[A-Za-z0-9._~/:%-]+\Z') | list | length == 0
+      - >-
+        dotfiles_vim_plugins | map(attribute='version', default='')
+        | reject('match', '^[0-9a-f]{40}\Z') | list | length == 0
+      - dotfiles_vim_plug_repo is string
+      - dotfiles_vim_plug_repo is match('^https://[A-Za-z0-9._~/:%-]+\Z')
       - dotfiles_vim_plug_version is match('^[0-9a-f]{40}\Z')
     fail_msg: >-
       dotfiles: each dotfiles_vim_plugins entry needs name (a directory name), repo (an https URL) and version
-      (a full 40-character commit SHA), and dotfiles_vim_plug_version must be a full commit SHA
+      (a full 40-character commit SHA); dotfiles_vim_plug_repo must be an https URL and dotfiles_vim_plug_version
+      a full commit SHA. A URL holds only letters, digits and . _ ~ / : % -, never | or a quote, which the .vimrc
+      would read as a command separator or a comment
     quiet: true
 
 - name: Read the user's account
@@ -75,8 +86,20 @@
 - name: Check the user exists
   ansible.builtin.assert:
     that:
-      - ansible_facts.getent_passwd[dotfiles_user] is not none
+      - ansible_facts.getent_passwd.get(dotfiles_user) is not none
     fail_msg: "dotfiles: the user {{ dotfiles_user }} does not exist; the users role creates it"
+    quiet: true
+
+# The later tasks run as dotfiles_user so that a planted symlink is met with an unprivileged user's rights: as root
+# they would write and read through it with root's, and a system account (uid below 1000) is no admin user.
+- name: Check the user is not root or a system account
+  ansible.builtin.assert:
+    that:
+      - dotfiles_user != 'root'
+      - ansible_facts.getent_passwd[dotfiles_user][1] | int >= 1000
+    fail_msg: >-
+      dotfiles: dotfiles_user {{ dotfiles_user }} must be the admin user, an account with a uid of 1000 or more,
+      never root or a system account
     quiet: true
 
 - name: Install the shell, its plugins, starship, vim and git

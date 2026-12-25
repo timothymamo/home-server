@@ -1,0 +1,220 @@
+---
+# One invalid age-key case for bootstrap.sh's first step: clean the home-server directories, build the case's
+# starting state (an age key with a wrong mode, owner or kind, or /etc/home-server with a wrong mode), run the
+# script and snapshot its exit code, output, the age key and directory state before and after, and the stub logs
+# under results/<case name>. Called in a loop from converge.yml with bootstrap_invalid_key_case set.
+- name: Clean the invalid key case's home-server paths
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/home-server
+    - /var/lib/home-server
+    - /opt/home-server
+    - /run/home-server
+    - /usr/local/bin/sops
+  changed_when: false
+
+- name: Create the configuration directory for the invalid key case
+  ansible.builtin.file:
+    path: /etc/home-server
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ bootstrap_invalid_key_case.dir_mode | default('0700') }}"
+  changed_when: false
+
+- name: Create the invalid key case's results directory
+  ansible.builtin.file:
+    path: "{{ bootstrap_results_dir }}/{{ bootstrap_invalid_key_case.name }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  changed_when: false
+
+- name: Seed a directory at the age key path for the directory kind case
+  ansible.builtin.file:
+    path: /etc/home-server/age.key
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  when: bootstrap_invalid_key_case.kind == 'directory'
+  changed_when: false
+
+- name: Seed the symlink target for the symlink kind case
+  ansible.builtin.copy:
+    content: "changeme\n"
+    dest: "{{ bootstrap_fixtures_dir }}/age-key-target"
+    owner: root
+    group: root
+    mode: "0400"
+  when: bootstrap_invalid_key_case.kind == 'symlink'
+  changed_when: false
+
+- name: Seed a symlink at the age key path for the symlink kind case
+  ansible.builtin.file:
+    src: "{{ bootstrap_fixtures_dir }}/age-key-target"
+    dest: /etc/home-server/age.key
+    state: link
+    force: true
+  when: bootstrap_invalid_key_case.kind == 'symlink'
+  changed_when: false
+
+- name: Seed a regular age key for the regular-file invalid cases
+  ansible.builtin.copy:
+    content: "changeme\n"
+    dest: /etc/home-server/age.key
+    owner: "{{ bootstrap_invalid_key_case.owner | default('root') }}"
+    group: "{{ bootstrap_invalid_key_case.group | default('root') }}"
+    mode: "{{ bootstrap_invalid_key_case.mode | default('0400') }}"
+  when: bootstrap_invalid_key_case.kind | default('file') == 'file'
+  changed_when: false
+
+- name: Record the age key state before the invalid key run
+  ansible.builtin.stat:
+    path: /etc/home-server/age.key
+    get_checksum: true
+  register: bootstrap_invalid_key_before
+  changed_when: false
+
+- name: Record /etc/home-server state before the invalid key run
+  ansible.builtin.stat:
+    path: /etc/home-server
+  register: bootstrap_invalid_dir_before
+  changed_when: false
+
+- name: Save the invalid key case's age key state before the run
+  ansible.builtin.copy:
+    content: >-
+      {{ bootstrap_invalid_key_before.stat.exists }}
+      {{ bootstrap_invalid_key_before.stat.isreg | default(false) }}
+      {{ bootstrap_invalid_key_before.stat.isdir | default(false) }}
+      {{ bootstrap_invalid_key_before.stat.islnk | default(false) }}
+      {{ bootstrap_invalid_key_before.stat.uid | default(-1) }}
+      {{ bootstrap_invalid_key_before.stat.gid | default(-1) }}
+      {{ bootstrap_invalid_key_before.stat.mode | default('') }}
+      {{ bootstrap_invalid_key_before.stat.checksum | default('') }}
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_invalid_key_case.name }}/age-key.before"
+    owner: root
+    group: root
+    mode: "0644"
+  changed_when: false
+
+- name: Save /etc/home-server state before the invalid key run
+  ansible.builtin.copy:
+    content: >-
+      {{ bootstrap_invalid_dir_before.stat.exists }}
+      {{ bootstrap_invalid_dir_before.stat.isdir | default(false) }}
+      {{ bootstrap_invalid_dir_before.stat.uid | default(-1) }}
+      {{ bootstrap_invalid_dir_before.stat.gid | default(-1) }}
+      {{ bootstrap_invalid_dir_before.stat.mode | default('') }}
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_invalid_key_case.name }}/etc-home-server.before"
+    owner: root
+    group: root
+    mode: "0644"
+  changed_when: false
+
+- name: Clear the stub's logs before the invalid key run
+  ansible.builtin.copy:
+    content: ""
+    dest: "{{ bootstrap_log_dir }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - cmd.log
+    - systemd-run.log
+    - systemd-run.marker
+    - ansible-pull.log
+  changed_when: false
+
+- name: Run the bootstrap script's first step for the invalid key case
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ bootstrap_test_dir }}/bootstrap.sh"
+  environment:
+    PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+  register: bootstrap_invalid_key_run
+  changed_when: false
+  failed_when: false
+
+- name: Record the age key state after the invalid key run
+  ansible.builtin.stat:
+    path: /etc/home-server/age.key
+    get_checksum: true
+  register: bootstrap_invalid_key_after
+  changed_when: false
+
+- name: Record /etc/home-server state after the invalid key run
+  ansible.builtin.stat:
+    path: /etc/home-server
+  register: bootstrap_invalid_dir_after
+  changed_when: false
+
+- name: Save the invalid key case's age key state after the run
+  ansible.builtin.copy:
+    content: >-
+      {{ bootstrap_invalid_key_after.stat.exists }}
+      {{ bootstrap_invalid_key_after.stat.isreg | default(false) }}
+      {{ bootstrap_invalid_key_after.stat.isdir | default(false) }}
+      {{ bootstrap_invalid_key_after.stat.islnk | default(false) }}
+      {{ bootstrap_invalid_key_after.stat.uid | default(-1) }}
+      {{ bootstrap_invalid_key_after.stat.gid | default(-1) }}
+      {{ bootstrap_invalid_key_after.stat.mode | default('') }}
+      {{ bootstrap_invalid_key_after.stat.checksum | default('') }}
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_invalid_key_case.name }}/age-key.after"
+    owner: root
+    group: root
+    mode: "0644"
+  changed_when: false
+
+- name: Save /etc/home-server state after the invalid key run
+  ansible.builtin.copy:
+    content: >-
+      {{ bootstrap_invalid_dir_after.stat.exists }}
+      {{ bootstrap_invalid_dir_after.stat.isdir | default(false) }}
+      {{ bootstrap_invalid_dir_after.stat.uid | default(-1) }}
+      {{ bootstrap_invalid_dir_after.stat.gid | default(-1) }}
+      {{ bootstrap_invalid_dir_after.stat.mode | default('') }}
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_invalid_key_case.name }}/etc-home-server.after"
+    owner: root
+    group: root
+    mode: "0644"
+  changed_when: false
+
+- name: Save the invalid key run's exit code
+  ansible.builtin.copy:
+    content: "{{ bootstrap_invalid_key_run.rc }}"
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_invalid_key_case.name }}/rc"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Save the invalid key run's output
+  ansible.builtin.copy:
+    content: "{{ (bootstrap_invalid_key_run.stdout ~ bootstrap_invalid_key_run.stderr) | trim }}"
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_invalid_key_case.name }}/out"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Snapshot the invalid key run's stub logs
+  ansible.builtin.slurp:
+    src: "{{ bootstrap_log_dir }}/{{ item }}"
+  loop:
+    - cmd.log
+    - systemd-run.log
+    - ansible-pull.log
+  register: bootstrap_invalid_key_log_snapshots
+
+- name: Save the invalid key run's stub logs
+  ansible.builtin.copy:
+    content: "{{ item.content | b64decode }}"
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_invalid_key_case.name }}/{{ item.item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ bootstrap_invalid_key_log_snapshots.results }}"

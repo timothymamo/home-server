@@ -1,0 +1,129 @@
+---
+# One sops install case for bootstrap.sh's first step: clean the home-server directories and /usr/local/bin/sops,
+# seed a valid age key, run the script with the stub download and checksum behaviour the case asks for, and
+# snapshot the exit code, output, the installed sops stat and the stub logs under results/<case name>. Called in
+# a loop from converge.yml with bootstrap_sops_case set; bad_checksum true makes sha256sum report a mismatch.
+- name: Clean the sops case's home-server paths
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/home-server
+    - /var/lib/home-server
+    - /opt/home-server
+    - /run/home-server
+    - /usr/local/bin/sops
+  changed_when: false
+
+- name: Create the configuration directory for the sops case
+  ansible.builtin.file:
+    path: /etc/home-server
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  changed_when: false
+
+- name: Seed a valid age identity for the sops case
+  ansible.builtin.copy:
+    content: "changeme\n"
+    dest: /etc/home-server/age.key
+    owner: root
+    group: root
+    mode: "0400"
+  changed_when: false
+
+- name: Create the sops case's results directory
+  ansible.builtin.file:
+    path: "{{ bootstrap_results_dir }}/{{ bootstrap_sops_case.name }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  changed_when: false
+
+- name: Clear the stub's logs before the sops case run
+  ansible.builtin.copy:
+    content: ""
+    dest: "{{ bootstrap_log_dir }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - cmd.log
+    - systemd-run.log
+    - systemd-run.marker
+    - ansible-pull.log
+  changed_when: false
+
+- name: Run the bootstrap script's first step for the sops case
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ bootstrap_test_dir }}/bootstrap.sh"
+  environment:
+    PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+    BOOTSTRAP_TEST_BAD_CHECKSUM: "{{ '1' if bootstrap_sops_case.bad_checksum else '0' }}"
+  register: bootstrap_sops_run
+  changed_when: false
+  failed_when: false
+
+- name: Stat the installed sops binary for the sops case
+  ansible.builtin.stat:
+    path: /usr/local/bin/sops
+  register: bootstrap_sops_installed
+
+- name: Save the sops case run's exit code
+  ansible.builtin.copy:
+    content: "{{ bootstrap_sops_run.rc }}"
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_sops_case.name }}/rc"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Save the sops case run's output
+  ansible.builtin.copy:
+    content: "{{ (bootstrap_sops_run.stdout ~ bootstrap_sops_run.stderr) | trim }}"
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_sops_case.name }}/out"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Save whether the sops case installed the sops binary
+  ansible.builtin.copy:
+    content: "{{ bootstrap_sops_installed.stat.exists }}"
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_sops_case.name }}/sops.exists"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Save the installed sops binary's state for the sops case
+  ansible.builtin.copy:
+    content: >-
+      {{ bootstrap_sops_installed.stat.exists }}
+      {{ bootstrap_sops_installed.stat.isreg | default(false) }}
+      {{ bootstrap_sops_installed.stat.uid | default(-1) }}
+      {{ bootstrap_sops_installed.stat.gid | default(-1) }}
+      {{ bootstrap_sops_installed.stat.mode | default('') }}
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_sops_case.name }}/sops.stat"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Snapshot the sops case run's stub logs
+  ansible.builtin.slurp:
+    src: "{{ bootstrap_log_dir }}/{{ item }}"
+  loop:
+    - cmd.log
+    - systemd-run.log
+    - ansible-pull.log
+  register: bootstrap_sops_log_snapshots
+
+- name: Save the sops case run's stub logs
+  ansible.builtin.copy:
+    content: "{{ item.content | b64decode }}"
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_sops_case.name }}/{{ item.item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ bootstrap_sops_log_snapshots.results }}"

@@ -5,6 +5,9 @@
 # vim-plug and the five vim plugins at their pinned commits, as the user. The dclean alias is dropped (D9).
 #
 # Every check runs before anything changes.
+#
+# The tasks run as the user (become_user) rely on sudo, which the users role installs earlier in the play
+# (playbooks/host.yml: users before dotfiles); this role does not install it again: users owns sudo.
 
 - name: Check the user and the git identity
   ansible.builtin.assert:

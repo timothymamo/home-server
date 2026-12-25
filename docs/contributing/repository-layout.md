@@ -28,6 +28,8 @@ dev/worktree.sh               Creates the worktree for a branch (make worktree)
 dev/shellcheck.sh             shellcheck on every tracked shell script (make lint-core)
 dev/host-requirements.sh      Writes bootstrap/requirements-host.txt from tools/requirements.txt (make
                               host-requirements), and checks the two agree (make check)
+dev/host-wheels.sh            Checks bootstrap/requirements-host.txt has a hash-pinned wheel for every package
+                              on the host's Python, downloading them from PyPI without installing (make check)
 dev/actionlint.sh             The pinned actionlint, on .github/workflows (make lint-core)
 dev/gitleaks.sh               The pinned gitleaks, on the git history (make lint-core)
 dev/gitleaks.toml             gitleaks' configuration, the default rules plus post-quantum and lower-case

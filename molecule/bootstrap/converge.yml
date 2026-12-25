@@ -125,6 +125,7 @@
         bad_checksum: true
       - name: sops-directory
         kind: directory
+        bad_checksum: false
     bootstrap_invalid_key_cases:
       - name: key-mode
         kind: file

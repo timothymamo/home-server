@@ -73,7 +73,8 @@
       - "{{ bootstrap_test_dir }}/bootstrap.sh"
   environment:
     PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
-    BOOTSTRAP_TEST_BAD_CHECKSUM: "{{ '1' if bootstrap_sops_case.bad_checksum else '0' }}"
+    BOOTSTRAP_TEST_BAD_CHECKSUM: >-
+      {{ '1' if bootstrap_sops_case.bad_checksum | default(false) else '0' }}
   register: bootstrap_sops_run
   changed_when: false
   failed_when: false

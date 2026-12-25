@@ -1,0 +1,32 @@
+# ~/.aliases: written by the home-server dotfiles role; a local change is replaced on the next run.
+mkcd() { mkdir -p $1; cd $1 }
+
+# Git
+alias ga='git add'
+alias gl='git pull'
+alias gp='git push'
+alias gcmsg='git add .; git commit -m'
+alias gst='git status'
+
+# Docker. The stacks are deployed by ansible-pull, not from a checkout in the home, so the old dcup and dcrs
+# are gone; dclean is dropped as well (D9): a volume prune deletes the named volumes' data.
+{% raw %}alias dps='docker ps --format "table {{.ID}}\t{{.Image}}\t{{.RunningFor}}\t{{.Status}}\t{{.Names}}"'{% endraw %}
+
+
+# SSH
+{% for host in dotfiles_ssh_aliases %}
+alias ssh_{{ host.name }}='ssh -i {{ host.identity }} {{ host.destination }}'
+{% endfor %}
+
+# Misc
+alias ls='ls --color=auto'
+
+# Home Assistant
+alias hacheck='docker exec homeassistant bash -c "hass --script check_config -c /config/"'
+alias drh='docker restart homeassistant'
+alias dsh='docker start homeassistant'
+alias dph='docker stop homeassistant'
+alias cdha='cd /srv/appdata/homeassistant'
+
+alias 1337='echo "Indeed, you are =)"'
+alias sudo='sudo '

@@ -32,3 +32,13 @@ packages_locale: C.UTF-8
 packages_keyboard_layout: nl
 packages_keyboard_model: pc105
 packages_uplink_interface: eth0
+
+# dotfiles (#7). On the host dotfiles_user, dotfiles_git_name, dotfiles_git_email and the SSH aliases' hosts are
+# real data (D2) from the secrets backend; these are made up. The vim plugins keep the role's pinned defaults.
+dotfiles_user: admin
+dotfiles_git_name: Example Admin
+dotfiles_git_email: admin@example.com
+dotfiles_ssh_aliases:
+  - name: nas
+    destination: admin@nas.example.com
+    identity: ~/.ssh/id_ed25519

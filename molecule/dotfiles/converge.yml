@@ -1,0 +1,47 @@
+---
+# Applies the dotfiles role to the admin user the installer creates: the six dotfiles, vim-plug and the pinned
+# vim plugins, starship, the two zsh plugins sourced from .zshrc, the aliases without the dropped dclean alias,
+# docker completion and .gitconfig.
+#
+# Contract for the role's default dotfiles_vim_plugins (not passed here, so verify.yml reads the same default):
+# a list of dicts, one per vim plugin of the old .vimrc (PRD #7 names five), each with at least:
+#   name:    the plugin's directory name under ~/.vim/plugged/
+#   repo:    the git URL the role clones it from
+#   version: the full 40-character commit SHA the checkout must be at
+- name: Converge
+  hosts: all
+  gather_facts: false
+  vars:
+    dotfiles_user: admin
+    dotfiles_git_name: Example Admin
+    dotfiles_git_email: admin@example.com
+  tasks:
+    - name: Apply the dotfiles role
+      ansible.builtin.include_role:
+        name: dotfiles
+
+# The victim's home has .config and .vim symlinked to root-owned canary folders; the role must never write
+# through them or chown them, whether it fails or skips. The outcome is recorded, not asserted here, so the
+# idempotence step still sees no change and verify.yml checks the root-owned canaries directly.
+- name: Attempt to write through symlinks planted in the victim's home
+  hosts: all
+  gather_facts: false
+  vars:
+    dotfiles_user: victim
+    dotfiles_git_name: Example Victim
+    dotfiles_git_email: victim@example.com
+  tasks:
+    - name: Apply the dotfiles role to the victim's symlinked home
+      block:
+        - name: Apply the dotfiles role to the victim
+          ansible.builtin.include_role:
+            name: dotfiles
+
+        - name: Record that the dotfiles role did not fail on the planted symlinks
+          ansible.builtin.set_fact:
+            dotfiles_victim_symlink_rejected: false
+      rescue:
+        - name: Record that the dotfiles role failed on the planted symlinks
+          ansible.builtin.set_fact:
+            dotfiles_victim_symlink_rejected: true
+            dotfiles_victim_symlink_error: "{{ ansible_failed_result.msg | default('') }}"

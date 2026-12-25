@@ -25,19 +25,32 @@ autosuggestion plugins, starship and its config, the aliases, vim with pinned pl
 
 ## Acceptance criteria
 
-- [ ] Given the `dotfiles` scenario with `dotfiles_user: admin`, then each file exists in the user's home,
+- [x] Given the `dotfiles` scenario with `dotfiles_user: admin`, then each file exists in the user's home,
   owned by the user, mode `0644`, and none is a symlink.
-- [ ] Then `.gitconfig` holds `dotfiles_git_name` and `dotfiles_git_email` and the old colour settings.
-- [ ] Then each plugin in `dotfiles_vim_plugins` is checked out at its pinned commit under `~/.vim/plugged/`.
-- [ ] Then `starship --version` runs as the user, and `.zshrc` sources the two zsh plugins from their Debian
+- [x] Then `.gitconfig` holds `dotfiles_git_name` and `dotfiles_git_email` and the old colour settings.
+- [x] Then each plugin in `dotfiles_vim_plugins` is checked out at its pinned commit under `~/.vim/plugged/`.
+- [x] Then `starship --version` runs as the user, and `.zshrc` sources the two zsh plugins from their Debian
   paths.
-- [ ] Then `.aliases` defines no alias that runs `docker volume prune` or `docker system prune --volumes`.
-- [ ] Converged twice, the second run reports no change.
+- [x] Then `.aliases` defines no alias that runs `docker volume prune` or `docker system prune --volumes`.
+- [x] Converged twice, the second run reports no change.
 - [ ] The maintainer's apply: a new login shell starts zsh with the starship prompt and no error.
 
 ## Milestones
 
-1. [ ] The `dotfiles` role and `molecule/dotfiles/`.
+1. [x] The `dotfiles` role and `molecule/dotfiles/`.
+
+## Progress
+
+- Milestone 1: `roles/dotfiles/` and `molecule/dotfiles/`, wired into `playbooks/host.yml` after `packages`.
+  starship is Debian 13's package; vim-plug and the five plugins are git checkouts at pinned commits, made as
+  the user, with `plug.vim` copied (not linked) into `~/.vim/autoload/`; the `.vimrc`'s `Plug` lines carry the
+  same commits, so `:PlugUpdate` keeps them. Renovate moves the commits (a `git-refs` custom manager for
+  `roles/*/defaults/main.yml`). Docker's zsh completion is written by docker itself at shell start once docker
+  is installed. The old aliases that named personal hosts are `dotfiles_ssh_aliases`; `dcup`, `dcrs`, `cdg`,
+  `glha`, the DietPi aliases and `dclean` are gone.
+- **Values the maintainer supplies** from the secrets backend (real data, D2): `dotfiles_user`,
+  `dotfiles_git_name`, `dotfiles_git_email` and `dotfiles_ssh_aliases` (name, `user@host`, key file);
+  `inventories/example/` holds made-up values.
 
 ## Decisions and open questions
 

@@ -1,0 +1,300 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars:
+    verify_dotfiles_user: admin
+    verify_dotfiles_home: "/home/{{ verify_dotfiles_user }}"
+    verify_dotfiles_git_name: Example Admin
+    verify_dotfiles_git_email: admin@example.com
+    verify_dotfiles_files:
+      - .zshrc
+      - .zlogout
+      - .aliases
+      - .config/starship.toml
+      - .vimrc
+      - .gitconfig
+    verify_zsh_syntax_highlighting_file: /usr/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
+    verify_zsh_autosuggestions_file: /usr/share/zsh-autosuggestions/zsh-autosuggestions.zsh
+    verify_vim_plug_path: "{{ verify_dotfiles_home }}/.vim/autoload/plug.vim"
+    verify_vim_plugins_root: "{{ verify_dotfiles_home }}/.vim/plugged"
+  tasks:
+    # verify_dotfiles_vim_plugins is the role's own default, never passed by converge.yml: a list of dicts with
+    # at least name, repo and version (a full 40-character commit SHA).
+    - name: Read the dotfiles role's defaults
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../roles/dotfiles/defaults/main.yml"
+        name: dotfiles_role_defaults
+
+    - name: Record the role's dotfiles_vim_plugins default
+      ansible.builtin.set_fact:
+        verify_dotfiles_vim_plugins: "{{ dotfiles_role_defaults.dotfiles_vim_plugins | default([]) }}"
+
+    - name: Dotfiles_vim_plugins holds the five plugins, each with name, repo and a full commit SHA
+      ansible.builtin.assert:
+        that:
+          - verify_dotfiles_vim_plugins is sequence
+          - verify_dotfiles_vim_plugins is not string
+          - verify_dotfiles_vim_plugins | length == 5
+          - verify_dotfiles_vim_plugins | rejectattr('name', 'defined') | list | length == 0
+          - verify_dotfiles_vim_plugins | rejectattr('repo', 'defined') | list | length == 0
+          - verify_dotfiles_vim_plugins | rejectattr('version', 'defined') | list | length == 0
+          - >-
+            verify_dotfiles_vim_plugins | map(attribute='version')
+            | reject('match', '^[0-9a-f]{40}$') | list | length == 0
+        fail_msg: >-
+          dotfiles_vim_plugins must list the five vim plugins of PRD #7, each a dict with at least name,
+          repo and version (a full 40-character lowercase commit SHA); found
+          {{ verify_dotfiles_vim_plugins }}
+
+    - name: Read the admin user's uid and gid
+      ansible.builtin.command:
+        argv:
+          - id
+          - "{{ item }}"
+          - "{{ verify_dotfiles_user }}"
+      loop:
+        - -u
+        - -g
+      register: verify_admin_id
+      changed_when: false
+
+    - name: Record the admin user's uid and gid
+      ansible.builtin.set_fact:
+        verify_admin_uid: "{{ verify_admin_id.results[0].stdout | trim | int }}"
+        verify_admin_gid: "{{ verify_admin_id.results[1].stdout | trim | int }}"
+
+    - name: Stat the deployed dotfiles without following symlinks
+      ansible.builtin.stat:
+        path: "{{ verify_dotfiles_home }}/{{ item }}"
+        follow: false
+      loop: "{{ verify_dotfiles_files }}"
+      register: verify_dotfile_stats
+
+    - name: Map the dotfile stats by relative path
+      ansible.builtin.set_fact:
+        verify_dotfile_stats_by_path: >-
+          {{ verify_dotfile_stats_by_path | default({})
+             | combine({item.item: item.stat}) }}
+      loop: "{{ verify_dotfile_stats.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Each dotfile is a regular file, not a symlink, owned by admin, mode 0644
+      ansible.builtin.assert:
+        that:
+          - verify_dotfile_stats_by_path[item].exists
+          - verify_dotfile_stats_by_path[item].isreg
+          - not verify_dotfile_stats_by_path[item].islnk
+          - verify_dotfile_stats_by_path[item].uid == verify_admin_uid
+          - verify_dotfile_stats_by_path[item].gid == verify_admin_gid
+          - verify_dotfile_stats_by_path[item].mode == "0644"
+        fail_msg: >-
+          {{ verify_dotfiles_home }}/{{ item }} must be a regular file (not a symlink) owned by
+          {{ verify_dotfiles_user }}:{{ verify_dotfiles_user }} with mode 0644; found
+          {{ verify_dotfile_stats_by_path[item] }}
+      loop: "{{ verify_dotfiles_files }}"
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Slurp the deployed dotfiles without failing on a missing one
+      ansible.builtin.slurp:
+        src: "{{ verify_dotfiles_home }}/{{ item }}"
+      loop: "{{ verify_dotfiles_files }}"
+      register: verify_dotfile_slurps
+      failed_when: false
+
+    - name: Map the dotfile contents by relative path
+      ansible.builtin.set_fact:
+        verify_dotfile_contents: >-
+          {{ verify_dotfile_contents | default({})
+             | combine({item.item: ((item.content | default('')) | b64decode)}) }}
+      loop: "{{ verify_dotfile_slurps.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: .gitconfig holds the git identity and the old colour settings
+      ansible.builtin.assert:
+        that:
+          - verify_dotfiles_git_name in verify_dotfile_contents['.gitconfig']
+          - verify_dotfiles_git_email in verify_dotfile_contents['.gitconfig']
+          - >-
+            verify_dotfile_contents['.gitconfig'].splitlines()
+            | select('match', '^\s*\[color\]\s*$') | list | length > 0
+          - >-
+            verify_dotfile_contents['.gitconfig'].splitlines()
+            | select('match', '^\s*ui\s*=\s*auto\s*$') | list | length > 0
+        fail_msg: >-
+          .gitconfig must hold dotfiles_git_name ({{ verify_dotfiles_git_name }}), dotfiles_git_email
+          ({{ verify_dotfiles_git_email }}) and the old colour settings ([color] with ui = auto); found:
+          {{ verify_dotfile_contents['.gitconfig'] | default('<missing>') }}
+
+    - name: Stat vim-plug without following symlinks
+      ansible.builtin.stat:
+        path: "{{ verify_vim_plug_path }}"
+        follow: false
+      register: verify_vim_plug_stat
+
+    - name: Stat the pinned plugin directories without following symlinks
+      ansible.builtin.stat:
+        path: "{{ verify_vim_plugins_root }}/{{ item.name }}"
+        follow: false
+      loop: "{{ verify_dotfiles_vim_plugins }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: verify_plugin_stats
+
+    - name: Map the plugin stats by name
+      ansible.builtin.set_fact:
+        verify_plugin_stats_by_name: >-
+          {{ verify_plugin_stats_by_name | default({})
+             | combine({item.item.name: item.stat}) }}
+      loop: "{{ verify_plugin_stats.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+
+    - name: Vim-plug is installed at ~/.vim/autoload/plug.vim, owned by admin
+      ansible.builtin.assert:
+        that:
+          - verify_vim_plug_stat.stat.exists
+          - verify_vim_plug_stat.stat.isreg
+          - not verify_vim_plug_stat.stat.islnk
+          - verify_vim_plug_stat.stat.uid == verify_admin_uid
+          - verify_vim_plug_stat.stat.gid == verify_admin_gid
+        fail_msg: >-
+          vim-plug must exist as a regular file at {{ verify_vim_plug_path }} owned by
+          {{ verify_dotfiles_user }}; found {{ verify_vim_plug_stat.stat | default({}) }}
+
+    - name: Read each plugin checkout's HEAD commit as the admin user
+      ansible.builtin.command:
+        argv:
+          - git
+          - -C
+          - "{{ verify_vim_plugins_root }}/{{ item.name }}"
+          - rev-parse
+          - HEAD
+      loop: "{{ verify_dotfiles_vim_plugins }}"
+      loop_control:
+        label: "{{ item.name }}"
+      become: true
+      become_user: admin
+      register: verify_plugin_heads
+      changed_when: false
+      failed_when: false
+
+    - name: Each plugin is a git checkout at its pinned commit, owned by admin
+      ansible.builtin.assert:
+        that:
+          - verify_plugin_stats_by_name[item.item.name].exists
+          - verify_plugin_stats_by_name[item.item.name].isdir
+          - verify_plugin_stats_by_name[item.item.name].uid == verify_admin_uid
+          - verify_plugin_stats_by_name[item.item.name].gid == verify_admin_gid
+          - item.rc == 0
+          - (item.stdout | trim) == item.item.version
+        fail_msg: >-
+          plugin {{ item.item.name }} must be a git checkout owned by admin at
+          {{ verify_vim_plugins_root }}/{{ item.item.name }} with HEAD at its pinned commit
+          {{ item.item.version }}; found stat {{ verify_plugin_stats_by_name[item.item.name] }},
+          git exit {{ item.rc | default('?') }}, stdout {{ item.stdout | default('') }}, stderr
+          {{ item.stderr | default('') }}
+      loop: "{{ verify_plugin_heads.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+
+    - name: Run starship --version as the admin user
+      ansible.builtin.command:
+        argv:
+          - starship
+          - --version
+      become: true
+      become_user: admin
+      register: verify_starship_version
+      changed_when: false
+      failed_when: false
+
+    - name: Starship --version succeeds when run as the admin user
+      ansible.builtin.assert:
+        that:
+          - verify_starship_version.rc == 0
+        fail_msg: >-
+          starship --version must succeed when run as admin; exit
+          {{ verify_starship_version.rc | default('?') }}, stdout
+          {{ verify_starship_version.stdout | default('') }}, stderr
+          {{ verify_starship_version.stderr | default('') }}
+
+    - name: Stat the two zsh plugin scripts
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ verify_zsh_syntax_highlighting_file }}"
+        - "{{ verify_zsh_autosuggestions_file }}"
+      register: verify_zsh_plugin_stats
+
+    - name: .zshrc sources the two zsh plugins from their Debian paths and the files exist
+      ansible.builtin.assert:
+        that:
+          - verify_zsh_plugin_stats.results[0].stat.exists
+          - verify_zsh_plugin_stats.results[0].stat.isreg
+          - verify_zsh_plugin_stats.results[1].stat.exists
+          - verify_zsh_plugin_stats.results[1].stat.isreg
+          - >-
+            verify_dotfile_contents['.zshrc'].splitlines()
+            | reject('match', '^\s*#')
+            | select('search', '^\s*(?:source|\.)\s+')
+            | select('search', verify_zsh_syntax_highlighting_file | regex_escape)
+            | list | length > 0
+          - >-
+            verify_dotfile_contents['.zshrc'].splitlines()
+            | reject('match', '^\s*#')
+            | select('search', '^\s*(?:source|\.)\s+')
+            | select('search', verify_zsh_autosuggestions_file | regex_escape)
+            | list | length > 0
+        fail_msg: >-
+          .zshrc must source {{ verify_zsh_syntax_highlighting_file }} and
+          {{ verify_zsh_autosuggestions_file }} and both files must exist from their Debian packages;
+          found {{ verify_dotfile_contents['.zshrc'] | default('<missing>') }}
+
+    - name: .aliases defines no docker volume prune, no system prune with --volumes and no dclean alias
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_dotfile_contents['.aliases'].splitlines()
+            | reject('match', '^\s*#')
+            | select('search', 'docker\s+volume\s+prune') | list | length == 0
+          - >-
+            verify_dotfile_contents['.aliases'].splitlines()
+            | reject('match', '^\s*#')
+            | select('search', 'docker\s+system\s+prune')
+            | select('search', '--volumes') | list | length == 0
+          - >-
+            verify_dotfile_contents['.aliases'].splitlines()
+            | reject('match', '^\s*#')
+            | select('match', '^\s*(?:alias\s+)?dclean(?:\s|=|\(|$)') | list | length == 0
+        fail_msg: >-
+          .aliases must not define an alias that runs "docker volume prune" or
+          "docker system prune --volumes" and must not define dclean; found:
+          {{ verify_dotfile_contents['.aliases'] | default('<missing>') }}
+
+    - name: .zshrc sets up docker completion
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_dotfile_contents['.zshrc'].splitlines()
+            | reject('match', '^\s*#')
+            | select('search', '(?i)docker')
+            | select('search', '(?i)(compinit|fpath|compdef|_docker|completion)')
+            | list | length > 0
+        fail_msg: >-
+          .zshrc must set up docker's zsh completion (a non-comment line naming docker with fpath,
+          compinit, compdef, _docker or completion); found:
+          {{ verify_dotfile_contents['.zshrc'] | default('<missing>') }}
+
+    - name: No deployed dotfile keeps a DietPi path or banner
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_dotfile_contents.values()
+            | select('search', '(?i)dietpi') | list | length == 0
+        fail_msg: >-
+          no dotfile may mention DietPi or /boot/dietpi; found:
+          {{ verify_dotfile_contents | dict2items | selectattr('value', 'search', '(?i)dietpi') | list }}

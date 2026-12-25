@@ -1,0 +1,21 @@
+---
+# Applies the dotfiles role to the admin user the installer creates: the six dotfiles, vim-plug and the pinned
+# vim plugins, starship, the two zsh plugins sourced from .zshrc, the aliases without the dropped dclean alias,
+# docker completion and .gitconfig.
+#
+# Contract for the role's default dotfiles_vim_plugins (not passed here, so verify.yml reads the same default):
+# a list of dicts, one per vim plugin of the old .vimrc (PRD #7 names five), each with at least:
+#   name:    the plugin's directory name under ~/.vim/plugged/
+#   repo:    the git URL the role clones it from
+#   version: the full 40-character commit SHA the checkout must be at
+- name: Converge
+  hosts: all
+  gather_facts: false
+  vars:
+    dotfiles_user: admin
+    dotfiles_git_name: Example Admin
+    dotfiles_git_email: admin@example.com
+  tasks:
+    - name: Apply the dotfiles role
+      ansible.builtin.include_role:
+        name: dotfiles

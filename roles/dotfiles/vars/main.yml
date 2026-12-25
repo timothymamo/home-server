@@ -1,0 +1,5 @@
+---
+# The dotfiles role's internal values, read from the user's account (the getent task): its home and its primary
+# group's gid.
+dotfiles_home: "{{ ansible_facts.getent_passwd[dotfiles_user][4] }}"
+dotfiles_gid: "{{ ansible_facts.getent_passwd[dotfiles_user][2] }}"

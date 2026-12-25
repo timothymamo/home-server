@@ -1,0 +1,56 @@
+---
+# The dotfiles role's variables (docs/design/roles-and-playbooks.md, PRD #7).
+
+# The user the dotfiles are for: the admin user the installer created (users_admin_name). Required, and real data
+# (D2): the maintainer's value comes from the secrets backend, never from git in plain text.
+# dotfiles_user:
+
+# The git identity written into the user's .gitconfig. Required, and real data (D2): from the secrets backend.
+# dotfiles_git_name:
+# dotfiles_git_email:
+
+# SSH shortcuts written into .aliases, one alias per host: name (the alias is ssh_<name>; lower-case letters,
+# digits and _), destination (user@host; letters, digits, ., _, - and @) and identity (the key file, absolute or
+# under ~/). The old setup's aliases named personal hosts; their values are real data (D2) and come from the
+# secrets backend.
+dotfiles_ssh_aliases: []
+
+# The packages the dotfiles need: the shell, its two plugins, the prompt, the editor and git. Debian 13's
+# starship package replaces the old setup's curl | sh install.
+dotfiles_packages:
+  - zsh
+  - zsh-syntax-highlighting
+  - zsh-autosuggestions
+  - starship
+  - vim
+  - git
+
+# vim-plug, the plugin manager the .vimrc calls: checked out at a pinned commit, its plug.vim copied into
+# ~/.vim/autoload/. Renovate moves the commit with the branch (.github/renovate.json5).
+dotfiles_vim_plug_repo: https://github.com/junegunn/vim-plug.git
+# renovate: datasource=git-refs depName=https://github.com/junegunn/vim-plug currentValue=master
+dotfiles_vim_plug_version: "c403804ad386d2f73fed351e6aadf0ee31708c5d"
+
+# The old .vimrc's five plugins, each checked out under ~/.vim/plugged/<name> at a pinned commit (version, a
+# full commit SHA), where vim-plug finds them. Renovate moves each commit with its branch.
+dotfiles_vim_plugins:
+  - name: vim-gitgutter
+    repo: https://github.com/airblade/vim-gitgutter.git
+    # renovate: datasource=git-refs depName=https://github.com/airblade/vim-gitgutter currentValue=main
+    version: "90b75207bd9b55d8ac4af15f72b4e935462014d0"
+  - name: nerdtree
+    repo: https://github.com/preservim/nerdtree.git
+    # renovate: datasource=git-refs depName=https://github.com/preservim/nerdtree currentValue=master
+    version: "690d061b591525890f1471c6675bcb5bdc8cdff9"
+  - name: vim-airline
+    repo: https://github.com/vim-airline/vim-airline.git
+    # renovate: datasource=git-refs depName=https://github.com/vim-airline/vim-airline currentValue=master
+    version: "aefd169ec7c80aac9d79b37e9456e7b38c7810ba"
+  - name: vim-airline-themes
+    repo: https://github.com/vim-airline/vim-airline-themes.git
+    # renovate: datasource=git-refs depName=https://github.com/vim-airline/vim-airline-themes currentValue=master
+    version: "77aab8c6cf7179ddb8a05741da7e358a86b2c3ab"
+  - name: vim-unimpaired
+    repo: https://github.com/tpope/vim-unimpaired.git
+    # renovate: datasource=git-refs depName=https://github.com/tpope/vim-unimpaired currentValue=master
+    version: "db65482581a28e4ccf355be297f1864a4e66985c"

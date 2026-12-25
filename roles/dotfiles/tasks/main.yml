@@ -1,0 +1,162 @@
+---
+# The dotfiles role (PRD #7): the admin user's shell environment as files the user owns, nothing symlinked into a
+# checkout. It installs zsh, its syntax-highlighting and autosuggestion plugins, starship (Debian's package),
+# vim and git; writes .zshrc, .zlogout, .aliases, .config/starship.toml, .vimrc and .gitconfig; and checks out
+# vim-plug and the five vim plugins at their pinned commits, as the user. The dclean alias is dropped (D9).
+#
+# Every check runs before anything changes.
+
+- name: Check the user and the git identity
+  ansible.builtin.assert:
+    that:
+      - dotfiles_user is defined
+      - dotfiles_user is string
+      - dotfiles_user is match('^[a-z_][a-z0-9_-]*\Z')
+      - dotfiles_git_name is defined
+      - dotfiles_git_name is string
+      - dotfiles_git_name | length > 0
+      - dotfiles_git_name is not search('[\n\r]')
+      - dotfiles_git_email is defined
+      - dotfiles_git_email is string
+      - dotfiles_git_email is match('^[^\s@"]+@[^\s@"]+\Z')
+    fail_msg: >-
+      dotfiles: dotfiles_user (the admin user), dotfiles_git_name (one line) and dotfiles_git_email (an e-mail
+      address) are required; the maintainer's values come from the secrets backend
+    quiet: true
+
+# The aliases are written into .aliases as shell: only plain names, addresses and paths pass, no quote, space
+# or $.
+- name: Check the SSH aliases
+  ansible.builtin.assert:
+    that:
+      - dotfiles_ssh_aliases is sequence and dotfiles_ssh_aliases is not string
+      - dotfiles_ssh_aliases | rejectattr('name', 'defined') | list | length == 0
+      - dotfiles_ssh_aliases | rejectattr('destination', 'defined') | list | length == 0
+      - dotfiles_ssh_aliases | rejectattr('identity', 'defined') | list | length == 0
+      - dotfiles_ssh_aliases | map(attribute='name') | reject('match', '^[a-z0-9_]+\Z') | list | length == 0
+      - >-
+        dotfiles_ssh_aliases | map(attribute='destination')
+        | reject('match', '^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+\Z') | list | length == 0
+      - >-
+        dotfiles_ssh_aliases | map(attribute='identity')
+        | reject('match', '^(~/|/)[A-Za-z0-9._/-]+\Z') | list | length == 0
+    fail_msg: >-
+      dotfiles: each dotfiles_ssh_aliases entry needs name (lower-case letters, digits and _), destination
+      (user@host) and identity (a key file, absolute or under ~/), with no quote, space or $
+    quiet: true
+
+- name: Check the vim plugins and vim-plug
+  ansible.builtin.assert:
+    that:
+      - dotfiles_vim_plugins is sequence and dotfiles_vim_plugins is not string
+      - dotfiles_vim_plugins | rejectattr('name', 'defined') | list | length == 0
+      - dotfiles_vim_plugins | rejectattr('repo', 'defined') | list | length == 0
+      - dotfiles_vim_plugins | rejectattr('version', 'defined') | list | length == 0
+      - dotfiles_vim_plugins | map(attribute='name') | reject('match', '^[A-Za-z0-9._-]+\Z') | list | length == 0
+      - dotfiles_vim_plugins | map(attribute='name') | select('in', ['.', '..']) | list | length == 0
+      - dotfiles_vim_plugins | map(attribute='repo') | reject('match', '^https://[^\s\x27]+\Z') | list | length == 0
+      - dotfiles_vim_plugins | map(attribute='version') | reject('match', '^[0-9a-f]{40}\Z') | list | length == 0
+      - dotfiles_vim_plug_repo is match('^https://\S+\Z')
+      - dotfiles_vim_plug_version is match('^[0-9a-f]{40}\Z')
+    fail_msg: >-
+      dotfiles: each dotfiles_vim_plugins entry needs name (a directory name), repo (an https URL) and version
+      (a full 40-character commit SHA), and dotfiles_vim_plug_version must be a full commit SHA
+    quiet: true
+
+- name: Read the user's account
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ dotfiles_user }}"
+    fail_key: false
+
+- name: Check the user exists
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.getent_passwd[dotfiles_user] is not none
+    fail_msg: "dotfiles: the user {{ dotfiles_user }} does not exist; the users role creates it"
+    quiet: true
+
+- name: Install the shell, its plugins, starship, vim and git
+  ansible.builtin.apt:
+    name: "{{ dotfiles_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Create the configuration and vim folders
+  ansible.builtin.file:
+    path: "{{ dotfiles_home }}/{{ item.path }}"
+    state: directory
+    owner: "{{ dotfiles_user }}"
+    group: "{{ dotfiles_gid }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: .config, mode: "0755" }
+    - { path: .vim, mode: "0755" }
+    - { path: .vim/autoload, mode: "0755" }
+    - { path: .vim/plugged, mode: "0755" }
+    # The undo history (the .vimrc's undodir), which holds what was typed.
+    - { path: .vim/backup, mode: "0700" }
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Write the shell and prompt files
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ dotfiles_home }}/{{ item.dest }}"
+    owner: "{{ dotfiles_user }}"
+    group: "{{ dotfiles_gid }}"
+    mode: "0644"
+  loop:
+    - { src: zshrc, dest: .zshrc }
+    - { src: zlogout, dest: .zlogout }
+    - { src: starship.toml, dest: .config/starship.toml }
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Write the aliases, the vim configuration and the git configuration
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ dotfiles_home }}/{{ item.dest }}"
+    owner: "{{ dotfiles_user }}"
+    group: "{{ dotfiles_gid }}"
+    mode: "0644"
+  loop:
+    - { src: aliases.j2, dest: .aliases }
+    - { src: vimrc.j2, dest: .vimrc }
+    - { src: gitconfig.j2, dest: .gitconfig }
+  loop_control:
+    label: "{{ item.dest }}"
+
+# The checkouts run as the user, so each is the user's and git never meets a repository another user owns.
+# force discards a local change in a checkout: the checkouts are the role's, at their pinned commits.
+- name: Check out vim-plug at its pinned commit
+  ansible.builtin.git:
+    repo: "{{ dotfiles_vim_plug_repo }}"
+    dest: "{{ dotfiles_home }}/.vim/vim-plug"
+    version: "{{ dotfiles_vim_plug_version }}"
+    force: true
+  become: true
+  become_user: "{{ dotfiles_user }}"
+
+- name: Check out the vim plugins at their pinned commits
+  ansible.builtin.git:
+    repo: "{{ item.repo }}"
+    dest: "{{ dotfiles_home }}/.vim/plugged/{{ item.name }}"
+    version: "{{ item.version }}"
+    force: true
+  loop: "{{ dotfiles_vim_plugins }}"
+  loop_control:
+    label: "{{ item.name }}"
+  become: true
+  become_user: "{{ dotfiles_user }}"
+
+# A copy, not a link into the checkout.
+- name: Install vim-plug's plug.vim from its checkout
+  ansible.builtin.copy:
+    src: "{{ dotfiles_home }}/.vim/vim-plug/plug.vim"
+    dest: "{{ dotfiles_home }}/.vim/autoload/plug.vim"
+    remote_src: true
+    owner: "{{ dotfiles_user }}"
+    group: "{{ dotfiles_gid }}"
+    mode: "0644"

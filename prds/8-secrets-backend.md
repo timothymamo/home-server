@@ -60,11 +60,11 @@ change and rotate one; the agents and the tests never need the backend.
 - [ ] Given D17(a), then the ruleset's only bypass is the maintainer's account in the mode "for
   pull requests only", and the guide has the maintainer merge an encrypted-value PR on GitHub only once its
   checks pass.
-- [ ] Given the `pull` scenario, then both pull services set `Environment=SOPS_AGE_KEY_FILE=/etc/home-server/age.key`
+- [x] Given the `pull` scenario, then both pull services set `Environment=SOPS_AGE_KEY_FILE=/etc/home-server/age.key`
   (a path, never the key), and `/etc/home-server` is root-owned, mode `0700`, and
   `/etc/home-server/age.key`, when present, root-owned, mode `0400`.
-- [ ] Given the `site` scenario, then it still converges with plain made-up values and no backend.
-- [ ] Given `bootstrap.sh`, then: when `/etc/home-server/age.key` exists (copied by the maintainer), the script checks it
+- [x] Given the `site` scenario, then it still converges with plain made-up values and no backend.
+- [x] Given `bootstrap.sh`, then: when `/etc/home-server/age.key` exists (copied by the maintainer), the script checks it
   is a regular file owned by root, mode `0400`, in `/etc/home-server` (root, `0700`), fails with a message
   saying what to fix when it is not, and never overwrites it; when it does not exist, the script generates
   the identity under `umask 077` with mode `0400`, owner root, prints the public key and stops before any
@@ -111,6 +111,20 @@ change and rotate one; the agents and the tests never need the backend.
     [secrets page](../docs/design/secrets.md#secrets) states the rule. A reinstall streams that copy back
     ([install guide](../docs/guides/install-debian.md#copy-the-age-identity)), so without it a reinstall
     would need a new identity and every encrypted file re-encrypted to it.
+- **The pinned `sops` and the identity type (wiring milestone, 2026-12-25):** `bootstrap.sh` pins `sops`
+  [v3.13.3](https://github.com/getsops/sops/releases/tag/v3.13.3), the current release, by version and by the
+  SHA-256 of its `linux.amd64` and `linux.arm64` binaries (the release's `sops-v3.13.3.checksums.txt`),
+  Renovate moving the three together. That release accepts age's post-quantum hybrid recipients: it builds on
+  `filippo.io/age` v1.3.1 ([go.mod](https://github.com/getsops/sops/blob/v3.13.3/go.mod)), and its age key
+  source parses an `age1pq1...` recipient with `age.ParseHybridRecipient`
+  ([age/keysource.go](https://github.com/getsops/sops/blob/v3.13.3/age/keysource.go)), as every release from
+  v3.12.0 does (v3.11.0 does not). But the identity is generated on the host with Debian 13's `age`, which is
+  1.2.1 in trixie ([sources.debian.org](https://sources.debian.org/src/age/); 1.3.2 and 1.4.0 are only in
+  forky and sid), and `age-keygen -pq` arrived with age 1.3.0
+  ([release](https://github.com/FiloSottile/age/releases/tag/v1.3.0)). So the host's identity is **X25519**,
+  generated with `age-keygen -o`; a post-quantum identity would need an age newer than Debian 13 ships. When
+  Debian's stable `age` reaches 1.3, a new identity can be post-quantum, and the recipients rotated to it
+  ([Add a secret](../docs/guides/add-a-secret.md#add-or-replace-a-recipient)).
 - `SOPS_AGE_KEY_FILE` keeps the key out of environments and command lines, not out of reach of a task running
   as root; review of what reaches `main` remains the control.
 - The maintainer alone creates the key, edits `.sops.yaml` and the encrypted files, in commits of their own

@@ -7,7 +7,7 @@
       ansible.builtin.include_role:
         name: pull
       vars:
-        pull_notify_command: "{{ pull_notify_command_case }}"
+        pull_notify_command: "{{ pull_notify_command_case.command }}"
 
     - name: Record that the pull role accepted the bad notify command
       ansible.builtin.set_fact:
@@ -23,7 +23,7 @@
   ansible.builtin.set_fact:
     pull_notify_command_case_results: >-
       {{ pull_notify_command_case_results | default({})
-         | combine({pull_notify_command_case: {
+         | combine({pull_notify_command_case.name: {
               'rejected': pull_notify_case_rejected | default(false) | bool,
               'failed_task': pull_notify_case_failed_task | default(''),
               'error': pull_notify_case_error | default('')}}) }}

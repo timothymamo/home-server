@@ -83,13 +83,18 @@
     update_cache: true
     cache_valid_time: 3600
 
+# From here on every task creates, writes or reads only under the user's home, a tree the user controls, so each
+# runs as the user: a folder the user replaced with a symlink into a root-owned tree is then met with the user's
+# own rights, never root's, and the role can neither chown it nor write or read through it. follow: false
+# refuses a symlinked folder outright instead of setting a mode on its target.
 - name: Create the configuration and vim folders
   ansible.builtin.file:
     path: "{{ dotfiles_home }}/{{ item.path }}"
     state: directory
-    owner: "{{ dotfiles_user }}"
-    group: "{{ dotfiles_gid }}"
+    follow: false
     mode: "{{ item.mode }}"
+  become: true
+  become_user: "{{ dotfiles_user }}"
   loop:
     - { path: .config, mode: "0755" }
     - { path: .vim, mode: "0755" }
@@ -104,9 +109,9 @@
   ansible.builtin.copy:
     src: "{{ item.src }}"
     dest: "{{ dotfiles_home }}/{{ item.dest }}"
-    owner: "{{ dotfiles_user }}"
-    group: "{{ dotfiles_gid }}"
     mode: "0644"
+  become: true
+  become_user: "{{ dotfiles_user }}"
   loop:
     - { src: zshrc, dest: .zshrc }
     - { src: zlogout, dest: .zlogout }
@@ -118,9 +123,9 @@
   ansible.builtin.template:
     src: "{{ item.src }}"
     dest: "{{ dotfiles_home }}/{{ item.dest }}"
-    owner: "{{ dotfiles_user }}"
-    group: "{{ dotfiles_gid }}"
     mode: "0644"
+  become: true
+  become_user: "{{ dotfiles_user }}"
   loop:
     - { src: aliases.j2, dest: .aliases }
     - { src: vimrc.j2, dest: .vimrc }
@@ -151,12 +156,12 @@
   become: true
   become_user: "{{ dotfiles_user }}"
 
-# A copy, not a link into the checkout.
+# A copy, not a link into the checkout; as the user, so it reads nothing the user could not read.
 - name: Install vim-plug's plug.vim from its checkout
   ansible.builtin.copy:
     src: "{{ dotfiles_home }}/.vim/vim-plug/plug.vim"
     dest: "{{ dotfiles_home }}/.vim/autoload/plug.vim"
     remote_src: true
-    owner: "{{ dotfiles_user }}"
-    group: "{{ dotfiles_gid }}"
     mode: "0644"
+  become: true
+  become_user: "{{ dotfiles_user }}"

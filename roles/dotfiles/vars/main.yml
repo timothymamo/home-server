@@ -1,5 +1,4 @@
 ---
-# The dotfiles role's internal values, read from the user's account (the getent task): its home and its primary
-# group's gid.
+# The dotfiles role's internal value, read from the user's account (the getent task): its home. The tasks that
+# write there run as the user, so what they create is the user's and its primary group's without an owner.
 dotfiles_home: "{{ ansible_facts.getent_passwd[dotfiles_user][4] }}"
-dotfiles_gid: "{{ ansible_facts.getent_passwd[dotfiles_user][2] }}"

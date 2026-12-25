@@ -9,7 +9,8 @@
 # comes from the secrets backend (#8) and never has a default.
 # users_admin_password_hash:
 
-# The admin user's supplementary groups, added to those it already has (the appdata group is added too).
+# The admin user's supplementary groups, added to those it already has (the appdata group is added too). Never
+# docker or the services' group (D15): the role refuses either here and removes the admin user from both.
 users_admin_groups:
   - sudo
   - adm

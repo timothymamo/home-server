@@ -142,7 +142,8 @@
 
 # Written after the packages are installed: keyboard-configuration's postinst writes the file on its first
 # install, and this then replaces it. Its config script reads the file back into debconf on an upgrade or a
-# reconfigure, so a later run finds the same content and changes nothing.
+# reconfigure, so a later run finds the same content and changes nothing. A change rebuilds the console's cached
+# keymap, which is what the console loads at boot.
 - name: Set the console keyboard
   ansible.builtin.template:
     src: keyboard.j2
@@ -150,6 +151,7 @@
     owner: root
     group: root
     mode: "0644"
+  notify: Rebuild the console's cached keymap
 
 - name: Enable the periodic unattended upgrades
   ansible.builtin.copy:

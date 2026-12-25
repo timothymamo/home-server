@@ -1,12 +1,14 @@
 ---
 # Builds the starting state the users role must take over: the admin user the Debian installer creates (uid
 # 1000, primary group 1000, groups sudo and adm, bash shell, a different password hash) so the role changes its
-# shell and password hash in place.
+# shell and password hash in place, plus the docker group and the service group with the admin user in both, so
+# the role must remove those memberships.
 - name: Prepare
   hosts: all
   gather_facts: false
   vars:
     users_admin_name: admin
+    users_prepare_docker_gid: 1500
   tasks:
     - name: Install sudo and zsh for the admin user takeover
       ansible.builtin.apt:
@@ -22,12 +24,22 @@
         name: "{{ users_admin_name }}"
         gid: 1000
 
-    - name: Create the admin user as the installer does
+    - name: Create the docker group if it does not exist
+      ansible.builtin.group:
+        name: docker
+        gid: "{{ users_prepare_docker_gid }}"
+
+    - name: Create the service group with the scenario's gid if it does not exist
+      ansible.builtin.group:
+        name: "{{ users_service_name }}"
+        gid: "{{ users_service_gid }}"
+
+    - name: Create the admin user as the installer does, a member of docker and the service group
       ansible.builtin.user:
         name: "{{ users_admin_name }}"
         uid: 1000
         group: "{{ users_admin_name }}"
-        groups: "{{ users_admin_groups }}"
+        groups: "{{ users_admin_groups + ['docker', users_service_name] }}"
         append: true
         shell: /bin/bash
         create_home: true

@@ -1,0 +1,33 @@
+---
+# One dotfiles malformed-entry case for the SSH aliases validation: apply the role with an alias list holding one
+# entry missing a key and record the refusal, its failed task and its message. Called in a loop from converge.yml
+# with dotfiles_malformed_alias_case set.
+- name: Check the dotfiles role against a malformed dotfiles_ssh_aliases entry
+  block:
+    - name: Apply the dotfiles role with a malformed dotfiles_ssh_aliases entry
+      ansible.builtin.include_role:
+        name: dotfiles
+      vars:
+        dotfiles_ssh_aliases:
+          - "{{ dotfiles_malformed_alias_case.entry }}"
+
+    - name: Record that the dotfiles role accepted a malformed dotfiles_ssh_aliases entry
+      ansible.builtin.set_fact:
+        dotfiles_malformed_alias_rejected: false
+        dotfiles_malformed_alias_failed_task: ''
+        dotfiles_malformed_alias_error: ''
+  rescue:
+    - name: Record that the dotfiles role rejected a malformed dotfiles_ssh_aliases entry
+      ansible.builtin.set_fact:
+        dotfiles_malformed_alias_rejected: true
+        dotfiles_malformed_alias_failed_task: "{{ ansible_failed_task.name }}"
+        dotfiles_malformed_alias_error: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: Record the malformed dotfiles_ssh_aliases entry refusal result
+  ansible.builtin.set_fact:
+    dotfiles_malformed_alias_results: >-
+      {{ dotfiles_malformed_alias_results | default({})
+         | combine({dotfiles_malformed_alias_case.name: {
+              'rejected': dotfiles_malformed_alias_rejected | default(false) | bool,
+              'failed_task': dotfiles_malformed_alias_failed_task | default(''),
+              'error': dotfiles_malformed_alias_error | default('')}}) }}

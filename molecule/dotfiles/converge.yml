@@ -1,7 +1,8 @@
 ---
 # Applies the dotfiles role to the admin user the installer creates: the six dotfiles, vim-plug and the pinned
 # vim plugins, starship, the two zsh plugins sourced from .zshrc, the aliases without the dropped dclean alias,
-# docker completion and .gitconfig.
+# docker completion and .gitconfig. Then pins the role's refusals: a vim plugin repo or vim-plug repo carrying
+# | or ", dotfiles_user root or a system uid below 1000, malformed plugin and alias entries, and a missing user.
 #
 # Contract for the role's default dotfiles_vim_plugins (not passed here, so verify.yml reads the same default):
 # a list of dicts, one per vim plugin of the old .vimrc (PRD #7 names five), each with at least:
@@ -15,10 +16,183 @@
     dotfiles_user: admin
     dotfiles_git_name: Example Admin
     dotfiles_git_email: admin@example.com
+    dotfiles_ssh_aliases:
+      - name: nas
+        destination: example@192.0.2.10
+        identity: "~/.ssh/id_ed25519"
+    dotfiles_plugin_repo_cases:
+      - name: pipe
+        repo: "https://example.com/example/repo|extra.git"
+      - name: double-quote
+        repo: 'https://example.com/example/repo"extra.git'
+    dotfiles_vim_plug_repo_cases:
+      - name: pipe
+        repo: "https://example.com/example/vim-plug.git|extra"
+    dotfiles_malformed_plugin_cases:
+      - name: missing-repo
+        entry:
+          name: example-plugin
+          version: "0123456789abcdef0123456789abcdef01234567"
+      - name: missing-name
+        entry:
+          repo: https://example.com/example/repo.git
+          version: "0123456789abcdef0123456789abcdef01234567"
+    dotfiles_malformed_alias_cases:
+      - name: missing-name
+        entry:
+          destination: example@192.0.2.10
+          identity: "~/.ssh/id_ed25519"
+      - name: missing-destination
+        entry:
+          name: nas
+          identity: "~/.ssh/id_ed25519"
+      - name: missing-identity
+        entry:
+          name: nas
+          destination: example@192.0.2.10
   tasks:
     - name: Apply the dotfiles role
       ansible.builtin.include_role:
         name: dotfiles
+
+    # --- Item 2: a vim plugin repo or vim-plug repo carrying | or " (a Vim command separator and comment) is
+    # refused at the vim-plugins check, naming the variable. ---
+    - name: Check the dotfiles role refuses a vim plugin repo with a forbidden character
+      ansible.builtin.include_tasks: tasks/plugin_repo_case.yml
+      loop: "{{ dotfiles_plugin_repo_cases }}"
+      loop_control:
+        loop_var: dotfiles_plugin_repo_case
+        label: "{{ dotfiles_plugin_repo_case.name }}"
+
+    - name: The dotfiles role records a refusal result for every forbidden vim plugin repo case
+      ansible.builtin.assert:
+        that:
+          - >-
+            (dotfiles_plugin_repo_results | default({}) | dict2items | length)
+            == (dotfiles_plugin_repo_cases | length)
+          - >-
+            (dotfiles_plugin_repo_results | default({}) | dict2items | map(attribute='key') | list)
+            | difference(dotfiles_plugin_repo_cases | map(attribute='name') | list)
+            | length == 0
+        fail_msg: >-
+          every forbidden vim plugin repo case must record a refusal result, never a silent empty loop
+
+    - name: The dotfiles role rejects a vim plugin repo with a pipe or a double quote at its check task
+      ansible.builtin.assert:
+        that:
+          - dotfiles_plugin_repo_results[item.name].rejected | bool
+          - >-
+            dotfiles_plugin_repo_results[item.name].failed_task
+            == 'Check the vim plugins and vim-plug'
+          - "'dotfiles_vim_plugins' in dotfiles_plugin_repo_results[item.name].error"
+          - "'has no attribute' not in dotfiles_plugin_repo_results[item.name].error"
+        fail_msg: >-
+          the dotfiles role must refuse a vim plugin repo carrying a pipe or a double quote at the task
+          "Check the vim plugins and vim-plug" with a message naming dotfiles_vim_plugins; failed task:
+          {{ dotfiles_plugin_repo_results[item.name].failed_task | default('') }}, error:
+          {{ dotfiles_plugin_repo_results[item.name].error | default('') }}
+      loop: "{{ dotfiles_plugin_repo_cases }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Check the dotfiles role refuses a vim-plug repo with a forbidden character
+      ansible.builtin.include_tasks: tasks/vim_plug_repo_case.yml
+      loop: "{{ dotfiles_vim_plug_repo_cases }}"
+      loop_control:
+        loop_var: dotfiles_vim_plug_repo_case
+        label: "{{ dotfiles_vim_plug_repo_case.name }}"
+
+    - name: The dotfiles role rejects a vim-plug repo with a pipe at its check task naming the variable
+      ansible.builtin.assert:
+        that:
+          - dotfiles_vim_plug_repo_results[item.name].rejected | bool
+          - >-
+            dotfiles_vim_plug_repo_results[item.name].failed_task
+            == 'Check the vim plugins and vim-plug'
+          - "'dotfiles_vim_plug_repo' in dotfiles_vim_plug_repo_results[item.name].error"
+        fail_msg: >-
+          the dotfiles role must refuse a dotfiles_vim_plug_repo carrying a pipe at the task
+          "Check the vim plugins and vim-plug" with a message naming dotfiles_vim_plug_repo; failed task:
+          {{ dotfiles_vim_plug_repo_results[item.name].failed_task | default('') }}, error:
+          {{ dotfiles_vim_plug_repo_results[item.name].error | default('') }}
+      loop: "{{ dotfiles_vim_plug_repo_cases }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    # --- Item 3: dotfiles_user root and a system account with a uid below 1000 are refused, naming
+    # dotfiles_user. ---
+    - name: Check the dotfiles role refuses dotfiles_user root
+      ansible.builtin.include_tasks: tasks/root_user_case.yml
+
+    - name: Check the dotfiles role refuses a dotfiles_user with a uid below 1000
+      ansible.builtin.include_tasks: tasks/low_uid_user_case.yml
+
+    # --- Item 10: malformed plugin and alias entries fail at the validation check with its own fail_msg naming
+    # the variable, never an undefined-attribute error. ---
+    - name: Check the dotfiles role refuses malformed dotfiles_vim_plugins entries
+      ansible.builtin.include_tasks: tasks/malformed_plugin_case.yml
+      loop: "{{ dotfiles_malformed_plugin_cases }}"
+      loop_control:
+        loop_var: dotfiles_malformed_plugin_case
+        label: "{{ dotfiles_malformed_plugin_case.name }}"
+
+    - name: The dotfiles role rejects every malformed dotfiles_vim_plugins entry with its own fail_msg
+      ansible.builtin.assert:
+        that:
+          - >-
+            (dotfiles_malformed_plugin_results | default({}) | dict2items | length)
+            == (dotfiles_malformed_plugin_cases | length)
+          - dotfiles_malformed_plugin_results[item.name].rejected | bool
+          - >-
+            dotfiles_malformed_plugin_results[item.name].failed_task
+            == 'Check the vim plugins and vim-plug'
+          - >-
+            'each dotfiles_vim_plugins entry needs'
+            in dotfiles_malformed_plugin_results[item.name].error
+          - "'has no attribute' not in dotfiles_malformed_plugin_results[item.name].error"
+        fail_msg: >-
+          the dotfiles role must refuse the malformed dotfiles_vim_plugins entry {{ item.name }} at the task
+          "Check the vim plugins and vim-plug" with its own fail_msg naming dotfiles_vim_plugins, not an
+          undefined-attribute error; failed task:
+          {{ dotfiles_malformed_plugin_results[item.name].failed_task | default('') }}, error:
+          {{ dotfiles_malformed_plugin_results[item.name].error | default('') }}
+      loop: "{{ dotfiles_malformed_plugin_cases }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Check the dotfiles role refuses malformed dotfiles_ssh_aliases entries
+      ansible.builtin.include_tasks: tasks/malformed_alias_case.yml
+      loop: "{{ dotfiles_malformed_alias_cases }}"
+      loop_control:
+        loop_var: dotfiles_malformed_alias_case
+        label: "{{ dotfiles_malformed_alias_case.name }}"
+
+    - name: The dotfiles role rejects every malformed dotfiles_ssh_aliases entry with its own fail_msg
+      ansible.builtin.assert:
+        that:
+          - >-
+            (dotfiles_malformed_alias_results | default({}) | dict2items | length)
+            == (dotfiles_malformed_alias_cases | length)
+          - dotfiles_malformed_alias_results[item.name].rejected | bool
+          - >-
+            dotfiles_malformed_alias_results[item.name].failed_task
+            == 'Check the SSH aliases'
+          - >-
+            'each dotfiles_ssh_aliases entry needs'
+            in dotfiles_malformed_alias_results[item.name].error
+          - "'has no attribute' not in dotfiles_malformed_alias_results[item.name].error"
+        fail_msg: >-
+          the dotfiles role must refuse the malformed dotfiles_ssh_aliases entry {{ item.name }} at the task
+          "Check the SSH aliases" with its own fail_msg naming dotfiles_ssh_aliases, not an undefined-attribute
+          error; failed task: {{ dotfiles_malformed_alias_results[item.name].failed_task | default('') }},
+          error: {{ dotfiles_malformed_alias_results[item.name].error | default('') }}
+      loop: "{{ dotfiles_malformed_alias_cases }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    # --- Item 11: dotfiles_user naming an account that does not exist fails at the check with its own message. ---
+    - name: Check the dotfiles role refuses a dotfiles_user that does not exist
+      ansible.builtin.include_tasks: tasks/missing_user_case.yml
 
 # The victim's home has .config and .vim symlinked to root-owned canary folders; the role must never write
 # through them or chown them, whether it fails or skips. The outcome is recorded, not asserted here, so the
@@ -45,3 +219,30 @@
           ansible.builtin.set_fact:
             dotfiles_victim_symlink_rejected: true
             dotfiles_victim_symlink_error: "{{ ansible_failed_result.msg | default('') }}"
+
+# The second victim's .config and .vim are real folders, so the role reaches its later tasks; its
+# ~/.vim/vim-plug/plug.vim is a symlink to a root-owned canary file, so the role must refuse or replace the link
+# without following it. The outcome is recorded, not asserted here, so the idempotence step still sees no change
+# and verify.yml checks the root-owned canary file and the link directly.
+- name: Attempt to write through a symlinked plug.vim planted in the second victim's home
+  hosts: all
+  gather_facts: false
+  vars:
+    dotfiles_user: victimfile
+    dotfiles_git_name: Example Victim File
+    dotfiles_git_email: victimfile@example.com
+  tasks:
+    - name: Apply the dotfiles role to the second victim's symlinked plug.vim
+      block:
+        - name: Apply the dotfiles role to the second victim
+          ansible.builtin.include_role:
+            name: dotfiles
+
+        - name: Record that the dotfiles role did not fail on the symlinked plug.vim
+          ansible.builtin.set_fact:
+            dotfiles_victim_file_rejected: false
+      rescue:
+        - name: Record that the dotfiles role failed on the symlinked plug.vim
+          ansible.builtin.set_fact:
+            dotfiles_victim_file_rejected: true
+            dotfiles_victim_file_error: "{{ ansible_failed_result.msg | default('') }}"

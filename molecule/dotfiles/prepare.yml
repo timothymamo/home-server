@@ -72,3 +72,44 @@
         owner: victim
         group: victim
         follow: false
+
+    - name: Create the root-owned canary file the second victim's symlink points to
+      ansible.builtin.copy:
+        content: "changeme\n"
+        dest: /srv/dotfiles-canary-plug-vim
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Create the second victim user's primary group
+      ansible.builtin.group:
+        name: victimfile
+
+    - name: Create the second victim user whose home has real folders and a symlinked file
+      ansible.builtin.user:
+        name: victimfile
+        group: victimfile
+        shell: /bin/sh
+        create_home: true
+        home: /home/victimfile
+
+    - name: Create the second victim's real .config, .vim and .vim/vim-plug folders
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: victimfile
+        group: victimfile
+        mode: "0755"
+      loop:
+        - /home/victimfile/.config
+        - /home/victimfile/.vim
+        - /home/victimfile/.vim/vim-plug
+
+    - name: Plant a symlinked plug.vim in the second victim's home pointing at a root-owned canary file
+      ansible.builtin.file:
+        src: /srv/dotfiles-canary-plug-vim
+        dest: /home/victimfile/.vim/vim-plug/plug.vim
+        state: link
+        owner: victimfile
+        group: victimfile
+        follow: false

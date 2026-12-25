@@ -21,6 +21,33 @@
     verify_canary_paths:
       - /srv/dotfiles-canary-config
       - /srv/dotfiles-canary-vim
+    verify_victimfile_user: victimfile
+    verify_victimfile_home: "/home/{{ verify_victimfile_user }}"
+    verify_victimfile_plug_vim: "{{ verify_victimfile_home }}/.vim/vim-plug/plug.vim"
+    verify_canary_file: /srv/dotfiles-canary-plug-vim
+    verify_dotfiles_ssh_alias_lines:
+      - "alias ssh_nas='ssh -i ~/.ssh/id_ed25519 example@192.0.2.10'"
+    verify_kept_alias_lines:
+      - "alias ga='git add'"
+      - "alias gp='git push'"
+      - "alias ls='ls --color=auto'"
+    verify_gitconfig_color_subsections:
+      - header: '[color "branch"]'
+        entries:
+          - current = yellow reverse
+          - local = yellow
+          - remote = green
+      - header: '[color "diff"]'
+        entries:
+          - meta = yellow bold
+          - frag = magenta bold
+          - old = red bold
+          - new = green bold
+      - header: '[color "status"]'
+        entries:
+          - added = yellow
+          - changed = green
+          - untracked = red
   tasks:
     # verify_dotfiles_vim_plugins is the role's own default, never passed by converge.yml: a list of dicts with
     # at least name, repo and version (a full 40-character commit SHA).
@@ -66,6 +93,23 @@
       ansible.builtin.set_fact:
         verify_admin_uid: "{{ verify_admin_id.results[0].stdout | trim | int }}"
         verify_admin_gid: "{{ verify_admin_id.results[1].stdout | trim | int }}"
+
+    - name: Read the second victim user's uid and gid
+      ansible.builtin.command:
+        argv:
+          - id
+          - "{{ item }}"
+          - "{{ verify_victimfile_user }}"
+      loop:
+        - -u
+        - -g
+      register: verify_victimfile_id
+      changed_when: false
+
+    - name: Record the second victim user's uid and gid
+      ansible.builtin.set_fact:
+        verify_victimfile_uid: "{{ verify_victimfile_id.results[0].stdout | trim | int }}"
+        verify_victimfile_gid: "{{ verify_victimfile_id.results[1].stdout | trim | int }}"
 
     - name: Stat the deployed dotfiles without following symlinks
       ansible.builtin.stat:
@@ -116,6 +160,14 @@
       loop_control:
         label: "{{ item.item }}"
 
+    - name: Record the trimmed .aliases and .gitconfig lines
+      ansible.builtin.set_fact:
+        verify_aliases_lines: >-
+          {{ verify_dotfile_contents['.aliases'].splitlines()
+             | map('trim') | reject('match', '^\s*#') | list }}
+        verify_gitconfig_lines: >-
+          {{ verify_dotfile_contents['.gitconfig'].splitlines() | map('trim') | list }}
+
     - name: .gitconfig holds the git identity and the old colour settings
       ansible.builtin.assert:
         that:
@@ -131,6 +183,18 @@
           .gitconfig must hold dotfiles_git_name ({{ verify_dotfiles_git_name }}), dotfiles_git_email
           ({{ verify_dotfiles_git_email }}) and the old colour settings ([color] with ui = auto); found:
           {{ verify_dotfile_contents['.gitconfig'] | default('<missing>') }}
+
+    - name: .gitconfig holds the [color "branch"], [color "diff"] and [color "status"] subsections
+      ansible.builtin.assert:
+        that:
+          - item.header in verify_gitconfig_lines
+          - item.entries | reject('in', verify_gitconfig_lines) | list | length == 0
+        fail_msg: >-
+          .gitconfig must hold the {{ item.header }} subsection with its entries {{ item.entries }}; found:
+          {{ verify_dotfile_contents['.gitconfig'] | default('<missing>') }}
+      loop: "{{ verify_gitconfig_color_subsections }}"
+      loop_control:
+        label: "{{ item.header }}"
 
     - name: Stat vim-plug without following symlinks
       ansible.builtin.stat:
@@ -278,6 +342,28 @@
           "docker system prune --volumes" and must not define dclean; found:
           {{ verify_dotfile_contents['.aliases'] | default('<missing>') }}
 
+    - name: .aliases defines the ssh alias for the configured dotfiles_ssh_aliases entry
+      ansible.builtin.assert:
+        that:
+          - verify_aliases_lines | select('equalto', item) | list | length == 1
+        fail_msg: >-
+          .aliases must define the alias line {{ item }} for the configured dotfiles_ssh_aliases; found:
+          {{ verify_dotfile_contents['.aliases'] | default('<missing>') }}
+      loop: "{{ verify_dotfiles_ssh_alias_lines }}"
+      loop_control:
+        label: "{{ item }}"
+
+    - name: .aliases keeps the existing git, docker and misc aliases
+      ansible.builtin.assert:
+        that:
+          - item in verify_aliases_lines
+        fail_msg: >-
+          .aliases must keep the alias line {{ item }}; found:
+          {{ verify_dotfile_contents['.aliases'] | default('<missing>') }}
+      loop: "{{ verify_kept_alias_lines }}"
+      loop_control:
+        label: "{{ item }}"
+
     - name: .zshrc sets up docker completion
       ansible.builtin.assert:
         that:
@@ -291,6 +377,18 @@
           .zshrc must set up docker's zsh completion (a non-comment line naming docker with fpath,
           compinit, compdef, _docker or completion); found:
           {{ verify_dotfile_contents['.zshrc'] | default('<missing>') }}
+
+    - name: .zshrc sets setopt HIST_IGNORE_SPACE
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_dotfile_contents['.zshrc'].splitlines()
+            | reject('match', '^\s*#')
+            | select('search', '^\s*setopt\s+.*HIST_IGNORE_SPACE(?:\s|$)')
+            | list | length > 0
+        fail_msg: >-
+          .zshrc must set "setopt HIST_IGNORE_SPACE" so commands starting with a space stay out of history;
+          found {{ verify_dotfile_contents['.zshrc'] | default('<missing>') }}
 
     - name: No deployed dotfile keeps a DietPi path or banner
       ansible.builtin.assert:
@@ -366,3 +464,54 @@
       loop: "{{ verify_canary_paths }}"
       loop_control:
         label: "{{ item }}"
+
+    - name: Stat the root-owned canary file without following symlinks
+      ansible.builtin.stat:
+        path: "{{ verify_canary_file }}"
+        follow: false
+      register: verify_canary_file_stat
+
+    - name: Slurp the root-owned canary file without failing on a missing one
+      ansible.builtin.slurp:
+        src: "{{ verify_canary_file }}"
+      register: verify_canary_file_slurp
+      failed_when: false
+
+    - name: The root-owned canary file is unchanged in content, owner and mode
+      ansible.builtin.assert:
+        that:
+          - verify_canary_file_stat.stat.exists
+          - verify_canary_file_stat.stat.isreg
+          - not verify_canary_file_stat.stat.islnk
+          - verify_canary_file_stat.stat.uid == 0
+          - verify_canary_file_stat.stat.gid == 0
+          - verify_canary_file_stat.stat.mode == "0644"
+          - >-
+            ((verify_canary_file_slurp.content | default('')) | b64decode) == "changeme\n"
+        fail_msg: >-
+          the dotfiles role followed a symlink the second victim planted in their home and changed the
+          root-owned canary file {{ verify_canary_file }}; found
+          {{ verify_canary_file_stat.stat | default({}) }}, content
+          {{ (verify_canary_file_slurp.content | default('')) | b64decode }}
+
+    - name: Stat the second victim's symlinked plug.vim without following it
+      ansible.builtin.stat:
+        path: "{{ verify_victimfile_plug_vim }}"
+        follow: false
+      register: verify_victimfile_plug_stat
+
+    - name: The symlinked plug.vim is refused or replaced by a file owned by the second victim, never followed
+      ansible.builtin.assert:
+        that:
+          - verify_victimfile_plug_stat.stat.exists
+          - >-
+            (verify_victimfile_plug_stat.stat.islnk
+             and verify_victimfile_plug_stat.stat.lnk_source == verify_canary_file)
+            or (verify_victimfile_plug_stat.stat.isreg
+                and not verify_victimfile_plug_stat.stat.islnk
+                and verify_victimfile_plug_stat.stat.uid == (verify_victimfile_uid | int)
+                and verify_victimfile_plug_stat.stat.gid == (verify_victimfile_gid | int))
+        fail_msg: >-
+          the dotfiles role must refuse or replace the symlinked {{ verify_victimfile_plug_vim }} without
+          following it into {{ verify_canary_file }}; found
+          {{ verify_victimfile_plug_stat.stat | default({}) }}

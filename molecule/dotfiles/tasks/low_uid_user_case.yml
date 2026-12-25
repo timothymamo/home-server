@@ -1,0 +1,67 @@
+---
+# One dotfiles failure case: a made-up system account with a uid below 1000 must be refused at a check task with
+# a message naming dotfiles_user. The temporary account is created and removed on every converge, reporting no
+# change, so molecule's idempotence run sees none.
+- name: Create the temporary low-uid user's group
+  ansible.builtin.group:
+    name: dotsys
+    gid: 998
+  changed_when: false
+
+- name: Create a temporary system account with a uid below 1000
+  ansible.builtin.user:
+    name: dotsys
+    uid: 998
+    group: dotsys
+    shell: /bin/sh
+    create_home: true
+    home: /home/dotsys
+  changed_when: false
+
+- name: Check the dotfiles role refuses a dotfiles_user with a uid below 1000
+  block:
+    - name: Apply the dotfiles role for the temporary low-uid user
+      ansible.builtin.include_role:
+        name: dotfiles
+      vars:
+        dotfiles_user: dotsys
+        dotfiles_git_name: Example System
+        dotfiles_git_email: system@example.com
+        dotfiles_vim_plugins: []
+        dotfiles_vim_plug_repo: https://example.com/example/vim-plug.git
+
+    - name: Record that the dotfiles role accepted a dotfiles_user with a uid below 1000
+      ansible.builtin.set_fact:
+        dotfiles_low_uid_rejected: false
+        dotfiles_low_uid_failed_task: ''
+        dotfiles_low_uid_error: ''
+  rescue:
+    - name: Record that the dotfiles role rejected a dotfiles_user with a uid below 1000
+      ansible.builtin.set_fact:
+        dotfiles_low_uid_rejected: true
+        dotfiles_low_uid_failed_task: "{{ ansible_failed_task.name }}"
+        dotfiles_low_uid_error: "{{ ansible_failed_result.msg | default('') }}"
+  always:
+    - name: Remove the temporary low-uid account
+      ansible.builtin.user:
+        name: dotsys
+        state: absent
+        remove: true
+      changed_when: false
+
+    - name: Remove the temporary low-uid group
+      ansible.builtin.group:
+        name: dotsys
+        state: absent
+      changed_when: false
+
+- name: The dotfiles role rejects a dotfiles_user with a uid below 1000 at a check task naming dotfiles_user
+  ansible.builtin.assert:
+    that:
+      - dotfiles_low_uid_rejected | default(false) | bool
+      - dotfiles_low_uid_failed_task | default('') is match('^Check ')
+      - "'dotfiles_user' in (dotfiles_low_uid_error | default(''))"
+    fail_msg: >-
+      the dotfiles role must refuse a dotfiles_user whose uid is below 1000 at a check task with a message
+      naming dotfiles_user; failed task: {{ dotfiles_low_uid_failed_task | default('') }}, error:
+      {{ dotfiles_low_uid_error | default('') }}

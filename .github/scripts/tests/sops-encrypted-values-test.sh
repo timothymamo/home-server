@@ -16,10 +16,13 @@ work="$(mktemp -d)"
 readonly enc='ENC[AES256_GCM,data:YWJj,iv:YWJj,tag:YWJj,type:str]'
 readonly enc_comment='ENC[AES256_GCM,data:YWJj,iv:YWJj,tag:YWJj,type:comment]'
 
-# The allowlisted sops metadata block: an age recipient with its enc armour, lastmodified, mac and version.
+# The allowlisted sops metadata block: an age recipient with its enc armour, unencrypted_suffix (sops's own
+# default, which it writes into every file when .sops.yaml sets no other crypt rule), lastmodified, mac and
+# version.
 readonly sops_prefix=$'sops:\n    age:\n        - recipient: age1exampleexample\n          enc: |\n            -----BEGIN AGE ENCRYPTED FILE-----\n            YWJj\n            -----END AGE ENCRYPTED FILE-----\n'
 readonly sops_suffix=$'    lastmodified: "2020-01-01T00:00:00Z"\n    mac: '"${enc}"$'\n    version: 3.9.1\n'
-readonly metadata="${sops_prefix}${sops_suffix}"
+readonly default_rule=$'    unencrypted_suffix: _unencrypted\n'
+readonly metadata="${sops_prefix}${default_rule}${sops_suffix}"
 
 passed=0
 failed=0
@@ -155,7 +158,9 @@ expect_case sops-extra-plain reject secrets.sops.yaml \
 expect_case sops-plain-comment reject secrets.sops.yaml \
   $'value: '"${enc}"$'\n'"${sops_prefix}"$'    # a plain comment\n'"${sops_suffix}"
 expect_case sops-unencrypted-suffix reject secrets.sops.yaml \
-  $'value: '"${enc}"$'\n'"${sops_prefix}"$'    unencrypted_suffix: _unencrypted\n'"${sops_suffix}"
+  $'value: '"${enc}"$'\n'"${sops_prefix}"$'    unencrypted_suffix: _plain\n'"${sops_suffix}"
+expect_case sops-unencrypted-regex reject secrets.sops.yaml \
+  $'value: '"${enc}"$'\n'"${sops_prefix}"$'    unencrypted_regex: ^x$\n'"${sops_suffix}"
 expect_case sops-encrypted-regex reject secrets.sops.yaml \
   $'value: '"${enc}"$'\n'"${sops_prefix}"$'    encrypted_regex: ^(data)$\n'"${sops_suffix}"
 expect_case sops-kms reject secrets.sops.yaml \

@@ -62,6 +62,7 @@
         state: link
         owner: victim
         group: victim
+        follow: false
 
     - name: Plant a symlinked .vim in the victim's home pointing at a root-owned canary
       ansible.builtin.file:
@@ -70,3 +71,4 @@
         state: link
         owner: victim
         group: victim
+        follow: false

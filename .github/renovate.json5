@@ -131,5 +131,16 @@
         '# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: versioning=(?<versioning>\\S+))?\\s+[A-Za-z_][A-Za-z0-9_-]*:\\s*(?:image=[^\\s:]+:)?"?(?<currentValue>[^"\\s@]+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?"?',
       ],
     },
+    {
+      // "# renovate: datasource=git-refs depName=<repository URL> currentValue=<branch>" above a YAML value
+      // holding a full commit SHA (key: "<sha>") in a role's defaults, such as the dotfiles role's vim-plug and
+      // vim plugins. Renovate moves the commit to the branch's head.
+      description: 'Git checkouts pinned to a commit in roles/*/defaults/main.yml',
+      customType: 'regex',
+      managerFilePatterns: ['/^roles/[^/]+/defaults/main\\.yml$/'],
+      matchStrings: [
+        '# renovate: datasource=(?<datasource>git-refs) depName=(?<depName>\\S+) currentValue=(?<currentValue>\\S+)\\s+[A-Za-z_][A-Za-z0-9_]*:\\s*"(?<currentDigest>[a-f0-9]{40})"',
+      ],
+    },
   ],
 }

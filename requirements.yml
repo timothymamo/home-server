@@ -1,9 +1,17 @@
 ---
-# The collections the playbooks use, each pinned by version; bootstrap/bootstrap.sh installs them into
-# /opt/home-server/collections on the host (ansible.cfg's collections_path). community.docker arrives with the
-# Compose deployer (#10), with the reason in its commit. The maintainer owns this file (.github/CODEOWNERS).
+# The collections the playbooks use; bootstrap/bootstrap.sh installs them into /opt/home-server/collections on
+# the host (ansible.cfg's collections_path). community.docker arrives with the Compose deployer (#10), with the
+# reason in its commit. The maintainer owns this file (.github/CODEOWNERS).
+#
+# Each collection is installed from its git repository at the full commit SHA of a release tag, never by a
+# version from Galaxy: a version names whatever artifact Galaxy serves, a commit SHA one tree (issue #52, item
+# 10). The renovate comment names the tag; Renovate moves the tag and the commit together (.github/renovate.json5,
+# the custom manager for requirements.yml). ansible-galaxy builds the collection from the checkout with the
+# host's git.
 collections:
   # The secrets backend (#8, ADR 0012): its vars plugin, enabled in ansible.cfg, decrypts the *.sops.yaml files
   # of inventories/home/ with the host's age identity (SOPS_AGE_KEY_FILE) on every ansible-pull run.
-  - name: community.sops
-    version: 2.5.2
+  # renovate: datasource=github-tags depName=ansible-collections/community.sops currentValue=2.5.2
+  - name: https://github.com/ansible-collections/community.sops.git
+    type: git
+    version: "1fafe5529a53e5900db9995b5b5ef60fd944d9b7"

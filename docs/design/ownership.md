@@ -143,7 +143,9 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
    (`find /srv/appdata -mindepth 1 -type d -exec chmod 2750 {} +`,
    `find /srv/appdata -mindepth 1 -type f -exec chmod go-w {} +`; `find` does not follow symlinks).
 5. Apply the exceptions, in the order listed. For each, refuse (and stop with an error) when the path, or any
-   of its components below `/srv/appdata`, is a symlink, or when its `realpath` is not under `/srv/appdata`.
+   of its components below `/srv/appdata`, is a symlink, when it does not exist in the restored copy, or when
+   its `realpath` is not under `/srv/appdata`; all these are checked after the copy and before step 3, so a
+   refusal changes no owner.
    Then `find -P /srv/appdata/<path> -exec chown -h <owner>:<group> {} +` and, where the entry gives a mode,
    `find -P /srv/appdata/<path> \( -type d -o -type f \) -exec chmod <mode> {} +`. Never `chown -R` or
    `chmod -R`, which would follow a symlinked path given on the command line. The same mode reaches folders
@@ -155,11 +157,15 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
      octal digit, no `s` or `t`);
    - no clause whose who-part holds `o` grants `w` (so `o=w` and `go=rwX` are refused; `o+w` and `a+w` are
      already refused by the clause pattern).
+   A symbolic mode leaves a folder's setgid bit as step 4 set it (GNU `chmod`), so an exception folder with
+   `u=rwX,g=rX,o=` ends `2750` and one with `u=rwX,go=` ends `2700`.
 6. Clear setuid and setgid on every regular file (`find /srv/appdata -type f -perm /6000 -exec chmod ug-s {} +`),
    so no file from the NAS copy runs with another user's rights. Folders keep their setgid bit.
 
 `backup_restore_owner` and `backup_restore_group` default to nothing and are set in the inventory to the
-service account's uid and the appdata gid.
+service account's uid and the appdata gid; the restore script refuses to run until both are set. It reads them
+from `/etc/home-server/backup.env`, and the exceptions from `/etc/home-server/restore-exceptions`, which the
+role writes (root, `0600`). It never removes the marker and never starts a stack.
 
 ## Ownership exceptions
 

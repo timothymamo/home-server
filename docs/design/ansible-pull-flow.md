@@ -121,7 +121,15 @@ locale, but runs `ansible-galaxy` with `LC_ALL=C.UTF-8` for the same reason):
   run waits for the first to finish (each unit's `TimeoutStartSec=` bounds the wait), so two runs never
   share the checkout, a stack's `.env` or `docker compose up` at once. The lock is not in the world-writable
   `/run/lock`, where any local user could create it first and hold it, stopping every run. The `pull`
-  scenario checks the lock and the runtime directory in both units.
+  scenario checks the lock and the runtime directory in both units. The nightly backup
+  (`home-server-backup`, [#15](../../prds/15-backup.md)) takes the same lock, waiting up to two hours for a
+  pull run to finish, before it stops the services of `backup_quiesce`, and holds it until it has started them
+  again: otherwise a pull run in the middle of the copy would `docker compose up` a stack and start a stopped
+  database writer while `rsync` copies its files. A pull run that fires during the backup waits for it,
+  bounded by its own `TimeoutStartSec=` (`pull_run_timeout`, 2 hours): a backup that holds the lock longer
+  fails the waiting pull run, which notifies, and a later run carries on. The backup itself is bounded by
+  `backup_run_timeout` (6 hours). The backup creates `/run/home-server`
+  (`0700`) when no pull run has yet.
 - **Ref.** The host tracks `main` (decision [D4](decisions.md#decisions-for-the-maintainer)), which is the reviewed state
   only while the [preconditions](security-model.md#trust-boundary-and-its-preconditions) hold. To hold the host at a known
   commit, for a rollback or during a risky change, the maintainer sets `HOME_SERVER_REF` in

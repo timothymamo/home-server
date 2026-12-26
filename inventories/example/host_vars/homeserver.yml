@@ -52,3 +52,62 @@ dotfiles_ssh_aliases:
   - name: nas
     destination: admin@nas.example.com
     identity: ~/.ssh/id_ed25519
+
+# mounts (#9). Encrypted: mounts_shares (each remote names the NAS's address and share, real data, D2; the host
+# keeps the whole list in the encrypted file, paths, owners and modes with it), mounts_smb_username (real data)
+# and mounts_smb_password (a secret). The owners follow the ownership plan (docs/design/ownership.md, NAS
+# mounts): the data share as users_service_uid and users_appdata_gid above, the backup share as root alone.
+mounts_shares:
+  - remote: //192.0.2.10/data
+    path: /mnt/nas/data
+    uid: "{{ users_service_uid }}"
+    gid: "{{ users_appdata_gid }}"
+    file_mode: "0664"
+    dir_mode: "0775"
+    options:
+      - vers=3.0
+  - remote: //192.0.2.10/backup
+    path: /mnt/nas/backup
+    uid: 0
+    gid: 0
+    file_mode: "0600"
+    dir_mode: "0700"
+    options:
+      - vers=3.0
+mounts_smb_username: example
+mounts_smb_password: changeme
+
+# backup (#15). Encrypted: backup_destination, which names this host's folder on the NAS's backup share (real
+# data, D2), and backup_log_dir with it when the host sets one (the default is beside the destination). The
+# others are not real data and not encrypted: backup_max_delete keeps the role's default, 1000 (A17), as do the
+# source, the mount point, the schedule and backup_quiesce; the restore's owner and group are the service account's
+# uid and the appdata gid above (A17), and the exceptions are the ownership plan's example list
+# (docs/design/ownership.md, Ownership exceptions), whose real list the maintainer fills in at the cut-over (#16).
+backup_destination: /mnt/nas/backup/example-host/appdata
+backup_restore_owner: "{{ users_service_uid }}"
+backup_restore_group: "{{ users_appdata_gid }}"
+backup_restore_ownership_exceptions:
+  - path: traefik
+    owner: 0
+    group: 0
+    mode: u=rwX,go=
+  - path: fail2ban-ui
+    owner: 0
+    group: 0
+    mode: u=rwX,go=
+  - path: fail2ban-lsio
+    owner: 911
+    group: "{{ users_appdata_gid }}"
+    mode: u=rwX,g=rX,o=
+  - path: homeassistant
+    owner: 0
+    group: "{{ users_appdata_gid }}"
+    mode: u=rwX,g=rX,o=
+  - path: esphome/config
+    owner: 0
+    group: "{{ users_appdata_gid }}"
+    mode: u=rwX,g=rX,o=
+  - path: grafana
+    owner: 472
+    group: "{{ users_appdata_gid }}"
+    mode: u=rwX,g=rX,o=

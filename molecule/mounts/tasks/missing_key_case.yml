@@ -1,0 +1,59 @@
+---
+# One mounts failure case: apply the mounts role with a share missing one required ownership key and record the
+# refusal and message.
+- name: Check the mounts role refuses a share missing a required ownership key
+  block:
+    - name: Apply the mounts role with a share missing a required key
+      ansible.builtin.include_role:
+        name: mounts
+      vars:
+        mounts_shares:
+          - "{{ mounts_missing_key_case.share }}"
+
+    - name: Record that the mounts role accepted a share missing a required key
+      ansible.builtin.set_fact:
+        mounts_missing_key_rejected: false
+        mounts_missing_key_failed_task: ""
+        mounts_missing_key_error: ""
+  rescue:
+    - name: Record that the mounts role rejected a share missing a required key
+      ansible.builtin.set_fact:
+        mounts_missing_key_rejected: true
+        mounts_missing_key_failed_task: "{{ ansible_failed_task.name }}"
+        mounts_missing_key_error: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: Record the missing-key refusal result
+  ansible.builtin.set_fact:
+    mounts_missing_key_results: >-
+      {{ mounts_missing_key_results | default({})
+         | combine({mounts_missing_key_case.key: {
+              'rejected': mounts_missing_key_rejected | default(false) | bool,
+              'failed_task': mounts_missing_key_failed_task | default(''),
+              'error': mounts_missing_key_error | default('')}}) }}
+
+- name: The mounts role rejects a share missing a required ownership key naming the share and the key
+  ansible.builtin.assert:
+    that:
+      - mounts_missing_key_rejected | default(false) | bool
+      - mounts_missing_key_case.share.path in (mounts_missing_key_error | default(''))
+      - >-
+        ('has no ' ~ mounts_missing_key_case.key)
+        in (mounts_missing_key_error | default(''))
+      - >-
+        mounts_missing_other_keys
+        | reject('equalto', mounts_missing_key_case.key)
+        | map('regex_replace', '^', 'has no ')
+        | select('in', mounts_missing_key_error | default(''))
+        | list | length == 0
+      - "'has no attribute' not in (mounts_missing_key_error | default(''))"
+    fail_msg: >-
+      the mounts role must fail with an assert message naming the share {{ mounts_missing_key_case.share.path }}
+      and saying it has no {{ mounts_missing_key_case.key }} (and no other missing key) when a share omits it;
+      failed task: {{ mounts_missing_key_failed_task | default('') }}, error:
+      {{ mounts_missing_key_error | default('') }}
+  vars:
+    mounts_missing_other_keys:
+      - uid
+      - gid
+      - file_mode
+      - dir_mode

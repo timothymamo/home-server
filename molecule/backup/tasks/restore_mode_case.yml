@@ -1,0 +1,108 @@
+---
+# One exception-mode case: run the restore with a single exception using restore_mode_case.mode and assert
+# either a refusal before copying (invalid mode, target empty) or the applied mode (valid mode).
+- name: Reset the restore mode case workspace
+  ansible.builtin.file:
+    path: "/var/tmp/backup-test/restore/modes/{{ restore_mode_case.name }}"
+    state: absent
+  changed_when: false
+
+- name: Create the restore mode case folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "/var/tmp/backup-test/restore/modes/{{ restore_mode_case.name }}/source/traefik"
+    - "/var/tmp/backup-test/restore/modes/{{ restore_mode_case.name }}/target"
+    - "/var/tmp/backup-test/restore/modes/{{ restore_mode_case.name }}/logs"
+  changed_when: false
+
+- name: Create the restore mode case source file, marker and exceptions file
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - dest: "/var/tmp/backup-test/restore/modes/{{ restore_mode_case.name }}/source/traefik/acme.json"
+      content: "acme\n"
+    - dest: "/var/tmp/backup-test/restore/modes/{{ restore_mode_case.name }}/restore-pending"
+      content: "changeme\n"
+    - dest: "/var/tmp/backup-test/restore/modes/{{ restore_mode_case.name }}/exceptions"
+      content: "traefik 0 0 {{ restore_mode_case.mode }}\n"
+  changed_when: false
+
+- name: Run the restore script for the exception mode case
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - "/var/tmp/backup-test/restore/modes/{{ restore_mode_case.name }}/source"
+  environment:
+    BACKUP_RESTORE_TARGET: "/var/tmp/backup-test/restore/modes/{{ restore_mode_case.name }}/target"
+    BACKUP_RESTORE_OWNER: "3000"
+    BACKUP_RESTORE_GROUP: "3001"
+    BACKUP_RESTORE_MARKER: "/var/tmp/backup-test/restore/modes/{{ restore_mode_case.name }}/restore-pending"
+    BACKUP_RESTORE_EXCEPTIONS_FILE: >-
+      /var/tmp/backup-test/restore/modes/{{ restore_mode_case.name }}/exceptions
+    BACKUP_LOG_DIR: "/var/tmp/backup-test/restore/modes/{{ restore_mode_case.name }}/logs"
+  register: restore_mode_run
+  changed_when: false
+  failed_when: false
+
+- name: List anything below the restore mode case target
+  ansible.builtin.find:
+    paths: "/var/tmp/backup-test/restore/modes/{{ restore_mode_case.name }}/target"
+    recurse: true
+    file_type: any
+    hidden: true
+  register: restore_mode_find
+  changed_when: false
+
+- name: An invalid exception mode is refused before anything is copied
+  ansible.builtin.assert:
+    that:
+      - restore_mode_run.rc != 0
+      - >-
+        (restore_mode_find.files
+         | rejectattr('path', 'equalto',
+                      '/var/tmp/backup-test/restore/modes/' ~ restore_mode_case.name ~ '/target')
+         | list) | length == 0
+    fail_msg: >-
+      the restore script must exit non-zero for the exception mode {{ restore_mode_case.mode }} before copying
+      anything; rc={{ restore_mode_run.rc }}, target entries={{
+      restore_mode_find.files | map(attribute='path') | list }}
+  when: not (restore_mode_case.valid | default(false) | bool)
+
+- name: Stat the exception path restored with a valid mode
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "/var/tmp/backup-test/restore/modes/{{ restore_mode_case.name }}/target/traefik"
+    - "/var/tmp/backup-test/restore/modes/{{ restore_mode_case.name }}/target/traefik/acme.json"
+  register: restore_mode_stats
+  changed_when: false
+  when: restore_mode_case.valid | default(false) | bool
+
+- name: A valid symbolic exception mode is applied to folders and files alike
+  ansible.builtin.assert:
+    that:
+      - restore_mode_run.rc == 0
+      - restore_mode_stats.results[0].stat.exists
+      - restore_mode_stats.results[0].stat.isdir
+      - restore_mode_stats.results[0].stat.uid == 0
+      - restore_mode_stats.results[0].stat.gid == 0
+      - restore_mode_stats.results[0].stat.mode == "2750"
+      - restore_mode_stats.results[1].stat.exists
+      - restore_mode_stats.results[1].stat.isreg
+      - restore_mode_stats.results[1].stat.uid == 0
+      - restore_mode_stats.results[1].stat.gid == 0
+      - restore_mode_stats.results[1].stat.mode == "0640"
+    fail_msg: >-
+      the restore script must accept the exception mode {{ restore_mode_case.mode }} and apply it to the folder
+      (2750, keeping setgid) and its file (0640) alike; rc={{ restore_mode_run.rc }},
+      stderr={{ restore_mode_run.stderr }}
+  when: restore_mode_case.valid | default(false) | bool

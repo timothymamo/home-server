@@ -1,0 +1,75 @@
+---
+# Case 3: backup_destination exists, but backup_destination_mount is a plain folder (/mnt/notmounted), not a
+# mount point: the script exits non-zero and writes nothing under the destination.
+- name: Reset the not-a-mount-point workspace and destination folder
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/not-mounted
+    - /mnt/notmounted/dest
+  changed_when: false
+
+- name: Create the not-a-mount-point source, log and destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/not-mounted/source
+    - /var/tmp/backup-test/backup/not-mounted/logs
+    - /mnt/notmounted/dest
+  changed_when: false
+
+- name: Create a source file for the not-a-mount-point case
+  ansible.builtin.copy:
+    content: "appdata\n"
+    dest: /var/tmp/backup-test/backup/not-mounted/source/file.txt
+    owner: root
+    group: root
+    mode: "0644"
+  changed_when: false
+
+- name: Snapshot the destination before the not-a-mount-point run
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /mnt/notmounted/dest
+
+- name: Record the destination manifest before the not-a-mount-point run
+  ansible.builtin.set_fact:
+    backup_not_mounted_before: "{{ tree_snapshot_manifest }}"
+
+- name: Run the backup script with a mount that is not a mount point
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/not-mounted/source
+    BACKUP_DESTINATION: /mnt/notmounted/dest
+    BACKUP_DESTINATION_MOUNT: /mnt/notmounted
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/not-mounted/logs
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/not-mounted/marker-absent
+  register: backup_not_mounted_run
+  changed_when: false
+  failed_when: false
+
+- name: Snapshot the destination after the not-a-mount-point run
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /mnt/notmounted/dest
+
+- name: Record the destination manifest after the not-a-mount-point run
+  ansible.builtin.set_fact:
+    backup_not_mounted_after: "{{ tree_snapshot_manifest }}"
+
+- name: The not-a-mount-point destination is refused and nothing is written under it
+  ansible.builtin.assert:
+    that:
+      - backup_not_mounted_run.rc != 0
+      - backup_not_mounted_before == backup_not_mounted_after
+    fail_msg: >-
+      the backup script must exit non-zero when backup_destination_mount (/mnt/notmounted) is not a mount
+      point and write nothing under backup_destination; rc={{ backup_not_mounted_run.rc }}, before={{
+      backup_not_mounted_before }}, after={{ backup_not_mounted_after }}

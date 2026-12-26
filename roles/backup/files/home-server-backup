@@ -1,0 +1,279 @@
+#!/usr/bin/env bash
+# home-server-backup: copies the services' config data (BACKUP_SOURCE, /srv/appdata) into this host's folder on
+# the NAS's backup share (BACKUP_DESTINATION) with rsync --archive --delete (PRD #15, docs/design/ownership.md).
+# Installed by the home-server backup role (roles/backup): edits here are put back by the next ansible-pull run.
+#
+# Usage: home-server-backup   (as root, no arguments; started by home-server-backup.timer)
+#
+# Its settings come from /etc/home-server/backup.env (KEY=value lines, which the role writes), and a variable of
+# the same name in the call's environment wins over the file's line (the role's molecule scenario runs it so).
+#
+# It refuses, exiting non-zero before it stops any service and having deleted and copied nothing:
+#   - while a restore is pending (BACKUP_RESTORE_MARKER exists): an rsync --delete into the NAS's copy from a
+#     /srv/appdata only part restored would remove every file not yet restored (docs/design/ansible-pull-flow.md);
+#   - unless the destination passes the destination check of PRD #15, in its order: BACKUP_DESTINATION_MOUNT is a
+#     mount point; both paths resolve (realpath -e); the destination is strictly below the mount; and it is on
+#     the mount's own file system (findmnt -T). The backup share holds other machines' backups, which an
+#     rsync --delete at its top, or into an unmounted folder, would remove. The destination is never created;
+#   - when the source is missing or empty.
+# rsync then gets the resolved "$dest/", never the variable as written, and --max-delete=BACKUP_MAX_DELETE, so a
+# destination that passed the checks by mistake cannot be emptied.
+#
+# The services of BACKUP_QUIESCE (<stack>:<service> pairs) are stopped with docker compose -p <stack> stop
+# <service> before the copy and started again after it on every way out once the first is stopped: success,
+# a failed copy, an error or a signal (D16). It holds the ansible-pull runs' lock meanwhile, so no pull run starts
+# a stopped service in the middle of the copy.
+#
+# Each run's messages and rsync's output go to standard error (the journal) and to
+# BACKUP_LOG_DIR/backup-YYYYMMDD-HHMMSS.log (UTC), whose logs older than BACKUP_LOG_RETENTION_DAYS days it
+# removes. The log folder is never created: when it is missing, or below BACKUP_DESTINATION_MOUNT while that is
+# not a mount point, the run logs to standard error alone, so nothing is ever written under an unmounted share.
+set -euo pipefail
+umask 077
+
+readonly config_file=/etc/home-server/backup.env
+readonly pull_lock_dir=/run/home-server
+readonly pull_lock=/run/home-server/pull.lock
+readonly pull_lock_wait_seconds=7200
+readonly config_keys=(
+  BACKUP_SOURCE BACKUP_DESTINATION BACKUP_DESTINATION_MOUNT BACKUP_LOG_DIR BACKUP_LOG_RETENTION_DAYS
+  BACKUP_MAX_DELETE BACKUP_RESTORE_MARKER BACKUP_QUIESCE BACKUP_RESTORE_TARGET BACKUP_RESTORE_OWNER
+  BACKUP_RESTORE_GROUP BACKUP_RESTORE_EXCEPTIONS_FILE
+)
+
+log_file=""
+stopped=()
+
+log() {
+  local line
+  line="$(date -u +%Y-%m-%dT%H:%M:%SZ) home-server-backup: $*"
+  printf '%s\n' "${line}" >&2
+  if [ -n "${log_file}" ]; then
+    printf '%s\n' "${line}" >>"${log_file}" || true
+  fi
+}
+
+die() {
+  log "error: $*"
+  exit 1
+}
+
+# Copies every line of standard input to standard error and the log, for rsync's output.
+log_stream() {
+  local line
+  while IFS= read -r line || [ -n "${line}" ]; do
+    log "${line}"
+  done
+}
+
+# Reads backup.env: KEY=value lines (the value is the rest of the line, unquoted), empty lines and # comments.
+# Only the keys above are read, and a key already in the environment keeps the environment's value.
+load_config() {
+  local line key value known
+  if [ ! -f "${config_file}" ]; then
+    return 0
+  fi
+  while IFS= read -r line || [ -n "${line}" ]; do
+    case "${line}" in
+      '' | '#'*) continue ;;
+    esac
+    key="${line%%=*}"
+    value="${line#*=}"
+    known=""
+    for k in "${config_keys[@]}"; do
+      if [ "${k}" = "${key}" ]; then
+        known=yes
+      fi
+    done
+    if [ -z "${known}" ] || [ "${key}" = "${line}" ]; then
+      echo "home-server-backup: error: ${config_file}: not a known KEY=value line: ${line}" >&2
+      exit 1
+    fi
+    if [ -z "${!key+set}" ]; then
+      printf -v "${key}" '%s' "${value}"
+    fi
+  done <"${config_file}"
+}
+
+# Starts every service this run stopped (or tried to stop), on every way out. A service that does not start makes
+# the run fail, so the failure is notified.
+on_exit() {
+  local status=$1 pair
+  trap - EXIT
+  for pair in "${stopped[@]+"${stopped[@]}"}"; do
+    log "starting ${pair#*:} of stack ${pair%%:*}"
+    if ! docker compose -p "${pair%%:*}" start "${pair#*:}" 2>&1 | log_stream; then
+      log "error: could not start ${pair#*:} of stack ${pair%%:*}: start it by hand"
+      status=1
+    fi
+  done
+  if [ "${status}" -eq 0 ]; then
+    log "backup finished"
+  else
+    log "backup failed (exit status ${status})"
+  fi
+  exit "${status}"
+}
+
+is_uint() {
+  [[ "$1" =~ ^[0-9]+$ ]]
+}
+
+load_config
+
+for key in BACKUP_SOURCE BACKUP_DESTINATION BACKUP_DESTINATION_MOUNT BACKUP_RESTORE_MARKER BACKUP_MAX_DELETE \
+  BACKUP_LOG_RETENTION_DAYS; do
+  if [ -z "${!key:-}" ]; then
+    echo "home-server-backup: error: ${key} is not set (${config_file})" >&2
+    exit 1
+  fi
+done
+BACKUP_LOG_DIR="${BACKUP_LOG_DIR:-}"
+BACKUP_QUIESCE="${BACKUP_QUIESCE:-}"
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "home-server-backup: error: run it as root" >&2
+  exit 1
+fi
+
+# The log: only in a folder that exists, and below the share's mount point only while it is mounted.
+if [ -n "${BACKUP_LOG_DIR}" ]; then
+  log_dir_ok=yes
+  if ! log_dir="$(realpath -e -- "${BACKUP_LOG_DIR}" 2>/dev/null)" || [ ! -d "${log_dir}" ]; then
+    log_dir_ok=""
+    log "warning: the log folder ${BACKUP_LOG_DIR} does not exist: logging to the journal alone"
+  else
+    mount_lexical="${BACKUP_DESTINATION_MOUNT%/}"
+    mount_resolved="$(realpath -m -- "${BACKUP_DESTINATION_MOUNT}")"
+    for prefix in "${mount_lexical}" "${mount_resolved}"; do
+      case "${BACKUP_LOG_DIR%/}/" in "${prefix}"/*) under_mount=yes ;; esac
+      case "${log_dir}/" in "${prefix}"/*) under_mount=yes ;; esac
+    done
+    if [ -n "${under_mount:-}" ] && ! mountpoint -q -- "${BACKUP_DESTINATION_MOUNT}"; then
+      log_dir_ok=""
+      log "warning: the log folder ${BACKUP_LOG_DIR} is on ${BACKUP_DESTINATION_MOUNT}, which is not mounted: logging to the journal alone"
+    fi
+  fi
+  if [ -n "${log_dir_ok}" ]; then
+    log_file="${log_dir}/backup-$(date -u +%Y%m%d-%H%M%S).log"
+    if ! : >>"${log_file}"; then
+      log_file=""
+      log "warning: cannot write a log in ${log_dir}: logging to the journal alone"
+    fi
+  fi
+fi
+
+trap 'on_exit $?' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+log "backup of ${BACKUP_SOURCE} to ${BACKUP_DESTINATION} started"
+
+if ! is_uint "${BACKUP_MAX_DELETE}" || [ "${BACKUP_MAX_DELETE}" -lt 1 ]; then
+  die "BACKUP_MAX_DELETE must be a whole number of at least 1, not ${BACKUP_MAX_DELETE}"
+fi
+if ! is_uint "${BACKUP_LOG_RETENTION_DAYS}" || [ "${BACKUP_LOG_RETENTION_DAYS}" -lt 1 ]; then
+  die "BACKUP_LOG_RETENTION_DAYS must be a whole number of at least 1, not ${BACKUP_LOG_RETENTION_DAYS}"
+fi
+
+if [ -e "${BACKUP_RESTORE_MARKER}" ] || [ -L "${BACKUP_RESTORE_MARKER}" ]; then
+  die "a restore is pending (${BACKUP_RESTORE_MARKER} exists): no backup runs until the maintainer removes it after the restore"
+fi
+
+# The destination check (PRD #15), in its order.
+if ! mountpoint -q -- "${BACKUP_DESTINATION_MOUNT}"; then
+  die "${BACKUP_DESTINATION_MOUNT} is not a mount point: the backup share is not mounted"
+fi
+if ! mount="$(realpath -e -- "${BACKUP_DESTINATION_MOUNT}")"; then
+  die "${BACKUP_DESTINATION_MOUNT} does not resolve"
+fi
+if ! dest="$(realpath -e -- "${BACKUP_DESTINATION}")"; then
+  die "the destination ${BACKUP_DESTINATION} does not exist (or is a dangling symlink): the maintainer creates it once on the mounted share"
+fi
+case "${dest}" in
+  "${mount}"/*) ;;
+  *) die "the destination ${BACKUP_DESTINATION} (${dest}) is not strictly below the share's mount point ${mount}" ;;
+esac
+if [ "${dest}" = "${mount}" ]; then
+  die "the destination ${BACKUP_DESTINATION} is the share's mount point ${mount} itself"
+fi
+# On the host the share's mount point is a systemd automount: an autofs file system with the cifs mount stacked
+# on it once accessed. mountpoint -q above is true for the autofs alone, so the real guard is realpath -e (which
+# triggers the mount) and this check. findmnt -T prints every file system mounted at the path's mount point, in
+# mount order (util-linux 2.41: the autofs, then the cifs), so a plain -T gives two lines; -f -d backward gives
+# the last mounted one, the top of the stack, whose type must not be autofs. A tmpfs in the molecule scenario
+# cannot stack an autofs, so the maintainer checks findmnt -T /mnt/nas/backup/<folder> once on the host at the
+# cut-over (PRD #15, Decisions).
+if ! dest_fs="$(findmnt -n -f -d backward -o TARGET -T "${dest}")" || [ "${dest_fs}" != "${mount}" ]; then
+  die "the destination ${dest} is on ${dest_fs:-an unknown file system}, not on the share mounted at ${mount}"
+fi
+if ! dest_fstype="$(findmnt -n -f -d backward -o FSTYPE -T "${dest}")" || [ -z "${dest_fstype}" ] ||
+  [ "${dest_fstype}" = autofs ]; then
+  die "the share at ${mount} is not mounted (${dest_fstype:-no file system}): only its automount is"
+fi
+if [ ! -d "${dest}" ]; then
+  die "the destination ${dest} is not a folder"
+fi
+
+# The source: a folder that holds something.
+if ! src="$(realpath -e -- "${BACKUP_SOURCE}")" || [ ! -d "${src}" ]; then
+  die "the source ${BACKUP_SOURCE} is not a folder"
+fi
+if [ "${src}" = / ]; then
+  die "the source ${BACKUP_SOURCE} is /"
+fi
+if [ -z "$(find "${src}" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+  die "the source ${src} is empty: nothing to back up, and an rsync --delete would empty the NAS's copy"
+fi
+# Each side with its one trailing / (none doubled, so / itself would be inside everything).
+case "${src%/}/" in "${dest%/}/"*) die "the source ${src} is inside the destination ${dest}" ;; esac
+case "${dest%/}/" in "${src%/}/"*) die "the destination ${dest} is inside the source ${src}" ;; esac
+
+if [ -n "${log_file}" ]; then
+  find "${log_dir}" -mindepth 1 -maxdepth 1 -type f -name 'backup-*.log' \
+    -mmin "+$((BACKUP_LOG_RETENTION_DAYS * 1440))" -print -delete 2>&1 | log_stream
+fi
+
+# The ansible-pull runs' lock (docs/design/ansible-pull-flow.md): no pull run deploys a stack, and so starts a
+# stopped service, while the copy runs.
+if [ ! -d "${pull_lock_dir}" ]; then
+  mkdir -m 0700 -- "${pull_lock_dir}"
+fi
+exec {lock_fd}>>"${pull_lock}"
+log "waiting for the ansible-pull lock ${pull_lock}"
+if ! flock -w "${pull_lock_wait_seconds}" "${lock_fd}"; then
+  die "an ansible-pull run held ${pull_lock} for more than ${pull_lock_wait_seconds} seconds"
+fi
+
+if [ -n "${BACKUP_QUIESCE// /}" ]; then
+  if ! command -v docker >/dev/null; then
+    die "BACKUP_QUIESCE names services but docker is not installed"
+  fi
+  read -r -a pairs <<<"${BACKUP_QUIESCE}"
+  for pair in "${pairs[@]}"; do
+    if [[ ! "${pair}" =~ ^[a-z0-9][a-z0-9_-]*:[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+      die "BACKUP_QUIESCE holds ${pair}, not a <stack>:<service> pair"
+    fi
+  done
+  for pair in "${pairs[@]}"; do
+    stopped+=("${pair}")
+    log "stopping ${pair#*:} of stack ${pair%%:*}"
+    if ! docker compose -p "${pair%%:*}" stop "${pair#*:}" 2>&1 | log_stream; then
+      die "could not stop ${pair#*:} of stack ${pair%%:*}: no copy of a database being written"
+    fi
+  done
+fi
+
+log "rsync --archive --delete --max-delete=${BACKUP_MAX_DELETE} ${src}/ ${dest}/"
+set +e
+rsync --archive --delete --numeric-ids --max-delete="${BACKUP_MAX_DELETE}" -- "${src}/" "${dest}/" 2>&1 | log_stream
+rsync_status=${PIPESTATUS[0]}
+set -e
+if [ "${rsync_status}" -ne 0 ]; then
+  if [ "${rsync_status}" -eq 25 ]; then
+    die "rsync stopped at --max-delete=${BACKUP_MAX_DELETE}: it would delete more files than that; check the destination before raising backup_max_delete for one run"
+  fi
+  die "rsync failed with exit status ${rsync_status}"
+fi
+log "copy complete"

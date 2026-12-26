@@ -1,0 +1,74 @@
+---
+# Case 10: an empty source: the script exits non-zero and leaves the destination unchanged.
+- name: Reset the empty-source workspace and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/empty-source
+    - /mnt/testshare/work/empty-source
+  changed_when: false
+
+- name: Create the empty-source source, log and destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/empty-source/source
+    - /var/tmp/backup-test/backup/empty-source/logs
+    - /mnt/testshare/work/empty-source
+  changed_when: false
+
+- name: Put a sentinel file in the empty-source destination
+  ansible.builtin.copy:
+    content: "keep me\n"
+    dest: /mnt/testshare/work/empty-source/keep.txt
+    owner: root
+    group: root
+    mode: "0644"
+  changed_when: false
+
+- name: Snapshot the empty-source destination before the run
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /mnt/testshare/work/empty-source
+
+- name: Record the empty-source destination manifest before the run
+  ansible.builtin.set_fact:
+    backup_empty_source_before: "{{ tree_snapshot_manifest }}"
+
+- name: Run the backup script with an empty source
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/empty-source/source
+    BACKUP_DESTINATION: /mnt/testshare/work/empty-source
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/empty-source/logs
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/empty-source/marker-absent
+  register: backup_empty_source_run
+  changed_when: false
+  failed_when: false
+
+- name: Snapshot the empty-source destination after the run
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /mnt/testshare/work/empty-source
+
+- name: Record the empty-source destination manifest after the run
+  ansible.builtin.set_fact:
+    backup_empty_source_after: "{{ tree_snapshot_manifest }}"
+
+- name: An empty source is refused and the destination is unchanged
+  ansible.builtin.assert:
+    that:
+      - backup_empty_source_run.rc != 0
+      - backup_empty_source_before == backup_empty_source_after
+    fail_msg: >-
+      the backup script must exit non-zero when backup_source is empty and leave backup_destination
+      unchanged; rc={{ backup_empty_source_run.rc }}, before={{ backup_empty_source_before }}, after={{
+      backup_empty_source_after }}

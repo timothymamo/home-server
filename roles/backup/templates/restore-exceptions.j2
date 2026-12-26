@@ -1,0 +1,6 @@
+# Managed by the home-server backup role (roles/backup): edits here are put back by the next run.
+# The restore's ownership exceptions (docs/design/ownership.md), read by /usr/local/sbin/home-server-restore:
+# <path relative to the restore target> <owner> <group> <mode, or - for none>
+{% for backup_exception in backup_restore_ownership_exceptions %}
+{{ backup_exception.path }} {{ backup_exception.owner }} {{ backup_exception.group }} {{ backup_exception.mode | default('-', true) }}
+{% endfor %}

@@ -1,0 +1,72 @@
+---
+# Case 18: the restore script without the restore marker: it exits non-zero and copies nothing.
+- name: Reset the restore no-marker workspace
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/restore/no-marker
+    state: absent
+  changed_when: false
+
+- name: Create the restore no-marker source, target and log folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/restore/no-marker/source
+    - /var/tmp/backup-test/restore/no-marker/target
+    - /var/tmp/backup-test/restore/no-marker/logs
+  changed_when: false
+
+- name: Create the restore no-marker source file and empty exceptions file
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - dest: /var/tmp/backup-test/restore/no-marker/source/file.txt
+      content: "appdata\n"
+    - dest: /var/tmp/backup-test/restore/no-marker/exceptions
+      content: ""
+  changed_when: false
+
+- name: Run the restore script without the restore marker
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - /var/tmp/backup-test/restore/no-marker/source
+  environment:
+    BACKUP_RESTORE_TARGET: /var/tmp/backup-test/restore/no-marker/target
+    BACKUP_RESTORE_OWNER: "3000"
+    BACKUP_RESTORE_GROUP: "3001"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/restore/no-marker/restore-pending
+    BACKUP_RESTORE_EXCEPTIONS_FILE: /var/tmp/backup-test/restore/no-marker/exceptions
+    BACKUP_LOG_DIR: /var/tmp/backup-test/restore/no-marker/logs
+  register: restore_no_marker_run
+  changed_when: false
+  failed_when: false
+
+- name: List anything below the no-marker restore target
+  ansible.builtin.find:
+    paths: /var/tmp/backup-test/restore/no-marker/target
+    recurse: true
+    file_type: any
+    hidden: true
+  register: restore_no_marker_find
+  changed_when: false
+
+- name: A restore without the marker is refused and copies nothing
+  ansible.builtin.assert:
+    that:
+      - restore_no_marker_run.rc != 0
+      - >-
+        (restore_no_marker_find.files
+         | rejectattr('path', 'equalto', '/var/tmp/backup-test/restore/no-marker/target')
+         | list) | length == 0
+    fail_msg: >-
+      the restore script must exit non-zero when backup_restore_marker does not exist and copy nothing; rc={{
+      restore_no_marker_run.rc }}, target entries={{
+      restore_no_marker_find.files | map(attribute='path') | list }}

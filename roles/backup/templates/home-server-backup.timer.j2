@@ -1,0 +1,11 @@
+# Managed by the home-server backup role (roles/backup): edits here are put back by the next run.
+[Unit]
+Description=home-server: start the backup of the services' config data at {{ backup_schedule }}
+
+[Timer]
+OnCalendar={{ backup_schedule }}
+Persistent=true
+Unit=home-server-backup.service
+
+[Install]
+WantedBy=timers.target

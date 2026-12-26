@@ -1,0 +1,26 @@
+---
+# The mounts role's variables (docs/design/roles-and-playbooks.md, PRD #9, the ownership plan's NAS mounts in
+# docs/design/ownership.md).
+
+# The NAS's CIFS shares, each mounted by a systemd .mount unit and its .automount, never through /etc/fstab.
+# Empty by default: the host's two shares (data and backup) are set in the inventory. Each entry:
+#   remote:    the share, //<server>/<share>[/<folder>] (letters, digits and . _ - only). Real data on the host
+#              (the NAS's address and share names, D2): from the secrets backend.
+#   path:      the absolute mount point; the units are named after it as systemd-escape --path does
+#              (/mnt/nas/data: mnt-nas-data.mount). Each component letters, digits and . _ -, never starting
+#              with a dot.
+#   uid, gid:  the owner and group every file shows (CIFS uid= and gid=, with forceuid and forcegid), numbers.
+#   file_mode, dir_mode: the modes every file and folder shows, quoted four-digit octal strings ("0664"): an
+#              unquoted 0664 is read by YAML as the number 436 and refused.
+#   options:   optional, the share's other CIFS options (vers=3.0), one option per item, no comma. The role
+#              writes credentials=, uid=, gid=, file_mode=, dir_mode=, forceuid, forcegid and _netdev itself and
+#              refuses them here, and refuses username= and password= too: the unit files are world-readable.
+# A share without uid, gid, file_mode or dir_mode is refused: a CIFS mount without them shows every file as
+# root's and the services cannot write to it.
+mounts_shares: []
+
+# The SMB account the shares are mounted with, written to /etc/home-server/smb-credentials (root, 0600). Required
+# when mounts_shares is not empty, one line each. The username is real data and the password a secret: on the
+# host both come from the secrets backend, never from a default.
+# mounts_smb_username:
+# mounts_smb_password:

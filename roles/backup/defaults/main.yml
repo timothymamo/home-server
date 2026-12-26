@@ -1,0 +1,78 @@
+---
+# The backup role's variables (PRD #15, docs/design/roles-and-playbooks.md, docs/design/ownership.md#restore).
+# The role writes them to /etc/home-server/backup.env, which both scripts read. Every path is absolute, its
+# components letters, digits and . _ - @ + (never starting with a dot), so it fits the env file and a unit file
+# as it is.
+
+# The folder copied: the services' config data.
+backup_source: /srv/appdata
+
+# The backup share's mount point (the mounts role's backup share). The script refuses to copy unless it is a mount
+# point and the destination is strictly below it, on its file system: the share holds other machines' backups.
+backup_destination_mount: /mnt/nas/backup
+
+# The folder the copy goes to, strictly below backup_destination_mount: this host's own folder on the share
+# (PRD #15, the new folder beside the old <host folder>/config). Required, no default: it names the host's folder
+# on the NAS, real data, so on the host it comes from the secrets backend. Neither the role nor the script
+# creates it: the maintainer does, once, on the mounted share (#16).
+# backup_destination:
+
+# The folder of the dated logs (backup-YYYYMMDD-HHMMSS.log), by default beside the destination, on the share.
+# Never created by the script: the maintainer creates it with the destination. When it is missing, or on the
+# share while the share is not mounted, a run logs to the journal alone.
+backup_log_dir: "{{ backup_destination | default('') | dirname }}/logs"
+
+# Logs older than this many days are removed from backup_log_dir at each run.
+backup_log_retention_days: 30
+
+# rsync --max-delete: a run that would delete more files stops with an error (A17: 1000 on the host too). The
+# maintainer looks before raising it for one run.
+backup_max_delete: 1000
+
+# When the timer starts the backup (systemd OnCalendar=). After the daily full ansible-pull run (03:00 by
+# default); the backup holds the pull runs' lock while it runs, so the two never overlap. Persistent=true: a run
+# missed while the host was off starts at the next boot.
+backup_schedule: "*-*-* 04:00:00"
+
+# How long a backup run may take before systemd stops it (TimeoutStartSec=); the stopped services are started
+# again on the way out. A time span: an integer and a unit (min, h), as systemd reads it.
+backup_run_timeout: 6h
+
+# While this file exists no backup runs, and only then does a restore run (bootstrap.sh --host-only creates it,
+# the maintainer removes it after the restore). The role never creates or removes it.
+backup_restore_marker: /etc/home-server/restore-pending
+
+# The services stopped for the copy and started after it (D16 option a): those that write a database, by the
+# stacks and service names of docs/design/compose-stacks.md. Each entry a stack (the Compose project) and a
+# service of it.
+backup_quiesce:
+  - { stack: monitoring, service: influxdb }
+  - { stack: monitoring, service: grafana }
+  - { stack: monitoring, service: speedtest-tracker }
+  - { stack: media, service: sabnzbd }
+  - { stack: media, service: sonarr }
+  - { stack: media, service: sonarr-4k }
+  - { stack: media, service: radarr }
+  - { stack: media, service: radarr-4k }
+  - { stack: media, service: lidarr }
+  - { stack: media, service: chaptarr }
+  - { stack: media, service: prowlarr }
+  - { stack: media, service: bazarr }
+  - { stack: media, service: plex }
+  - { stack: media, service: tautulli }
+  - { stack: media, service: audiobookshelf }
+  - { stack: home_automation, service: homeassistant }
+  - { stack: home_automation, service: esphome }
+
+# The restore script's target and the owner it gives what it restores: the service account's uid and the appdata
+# gid (users_service_uid, users_appdata_gid; 2000 and 2001 on the host, A17). Empty by default: the restore
+# script refuses to run until both are set in the inventory. Numbers or names.
+backup_restore_target: /srv/appdata
+backup_restore_owner: ""
+backup_restore_group: ""
+
+# The paths, relative to backup_restore_target, that the restore gives another owner (docs/design/ownership.md,
+# Ownership exceptions), written to /etc/home-server/restore-exceptions. Each entry: path, owner, group (numbers
+# or names) and optionally mode, a symbolic mode of comma-separated clauses each [ugo]+=[rwX]* with no o write
+# (u=rwX,go=), never octal. Empty by default: the real list is the maintainer's, in the cut-over (#16).
+backup_restore_ownership_exceptions: []

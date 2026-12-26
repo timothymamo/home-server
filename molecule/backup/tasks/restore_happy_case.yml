@@ -1,0 +1,257 @@
+---
+# Case 13: a restore with the marker present, a source holding a file, a nested folder, a top-level dotfile, a
+# symlink to a file outside the target, a 4755 file, a folder owned by the test uid with mode 0775 and a
+# traefik folder with one exception (root:root, no mode). Checks the target's own ownership/mode, every
+# restored entry's owner/group, setgid folders, no group write, the 4755 file without setuid/setgid, the
+# symlink itself and that the outside target is untouched.
+- name: Reset the restore happy-path workspace
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/restore-happy
+    state: absent
+  changed_when: false
+
+- name: Create the restore happy-path source, target, outside and log folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /var/tmp/backup-test/restore-happy/source, owner: 3000, group: 3001, mode: "0775" }
+    - { path: /var/tmp/backup-test/restore-happy/source/nested, owner: 3000, group: 3001, mode: "0777" }
+    - { path: /var/tmp/backup-test/restore-happy/source/traefik, owner: 0, group: 0, mode: "0700" }
+    - { path: "{{ backup_restore_target }}", owner: 0, group: 0, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore-happy/outside, owner: 0, group: 0, mode: "0700" }
+    - { path: /var/tmp/backup-test/restore-happy/logs, owner: 0, group: 0, mode: "0755" }
+  changed_when: false
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Create the restore happy-path source files
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "/var/tmp/backup-test/restore-happy/source/{{ item.path }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: top.txt, content: "top-level file\n", mode: "0644" }
+    - { path: nested/file.txt, content: "nested file\n", mode: "0666" }
+    - { path: .dotfile, content: "dotfile\n", mode: "0600" }
+    - { path: setuid-file, content: "setuid file\n", mode: "4755" }
+    - { path: traefik/acme.json, content: "acme\n", mode: "0600" }
+  changed_when: false
+
+- name: Ensure the 4755 source file keeps its setuid bit on the filesystem
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/restore-happy/source/setuid-file
+    owner: root
+    group: root
+    mode: "4755"
+  changed_when: false
+
+- name: Create the outside file the restore source symlink points to
+  ansible.builtin.copy:
+    content: "outside secret\n"
+    dest: /var/tmp/backup-test/restore-happy/outside/secret.txt
+    owner: root
+    group: root
+    mode: "0600"
+  changed_when: false
+
+- name: Create the symlink in the restore source pointing outside the target
+  ansible.builtin.file:
+    src: /var/tmp/backup-test/restore-happy/outside/secret.txt
+    dest: /var/tmp/backup-test/restore-happy/source/link-out
+    state: link
+  changed_when: false
+
+- name: Create the restore happy-path marker and exception files
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - dest: /var/tmp/backup-test/restore-happy/restore-pending
+      content: "changeme\n"
+    - dest: /var/tmp/backup-test/restore-happy/exceptions
+      content: "traefik 0 0 -\n"
+  changed_when: false
+
+- name: Run the restore script with the marker present
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - /var/tmp/backup-test/restore-happy/source
+  environment:
+    BACKUP_RESTORE_TARGET: "{{ backup_restore_target }}"
+    BACKUP_RESTORE_OWNER: "{{ backup_restore_owner }}"
+    BACKUP_RESTORE_GROUP: "{{ backup_restore_group }}"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/restore-happy/restore-pending
+    BACKUP_RESTORE_EXCEPTIONS_FILE: /var/tmp/backup-test/restore-happy/exceptions
+    BACKUP_LOG_DIR: /var/tmp/backup-test/restore-happy/logs
+  register: restore_happy_run
+  changed_when: false
+  failed_when: false
+
+- name: Stat the restored target itself and the file outside the target
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ backup_restore_target }}"
+    - /var/tmp/backup-test/restore-happy/outside/secret.txt
+  register: restore_happy_target_stats
+  changed_when: false
+
+- name: List every restored entry below the restore target
+  ansible.builtin.find:
+    paths: "{{ backup_restore_target }}"
+    recurse: true
+    file_type: any
+    hidden: true
+  register: restore_happy_find
+  changed_when: false
+
+- name: Classify the restored entries below the target
+  ansible.builtin.set_fact:
+    restore_happy_entries: >-
+      {{ restore_happy_find.files | rejectattr('path', 'equalto', backup_restore_target) | list }}
+    restore_happy_traefik_entries: >-
+      {{ restore_happy_find.files | selectattr('path', 'search', restore_happy_traefik_pattern) | list }}
+    restore_happy_default_entries: >-
+      {{ restore_happy_find.files | rejectattr('path', 'equalto', backup_restore_target)
+         | rejectattr('path', 'search', restore_happy_traefik_pattern) | list }}
+    restore_happy_dirs: >-
+      {{ restore_happy_find.files | rejectattr('path', 'equalto', backup_restore_target)
+         | selectattr('isdir') | list }}
+  vars:
+    restore_happy_traefik_pattern: >-
+      ^{{ (backup_restore_target ~ '/traefik') | regex_escape }}(/|$)
+
+- name: The restore exits 0, resets the target to root:<group> 0750 and leaves the outside file alone
+  ansible.builtin.assert:
+    that:
+      - restore_happy_run.rc == 0
+      - restore_happy_target_stats.results[0].stat.exists
+      - restore_happy_target_stats.results[0].stat.uid == 0
+      - restore_happy_target_stats.results[0].stat.gid == (backup_restore_group | int)
+      - restore_happy_target_stats.results[0].stat.mode == "0750"
+      - restore_happy_target_stats.results[1].stat.exists
+      - restore_happy_target_stats.results[1].stat.uid == 0
+      - restore_happy_target_stats.results[1].stat.gid == 0
+      - restore_happy_target_stats.results[1].stat.mode == "0600"
+    fail_msg: >-
+      the restore script must exit 0, reset the target itself to root:{{ backup_restore_group }} 0750 and
+      never change the owner or mode of a file outside the target; rc={{ restore_happy_run.rc }}, stderr={{
+      restore_happy_run.stderr }}, target stat={{ restore_happy_target_stats.results[0].stat | default({}) }}
+
+- name: The restore copies every expected entry including the dotfile, nested folder and symlink
+  ansible.builtin.assert:
+    that:
+      - >-
+        restore_happy_entries | map(attribute='path')
+        | select('equalto', backup_restore_target ~ '/top.txt') | list | length == 1
+      - >-
+        restore_happy_entries | map(attribute='path')
+        | select('equalto', backup_restore_target ~ '/nested') | list | length == 1
+      - >-
+        restore_happy_entries | map(attribute='path')
+        | select('equalto', backup_restore_target ~ '/nested/file.txt') | list | length == 1
+      - >-
+        restore_happy_entries | map(attribute='path')
+        | select('equalto', backup_restore_target ~ '/.dotfile') | list | length == 1
+      - >-
+        restore_happy_entries | map(attribute='path')
+        | select('equalto', backup_restore_target ~ '/setuid-file') | list | length == 1
+      - >-
+        restore_happy_entries | map(attribute='path')
+        | select('equalto', backup_restore_target ~ '/link-out') | list | length == 1
+      - >-
+        restore_happy_entries | map(attribute='path')
+        | select('equalto', backup_restore_target ~ '/traefik') | list | length == 1
+      - >-
+        restore_happy_entries | map(attribute='path')
+        | select('equalto', backup_restore_target ~ '/traefik/acme.json') | list | length == 1
+    fail_msg: >-
+      the restore script must copy the file, nested folder, top-level dotfile, symlink and traefik folder;
+      restored paths {{ restore_happy_entries | map(attribute='path') | list }}
+
+- name: Every restored entry outside traefik belongs to the test owner and group, and traefik below to root
+  ansible.builtin.assert:
+    that:
+      - restore_happy_default_entries | length >= 6
+      - restore_happy_traefik_entries | length >= 2
+      - >-
+        (restore_happy_default_entries | selectattr('uid', 'equalto', 3000) | list | length)
+        == (restore_happy_default_entries | length)
+      - >-
+        (restore_happy_default_entries | selectattr('gid', 'equalto', 3001) | list | length)
+        == (restore_happy_default_entries | length)
+      - >-
+        (restore_happy_traefik_entries | selectattr('uid', 'equalto', 0) | list | length)
+        == (restore_happy_traefik_entries | length)
+      - >-
+        (restore_happy_traefik_entries | selectattr('gid', 'equalto', 0) | list | length)
+        == (restore_happy_traefik_entries | length)
+    fail_msg: >-
+      the restore script must give every entry below the target owner {{ backup_restore_owner }} and group
+      {{ backup_restore_group }}, except the exception path traefik and what is under it (0:0); entries={{
+      restore_happy_entries | map(attribute='path') | list }}
+
+- name: The restored top-level dotfile belongs to the test owner and group
+  ansible.builtin.assert:
+    that:
+      - >-
+        (restore_happy_entries | selectattr('path', 'equalto', backup_restore_target ~ '/.dotfile')
+         | first).uid == 3000
+      - >-
+        (restore_happy_entries | selectattr('path', 'equalto', backup_restore_target ~ '/.dotfile')
+         | first).gid == 3001
+      - >-
+        (restore_happy_entries | selectattr('path', 'equalto', backup_restore_target ~ '/.dotfile')
+         | first).isreg
+    fail_msg: >-
+      the restore script must reach top-level dotfiles and give the dotfile owner 3000 and group 3001
+
+- name: Every restored folder below the target has setgid and no group write, and no file is group-writable
+  ansible.builtin.assert:
+    that:
+      - restore_happy_dirs | length >= 2
+      - restore_happy_dirs | rejectattr('isgid') | list | length == 0
+      - restore_happy_dirs | selectattr('wgrp') | list | length == 0
+      - restore_happy_entries | selectattr('isreg') | selectattr('wgrp') | list | length == 0
+      - restore_happy_entries | selectattr('isreg') | selectattr('woth') | list | length == 0
+    fail_msg: >-
+      the restore script must set every folder below the target to 2750 (setgid, no group write), except an
+      exception mode, and take group and other write from every file; folders found {{
+      restore_happy_dirs | map(attribute='path') | list }}
+
+- name: The 4755 source file is restored without setuid or setgid
+  ansible.builtin.assert:
+    that:
+      - >-
+        (restore_happy_entries | selectattr('path', 'equalto', backup_restore_target ~ '/setuid-file')
+         | first).isuid == false
+      - >-
+        (restore_happy_entries | selectattr('path', 'equalto', backup_restore_target ~ '/setuid-file')
+         | first).isgid == false
+    fail_msg: >-
+      the restore script must clear setuid and setgid on every regular file, including a 4755 source file
+
+- name: The restored symlink itself belongs to the test owner and is a symlink
+  ansible.builtin.assert:
+    that:
+      - >-
+        (restore_happy_entries | selectattr('path', 'equalto', backup_restore_target ~ '/link-out')
+         | first).islnk
+      - >-
+        (restore_happy_entries | selectattr('path', 'equalto', backup_restore_target ~ '/link-out')
+         | first).uid == 3000
+      - >-
+        (restore_happy_entries | selectattr('path', 'equalto', backup_restore_target ~ '/link-out')
+         | first).gid == 3001
+    fail_msg: >-
+      the restore script must change the symlink itself to owner 3000 and group 3001 without following it

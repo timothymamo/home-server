@@ -25,28 +25,43 @@ with a root-only credentials file, and the units are what the `docker` role (#10
 
 ## Acceptance criteria
 
-- [ ] Given the `mounts` scenario with two shares on `//192.0.2.10/...`, then for each a `.mount` unit exists
+- [x] Given the `mounts` scenario with two shares on `//192.0.2.10/...`, then for each a `.mount` unit exists
   whose name is the escaped path (`systemd-escape --path`), with `What=`, `Where=`, `Type=cifs` and
   `Options=` holding `credentials=/etc/home-server/smb-credentials` and the share's `uid=`, `gid=`,
   `file_mode=` and `dir_mode=` (the example inventory's `2000`, `2001`, `0664`, `0775` for the data share and
   `0`, `0`, `0600`, `0700` for the backup share), `forceuid` and `forcegid`, and an `.automount` unit beside
   it.
-- [ ] Given a share without `uid`, `gid`, `file_mode` or `dir_mode`, then the role fails with an assert
+- [x] Given a share without `uid`, `gid`, `file_mode` or `dir_mode`, then the role fails with an assert
   message naming the share and the missing key: a CIFS mount without them is owned by root and the services
   cannot write to it.
-- [ ] Then the credentials file is mode `0600`, owner root, and the task that writes it has `no_log: true`.
-- [ ] Then `/etc/fstab` holds no line for the shares.
-- [ ] Then `cifs-utils` is installed and each mount point exists.
-- [ ] Converged twice, the second run reports no change.
+- [x] Then the credentials file is mode `0600`, owner root, and the task that writes it has `no_log: true`.
+- [x] Then `/etc/fstab` holds no line for the shares.
+- [x] Then `cifs-utils` is installed and each mount point exists.
+- [x] Converged twice, the second run reports no change.
 - [ ] The maintainer's apply: after a reboot both shares are mounted (`findmnt`) with the owners and modes
   above (`stat`), a media service writes to the data share, the admin user can read it without `sudo` and
   cannot list the backup share, and the credentials no longer appear in any world-readable file.
 
 ## Milestones
 
-1. [ ] The `mounts` role and `molecule/mounts/`.
+1. [x] The `mounts` role and `molecule/mounts/`.
 
 ## Decisions and open questions
+
+- Built: only the `.automount` units are enabled (`WantedBy=remote-fs.target`), so a boot never waits on the
+  NAS; each share mounts on first access, or when a unit that requires its path (`RequiresMountsFor=`, the
+  `docker` role, #10) starts it. Until then `findmnt` shows the path as `autofs`: the maintainer's apply
+  checks it after the first access. A changed `.mount` takes effect at the share's next mount: the role never
+  unmounts a share in use.
+- Built: a mount point is created (root, `0755`) only when it is missing, and an existing one is never chowned
+  or chmodded, since once its automount is active a change on the path would reach the share.
+- Built: the role refuses, besides a missing ownership key, a malformed `remote`, `path`, `uid`, `gid` or mode
+  (modes are quoted four-digit strings), two shares on one path, and an option it writes itself or one that
+  would put a credential in the world-readable unit (`username=`, `password=`). A share removed from
+  `mounts_shares` keeps its unit files: removing them is the maintainer's.
+- Built: the maintainer encrypts `mounts_shares` (its `remote` values are real data, so the whole list),
+  `mounts_smb_username` and `mounts_smb_password` in `inventories/home/host_vars/homeserver/secrets.sops.yaml`;
+  the example inventory holds made-up values.
 
 - The new mount paths (`/mnt/nas/data`, `/mnt/nas/backup`) differ from the old ones (a folder in the user's
   home, `/mnt/backup`); the stacks read them from `.env`, so nothing else depends on the old paths.

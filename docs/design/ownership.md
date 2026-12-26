@@ -130,6 +130,10 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
 `/usr/local/sbin/home-server-restore <source>`, so the cut-over and a reinstall run the same tested steps:
 
 1. Refuse unless `/etc/home-server/restore-pending` exists (no stack runs and no backup runs meanwhile).
+   Refuse a source or target that resolves to `/`, or either inside the other. Then, before anything is
+   copied, set `/srv/appdata` itself to `root:<backup_restore_group>` `0750` and check every exception's path
+   in the source with step 5's path rules (no symlink on the way, it exists, its `realpath` below the source),
+   so a bad list stops the restore with nothing copied.
 2. `rsync --archive --no-devices --no-specials` from the source (a snapshot or copy of the backup share) into
    `/srv/appdata`: no device node, socket or FIFO from the NAS copy is created on the host. `--archive` also
    gives `/srv/appdata` itself the owner, group and mode of the source's top folder, so the script then resets
@@ -143,8 +147,15 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
    (`find /srv/appdata -mindepth 1 -type d -exec chmod 2750 {} +`,
    `find /srv/appdata -mindepth 1 -type f -exec chmod go-w {} +`; `find` does not follow symlinks).
 5. Apply the exceptions, in the order listed. For each, refuse (and stop with an error) when the path, or any
-   of its components below `/srv/appdata`, is a symlink, or when its `realpath` is not under `/srv/appdata`.
-   Then `find -P /srv/appdata/<path> -exec chown -h <owner>:<group> {} +` and, where the entry gives a mode,
+   of its components below `/srv/appdata`, is a symlink, when it does not exist in the restored copy, or when
+   its `realpath` is not under `/srv/appdata`; all these are checked in the source before the copy (step 1)
+   and again in the restored copy before step 3, so a refusal changes no owner. From the copy on, a restore
+   that stops before the end (an error, a refusal, a signal) sets `/srv/appdata` back to
+   `root:<backup_restore_group>` `0750`, clears setuid and setgid on every regular file and takes group and
+   other write from every file and folder. Owners stay as copied, and folders may stay readable by others
+   until a restore completes; a second `HUP`, `INT` or `TERM` during that cleanup is ignored. A restore
+   killed outright (`SIGKILL`, a power loss) runs no cleanup at all, so it must be run again, to its end,
+   before the marker is removed. Then `find -P /srv/appdata/<path> -exec chown -h <owner>:<group> {} +` and, where the entry gives a mode,
    `find -P /srv/appdata/<path> \( -type d -o -type f \) -exec chmod <mode> {} +`. Never `chown -R` or
    `chmod -R`, which would follow a symlinked path given on the command line. The same mode reaches folders
    and files alike, so it must be symbolic and use `X` for the execute bit (`u=rwX,go=`), never octal (which
@@ -155,11 +166,15 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
      octal digit, no `s` or `t`);
    - no clause whose who-part holds `o` grants `w` (so `o=w` and `go=rwX` are refused; `o+w` and `a+w` are
      already refused by the clause pattern).
+   A symbolic mode leaves a folder's setgid bit as step 4 set it (GNU `chmod`), so an exception folder with
+   `u=rwX,g=rX,o=` ends `2750` and one with `u=rwX,go=` ends `2700`.
 6. Clear setuid and setgid on every regular file (`find /srv/appdata -type f -perm /6000 -exec chmod ug-s {} +`),
    so no file from the NAS copy runs with another user's rights. Folders keep their setgid bit.
 
 `backup_restore_owner` and `backup_restore_group` default to nothing and are set in the inventory to the
-service account's uid and the appdata gid.
+service account's uid and the appdata gid; the restore script refuses to run until both are set. It reads them
+from `/etc/home-server/backup.env`, and the exceptions from `/etc/home-server/restore-exceptions`, which the
+role writes (root, `0600`). It never removes the marker and never starts a stack.
 
 ## Ownership exceptions
 

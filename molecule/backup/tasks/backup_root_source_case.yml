@@ -1,0 +1,78 @@
+---
+# Case 20: BACKUP_SOURCE=/ is refused: the backup script exits non-zero and writes nothing under the destination.
+# The timeout keeps a missing guard from spending more than a minute filling the tmpfs.
+- name: Reset the root-source backup workspace and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/root-source
+    - /mnt/testshare/work/root-source
+  changed_when: false
+
+- name: Create the root-source backup log and destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/root-source/logs
+    - /mnt/testshare/work/root-source
+  changed_when: false
+
+- name: Put a sentinel file in the root-source destination
+  ansible.builtin.copy:
+    content: "keep me\n"
+    dest: /mnt/testshare/work/root-source/keep.txt
+    owner: root
+    group: root
+    mode: "0644"
+  changed_when: false
+
+- name: Snapshot the root-source destination before the run
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /mnt/testshare/work/root-source
+
+- name: Record the root-source destination manifest before the run
+  ansible.builtin.set_fact:
+    backup_root_source_before: "{{ tree_snapshot_manifest }}"
+
+- name: Run the backup script with BACKUP_SOURCE=/
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    BACKUP_SOURCE: /
+    BACKUP_DESTINATION: /mnt/testshare/work/root-source
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/root-source/logs
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/root-source/marker-absent
+  register: backup_root_source_run
+  changed_when: false
+  failed_when: false
+  timeout: 60
+
+- name: Snapshot the root-source destination after the run
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /mnt/testshare/work/root-source
+
+- name: Record the root-source destination manifest after the run
+  ansible.builtin.set_fact:
+    backup_root_source_after: "{{ tree_snapshot_manifest }}"
+
+- name: The root source is refused by name and the destination is unchanged
+  ansible.builtin.assert:
+    that:
+      - "'rc' in backup_root_source_run"
+      - backup_root_source_run.rc != 0
+      - "'the source / is /' in backup_root_source_run.stderr"
+      - backup_root_source_before == backup_root_source_after
+    fail_msg: >-
+      the backup script must exit non-zero naming the / source refusal when backup_source is / and write nothing
+      under backup_destination; rc={{ backup_root_source_run.rc | default('unset') }}, stderr={{
+      backup_root_source_run.stderr | default('unset') }}, before={{ backup_root_source_before }},
+      after={{ backup_root_source_after }}

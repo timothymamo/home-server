@@ -1,0 +1,241 @@
+---
+# The mounts role (PRD #9): the NAS's CIFS shares as systemd mounts. It installs cifs-utils, writes the SMB
+# credentials file /etc/home-server/smb-credentials (root, 0600), and for each share in mounts_shares a .mount
+# unit and its .automount, named after the mount point as systemd-escape --path names it, with the share's owner,
+# group and modes as CIFS options (docs/design/ownership.md, NAS mounts). /etc/fstab is never touched.
+#
+# Every check runs before anything changes. An instance without systemd (a molecule container) gets the files and
+# nothing more: mounting cannot run there (ADR 0013).
+#
+# A share removed from mounts_shares keeps its unit files: the role writes only the shares it is given.
+
+# Each check builds the list of what is wrong, share by share, and one assert reads it, so the refusal names the
+# share and the key in a single message (an assert in a loop would only say that an item failed).
+- name: Check that every share has its required keys
+  ansible.builtin.assert:
+    that:
+      - mounts_shares is sequence and mounts_shares is not string and mounts_shares is not mapping
+      - mounts_shares | reject('mapping') | list | length == 0
+      # A template that renders nothing is None, not '': default('', true) makes it the empty string.
+      - mounts_shares_missing | default('', true) | length == 0
+    fail_msg: >-
+      mounts: mounts_shares must be a list of shares, each with remote, path, uid, gid, file_mode and dir_mode
+      (a CIFS mount without uid, gid, file_mode and dir_mode shows every file as root's, and the services cannot
+      write to it); {{ mounts_shares_missing | default('', true) }}
+    quiet: true
+  vars:
+    mounts_shares_missing: >-
+      {%- if mounts_shares is sequence and mounts_shares is not string and mounts_shares is not mapping -%}
+      {%- for mounts_share in mounts_shares if mounts_share is mapping -%}
+      {%- set mounts_label = mounts_share.get('path') or mounts_share.get('remote') or ('share ' ~ loop.index) -%}
+      {%- for mounts_key in ['remote', 'path', 'uid', 'gid', 'file_mode', 'dir_mode']
+            if mounts_key not in mounts_share or mounts_share[mounts_key] is none -%}
+      the share {{ mounts_label }} has no {{ mounts_key }};{{ ' ' }}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- endif -%}
+
+- name: Check every share's values
+  ansible.builtin.assert:
+    that:
+      - mounts_shares_invalid | default('', true) | length == 0
+      - mounts_shares | map(attribute='path') | unique | list | length == mounts_shares | length
+    fail_msg: >-
+      mounts: each share needs remote as //<server>/<share>[/<folder>] (letters, digits and . _ -), path an
+      absolute mount point whose components are letters, digits and . _ - (never starting with a dot or -),
+      used by no other share, uid and gid numbers, file_mode and dir_mode quoted four-digit octal strings
+      ("0664"), and options a list of single CIFS options (letters, digits and . _ : = -), none of
+      credentials, username, password, uid, gid, file_mode, dir_mode, forceuid, forcegid or _netdev, which the
+      role writes itself (a password in a unit file would be world-readable);
+      {{ mounts_shares_invalid | default('', true) }} paths: {{ mounts_shares | map(attribute='path') | list }}
+    quiet: true
+  vars:
+    # Single-quoted YAML: the patterns reach the regex as written; \Z, not $, so a trailing line break is
+    # refused too.
+    mounts_remote_pattern: '^//[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+\Z'
+    mounts_path_pattern: '^(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+\Z'
+    mounts_id_pattern: '^[0-9]+\Z'
+    mounts_mode_pattern: '^[0-7]{4}\Z'
+    mounts_option_pattern: '^[A-Za-z0-9_.:=-]+\Z'
+    mounts_option_reserved:
+      [credentials, cred, user, username, pass, password, uid, gid, file_mode, dir_mode, forceuid, forcegid,
+       _netdev]
+    mounts_shares_invalid: >-
+      {%- for mounts_share in mounts_shares -%}
+      {%- set mounts_options = mounts_share.options | default([]) -%}
+      {%- if mounts_share.remote is not string or mounts_share.remote is not match(mounts_remote_pattern) -%}
+      the share {{ mounts_share.path }} has an invalid remote;{{ ' ' }}
+      {%- endif -%}
+      {%- if mounts_share.path is not string or mounts_share.path is not match(mounts_path_pattern) -%}
+      the share {{ mounts_share.path }} has an invalid path;{{ ' ' }}
+      {%- endif -%}
+      {%- for mounts_key in ['uid', 'gid']
+            if mounts_share[mounts_key] is boolean
+            or mounts_share[mounts_key] | string is not match(mounts_id_pattern) -%}
+      the share {{ mounts_share.path }} has an invalid {{ mounts_key }};{{ ' ' }}
+      {%- endfor -%}
+      {%- for mounts_key in ['file_mode', 'dir_mode']
+            if mounts_share[mounts_key] is not string
+            or mounts_share[mounts_key] is not match(mounts_mode_pattern) -%}
+      the share {{ mounts_share.path }} has an invalid {{ mounts_key }} (quote it, "0664");{{ ' ' }}
+      {%- endfor -%}
+      {%- if mounts_options is string or mounts_options is mapping or mounts_options is not sequence -%}
+      the share {{ mounts_share.path }} has options that are not a list;{{ ' ' }}
+      {%- else -%}
+      {%- for mounts_option in mounts_options
+            if mounts_option is not string
+            or mounts_option is not match(mounts_option_pattern)
+            or mounts_option.split('=')[0] | lower in mounts_option_reserved -%}
+      the share {{ mounts_share.path }} has an option that is invalid or the role's own
+      ({{ mounts_option if mounts_option is string and mounts_option is match(mounts_option_pattern)
+          and mounts_option.split('=')[0] | lower not in ['pass', 'password', 'cred', 'credentials']
+          else 'not shown' }});{{ ' ' }}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- endfor -%}
+
+# The values are never shown: the username is real data and the password a secret.
+- name: Check the SMB credentials
+  ansible.builtin.assert:
+    that:
+      - mounts_smb_username is defined
+      - mounts_smb_username is string
+      - mounts_smb_username | length > 0
+      - mounts_smb_username is not search('[\r\n]')
+      - mounts_smb_password is defined
+      - mounts_smb_password is string
+      - mounts_smb_password | length > 0
+      - mounts_smb_password is not search('[\r\n]')
+    fail_msg: >-
+      mounts: mounts_smb_username and mounts_smb_password are required when mounts_shares is not empty, each a
+      non-empty string on one line (quote a password YAML would read as a number); the maintainer's values come
+      from the secrets backend (the values are not shown)
+    quiet: true
+  no_log: true
+  when: mounts_shares | length > 0
+
+- name: Install cifs-utils
+  ansible.builtin.apt:
+    name: cifs-utils
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  when: mounts_shares | length > 0
+
+# The same folder, owner and mode as the pull role's, so the two never undo each other.
+- name: Create the root-only configuration folder
+  ansible.builtin.file:
+    path: /etc/home-server
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  when: mounts_shares | length > 0
+
+- name: Write the SMB credentials file
+  ansible.builtin.copy:
+    dest: /etc/home-server/smb-credentials
+    content: |
+      username={{ mounts_smb_username }}
+      password={{ mounts_smb_password }}
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  when: mounts_shares | length > 0
+
+# A mount point is created only when it is missing, and never chowned or chmodded: once its automount is active,
+# a change on the path would reach the share (stat, which follows no automount since Linux 4.11, does not).
+- name: Check each share's mount point
+  ansible.builtin.stat:
+    path: "{{ mounts_share.path }}"
+    follow: false
+    get_checksum: false
+  loop: "{{ mounts_shares }}"
+  loop_control:
+    loop_var: mounts_share
+    label: "{{ mounts_share.path }}"
+  register: mounts_mount_points
+
+- name: Check that no mount point is anything but a folder
+  ansible.builtin.assert:
+    that:
+      - mounts_mount_points_bad | length == 0
+    fail_msg: >-
+      mounts: a share's mount point must be a folder (not a file or a symlink): {{ mounts_mount_points_bad }}
+    quiet: true
+  vars:
+    mounts_mount_points_bad: >-
+      {{ mounts_mount_points.results | selectattr('stat.exists') | rejectattr('stat.isdir')
+         | map(attribute='mounts_share.path') | list }}
+
+- name: Create each missing mount point
+  ansible.builtin.file:
+    path: "{{ mounts_mount_point.mounts_share.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ mounts_mount_points.results }}"
+  loop_control:
+    loop_var: mounts_mount_point
+    label: "{{ mounts_mount_point.mounts_share.path }}"
+  when: not mounts_mount_point.stat.exists
+
+- name: Write each share's mount and automount units
+  ansible.builtin.template:
+    src: "share.{{ mounts_unit.type }}.j2"
+    dest: "/etc/systemd/system/{{ mounts_unit_name }}.{{ mounts_unit.type }}"
+    owner: root
+    group: root
+    mode: "0644"
+  # Each share twice, once per unit type; the templates read it as mounts_share.
+  loop: >-
+    {{ mounts_shares | map('ansible.builtin.combine', {'type': 'mount'}) | list
+       + mounts_shares | map('ansible.builtin.combine', {'type': 'automount'}) | list }}
+  loop_control:
+    loop_var: mounts_unit
+    label: "{{ mounts_unit_name }}.{{ mounts_unit.type }}"
+  register: mounts_units
+  vars:
+    mounts_share: "{{ mounts_unit }}"
+    # systemd-escape --path for the paths the checks allow: the leading / dropped, each - written \x2d, each /
+    # then a -. The \x2d comes from a variable, a YAML single-quoted string that keeps its one backslash: a
+    # backslash in a Jinja string literal came out doubled in the unit's name.
+    mounts_unit_dash: '\x2d'
+    mounts_unit_name: >-
+      {{ mounts_unit.path[1:] | replace('-', mounts_unit_dash) | replace('/', '-') }}
+    mounts_managed_options:
+      - credentials=/etc/home-server/smb-credentials
+      - "uid={{ mounts_unit.uid }}"
+      - "gid={{ mounts_unit.gid }}"
+      - "file_mode={{ mounts_unit.file_mode }}"
+      - "dir_mode={{ mounts_unit.dir_mode }}"
+      - forceuid
+      - forcegid
+      - _netdev
+
+# An instance without systemd (a molecule container) gets the files and nothing more.
+- name: Check whether systemd is running
+  ansible.builtin.stat:
+    path: /run/systemd/system
+  register: mounts_systemd
+
+# Only the automounts are enabled: each mounts its share on first access, and a unit that needs a share
+# (RequiresMountsFor=, the docker role) starts its .mount itself. A changed .mount takes effect at the share's
+# next mount: the role never unmounts a share in use.
+- name: Enable and start each share's automount
+  ansible.builtin.systemd_service:
+    # The unit's name as the template task's mounts_unit_name gives it.
+    name: >-
+      {{ mounts_share.path[1:] | replace('-', mounts_unit_dash) | replace('/', '-') }}.automount
+    enabled: true
+    state: started
+    daemon_reload: "{{ mounts_units is changed }}"
+  loop: "{{ mounts_shares }}"
+  loop_control:
+    loop_var: mounts_share
+    label: "{{ mounts_share.path }}"
+  vars:
+    mounts_unit_dash: '\x2d'
+  when: mounts_systemd.stat.exists and mounts_systemd.stat.isdir

@@ -1,0 +1,87 @@
+---
+# The backup scenario: the backup role applied to one container, then the backup and restore scripts run for real
+# against scratch folders inside the container, covering every acceptance criterion of PRD #15 that a container
+# can prove. Its instance is a container the project's own driver playbooks start and remove (molecule/driver/),
+# through nerdctl in the VM and docker in CI; molecule's driver is "default", which runs those playbooks and
+# nothing else.
+#
+# The container runs unprivileged, so nothing is mounted at run time. The driver's optional platforms[].tmpfs
+# list adds tmpfs mounts at container start: /mnt/testshare is the backup share's mount point and
+# /mnt/testshare/other is a second file system below it (for the destination-on-another-file-system refusal).
+# prepare.yml creates /mnt/notmounted as a plain folder that is not a mount point.
+#
+# The container has no systemd: the role must write the files and skip daemon-reload and enabling when systemd is
+# not running (no /run/systemd/system), as the pull and mounts roles do.
+#
+# Script configuration contract (the role renders /etc/home-server/backup.env as shell KEY=value lines; each key
+# can be overridden by a same-named environment variable of the script's call, and the environment wins):
+#   BACKUP_SOURCE, BACKUP_DESTINATION, BACKUP_DESTINATION_MOUNT, BACKUP_LOG_DIR,
+#   BACKUP_LOG_RETENTION_DAYS, BACKUP_MAX_DELETE, BACKUP_RESTORE_MARKER,
+#   BACKUP_QUIESCE, BACKUP_RESTORE_TARGET, BACKUP_RESTORE_OWNER, BACKUP_RESTORE_GROUP,
+#   BACKUP_RESTORE_EXCEPTIONS_FILE
+# BACKUP_QUIESCE is a space-separated list of <stack>:<service> pairs (empty when none).
+# /etc/home-server/restore-exceptions (override with BACKUP_RESTORE_EXCEPTIONS_FILE) holds one exception per line:
+#   <path relative to the restore target> <owner> <group> <mode or "-">
+# The backup script writes each run's log to $BACKUP_LOG_DIR/backup-YYYYMMDD-HHMMSS.log and prunes files there
+# older than BACKUP_LOG_RETENTION_DAYS. Both scripts find rsync and docker by name on PATH. The full contract
+# this scenario pins is in verify.yml's top comment.
+driver:
+  name: default
+
+platforms:
+  - name: "${MOLECULE_INSTANCE:-molecule-instance}"
+    tmpfs:
+      - /mnt/testshare
+      - /mnt/testshare/other
+
+provisioner:
+  name: ansible
+  playbooks:
+    create: ../driver/create.yml
+    destroy: ../driver/destroy.yml
+  env:
+    ANSIBLE_ROLES_PATH: "${MOLECULE_PROJECT_DIRECTORY}/roles"
+    ANSIBLE_CONNECTION_PLUGINS: "${MOLECULE_PROJECT_DIRECTORY}/molecule/driver/connection_plugins"
+  inventory:
+    group_vars:
+      all:
+        # Every task reaches the instance through the container CLI's exec, never over SSH.
+        ansible_connection: nerdctl
+        ansible_python_interpreter: /usr/local/bin/python3
+        # The role's values: made-up paths and numbers, with the happy-path backup and restore target fixed so
+        # that case proves the role renders backup.env from the variables. Every other case overrides them.
+        backup_source: /var/tmp/backup-test/backup-happy/source
+        backup_destination: /mnt/testshare/work/backup-happy/destination
+        backup_destination_mount: /mnt/testshare
+        backup_schedule: "*-*-* 03:30:00"
+        backup_log_dir: /mnt/testshare/logs
+        backup_log_retention_days: 14
+        backup_max_delete: 1000
+        backup_restore_marker: /etc/home-server/restore-pending
+        backup_quiesce: []
+        backup_restore_owner: 3000
+        backup_restore_group: 3001
+        backup_restore_target: /var/tmp/backup-test/restore-happy/target
+        backup_restore_ownership_exceptions:
+          - path: traefik
+            owner: 0
+            group: 0
+            mode: "u=rwX,go="
+
+verifier:
+  name: ansible
+
+# make test's steps (molecule test). Molecule's own list, with prepare after create for the plain folder and the
+# stub commands, and only the steps the scenario has: no dependency, cleanup or side-effect playbook exists.
+# Idempotence stays in the sequence: the second converge must report no change. The converge only applies the
+# role; verify runs the scripts and sets up its own scratch folders.
+scenario:
+  test_sequence:
+    - destroy
+    - syntax
+    - create
+    - prepare
+    - converge
+    - idempotence
+    - verify
+    - destroy

@@ -1,0 +1,80 @@
+---
+# Case 2: backup_destination does not exist: the script exits non-zero and creates nothing.
+- name: Reset the destination-missing workspace and its mount parent
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/destination-missing
+    - /mnt/testshare/work/destination-missing
+  changed_when: false
+
+- name: Create the destination-missing source, log folder and mount parent
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/destination-missing/source
+    - /var/tmp/backup-test/backup/destination-missing/logs
+    - /mnt/testshare/work/destination-missing
+  changed_when: false
+
+- name: Create a source file for the missing-destination case
+  ansible.builtin.copy:
+    content: "appdata\n"
+    dest: /var/tmp/backup-test/backup/destination-missing/source/file.txt
+    owner: root
+    group: root
+    mode: "0644"
+  changed_when: false
+
+- name: Snapshot the mount parent before the missing-destination run
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /mnt/testshare/work/destination-missing
+
+- name: Record the mount parent manifest before the missing-destination run
+  ansible.builtin.set_fact:
+    backup_destination_missing_before: "{{ tree_snapshot_manifest }}"
+
+- name: Run the backup script with a missing destination
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/destination-missing/source
+    BACKUP_DESTINATION: /mnt/testshare/work/destination-missing/destination
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/destination-missing/logs
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/destination-missing/marker-absent
+  register: backup_destination_missing_run
+  changed_when: false
+  failed_when: false
+
+- name: Snapshot the mount parent after the missing-destination run
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /mnt/testshare/work/destination-missing
+
+- name: Record the mount parent manifest after the missing-destination run
+  ansible.builtin.set_fact:
+    backup_destination_missing_after: "{{ tree_snapshot_manifest }}"
+
+- name: Stat the missing destination path
+  ansible.builtin.stat:
+    path: /mnt/testshare/work/destination-missing/destination
+  register: backup_destination_missing_stat
+  changed_when: false
+
+- name: The missing destination is refused and nothing is created
+  ansible.builtin.assert:
+    that:
+      - backup_destination_missing_run.rc != 0
+      - not backup_destination_missing_stat.stat.exists
+      - backup_destination_missing_before == backup_destination_missing_after
+    fail_msg: >-
+      the backup script must exit non-zero when backup_destination does not exist and create nothing; rc={{
+      backup_destination_missing_run.rc }}, destination exists={{ backup_destination_missing_stat.stat.exists }}

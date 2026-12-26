@@ -91,15 +91,17 @@
     quiet: true
 
 # The later tasks run as dotfiles_user so that a planted symlink is met with an unprivileged user's rights: as root
-# they would write and read through it with root's, and a system account (uid below 1000) is no admin user.
+# they would write and read through it with root's, and a system account is no admin user: one below 1000, or
+# one at or above 60000, Debian's UID_MAX (nobody is 65534).
 - name: Check the user is not root or a system account
   ansible.builtin.assert:
     that:
       - dotfiles_user != 'root'
       - ansible_facts.getent_passwd[dotfiles_user][1] | int >= 1000
+      - ansible_facts.getent_passwd[dotfiles_user][1] | int < 60000
     fail_msg: >-
-      dotfiles: dotfiles_user {{ dotfiles_user }} must be the admin user, an account with a uid of 1000 or more,
-      never root or a system account
+      dotfiles: dotfiles_user {{ dotfiles_user }} must be the admin user, an account with a uid of 1000 or more
+      and below 60000 (Debian's UID_MAX), never root, nobody or another system account
     quiet: true
 
 - name: Install the shell, its plugins, starship, vim and git

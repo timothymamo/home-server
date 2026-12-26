@@ -264,20 +264,18 @@
         follow: false
       register: dotfiles_victim_file_stat
 
-    - name: The dotfiles role reaches the plug.vim copy task and refuses or replaces the planted symlink
+    # Only the replacement: a copy that followed the link and hit the canary's permissions would also fail at
+    # the copy task, so a failure there proves nothing about the link.
+    - name: The dotfiles role replaces the planted plug.vim symlink with a regular file
       ansible.builtin.assert:
         that:
-          - >-
-            (dotfiles_victim_file_rejected | bool
-             and dotfiles_victim_file_failed_task
-                 == "Install vim-plug's plug.vim from its checkout")
-            or (not (dotfiles_victim_file_rejected | bool)
-                and dotfiles_victim_file_stat.stat.exists
-                and dotfiles_victim_file_stat.stat.isreg
-                and not dotfiles_victim_file_stat.stat.islnk)
+          - not (dotfiles_victim_file_rejected | bool)
+          - dotfiles_victim_file_stat.stat.exists
+          - dotfiles_victim_file_stat.stat.isreg
+          - not dotfiles_victim_file_stat.stat.islnk
         fail_msg: >-
-          the dotfiles role must reach "Install vim-plug's plug.vim from its checkout" and either refuse the
-          planted symlink there or replace it with a regular file owned by the user, not fail at the vim-plug
-          git checkout; failed task: {{ dotfiles_victim_file_failed_task | default('') }}, error:
+          the dotfiles role must replace the planted plug.vim symlink with a regular file at "Install vim-plug's
+          plug.vim from its checkout", never follow it or fail; failed task:
+          {{ dotfiles_victim_file_failed_task | default('') }}, error:
           {{ dotfiles_victim_file_error | default('') }}, stat:
           {{ dotfiles_victim_file_stat.stat | default({}) }}

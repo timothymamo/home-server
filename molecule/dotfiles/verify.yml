@@ -184,13 +184,21 @@
           ({{ verify_dotfiles_git_email }}) and the old colour settings ([color] with ui = auto); found:
           {{ verify_dotfile_contents['.gitconfig'] | default('<missing>') }}
 
+    # Each entry must sit in its own subsection: between the header and the next [...] header line (or the end).
+    # The lines after the header are joined behind a leading newline and cut at the first "\n[", so the next
+    # header ends the section whether or not it follows at once.
     - name: .gitconfig holds the [color "branch"], [color "diff"] and [color "status"] subsections
       ansible.builtin.assert:
         that:
           - item.header in verify_gitconfig_lines
-          - item.entries | reject('in', verify_gitconfig_lines) | list | length == 0
+          - >-
+            item.entries
+            | reject('in', ('\n' ~ (verify_gitconfig_lines[verify_gitconfig_lines.index(item.header) + 1:]
+                                    | join('\n'))).split('\n[')[0].split('\n'))
+            | list | length == 0
         fail_msg: >-
-          .gitconfig must hold the {{ item.header }} subsection with its entries {{ item.entries }}; found:
+          .gitconfig must hold the {{ item.header }} subsection with its entries {{ item.entries }} within it,
+          before the next subsection's header; found:
           {{ verify_dotfile_contents['.gitconfig'] | default('<missing>') }}
       loop: "{{ verify_gitconfig_color_subsections }}"
       loop_control:
@@ -384,7 +392,7 @@
           - >-
             verify_dotfile_contents['.zshrc'].splitlines()
             | reject('match', '^\s*#')
-            | select('search', '^\s*setopt\s+.*HIST_IGNORE_SPACE(?:\s|$)')
+            | select('search', '^\s*setopt\s+(?:.*[^A-Za-z0-9_])?HIST_IGNORE_SPACE(?:\s|$)')
             | list | length > 0
         fail_msg: >-
           .zshrc must set "setopt HIST_IGNORE_SPACE" so commands starting with a space stay out of history;
@@ -506,21 +514,18 @@
       register: verify_victimfile_plug_slurp
       failed_when: false
 
-    - name: The symlinked plug.vim is refused or replaced by a file owned by the second victim, never followed
+    - name: The symlinked plug.vim is replaced by a file owned by the second victim, never followed
       ansible.builtin.assert:
         that:
           - verify_victimfile_plug_stat.stat.exists
-          - >-
-            (verify_victimfile_plug_stat.stat.islnk
-             and verify_victimfile_plug_stat.stat.lnk_source == verify_canary_file)
-            or (verify_victimfile_plug_stat.stat.isreg
-                and not verify_victimfile_plug_stat.stat.islnk
-                and verify_victimfile_plug_stat.stat.uid == (verify_victimfile_uid | int)
-                and verify_victimfile_plug_stat.stat.gid == (verify_victimfile_gid | int))
+          - verify_victimfile_plug_stat.stat.isreg
+          - not verify_victimfile_plug_stat.stat.islnk
+          - verify_victimfile_plug_stat.stat.uid == (verify_victimfile_uid | int)
+          - verify_victimfile_plug_stat.stat.gid == (verify_victimfile_gid | int)
         fail_msg: >-
-          the dotfiles role must refuse the symlinked {{ verify_victimfile_plug_vim }} at its plug.vim copy task
-          or replace the link with a regular file owned by the second victim, never follow it into
-          {{ verify_canary_file }}; found {{ verify_victimfile_plug_stat.stat | default({}) }}
+          the dotfiles role must replace the symlinked {{ verify_victimfile_plug_vim }} at its plug.vim copy task
+          with a regular file owned by the second victim, never follow it into {{ verify_canary_file }}; found
+          {{ verify_victimfile_plug_stat.stat | default({}) }}
 
     - name: A replaced plug.vim holds the copied file's content, not the root-owned canary's
       ansible.builtin.assert:

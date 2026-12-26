@@ -8,14 +8,23 @@
   hosts: docker_default
   gather_facts: false
   tasks:
-    - name: Gather the installed package facts before the version guard
-      ansible.builtin.package_facts:
-        manager: auto
+    # dpkg-query reads the dpkg database itself; ansible.builtin.package_facts with apt needs python3-apt,
+    # which the instance's Python lacks until the role's own apt tasks have installed it.
+    - name: Read the dpkg status of docker-ce before the version guard
+      ansible.builtin.command:
+        argv:
+          - dpkg-query
+          - -W
+          - -f=${Status}
+          - docker-ce
+      register: docker_guard_docker_ce_before
+      changed_when: false
+      failed_when: false
 
     - name: Record whether docker-ce was installed before the version guard
       ansible.builtin.set_fact:
         docker_guard_packages_preexisting: >-
-          {{ 'docker-ce' in (ansible_facts.packages | default({})) }}
+          {{ (docker_guard_docker_ce_before.stdout | default('') | trim) == 'install ok installed' }}
 
     - name: Check the docker role refuses docker_version below 28.0
       block:
@@ -46,9 +55,19 @@
           the docker role must reject docker_version 27.5.1 with an assert message naming docker_version or
           28.0 or later; error: {{ docker_low_version_error | default('') }}
 
-    - name: Gather the installed package facts after the refused run
-      ansible.builtin.package_facts:
-        manager: auto
+    - name: Read the dpkg status of docker-ce and docker-compose-plugin after the refused run
+      ansible.builtin.command:
+        argv:
+          - dpkg-query
+          - -W
+          - -f=${Status}
+          - "{{ item }}"
+      loop:
+        - docker-ce
+        - docker-compose-plugin
+      register: docker_guard_dpkg_status
+      changed_when: false
+      failed_when: false
       when: not (docker_guard_packages_preexisting | bool)
 
     - name: Stat the files the docker role must not write before refusing
@@ -63,14 +82,18 @@
     - name: The docker role refuses docker_version below 28.0 before installing or writing anything
       ansible.builtin.assert:
         that:
-          - "'docker-ce' not in (ansible_facts.packages | default({}))"
-          - "'docker-compose-plugin' not in (ansible_facts.packages | default({}))"
+          - >-
+            (docker_guard_dpkg_status.results | default([]))
+            | map(attribute='stdout', default='') | map('trim')
+            | select('equalto', 'install ok installed') | list | length == 0
           - >-
             (docker_guard_file_stats.results | default([]))
             | selectattr('stat.exists') | list | length == 0
         fail_msg: >-
           the docker role must refuse docker_version 27.5.1 before installing docker-ce or
-          docker-compose-plugin and before writing /etc/docker/daemon.json or the systemd drop-in
+          docker-compose-plugin and before writing /etc/docker/daemon.json or the systemd drop-in;
+          dpkg statuses found:
+          {{ docker_guard_dpkg_status.results | default([]) | map(attribute='stdout') | map('trim') | list }}
       when: not (docker_guard_packages_preexisting | bool)
 
 - name: Converge with the default docker_users

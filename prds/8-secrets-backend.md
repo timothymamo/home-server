@@ -50,10 +50,18 @@ change and rotate one; the agents and the tests never need the backend.
     parent, introduces nothing either: the net-diff gate is what stops it. GitHub's file list compares with
     one common ancestor only, so the check also computes the net diff from git: a path counts when the head's
     blob differs from the base tip's and from at least one `git merge-base --all` result, which a criss-cross
-    history cannot hide (#52, item 1). When the net diff names a file whose head blob no checked commit
-    introduced, the rollback came from outside the PR: every commit that changes an encrypted path, but for a
-    merge whose encrypted files all match the base tip, must then be the maintainer's (author and committer)
-    and verified, so another writer's rollback on the maintainer's own PR fails too (#52, item 2).
+    history cannot hide (#52, item 1). On a PR that touches an encrypted file, every commit that changes an
+    encrypted path must be the maintainer's (author and committer) and verified, but for a clean merge: one
+    whose each changed encrypted file has the base tip's blob, or comes unchanged from the one of its two
+    parents that changed the file against every merge base of the two, a parent outside the base's history
+    (the PR's own side, whose commits are checked in turn). So another writer's rollback on the maintainer's
+    own PR fails (#52, item 2), and so does a merge that replays a value a later commit of the PR superseded
+    (the side holding the later value changed the file too, so the merge is not clean), which a check of the
+    commits that introduce content alone let through (round-1 audit, B1). The cost: a merge of `main` ("Update
+    branch") whose encrypted files matched `main`'s tip stops matching once `main` changes one of them, and
+    then needs a new merge of `main` (or the maintainer's own signed merge). What remains: a verified commit
+    of the maintainer's counts as theirs wherever it came from, so an old one merged in from outside `main`
+    (another branch, a fork) still passes.
   - GitHub signs with web-flow every commit it creates for any user ("Update branch", "Resolve conflicts", the
     web editor, the contents API), so a web-flow signature proves nothing about who wrote the content, and a
     web-flow commit's `author.login` is only the account GitHub maps the commit's author e-mail to, which a

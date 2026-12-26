@@ -14,8 +14,10 @@ names the new variable, in `inventories/example/` with a made-up value and in it
 encrypted file (it could not add even a placeholder without decrypting), and never decrypts, reads or writes a
 real value (CLAUDE.md, rule 3). CI enforces it: the check "Encrypted files author (base)" fails a pull
 request that changes `.sops.yaml` or a `*.sops.yaml` unless you opened it and signed every commit of it that
-introduces encrypted content of its own; when it brings an older encrypted version back (a rollback), every
-commit of it that changes an encrypted file, but for a clean merge of `main`, must be yours and signed.
+introduces encrypted content of its own, and every other commit of it that changes an encrypted file must be
+yours and signed too, but for a clean merge (one that brings `main`'s current version, or your branch's own,
+in unchanged): so neither a rollback nor the replay of a value you have since replaced gets through. When
+`main` changes an encrypted file after someone merged `main` into your branch, merge `main` again.
 
 ## Name it
 

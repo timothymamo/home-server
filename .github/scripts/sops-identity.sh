@@ -23,13 +23,19 @@
 #   on GitHub, the web editor, the contents API) that introduces encrypted content fails, whoever its author:
 #   for web-flow, author.login is only the account GitHub maps the commit's author e-mail to, which a pusher
 #   sets, so it is advisory and never lets such a commit through.
-# - A merge that brings in an older version of an encrypted file (a rollback) introduces nothing, but the net
-#   diff names the file. When the net diff names a file whose head blob no checked commit introduced (or names
-#   one and no commit introduces content), the rollback came from history outside the pull request: then every
-#   commit that changes an encrypted path must be the maintainer's (author and committer, never web-flow) and
-#   verified, except a merge whose every changed encrypted file matches the base tip's blob (a clean merge of
-#   the base, whoever made it). The pull request's author alone does not let it through: on the maintainer's
-#   own pull request another writer could push the rollback.
+# - A merge that brings in an older version of an encrypted file (a rollback, or the replay of a value a later
+#   commit superseded) introduces nothing, so the commits that introduce content are not enough: on a pull
+#   request that touches an encrypted file, every commit that changes an encrypted path must be the
+#   maintainer's (author and committer, never web-flow) and verified, except a clean merge, whoever made it:
+#   each encrypted file it changes either has the base tip's blob, or comes unchanged from the one of its two
+#   parents that changed the file against every merge base of the two, a parent outside the base's history
+#   (the pull request's own side, whose commits are checked in turn). A replay is not clean: the side that
+#   superseded the value changed the file too. The pull request's author alone does not let it through: on
+#   the maintainer's own pull request another writer could push such a merge. The cost: a merge of main
+#   ("Update branch") whose encrypted files matched main's tip stops matching once main changes one of them,
+#   and then needs a new merge of main (or the maintainer's own signed merge).
+#   What remains: a verified commit of the maintainer's that changes an encrypted path counts as theirs
+#   wherever it came from, so an old one merged in from outside main (another branch, a fork) still passes.
 # - The API lists at most 250 commits of a pull request, and 3000 files: a pull request past either fails
 #   closed, never checked in part. So does anything the check cannot read or that does not add up (a head that
 #   moved while it ran, a commit count the list does not match): the new push's own run reports.
@@ -202,39 +208,76 @@ introduces_content() {
   return 1
 }
 
-# Succeeds when the merge's every changed encrypted file (changed_paths, set for it) has the base tip's blob:
-# a clean merge of the base, which cannot bring an older version back.
-matches_base_tip() {
-  local sha="$1" path own
-  local -a parents
+# Succeeds when the merge is clean for each of its changed encrypted files (changed_paths, set for it): the
+# file has the base tip's blob, or (a merge of two parents) the merge took it from the one parent that changed
+# it against every merge base of the two, a parent outside the base's history (the pull request's own side,
+# whose commits are checked themselves). Such a merge cannot bring back a version a later commit superseded:
+# the side that holds the later version changed the file too, so neither side is taken unchanged. A version
+# from the base's history must be the base tip's, so an older one of main's (a rollback) is never clean.
+is_clean_merge() {
+  local sha="$1" path own tip mb mb_blob p1_blob p2_blob provider rc
+  local -a parents bases
   read -r -a parents <<<"${c_parents[${sha}]}"
   [ "${#parents[@]}" -ge 2 ] || return 1
+  bases=()
+  if [ "${#parents[@]}" -eq 2 ]; then
+    rc=0
+    git_ merge-base --all "${parents[0]}" "${parents[1]}" >"${diff_file}" || rc=$?
+    if [ "${rc}" -gt 1 ] || { [ "${rc}" -eq 1 ] && [ -s "${diff_file}" ]; }; then
+      fail "cannot compute the merge bases of the parents of ${sha}"
+    fi
+    while IFS= read -r mb; do
+      [[ "${mb}" =~ ^[0-9a-f]{40}$ ]] || fail "git merge-base gave a line that is not a full SHA"
+      bases+=("${mb}")
+    done <"${diff_file}"
+  fi
   for path in "${changed_paths[@]}"; do
     blob_of "${sha}" "${path}"
     own="${blob}"
     blob_of "${base_tip}" "${path}"
-    [ "${blob}" = "${own}" ] || return 1
+    tip="${blob}"
+    [ "${own}" != "${tip}" ] || continue
+    [ "${#bases[@]}" -gt 0 ] || return 1
+    blob_of "${parents[0]}" "${path}"
+    p1_blob="${blob}"
+    blob_of "${parents[1]}" "${path}"
+    p2_blob="${blob}"
+    if [ "${own}" = "${p1_blob}" ]; then
+      provider="${parents[0]}"
+    elif [ "${own}" = "${p2_blob}" ]; then
+      provider="${parents[1]}"
+    else
+      return 1
+    fi
+    for mb in "${bases[@]}"; do
+      blob_of "${mb}" "${path}"
+      mb_blob="${blob}"
+      # The parent that was not taken must hold the merge base's blob: it did not change the file.
+      if [ "${provider}" = "${parents[0]}" ]; then
+        [ "${p2_blob}" = "${mb_blob}" ] || return 1
+      else
+        [ "${p1_blob}" = "${mb_blob}" ] || return 1
+      fi
+    done
+    rc=0
+    git_ merge-base --is-ancestor "${provider}" "${base_tip}" || rc=$?
+    [ "${rc}" -le 1 ] || fail "cannot tell whether ${provider} is in the base's history"
+    [ "${rc}" -eq 1 ] || return 1
   done
   return 0
 }
 
 # touching: the commits that introduce encrypted content. changing: the other commits that change an encrypted
-# path, but for clean merges of the base. introduced: "<blob>:<path>" for each blob a touching commit gave a
-# path ("absent" for a deletion).
+# path, but for clean merges of the base.
 touching=()
 changing=()
-declare -A introduced=()
 for sha in "${shas[@]}"; do
   collect_changed "${sha}"
   [ "${#changed_paths[@]}" -gt 0 ] || continue
   if introduces_content "${sha}"; then
     touching+=("${sha}")
     touched=1
-    for path in "${changed_paths[@]}"; do
-      blob_of "${sha}" "${path}"
-      introduced["${blob}:${path}"]=1
-    done
-  elif ! matches_base_tip "${sha}"; then
+  elif ! is_clean_merge "${sha}"; then
     changing+=("${sha}")
   fi
 done
@@ -265,15 +308,11 @@ for merge_base in "${merge_bases[@]}"; do
     if [[ "${path}" =~ ${encrypted_re} ]]; then off_merge_base[${path}]=1; fi
   done <"${diff_file}"
 done
-# A rollback: the net diff names a file whose head blob no touching commit introduced, or the file list names
-# one while no commit introduces content.
-rollback=0
-[ "${touched}" -eq 0 ] || [ "${#touching[@]}" -gt 0 ] || rollback=1
+# The net diff names an encrypted file: the pull request touches one, even when no commit introduces content
+# (a rollback).
 for path in "${!off_base[@]}"; do
   [ "${#merge_bases[@]}" -eq 0 ] || [ -n "${off_merge_base[${path}]+set}" ] || continue
   touched=1
-  blob_of "${HEAD_SHA}" "${path}"
-  [ -n "${introduced["${blob}:${path}"]+set}" ] || rollback=1
 done
 
 if [ "${touched}" -eq 0 ]; then
@@ -312,26 +351,23 @@ for sha in "${touching[@]}"; do
   fi
 done
 
-checked_rollback=0
-if [ "${rollback}" -eq 1 ]; then
-  for sha in "${changing[@]}"; do
-    checked_rollback=$((checked_rollback + 1))
-    author="${c_author[${sha}]}"
-    committer="${c_committer[${sha}]}"
-    if [ "${c_verified[${sha}]}" != "true" ]; then
-      problem "the net diff brings back an encrypted file's older version, and commit ${sha}, which changes an" \
-        "encrypted file, has no signature GitHub verifies: sign it with a key registered on ${maintainer}'s account"
-    fi
-    if [ "${author}" != "${maintainer}" ] || [ "${committer}" != "${maintainer}" ]; then
-      problem "the net diff brings back an encrypted file's older version, and commit ${sha}, which changes an" \
-        "encrypted file, was not made by ${maintainer} (author $(shown_login "${author:-(no account)}")," \
-        "committer $(shown_login "${committer:-(no account)}"))"
-    fi
-  done
-fi
+for sha in "${changing[@]}"; do
+  author="${c_author[${sha}]}"
+  committer="${c_committer[${sha}]}"
+  if [ "${c_verified[${sha}]}" != "true" ]; then
+    problem "commit ${sha} brings an encrypted file's version in (a merge that does not match the base tip)" \
+      "and has no signature GitHub verifies: sign it with a key registered on ${maintainer}'s account, or" \
+      "merge the base's tip again"
+  fi
+  if [ "${author}" != "${maintainer}" ] || [ "${committer}" != "${maintainer}" ]; then
+    problem "commit ${sha} brings an encrypted file's version in (a merge that does not match the base tip)" \
+      "and was not made by ${maintainer} (author $(shown_login "${author:-(no account)}")," \
+      "committer $(shown_login "${committer:-(no account)}"))"
+  fi
+done
 
 if [ "${problems}" -ne 0 ]; then
   fail "only the maintainer changes encrypted files, in signed commits of their own (CLAUDE.md, Project rules)"
 fi
 echo "sops-identity: the maintainer opened the pull request and made each of its ${#touching[@]} commit(s) that" \
-  "introduce encrypted content and its ${checked_rollback} other commit(s) that bring an encrypted file's version in"
+  "introduce encrypted content and its ${#changing[@]} other commit(s) that bring an encrypted file's version in"

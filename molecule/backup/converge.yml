@@ -1,0 +1,11 @@
+---
+# Applies the backup role to the container. The converge never runs the backup or restore scripts: verify does,
+# against scratch folders it creates itself and values overridden in each command's environment. The role must
+# be idempotent on its own, so the idempotence converge reports no change.
+- name: Converge
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Apply the backup role
+      ansible.builtin.include_role:
+        name: backup

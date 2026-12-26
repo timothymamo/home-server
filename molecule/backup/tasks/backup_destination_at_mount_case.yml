@@ -1,0 +1,87 @@
+---
+# Case 4: backup_destination equals backup_destination_mount: the script exits non-zero and the mount's top,
+# including a sentinel file standing in for another machine's backup, is unchanged.
+- name: Reset the at-mount workspace
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/backup/at-mount
+    state: absent
+  changed_when: false
+
+- name: Create the at-mount source and log folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/at-mount/source
+    - /var/tmp/backup-test/backup/at-mount/logs
+  changed_when: false
+
+- name: Create the at-mount source file
+  ansible.builtin.copy:
+    content: "appdata\n"
+    dest: /var/tmp/backup-test/backup/at-mount/source/file.txt
+    owner: root
+    group: root
+    mode: "0644"
+  changed_when: false
+
+- name: Put a sentinel file at the mount's top
+  ansible.builtin.copy:
+    content: "other machine backup\n"
+    dest: /mnt/testshare/ledger-sentinel.txt
+    owner: root
+    group: root
+    mode: "0644"
+  changed_when: false
+
+- name: Snapshot the mounted share before the destination-at-mount run
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /mnt/testshare
+
+- name: Record the mounted share manifest before the destination-at-mount run
+  ansible.builtin.set_fact:
+    backup_at_mount_before: "{{ tree_snapshot_manifest }}"
+
+- name: Run the backup script with the destination equal to the mount
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/at-mount/source
+    BACKUP_DESTINATION: /mnt/testshare
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/at-mount/logs
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/at-mount/marker-absent
+  register: backup_at_mount_run
+  changed_when: false
+  failed_when: false
+
+- name: Snapshot the mounted share after the destination-at-mount run
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /mnt/testshare
+
+- name: Record the mounted share manifest after the destination-at-mount run
+  ansible.builtin.set_fact:
+    backup_at_mount_after: "{{ tree_snapshot_manifest }}"
+
+- name: Stat the sentinel at the mount's top
+  ansible.builtin.stat:
+    path: /mnt/testshare/ledger-sentinel.txt
+  register: backup_at_mount_sentinel
+  changed_when: false
+
+- name: A destination equal to the mount is refused and nothing on the share changes
+  ansible.builtin.assert:
+    that:
+      - backup_at_mount_run.rc != 0
+      - backup_at_mount_sentinel.stat.exists
+      - backup_at_mount_before == backup_at_mount_after
+    fail_msg: >-
+      the backup script must exit non-zero when backup_destination equals backup_destination_mount, keeping
+      the sentinel at the mount's top and leaving everything under the mount unchanged; rc={{
+      backup_at_mount_run.rc }}, before={{ backup_at_mount_before }}, after={{ backup_at_mount_after }}

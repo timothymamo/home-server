@@ -1,0 +1,141 @@
+---
+# Case 1: a source with a nested folder copies to a destination folder below the tested mount point; the
+# destination matches the source, a dated log is written in the configured log dir, and an old log is pruned
+# while a recent one stays. Uses the configured backup.env values as the role rendered them.
+- name: Reset the happy-path workspace and the configured log directory
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup-happy
+    - "{{ backup_log_dir }}"
+  changed_when: false
+
+- name: Create the happy-path source, destination and log folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ backup_source }}"
+    - "{{ backup_source }}/nested"
+    - "{{ backup_destination }}"
+    - "{{ backup_log_dir }}"
+  changed_when: false
+
+- name: Create the happy-path source files
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ backup_source }}/{{ item.path }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - { path: top.txt, content: "top-level file\n" }
+    - { path: nested/deep.txt, content: "nested file\n" }
+  changed_when: false
+
+- name: Seed an old and a recent log file in the backup log directory
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ backup_log_dir }}/{{ item.name }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - { name: backup-old.log, content: "old log\n" }
+    - { name: backup-recent.log, content: "recent log\n" }
+  changed_when: false
+
+- name: Age the old log file past the retention
+  ansible.builtin.command:
+    argv:
+      - touch
+      - -d
+      - 30 days ago
+      - "{{ backup_log_dir }}/backup-old.log"
+  changed_when: false
+
+- name: Snapshot the happy-path source before the backup
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: "{{ backup_source }}"
+
+- name: Record the happy-path source manifest
+  ansible.builtin.set_fact:
+    backup_happy_source_manifest: "{{ tree_snapshot_manifest }}"
+
+- name: Run the backup script with the role's rendered backup.env
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  register: backup_happy_run
+  changed_when: false
+  failed_when: false
+
+- name: The backup script exits 0 on the happy path
+  ansible.builtin.assert:
+    that:
+      - backup_happy_run.rc == 0
+    fail_msg: >-
+      the backup script must exit 0 with a non-empty source and a destination below the mounted share; rc={{
+      backup_happy_run.rc }}, stdout={{ backup_happy_run.stdout }}, stderr={{ backup_happy_run.stderr }}
+
+- name: Snapshot the happy-path destination after the backup
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: "{{ backup_destination }}"
+
+- name: Record the happy-path destination manifest
+  ansible.builtin.set_fact:
+    backup_happy_destination_manifest: "{{ tree_snapshot_manifest }}"
+
+- name: The happy-path destination matches the source
+  ansible.builtin.assert:
+    that:
+      - backup_happy_destination_manifest == backup_happy_source_manifest
+      - >-
+        backup_happy_destination_manifest.paths | select('equalto', 'nested/deep.txt') | list | length == 1
+      - >-
+        backup_happy_destination_manifest.paths | select('equalto', 'nested') | list | length == 1
+    fail_msg: >-
+      the backup script must make backup_destination match backup_source (including the nested folder) with
+      rsync --archive; source manifest {{ backup_happy_source_manifest }}, destination manifest
+      {{ backup_happy_destination_manifest }}
+
+- name: Find the log files left in the backup log directory
+  ansible.builtin.find:
+    paths: "{{ backup_log_dir }}"
+    patterns:
+      - "*.log"
+    file_type: file
+  register: backup_happy_log_find
+  changed_when: false
+
+- name: Read the dated log written by the happy-path run
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop: >-
+    {{ backup_happy_log_find.files | map(attribute='path')
+       | select('search', '/backup-[0-9]{8}-[0-9]{6}\\.log$') | list }}
+  register: backup_happy_dated_slurps
+
+- name: The backup writes a dated log and prunes logs older than backup_log_retention_days
+  ansible.builtin.assert:
+    that:
+      - backup_happy_dated_slurps.results | length >= 1
+      - >-
+        backup_happy_dated_slurps.results | map(attribute='content') | map('b64decode')
+        | join('') | length > 0
+      - >-
+        (backup_happy_log_find.files | map(attribute='path') | map('basename') | list)
+        | select('equalto', 'backup-old.log') | list | length == 0
+      - >-
+        (backup_happy_log_find.files | map(attribute='path') | map('basename') | list)
+        | select('equalto', 'backup-recent.log') | list | length == 1
+    fail_msg: >-
+      the backup script must write a dated backup-YYYYMMDD-HHMMSS.log in backup_log_dir and delete log files
+      older than backup_log_retention_days days (backup-old.log) while keeping recent ones
+      (backup-recent.log); found {{ backup_happy_log_find.files | map(attribute='path') | list }}

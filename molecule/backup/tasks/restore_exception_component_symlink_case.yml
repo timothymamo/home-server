@@ -1,0 +1,111 @@
+---
+# Case 16b: an exception path below a symlinked folder: the restore exits non-zero, and the symlink's outside
+# target keeps its owner and mode.
+- name: Reset the restore exception-component-symlink workspace
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/restore/symlink-component
+    state: absent
+  changed_when: false
+
+- name: Create the restore exception-component-symlink source, outside, target and log folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /var/tmp/backup-test/restore/symlink-component/source, owner: 0, group: 0, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/symlink-component/outside, owner: 3000, group: 3001,
+        mode: "0711" }
+    - { path: /var/tmp/backup-test/restore/symlink-component/outside/child, owner: 3000, group: 3001,
+        mode: "0711" }
+    - { path: /var/tmp/backup-test/restore/symlink-component/target, owner: 0, group: 0, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/symlink-component/logs, owner: 0, group: 0, mode: "0755" }
+  changed_when: false
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Create the outside file under the symlinked folder's child
+  ansible.builtin.copy:
+    content: "outside\n"
+    dest: /var/tmp/backup-test/restore/symlink-component/outside/child/secret.txt
+    owner: 3000
+    group: 3001
+    mode: "0600"
+  changed_when: false
+
+- name: Create the source symlink folder
+  ansible.builtin.file:
+    src: /var/tmp/backup-test/restore/symlink-component/outside
+    dest: /var/tmp/backup-test/restore/symlink-component/source/parent
+    state: link
+  changed_when: false
+
+- name: Create the restore exception-component-symlink marker and exception files
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - dest: /var/tmp/backup-test/restore/symlink-component/restore-pending
+      content: "changeme\n"
+    - dest: /var/tmp/backup-test/restore/symlink-component/exceptions
+      content: "parent/child 0 0 -\n"
+  changed_when: false
+
+- name: Snapshot the outside folder before the exception-component-symlink run
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /var/tmp/backup-test/restore/symlink-component/outside
+
+- name: Record the outside folder manifest before the exception-component-symlink run
+  ansible.builtin.set_fact:
+    restore_symlink_component_outside_before: "{{ tree_snapshot_manifest }}"
+
+- name: Run the restore script with an exception path below a symlinked folder
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - /var/tmp/backup-test/restore/symlink-component/source
+  environment:
+    BACKUP_RESTORE_TARGET: /var/tmp/backup-test/restore/symlink-component/target
+    BACKUP_RESTORE_OWNER: "3000"
+    BACKUP_RESTORE_GROUP: "3001"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/restore/symlink-component/restore-pending
+    BACKUP_RESTORE_EXCEPTIONS_FILE: /var/tmp/backup-test/restore/symlink-component/exceptions
+    BACKUP_LOG_DIR: /var/tmp/backup-test/restore/symlink-component/logs
+  register: restore_symlink_component_run
+  changed_when: false
+  failed_when: false
+
+- name: Snapshot the outside folder after the exception-component-symlink run
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /var/tmp/backup-test/restore/symlink-component/outside
+
+- name: Record the outside folder manifest after the exception-component-symlink run
+  ansible.builtin.set_fact:
+    restore_symlink_component_outside_after: "{{ tree_snapshot_manifest }}"
+
+- name: Stat the outside folder itself after the exception-component-symlink run
+  ansible.builtin.stat:
+    path: /var/tmp/backup-test/restore/symlink-component/outside
+  register: restore_symlink_component_outside_stat
+  changed_when: false
+
+- name: The exception path below a symlink is refused and the outside target keeps owner and mode
+  ansible.builtin.assert:
+    that:
+      - restore_symlink_component_run.rc != 0
+      - restore_symlink_component_outside_before == restore_symlink_component_outside_after
+      - restore_symlink_component_outside_stat.stat.uid == 3000
+      - restore_symlink_component_outside_stat.stat.gid == 3001
+      - restore_symlink_component_outside_stat.stat.mode == "0711"
+    fail_msg: >-
+      the restore script must exit non-zero when an exception path is below a symlinked folder, and leave
+      the symlink's target with its owner and mode; rc={{ restore_symlink_component_run.rc }}, outside stat={{
+      restore_symlink_component_outside_stat.stat | default({}) }}, before={{
+      restore_symlink_component_outside_before }}, after={{ restore_symlink_component_outside_after }}

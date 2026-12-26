@@ -1,0 +1,101 @@
+---
+# Case 9: backup_max_delete is 2 and the destination holds five files the source lacks: the script exits
+# non-zero, logs the failure, and at least three of those five files survive.
+- name: Reset the max-delete workspace and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/max-delete
+    - /mnt/testshare/work/max-delete
+  changed_when: false
+
+- name: Create the max-delete source, log and destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/max-delete/source
+    - /var/tmp/backup-test/backup/max-delete/logs
+    - /mnt/testshare/work/max-delete
+  changed_when: false
+
+- name: Create the max-delete source file
+  ansible.builtin.copy:
+    content: "appdata\n"
+    dest: /var/tmp/backup-test/backup/max-delete/source/appdata.txt
+    owner: root
+    group: root
+    mode: "0644"
+  changed_when: false
+
+- name: Put five files the source lacks in the max-delete destination
+  ansible.builtin.copy:
+    content: "foreign {{ item }}\n"
+    dest: "/mnt/testshare/work/max-delete/foreign-{{ item }}.txt"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [1, 2, 3, 4, 5]
+  changed_when: false
+
+- name: Run the backup script with backup_max_delete 2
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/max-delete/source
+    BACKUP_DESTINATION: /mnt/testshare/work/max-delete
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/max-delete/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "2"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/max-delete/marker-absent
+  register: backup_max_delete_run
+  changed_when: false
+  failed_when: false
+
+- name: Find the foreign files left in the max-delete destination
+  ansible.builtin.find:
+    paths: /mnt/testshare/work/max-delete
+    patterns:
+      - "foreign-*.txt"
+    file_type: file
+  register: backup_max_delete_survivors
+  changed_when: false
+
+- name: Find the log files in the max-delete log directory
+  ansible.builtin.find:
+    paths: /var/tmp/backup-test/backup/max-delete/logs
+    patterns:
+      - "*.log"
+    file_type: file
+  register: backup_max_delete_log_find
+  changed_when: false
+
+- name: Read the max-delete log files
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop: "{{ backup_max_delete_log_find.files | map(attribute='path') | list }}"
+  register: backup_max_delete_log_slurps
+
+- name: The max-delete run fails, logs the failure and leaves at least three foreign files
+  ansible.builtin.assert:
+    that:
+      - backup_max_delete_run.rc != 0
+      - backup_max_delete_survivors.files | length >= 3
+      - backup_max_delete_log_slurps.results | length >= 1
+      - >-
+        backup_max_delete_log_find.files | map(attribute='path')
+        | select('search', '/backup-[0-9]{8}-[0-9]{6}\\.log$') | list | length >= 1
+      - >-
+        (backup_max_delete_log_slurps.results | map(attribute='content') | map('b64decode')
+         | join('\n')) is search('(?i)(max-delete|delet|rsync error|failed)')
+    fail_msg: >-
+      the backup script must exit non-zero when rsync would delete more than backup_max_delete files, write
+      its failure to a dated log in backup_log_dir, and leave at least three of the five foreign files;
+      rc={{ backup_max_delete_run.rc }}, survivors={{ backup_max_delete_survivors.files | length }}, logs={{
+      backup_max_delete_log_find.files | map(attribute='path') | list }}

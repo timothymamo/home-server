@@ -1,0 +1,117 @@
+---
+# Case 6: each of <mount>/<folder>/.., <mount>/ and a symlink below the mount pointing to <mount> resolves to
+# the mount itself: the script exits non-zero, a sentinel at the mount's top survives and nothing under the
+# mount changes.
+- name: Reset the resolves-to-mount workspace
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/backup/resolves-to-mount
+    state: absent
+  changed_when: false
+
+- name: Remove earlier resolves-to-mount fixtures from the mount's top
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /mnt/testshare/dotdot-folder
+    - /mnt/testshare/link-to-mount
+  changed_when: false
+
+- name: Create the resolves-to-mount source and log folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/resolves-to-mount/source
+    - /var/tmp/backup-test/backup/resolves-to-mount/logs
+  changed_when: false
+
+- name: Create the resolves-to-mount source file and mount-top fixtures
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - dest: /var/tmp/backup-test/backup/resolves-to-mount/source/file.txt
+      content: "appdata\n"
+    - dest: /mnt/testshare/ledger-sentinel.txt
+      content: "other machine backup\n"
+  changed_when: false
+
+- name: Create the folder under the mount whose parent is the mount itself
+  ansible.builtin.file:
+    path: /mnt/testshare/dotdot-folder
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  changed_when: false
+
+- name: Create a symlink below the mount pointing at the mount itself
+  ansible.builtin.file:
+    src: /mnt/testshare
+    dest: /mnt/testshare/link-to-mount
+    state: link
+  changed_when: false
+
+- name: Snapshot the mounted share before the resolves-to-mount runs
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /mnt/testshare
+
+- name: Record the mounted share manifest before the resolves-to-mount runs
+  ansible.builtin.set_fact:
+    backup_resolves_to_mount_before: "{{ tree_snapshot_manifest }}"
+
+- name: Run the backup script with each destination that resolves to the mount
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/resolves-to-mount/source
+    BACKUP_DESTINATION: "{{ backup_resolves_to_mount_case.destination }}"
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/resolves-to-mount/logs
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/resolves-to-mount/marker-absent
+  loop:
+    - name: dotdot
+      destination: "/mnt/testshare/dotdot-folder/.."
+    - name: trailing-slash
+      destination: "/mnt/testshare/"
+    - name: symlink-to-mount
+      destination: "/mnt/testshare/link-to-mount"
+  loop_control:
+    loop_var: backup_resolves_to_mount_case
+    label: "{{ backup_resolves_to_mount_case.name }}"
+  register: backup_resolves_to_mount_runs
+  changed_when: false
+  failed_when: false
+
+- name: Snapshot the mounted share after the resolves-to-mount runs
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /mnt/testshare
+
+- name: Record the mounted share manifest after the resolves-to-mount runs
+  ansible.builtin.set_fact:
+    backup_resolves_to_mount_after: "{{ tree_snapshot_manifest }}"
+
+- name: Each destination resolving to the mount is refused and nothing under the mount changes
+  ansible.builtin.assert:
+    that:
+      - backup_resolves_to_mount_runs.results | length == 3
+      - >-
+        backup_resolves_to_mount_runs.results | selectattr('rc', 'equalto', 0) | list | length == 0
+      - backup_resolves_to_mount_before == backup_resolves_to_mount_after
+      - >-
+        backup_resolves_to_mount_before.paths | select('equalto', 'ledger-sentinel.txt') | list
+        | length == 1
+    fail_msg: >-
+      the backup script must exit non-zero for /mnt/testshare/dotdot-folder/.., /mnt/testshare/ and the symlink
+      /mnt/testshare/link-to-mount, keeping the sentinel and leaving the mount unchanged; rcs={{
+      backup_resolves_to_mount_runs.results | map(attribute='rc') | list }}

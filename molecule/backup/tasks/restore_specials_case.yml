@@ -1,0 +1,110 @@
+---
+# Case 17: a source holding a device node (mknod c 1 3) and a FIFO (mkfifo): the restore exits 0 and neither
+# appears in the target, while the regular file is restored.
+- name: Reset the restore specials workspace
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/restore/specials
+    state: absent
+  changed_when: false
+
+- name: Create the restore specials source, target and log folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/restore/specials/source
+    - /var/tmp/backup-test/restore/specials/target
+    - /var/tmp/backup-test/restore/specials/logs
+  changed_when: false
+
+- name: Create the regular source file, marker and empty exceptions file
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - dest: /var/tmp/backup-test/restore/specials/source/regular.txt
+      content: "regular\n"
+    - dest: /var/tmp/backup-test/restore/specials/restore-pending
+      content: "changeme\n"
+    - dest: /var/tmp/backup-test/restore/specials/exceptions
+      content: ""
+  changed_when: false
+
+- name: Create a FIFO in the restore source
+  ansible.builtin.command:
+    argv:
+      - mkfifo
+      - /var/tmp/backup-test/restore/specials/source/pipe
+  changed_when: false
+
+- name: Create a device node in the restore source
+  ansible.builtin.command:
+    argv:
+      - mknod
+      - /var/tmp/backup-test/restore/specials/source/dev0
+      - c
+      - "1"
+      - "3"
+  changed_when: false
+
+- name: Run the restore script with a device node and a FIFO in the source
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - /var/tmp/backup-test/restore/specials/source
+  environment:
+    BACKUP_RESTORE_TARGET: /var/tmp/backup-test/restore/specials/target
+    BACKUP_RESTORE_OWNER: "3000"
+    BACKUP_RESTORE_GROUP: "3001"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/restore/specials/restore-pending
+    BACKUP_RESTORE_EXCEPTIONS_FILE: /var/tmp/backup-test/restore/specials/exceptions
+    BACKUP_LOG_DIR: /var/tmp/backup-test/restore/specials/logs
+  register: restore_specials_run
+  changed_when: false
+  failed_when: false
+
+- name: Stat the regular file and the special source entries in the restore target
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /var/tmp/backup-test/restore/specials/target/regular.txt
+    - /var/tmp/backup-test/restore/specials/target/dev0
+    - /var/tmp/backup-test/restore/specials/target/pipe
+  register: restore_specials_stats
+  changed_when: false
+
+- name: List every entry below the restore specials target
+  ansible.builtin.find:
+    paths: /var/tmp/backup-test/restore/specials/target
+    recurse: true
+    file_type: any
+    hidden: true
+  register: restore_specials_find
+  changed_when: false
+
+- name: Device nodes and FIFOs from the source are not created in the target
+  ansible.builtin.assert:
+    that:
+      - restore_specials_run.rc == 0
+      - restore_specials_stats.results[0].stat.exists
+      - restore_specials_stats.results[0].stat.isreg
+      - not restore_specials_stats.results[1].stat.exists
+      - not restore_specials_stats.results[2].stat.exists
+      - >-
+        restore_specials_find.files
+        | rejectattr('path', 'equalto', '/var/tmp/backup-test/restore/specials/target')
+        | selectattr('ischr') | list | length == 0
+      - >-
+        restore_specials_find.files
+        | rejectattr('path', 'equalto', '/var/tmp/backup-test/restore/specials/target')
+        | selectattr('isfifo') | list | length == 0
+    fail_msg: >-
+      the restore script must copy with --no-devices --no-specials so neither the device node dev0 nor the
+      FIFO pipe appears in the target; rc={{ restore_specials_run.rc }}, target entries={{
+      restore_specials_find.files | map(attribute='path') | list }}

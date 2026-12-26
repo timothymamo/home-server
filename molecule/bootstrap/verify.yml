@@ -360,7 +360,10 @@
             | list | length == 0
           - >-
             (verify_bootstrap_files['/opt/bootstrap-test/results/no-key/etc-home-server.entries']
-            | trim).splitlines() == ['/etc/home-server/age.key', '/etc/home-server/pull.env']
+            | trim).splitlines()[-1] == 'end'
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/no-key/etc-home-server.entries']
+            | trim).splitlines()[:-1] == ['/etc/home-server/age.key', '/etc/home-server/pull.env']
           - verify_bootstrap_files['/opt/bootstrap-test/results/no-key/systemd-run.log'] | trim == ''
           - verify_bootstrap_files['/opt/bootstrap-test/results/no-key/ansible-pull.log'] | trim == ''
         fail_msg: >-
@@ -1078,7 +1081,10 @@
             | trim == 'False'
           - >-
             (verify_bootstrap_files['/opt/bootstrap-test/results/age-keygen-failure/etc-home-server.entries']
-            | trim) == ''
+            | trim).splitlines()[-1] == 'end'
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/age-keygen-failure/etc-home-server.entries']
+            | trim).splitlines()[:-1] == []
           - >-
             'AGE-SECRET-KEY-PARTIAL' not in
             verify_bootstrap_files['/opt/bootstrap-test/results/age-keygen-failure/out']

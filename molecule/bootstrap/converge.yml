@@ -729,7 +729,7 @@
         content: |
           {% for path in bootstrap_nokey_entries.files | map(attribute='path')
              | reject('equalto', '/etc/home-server') | sort %}{{ path }}
-          {% endfor %}
+          {% endfor %}end
         dest: "{{ bootstrap_results_dir }}/no-key/etc-home-server.entries"
         owner: root
         group: root

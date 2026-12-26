@@ -119,7 +119,7 @@
     src: "{{ item }}"
   loop: >-
     {{ backup_happy_log_find.files | map(attribute='path')
-       | select('search', '/backup-[0-9]{8}-[0-9]{6}\\.log$') | list }}
+       | select('search', '/backup-[0-9]{8}-[0-9]{6}[.]log$') | list }}
   register: backup_happy_dated_slurps
 
 - name: The backup writes a dated log and prunes logs older than backup_log_retention_days

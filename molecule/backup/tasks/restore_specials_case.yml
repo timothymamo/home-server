@@ -1,6 +1,7 @@
 ---
-# Case 17: a source holding a device node (mknod c 1 3) and a FIFO (mkfifo): the restore exits 0 and neither
-# appears in the target, while the regular file is restored.
+# Case 17: a source holding a device node (mknod c 1 3, when the container allows it) and a FIFO (mkfifo): the
+# restore exits 0 and neither appears in the target, while the regular file is restored. Rootless nerdctl has no
+# CAP_MKNOD, so the device node is created only where mknod succeeds; the FIFO is always created and asserted.
 - name: Reset the restore specials workspace
   ansible.builtin.file:
     path: /var/tmp/backup-test/restore/specials
@@ -43,7 +44,9 @@
       - /var/tmp/backup-test/restore/specials/source/pipe
   changed_when: false
 
-- name: Create a device node in the restore source
+# Rootless nerdctl has no CAP_MKNOD and refuses mknod with EPERM (docker in CI allows it), so this task must
+# not fail the case; the device-node assertion below runs only when the node was actually created.
+- name: Create a device node in the restore source when the container allows mknod
   ansible.builtin.command:
     argv:
       - mknod
@@ -51,7 +54,9 @@
       - c
       - "1"
       - "3"
+  register: restore_specials_mknod
   changed_when: false
+  failed_when: false
 
 - name: Run the restore script with a device node and a FIFO in the source
   ansible.builtin.command:
@@ -88,23 +93,32 @@
   register: restore_specials_find
   changed_when: false
 
-- name: Device nodes and FIFOs from the source are not created in the target
+- name: The restore restores the regular file and does not create the source FIFO in the target
   ansible.builtin.assert:
     that:
       - restore_specials_run.rc == 0
       - restore_specials_stats.results[0].stat.exists
       - restore_specials_stats.results[0].stat.isreg
-      - not restore_specials_stats.results[1].stat.exists
       - not restore_specials_stats.results[2].stat.exists
-      - >-
-        restore_specials_find.files
-        | rejectattr('path', 'equalto', '/var/tmp/backup-test/restore/specials/target')
-        | selectattr('ischr') | list | length == 0
       - >-
         restore_specials_find.files
         | rejectattr('path', 'equalto', '/var/tmp/backup-test/restore/specials/target')
         | selectattr('isfifo') | list | length == 0
     fail_msg: >-
-      the restore script must copy with --no-devices --no-specials so neither the device node dev0 nor the
-      FIFO pipe appears in the target; rc={{ restore_specials_run.rc }}, target entries={{
+      the restore script must copy with --no-specials so the FIFO pipe from the source does not appear in the
+      target while the regular file is restored; rc={{ restore_specials_run.rc }}, target entries={{
       restore_specials_find.files | map(attribute='path') | list }}
+
+- name: The restore does not create the source device node in the target when mknod succeeded
+  ansible.builtin.assert:
+    that:
+      - not restore_specials_stats.results[1].stat.exists
+      - >-
+        restore_specials_find.files
+        | rejectattr('path', 'equalto', '/var/tmp/backup-test/restore/specials/target')
+        | selectattr('ischr') | list | length == 0
+    fail_msg: >-
+      the restore script must copy with --no-devices so the device node dev0 from the source does not appear in
+      the target; rc={{ restore_specials_run.rc }}, target entries={{
+      restore_specials_find.files | map(attribute='path') | list }}
+  when: restore_specials_mknod.rc == 0

@@ -95,7 +95,7 @@
       - restore_mode_stats.results[0].stat.isdir
       - restore_mode_stats.results[0].stat.uid == 0
       - restore_mode_stats.results[0].stat.gid == 0
-      - restore_mode_stats.results[0].stat.mode == "0750"
+      - restore_mode_stats.results[0].stat.mode == "2750"
       - restore_mode_stats.results[1].stat.exists
       - restore_mode_stats.results[1].stat.isreg
       - restore_mode_stats.results[1].stat.uid == 0
@@ -103,5 +103,6 @@
       - restore_mode_stats.results[1].stat.mode == "0640"
     fail_msg: >-
       the restore script must accept the exception mode {{ restore_mode_case.mode }} and apply it to the folder
-      (0750) and its file (0640) alike; rc={{ restore_mode_run.rc }}, stderr={{ restore_mode_run.stderr }}
+      (2750, keeping setgid) and its file (0640) alike; rc={{ restore_mode_run.rc }},
+      stderr={{ restore_mode_run.stderr }}
   when: restore_mode_case.valid | default(false) | bool

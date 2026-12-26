@@ -1,0 +1,236 @@
+#!/usr/bin/env bash
+# home-server-restore: copies a NAS copy of the services' config data into BACKUP_RESTORE_TARGET (/srv/appdata)
+# and sets its owners and modes, the steps of docs/design/ownership.md#restore (PRD #15). Installed by the
+# home-server backup role (roles/backup): edits here are put back by the next ansible-pull run.
+#
+# Usage: home-server-restore <source>   (as root; <source> a snapshot or copy of the backup share's folder)
+#
+# Its settings come from /etc/home-server/backup.env (KEY=value lines, which the role writes), and a variable of
+# the same name in the call's environment wins over the file's line. The exceptions are read from
+# BACKUP_RESTORE_EXCEPTIONS_FILE (/etc/home-server/restore-exceptions), one per line:
+#   <path relative to the target> <owner> <group> <mode, or - for none>
+# Empty lines and # comments are skipped.
+#
+# The steps, in order:
+#   1. Refuse unless BACKUP_RESTORE_MARKER exists: no stack and no backup runs during a restore.
+#   Then, before anything is copied, check every exception: its path relative, without . or .. or an empty
+#   component; its owner and group a number or a name; its mode one or more comma-separated clauses, each
+#   matching ^[ugo]+=[rwX]*$, none whose who-part holds o granting w (so no octal, a, +, -, s or t).
+#   2. rsync --archive --no-devices --no-specials from the source into the target (no device node, socket or
+#      FIFO is created), then reset the target itself to root:BACKUP_RESTORE_GROUP, 0750.
+#   Refuse an exception whose path in the target is, or passes through, a symlink, does not exist, or whose
+#   realpath is not below the target: before any owner changes.
+#   3. find -P <target> -mindepth 1 -exec chown -h OWNER:GROUP {} +: no symlink is followed.
+#   4. Every folder 2750, group and other write taken from every file.
+#   5. The exceptions in their order: find -P <path> -exec chown -h, and their mode with find -P ... chmod on
+#      folders and files alike. Never chown -R or chmod -R, which follow a symlink given on the command line.
+#   6. setuid and setgid cleared on every regular file; folders keep their setgid bit.
+# It never removes the marker and never starts a stack: the maintainer does both after the restore.
+set -euo pipefail
+umask 077
+
+readonly config_file=/etc/home-server/backup.env
+readonly config_keys=(
+  BACKUP_SOURCE BACKUP_DESTINATION BACKUP_DESTINATION_MOUNT BACKUP_LOG_DIR BACKUP_LOG_RETENTION_DAYS
+  BACKUP_MAX_DELETE BACKUP_RESTORE_MARKER BACKUP_QUIESCE BACKUP_RESTORE_TARGET BACKUP_RESTORE_OWNER
+  BACKUP_RESTORE_GROUP BACKUP_RESTORE_EXCEPTIONS_FILE
+)
+readonly id_pattern='^([0-9]+|[a-z_][a-z0-9_-]*)$'
+readonly component_pattern='^[A-Za-z0-9_@+-][A-Za-z0-9._@+-]*$'
+readonly clause_pattern='^([ugo]+)=([rwX]*)$'
+
+log() {
+  printf '%s\n' "home-server-restore: $*" >&2
+}
+
+die() {
+  log "error: $*"
+  exit 1
+}
+
+# Reads backup.env: KEY=value lines (the value is the rest of the line, unquoted), empty lines and # comments.
+# Only the keys above are read, and a key already in the environment keeps the environment's value.
+load_config() {
+  local line key value known
+  if [ ! -f "${config_file}" ]; then
+    return 0
+  fi
+  while IFS= read -r line || [ -n "${line}" ]; do
+    case "${line}" in
+      '' | '#'*) continue ;;
+    esac
+    key="${line%%=*}"
+    value="${line#*=}"
+    known=""
+    for k in "${config_keys[@]}"; do
+      if [ "${k}" = "${key}" ]; then
+        known=yes
+      fi
+    done
+    if [ -z "${known}" ] || [ "${key}" = "${line}" ]; then
+      die "${config_file}: not a known KEY=value line: ${line}"
+    fi
+    if [ -z "${!key+set}" ]; then
+      printf -v "${key}" '%s' "${value}"
+    fi
+  done <"${config_file}"
+}
+
+# A mode of the allow-list (docs/design/ownership.md#restore, step 5).
+valid_mode() {
+  local mode=$1 clause who perms
+  local -a clauses
+  [ -n "${mode}" ] || return 1
+  case "${mode}" in ,* | *, | *,,*) return 1 ;; esac
+  IFS=, read -r -a clauses <<<"${mode}"
+  [ "${#clauses[@]}" -gt 0 ] || return 1
+  for clause in "${clauses[@]}"; do
+    [[ "${clause}" =~ ${clause_pattern} ]] || return 1
+    who="${BASH_REMATCH[1]}"
+    perms="${BASH_REMATCH[2]}"
+    if [[ "${who}" == *o* && "${perms}" == *w* ]]; then
+      return 1
+    fi
+  done
+}
+
+valid_path() {
+  local path=$1 component
+  local -a components
+  [ -n "${path}" ] || return 1
+  case "${path}" in /* | */ | *//*) return 1 ;; esac
+  IFS=/ read -r -a components <<<"${path}"
+  for component in "${components[@]}"; do
+    [[ "${component}" =~ ${component_pattern} ]] || return 1
+    case "${component}" in . | ..) return 1 ;; esac
+  done
+}
+
+if [ "$#" -ne 1 ]; then
+  echo "usage: home-server-restore <source>" >&2
+  exit 2
+fi
+source_arg=$1
+
+load_config
+
+for key in BACKUP_RESTORE_MARKER BACKUP_RESTORE_TARGET BACKUP_RESTORE_OWNER BACKUP_RESTORE_GROUP \
+  BACKUP_RESTORE_EXCEPTIONS_FILE; do
+  if [ -z "${!key:-}" ]; then
+    die "${key} is not set (${config_file}; backup_restore_owner and backup_restore_group in the inventory)"
+  fi
+done
+
+if [ "$(id -u)" -ne 0 ]; then
+  die "run it as root"
+fi
+
+# 1. The marker.
+if [ ! -e "${BACKUP_RESTORE_MARKER}" ]; then
+  die "${BACKUP_RESTORE_MARKER} does not exist: a restore runs only while it is pending (bootstrap.sh --host-only creates it)"
+fi
+
+if [[ ! "${BACKUP_RESTORE_OWNER}" =~ ${id_pattern} ]] || [[ ! "${BACKUP_RESTORE_GROUP}" =~ ${id_pattern} ]]; then
+  die "BACKUP_RESTORE_OWNER and BACKUP_RESTORE_GROUP must each be a number or a name"
+fi
+
+# The exceptions, all checked before anything is copied.
+if [ ! -f "${BACKUP_RESTORE_EXCEPTIONS_FILE}" ]; then
+  die "the exceptions file ${BACKUP_RESTORE_EXCEPTIONS_FILE} does not exist"
+fi
+exception_paths=()
+exception_owners=()
+exception_groups=()
+exception_modes=()
+line_number=0
+while IFS= read -r line || [ -n "${line}" ]; do
+  line_number=$((line_number + 1))
+  [[ "${line}" =~ ^[[:space:]]*(#.*)?$ ]] && continue
+  read -r -a fields <<<"${line}"
+  if [ "${#fields[@]}" -ne 4 ]; then
+    die "${BACKUP_RESTORE_EXCEPTIONS_FILE}:${line_number}: not <path> <owner> <group> <mode or ->"
+  fi
+  if ! valid_path "${fields[0]}"; then
+    die "${BACKUP_RESTORE_EXCEPTIONS_FILE}:${line_number}: the path ${fields[0]} must be relative, without . or .. or an empty component"
+  fi
+  if [[ ! "${fields[1]}" =~ ${id_pattern} ]] || [[ ! "${fields[2]}" =~ ${id_pattern} ]]; then
+    die "${BACKUP_RESTORE_EXCEPTIONS_FILE}:${line_number}: the owner and group must each be a number or a name"
+  fi
+  if [ "${fields[3]}" != "-" ] && ! valid_mode "${fields[3]}"; then
+    die "${BACKUP_RESTORE_EXCEPTIONS_FILE}:${line_number}: the mode ${fields[3]} is refused: use comma-separated clauses like u=rwX,g=rX,o= (each [ugo]+=[rwX]*, no o write, no octal, a, +, -, s or t)"
+  fi
+  exception_paths+=("${fields[0]}")
+  exception_owners+=("${fields[1]}")
+  exception_groups+=("${fields[2]}")
+  exception_modes+=("${fields[3]}")
+done <"${BACKUP_RESTORE_EXCEPTIONS_FILE}"
+
+# The source and the target: folders, neither inside the other. The target is created when missing (on a
+# reinstall /srv/appdata does not exist yet), but never through a symlink.
+if ! src="$(realpath -e -- "${source_arg}")" || [ ! -d "${src}" ]; then
+  die "the source ${source_arg} is not a folder"
+fi
+if [ -L "${BACKUP_RESTORE_TARGET}" ]; then
+  die "the target ${BACKUP_RESTORE_TARGET} is a symlink"
+fi
+if [ ! -e "${BACKUP_RESTORE_TARGET}" ]; then
+  mkdir -m 0750 -- "${BACKUP_RESTORE_TARGET}"
+fi
+if ! target="$(realpath -e -- "${BACKUP_RESTORE_TARGET}")" || [ ! -d "${target}" ]; then
+  die "the target ${BACKUP_RESTORE_TARGET} is not a folder"
+fi
+if [ "${target}" = / ]; then
+  die "the target is /"
+fi
+case "${src}/" in "${target}"/*) die "the source ${src} is inside the target ${target}" ;; esac
+case "${target}/" in "${src}"/*) die "the target ${target} is inside the source ${src}" ;; esac
+
+# 2. The copy, then the target itself.
+log "copying ${src}/ into ${target}/"
+rsync --archive --numeric-ids --no-devices --no-specials -- "${src}/" "${target}/"
+chown -h -- "0:${BACKUP_RESTORE_GROUP}" "${target}"
+chmod -- 0750 "${target}"
+
+# Each exception's path: no symlink on the way, and resolving below the target.
+for i in "${!exception_paths[@]}"; do
+  path="${exception_paths[$i]}"
+  walked="${target}"
+  IFS=/ read -r -a components <<<"${path}"
+  for component in "${components[@]}"; do
+    walked="${walked}/${component}"
+    if [ -L "${walked}" ]; then
+      die "the exception path ${path} is or passes through a symlink (${walked}): nothing of it is changed"
+    fi
+  done
+  if [ ! -e "${target}/${path}" ]; then
+    die "the exception path ${path} does not exist in ${target}"
+  fi
+  resolved="$(realpath -e -- "${target}/${path}")"
+  case "${resolved}" in
+    "${target}"/*) ;;
+    *) die "the exception path ${path} resolves to ${resolved}, outside ${target}" ;;
+  esac
+done
+
+# 3. The owners, never following a symlink.
+log "setting the owner ${BACKUP_RESTORE_OWNER}:${BACKUP_RESTORE_GROUP} below ${target}"
+find -P "${target}" -mindepth 1 -exec chown -h -- "${BACKUP_RESTORE_OWNER}:${BACKUP_RESTORE_GROUP}" {} +
+
+# 4. The modes.
+find -P "${target}" -mindepth 1 -type d -exec chmod -- 2750 {} +
+find -P "${target}" -mindepth 1 -type f -exec chmod -- go-w {} +
+
+# 5. The exceptions, in their order.
+for i in "${!exception_paths[@]}"; do
+  path="${exception_paths[$i]}"
+  log "exception ${path}: owner ${exception_owners[$i]}:${exception_groups[$i]}, mode ${exception_modes[$i]}"
+  find -P "${target}/${path}" -exec chown -h -- "${exception_owners[$i]}:${exception_groups[$i]}" {} +
+  if [ "${exception_modes[$i]}" != "-" ]; then
+    find -P "${target}/${path}" \( -type d -o -type f \) -exec chmod -- "${exception_modes[$i]}" {} +
+  fi
+done
+
+# 6. No setuid or setgid on a regular file.
+find -P "${target}" -type f -perm /6000 -exec chmod -- ug-s {} +
+
+log "restore into ${target} complete: check it, then remove ${BACKUP_RESTORE_MARKER} and start the stacks"

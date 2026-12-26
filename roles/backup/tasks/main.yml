@@ -1,0 +1,172 @@
+---
+# The backup role (PRD #15): rsync, the backup and restore scripts (/usr/local/sbin/home-server-backup and
+# home-server-restore), their settings in /etc/home-server/backup.env and the restore's ownership exceptions in
+# /etc/home-server/restore-exceptions (both root's, 0600), and the backup service and its timer. The scripts are
+# plain files, not templates, so shellcheck checks them as git holds them (make lint-core); every value they use
+# is in backup.env.
+#
+# The role never runs either script, never creates the destination, the log folder or the restore target, and
+# never creates or removes the restore marker. Every check runs before anything changes. An instance without
+# systemd (a molecule container) gets the files and nothing more.
+
+# Each check builds the list of what is wrong and one assert reads it, so the refusal names every broken value.
+- name: Check the backup role's variables
+  ansible.builtin.assert:
+    that:
+      # A template that renders nothing is None, not '': default('', true) makes it the empty string.
+      - backup_invalid | default('', true) | length == 0
+    fail_msg: >-
+      backup: {{ backup_invalid | default('', true) }}(paths are absolute, each component letters, digits and
+      . _ - @ +, never starting with a dot or -; defaults/main.yml says what each variable holds)
+    quiet: true
+  vars:
+    # Single-quoted YAML: the patterns reach the regex as written; \Z, not $, so a trailing line break is refused.
+    backup_path_pattern: '^(/[A-Za-z0-9_@+][A-Za-z0-9_.@+-]*)+\Z'
+    backup_relative_pattern: '^[A-Za-z0-9_@+-][A-Za-z0-9_.@+-]*(/[A-Za-z0-9_@+-][A-Za-z0-9_.@+-]*)*\Z'
+    backup_count_pattern: '^[1-9][0-9]*\Z'
+    backup_id_pattern: '^([0-9]+|[a-z_][a-z0-9_-]*)\Z'
+    backup_schedule_pattern: '^[A-Za-z0-9:*/.,~+-]+( [A-Za-z0-9:*/.,~+-]+)*\Z'
+    backup_time_span_pattern: '^[0-9]+ ?(s|min|h)( ?[0-9]+ ?(s|min|h))*\Z'
+    backup_stack_pattern: '^[a-z0-9][a-z0-9_-]*\Z'
+    backup_service_pattern: '^[A-Za-z0-9][A-Za-z0-9_.-]*\Z'
+    backup_clause_pattern: '^([ugo]+)=([rwX]*)\Z'
+    backup_invalid: >-
+      {%- if backup_destination is not defined or backup_destination is not string -%}
+      backup_destination is required (this host's folder on the backup share);{{ ' ' }}
+      {%- else -%}
+      {%- for backup_key in ['backup_source', 'backup_destination', 'backup_destination_mount', 'backup_log_dir',
+                             'backup_restore_marker', 'backup_restore_target']
+            if lookup('ansible.builtin.vars', backup_key) is not string
+            or lookup('ansible.builtin.vars', backup_key) is not match(backup_path_pattern) -%}
+      {{ backup_key }} must be an absolute path;{{ ' ' }}
+      {%- endfor -%}
+      {%- if not backup_destination.startswith(backup_destination_mount ~ '/') -%}
+      backup_destination must be strictly below backup_destination_mount;{{ ' ' }}
+      {%- endif -%}
+      {%- if (backup_log_dir ~ '/').startswith(backup_destination ~ '/') -%}
+      backup_log_dir must not be in backup_destination (the copy's --delete would remove it);{{ ' ' }}
+      {%- endif -%}
+      {%- endif -%}
+      {%- for backup_key in ['backup_max_delete', 'backup_log_retention_days']
+            if lookup('ansible.builtin.vars', backup_key) is boolean
+            or lookup('ansible.builtin.vars', backup_key) | string is not match(backup_count_pattern) -%}
+      {{ backup_key }} must be a whole number of at least 1;{{ ' ' }}
+      {%- endfor -%}
+      {%- if backup_schedule is not string or backup_schedule is not match(backup_schedule_pattern) -%}
+      backup_schedule must be a systemd calendar event on one line (*-*-* 04:00:00);{{ ' ' }}
+      {%- endif -%}
+      {%- if backup_run_timeout | string is not match(backup_time_span_pattern)
+            or backup_run_timeout | string | regex_findall('[0-9]+') | map('int') | sum == 0 -%}
+      backup_run_timeout must be a non-zero time span in s, min and h (6h);{{ ' ' }}
+      {%- endif -%}
+      {%- for backup_key in ['backup_restore_owner', 'backup_restore_group']
+            if lookup('ansible.builtin.vars', backup_key) is boolean
+            or (lookup('ansible.builtin.vars', backup_key) | string | length > 0
+                and lookup('ansible.builtin.vars', backup_key) | string is not match(backup_id_pattern)) -%}
+      {{ backup_key }} must be a number, a name or empty;{{ ' ' }}
+      {%- endfor -%}
+      {%- if backup_quiesce is string or backup_quiesce is mapping or backup_quiesce is not sequence -%}
+      backup_quiesce must be a list;{{ ' ' }}
+      {%- else -%}
+      {%- for backup_pair in backup_quiesce
+            if backup_pair is not mapping
+            or backup_pair.stack | default('') is not string
+            or backup_pair.stack | default('') is not match(backup_stack_pattern)
+            or backup_pair.service | default('') is not string
+            or backup_pair.service | default('') is not match(backup_service_pattern) -%}
+      backup_quiesce entry {{ loop.index }} must have a stack and a service (Compose names);{{ ' ' }}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- if backup_restore_ownership_exceptions is string or backup_restore_ownership_exceptions is mapping
+            or backup_restore_ownership_exceptions is not sequence -%}
+      backup_restore_ownership_exceptions must be a list;{{ ' ' }}
+      {%- else -%}
+      {%- for backup_exception in backup_restore_ownership_exceptions -%}
+      {%- if backup_exception is not mapping
+            or backup_exception.path | default('') is not string
+            or backup_exception.path | default('') is not match(backup_relative_pattern) -%}
+      backup_restore_ownership_exceptions entry {{ loop.index }} needs a path relative to the restore target,
+      without . or .. components;{{ ' ' }}
+      {%- else -%}
+      {%- for backup_key in ['owner', 'group']
+            if backup_exception[backup_key] is not defined or backup_exception[backup_key] is boolean
+            or backup_exception[backup_key] | string is not match(backup_id_pattern) -%}
+      the exception {{ backup_exception.path }} needs {{ backup_key }}, a number or a name;{{ ' ' }}
+      {%- endfor -%}
+      {%- if backup_exception.mode | default('', true) | length > 0 -%}
+      {%- set backup_clauses = backup_exception.mode | string | split(',') -%}
+      {%- if backup_exception.mode is not string
+            or backup_clauses | reject('match', backup_clause_pattern) | list | length > 0
+            or backup_clauses | select('match', '^[ugo]*o[ugo]*=.*w') | list | length > 0 -%}
+      the exception {{ backup_exception.path }} has the mode {{ backup_exception.mode }}, refused: comma-separated
+      clauses [ugo]+=[rwX]* with no o write (u=rwX,go=), never octal, a, +, -, s or t;{{ ' ' }}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+
+- name: Install rsync
+  ansible.builtin.apt:
+    name: rsync
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+# The same folder, owner and mode as the pull and mounts roles', so the three never undo each other.
+- name: Create the root-only configuration folder
+  ansible.builtin.file:
+    path: /etc/home-server
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Install the backup and restore scripts
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/sbin/{{ item }}"
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - home-server-backup
+    - home-server-restore
+
+# backup.env names this host's folder on the NAS (real data): root's alone.
+- name: Write the scripts' settings and the restore's ownership exceptions
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/home-server/{{ item }}"
+    owner: root
+    group: root
+    mode: "0600"
+  loop:
+    - backup.env
+    - restore-exceptions
+
+- name: Install the backup service and timer
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - home-server-backup.service
+    - home-server-backup.timer
+  register: backup_units
+
+# An instance without systemd (a molecule container) gets the files and nothing more.
+- name: Check whether systemd is running
+  ansible.builtin.stat:
+    path: /run/systemd/system
+  register: backup_systemd
+
+- name: Enable and start the backup timer
+  ansible.builtin.systemd_service:
+    name: home-server-backup.timer
+    enabled: true
+    state: started
+    daemon_reload: "{{ backup_units is changed }}"
+  when: backup_systemd.stat.exists and backup_systemd.stat.isdir

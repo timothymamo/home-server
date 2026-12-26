@@ -223,7 +223,7 @@
         that:
           - verify_docker_member_group.rc == 0
           - (verify_docker_member_group.stdout | default('')).split(':') | length >= 4
-          - svcdemo in (verify_docker_member_group.stdout | default('')).split(':')[3].split(',')
+          - "'svcdemo' in (verify_docker_member_group.stdout | default('')).split(':')[3].split(',')"
         fail_msg: >-
           with docker_users naming svcdemo the docker group must list svcdemo as a member (getent group docker
           field 4); exit {{ verify_docker_member_group.rc }}, output

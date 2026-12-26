@@ -7,8 +7,8 @@ collections:
   # of inventories/home/ with the host's age identity (SOPS_AGE_KEY_FILE) on every ansible-pull run.
   - name: community.sops
     version: 2.5.2
-  # The Compose deployer (#10, ADR 0011): the compose_stacks role's docker_network and docker_compose_v2, which
-  # create the shared networks and bring the stacks up and down. From its git repository at the full commit of
+  # The Compose deployer (#10, ADR 0011): the compose_stacks role's docker_compose_v2, which brings the stacks
+  # up and down through the docker CLI. From its git repository at the full commit of
   # a release tag; the molecule scenarios do not load it (compose_stacks_deploy is off there).
   # renovate: datasource=github-tags depName=ansible-collections/community.docker currentValue=5.4.2
   - name: https://github.com/ansible-collections/community.docker.git

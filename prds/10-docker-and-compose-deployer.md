@@ -19,7 +19,7 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
 
 | | In scope | Out of scope |
 |---|---|---|
-| `docker` | Packages at pinned versions, Engine 28.0 or later from Docker's own apt repository (D6, with a Renovate comment), `daemon.json` (the `journald` log driver, A14), a drop-in with `RequiresMountsFor=` the shares, `docker_users` in the `docker` group, empty by default (D15) | Rootless Docker; the socket proxies themselves (services of the proxy stack, #11, and of the monitoring stack, #12, per D13(a)) |
+| `docker` | Packages at pinned versions, Engine 28.0 or later from Docker's own apt repository (D6, with a Renovate comment), `daemon.json` (the `journald` log driver, A14), a drop-in with `RequiresMountsFor=` the shares, `docker_users` the `docker` group's exact members, empty by default (D15) | Rootless Docker; the socket proxies themselves (services of the proxy stack, #11, and of the monitoring stack, #12, per D13(a)) |
 | `compose_stacks` | Shared networks, copying stacks, rendering `.env` (`0600`), rendering stack secrets as files beside it where a stack asks for one (`compose_stacks_secret_files`), creating the allowlist's writable folder (`PLEX_TRANSCODE_DIR`: owner and mode per the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist), failing on a symlink), `docker_compose_v2` per stack in order, `compose_stacks_absent`; `/srv/appdata` itself (`compose_stacks_appdata_root`: root, the appdata group, `0750`, per the [ownership plan](../docs/design/ownership.md#appdata)) | Any real stack (#11 onwards); a `hello` test stack lives under `molecule/` only |
 | Dependency | `community.docker` in `requirements.yml`, with the reason in the commit | Other collections |
 
@@ -84,6 +84,21 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
   none.
 - `community.docker` is installed by `bootstrap.sh` with the other collections of `requirements.yml`; a host
   bootstrapped before this PR gets it only when the maintainer installs `requirements.yml` again.
+- The role uses only `community.docker.docker_compose_v2`, which drives the `docker compose` CLI and needs no
+  Python library the host's venv (`bootstrap/requirements-host.txt`) lacks (PyYAML only with `definition`,
+  which the role does not use). The shared networks are made with `docker network inspect` and
+  `docker network create` (`ansible.builtin.command`), not `docker_network`, which needs Python's `requests`.
+  A pinned network (`media-net`) that already exists with another subnet fails the run with a message naming
+  both: Docker cannot change a subnet in place, so the maintainer removes the network by hand.
+- Renovate moves the `docker` role's three pins through the "annotated versions" custom manager of
+  `.github/renovate.json5`, which reads `roles/*/defaults/main.yml` with an optional `extractVersion=`.
+  Its datasources are upstream's tags (`docker/cli` for `docker-ce`, `docker/compose` for
+  `docker-compose-plugin`, `containerd/containerd` for `containerd.io`), while the role installs Docker's apt
+  repository's build: a bump can name a version the repository does not serve yet (containerd.io lags or skips
+  upstream releases most). The three move in one PR ("Docker Engine") whose note asks the maintainer to check
+  the repository's `Packages` index first. Follow-up if that proves noisy: a datasource reading the apt
+  repository itself. `community.docker` in `requirements.yml` is moved by the manager PR #56 adds (git
+  `version:` under a `# renovate: datasource=github-tags ... currentValue=` comment), not by this one.
 - Compose `secrets: file:` outside Swarm bind-mounts the host file with its host owner and mode (`uid`, `gid`
   and `mode` are ignored), so the scenario asserts each secret file's exact owner and mode (for example
   `root:<service gid>` `0640`).

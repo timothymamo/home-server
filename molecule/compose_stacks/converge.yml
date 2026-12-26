@@ -1,0 +1,55 @@
+---
+# Applies the docker role (for the Compose plugin docker compose config needs) and then the compose_stacks role
+# on the main instance, pointing it at the scenario's test stacks with compose_stacks_src. compose_stacks_deploy
+# is false from molecule.yml: the container has no Docker daemon (ADR 0013), so the role skips the
+# docker_compose_v2 and shared-network tasks.
+- name: Converge the main instance
+  hosts: compose_main
+  gather_facts: false
+  vars:
+    compose_stacks_src: "{{ playbook_dir }}/stacks"
+  tasks:
+    - name: Apply the docker role
+      ansible.builtin.include_role:
+        name: docker
+
+    - name: Apply the compose_stacks role
+      ansible.builtin.include_role:
+        name: compose_stacks
+
+# The symlink instance starts with PLEX_TRANSCODE_DIR a symlink and a marker inside its target: the role must
+# fail and leave the symlink, its target and every path it would otherwise create unchanged. The failure is
+# rescued on each converge so molecule's idempotence run covers it too and reports no change.
+- name: Refuse a symlinked PLEX_TRANSCODE_DIR
+  hosts: compose_symlink
+  gather_facts: false
+  vars:
+    compose_stacks_src: "{{ playbook_dir }}/stacks"
+  tasks:
+    - name: Check the compose_stacks role refuses a symlinked PLEX_TRANSCODE_DIR
+      block:
+        - name: Apply the compose_stacks role with PLEX_TRANSCODE_DIR a pre-created symlink
+          ansible.builtin.include_role:
+            name: compose_stacks
+
+        - name: Record that the compose_stacks role accepted a symlinked PLEX_TRANSCODE_DIR
+          ansible.builtin.set_fact:
+            compose_symlink_rejected: false
+      rescue:
+        - name: Record that the compose_stacks role rejected a symlinked PLEX_TRANSCODE_DIR
+          ansible.builtin.set_fact:
+            compose_symlink_rejected: true
+            compose_symlink_error: "{{ ansible_failed_result.msg | default('') }}"
+
+    - name: The compose_stacks role rejects a symlinked PLEX_TRANSCODE_DIR with a message naming it
+      ansible.builtin.assert:
+        that:
+          - compose_symlink_rejected | default(false) | bool
+          - >-
+            (compose_symlink_error | default(''))
+            is search('symlink|PLEX_TRANSCODE_DIR|/var/cache/home-server/transcode')
+          - "'was not found' not in (compose_symlink_error | default(''))"
+        fail_msg: >-
+          the compose_stacks role must fail with a message naming the symlink, PLEX_TRANSCODE_DIR or
+          /var/cache/home-server/transcode when PLEX_TRANSCODE_DIR is a symlink; error:
+          {{ compose_symlink_error | default('') }}

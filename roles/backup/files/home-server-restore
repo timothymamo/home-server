@@ -24,7 +24,8 @@
 #      check again, on the target, before any owner changes.
 #   From the copy on, a run that stops before the end (an error, a refusal, a signal) sets the target itself back
 #   to root:BACKUP_RESTORE_GROUP 0750, clears setuid and setgid on every regular file and group and other write
-#   on every file and folder, so no mode of the snapshot that grants more is left behind.
+#   on every file and folder; owners stay as copied, and folders may stay readable by others until a restore
+#   completes. A second signal during that cleanup is ignored; a SIGKILL or a power loss is not caught.
 #   3. find -P <target> -mindepth 1 -exec chown -h OWNER:GROUP {} +: no symlink is followed.
 #   4. Every folder 2750, group and other write taken from every file.
 #   5. The exceptions in their order: find -P <path> -exec chown -h, and their mode with find -P ... chmod on
@@ -227,13 +228,16 @@ lock_target() {
   chmod -- 0750 "${target}"
 }
 
-# A restore that stops once the copy has started (an error, a failed check, a signal) leaves no mode of the
-# snapshot that grants more than the restore would: the target root:GROUP 0750, no setuid or setgid on a
-# regular file, and no group or other write on a file or folder. Owners are left as copied.
+# A restore that stops once the copy has started (an error, a failed check, a signal) leaves the target itself
+# root:GROUP 0750, no setuid or setgid on a regular file, and no group or other write on a file or folder.
+# Owners stay as copied, and folders may stay readable by others until a restore completes. A second HUP, INT
+# or TERM during this cleanup is ignored; a SIGKILL or a power loss cuts it short, and the restore must then be
+# run again before the marker is removed.
 copy_started=""
 on_exit() {
-  local status=$1
+  trap '' HUP INT TERM
   trap - EXIT
+  local status=$1
   if [ "${status}" -ne 0 ] && [ -n "${copy_started}" ]; then
     log "the restore stopped after the copy began: closing the modes below ${target}"
     lock_target || status=1

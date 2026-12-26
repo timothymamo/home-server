@@ -4,6 +4,10 @@
 # value sops encrypted, and the file carries sops's metadata with an age recipient and its MAC. It reads the
 # files' text alone: it needs no key and no sops, and never decrypts.
 #
+# It is a shape check, against a plain value committed by mistake: it is not the gate against agents. Anyone can
+# encrypt to the recipients, so a file that passes here may still hold a value its author chose; who may change
+# an encrypted file is the identity check's (.github/scripts/sops-identity.sh).
+#
 # A file passes when every line outside its top-level sops: block is one of:
 #   - empty, or --- on the first line;
 #   - a comment sops encrypted (#ENC[...,type:comment]); a plain comment fails, since it could hold a value;
@@ -52,7 +56,9 @@ readonly list_re="${item_prefix}-[ ]+${enc}[ ]*\$"
 readonly comment_re="^[ ]*#${enc}[ ]*\$"
 # The lines of the sops: block (indented, since the block is a top-level mapping).
 readonly mac_re="^[ ]+mac:[ ]+${enc}[ ]*\$"
-readonly recipient_re='^[ ]+(-[ ]+)?recipient:[ ]+age1[0-9a-z]+[ ]*$'
+# An X25519 age recipient: age1 and 58 Bech32 characters, no more and no fewer (the host's identity is X25519,
+# PRD #8; a post-quantum age1pq1 recipient would need this widened).
+readonly recipient_re='^[ ]+(-[ ]+)?recipient:[ ]+age1[0-9a-z]{58}[ ]*$'
 readonly age_re='^[ ]+age:[ ]*$'
 readonly enc_key_re='^[ ]+enc:[ ]+\|[ ]*$'
 readonly armour_begin_re='^[ ]+-----BEGIN AGE ENCRYPTED FILE-----[ ]*$'
@@ -122,7 +128,12 @@ check_file() {
           fi
           continue
           ;;
-        *) in_sops=0 ;;
+        *)
+          # The block ends here: an armour it opened and never closed is not a shape sops writes.
+          [ "${armour}" -eq 0 ] || bad+="${bad:+, }${n}"
+          armour=0
+          in_sops=0
+          ;;
       esac
     fi
     if [ "${line}" = 'sops:' ]; then
@@ -140,6 +151,9 @@ check_file() {
     fi
     bad+="${bad:+, }${n}"
   done < <(content "${file}")
+  if [ "${armour}" -eq 1 ]; then
+    fail_file "${file}" "its sops: metadata opens an age armour block it never closes"
+  fi
   if [ -n "${bad}" ]; then
     fail_file "${file}" "line(s) ${bad} hold a value, key or comment that is not encrypted, or sops: metadata other than an age-only file's (the lines are not shown)"
   fi

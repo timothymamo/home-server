@@ -202,5 +202,22 @@ expect_reject_safe_name filename-escape-byte $'a\x1bb.sops.yaml' "${bad_content}
 expect_reject_safe_name filename-workflow-command $'a\n::warning::b.sops.yaml' "${bad_content}"
 expect_reject_safe_name filename-double-colon 'x::warning::y.sops.yaml' "${bad_content}"
 
+# --- A file written by the real sops the host pins (issue #52, item 13). ---
+# The fixtures above are hand-written in the shapes sops writes. This one is not: the maintainer encrypts it with
+# the real sops v3.13.3 (bootstrap/bootstrap.sh's pin), a throwaway age key and made-up values (changeme), and
+# commits it in a commit of their own, as every *.sops.yaml (CLAUDE.md, Project rules), at
+#   .github/scripts/tests/fixtures/sops-v3.13.3.sops.yaml
+# The check must accept it, so a sops release that writes a new metadata key fails here, in the PR that moves
+# the pin, and not on the maintainer's first encrypted file. Until the file exists the case prints SKIP and
+# counts as neither passed nor failed. When Renovate moves the sops pin, the maintainer writes the new release's
+# fixture under the new version's name and updates the path here.
+readonly real_sops_fixture="${test_dir}/fixtures/sops-v3.13.3.sops.yaml"
+if [ -f "${real_sops_fixture}" ]; then
+  expect_case real-sops-v3.13.3-fixture accept secrets.sops.yaml "$(cat -- "${real_sops_fixture}")"$'\n'
+else
+  printf 'SKIP real-sops-v3.13.3-fixture: %s does not exist yet (the maintainer writes it with the real sops)\n' \
+    ".github/scripts/tests/fixtures/sops-v3.13.3.sops.yaml"
+fi
+
 printf 'sops-encrypted-values-test: %d passed, %d failed\n' "${passed}" "${failed}"
 [ "${failed}" -eq 0 ]

@@ -11,7 +11,7 @@ project per stack for the services, and `ansible-pull` on the host to keep it in
 ```bash
 make worktree BRANCH=feat/12-short-name   # create or resume the worktree for a PR (prints its path)
 make check             # lint-core + lint + test + vuln + check-extra: must pass before every commit
-make lint-core         # shellcheck, actionlint and gitleaks, whatever the language
+make lint-core         # shellcheck, actionlint, gitleaks and the secret-named variables lint
 make lint              # yamllint, then ansible-lint, on roles/, playbooks/, collections/, inventories/, molecule/
 make test              # molecule test on every scenario, in containers of this checkout's own
 make vuln              # nothing to do: Renovate moves the pinned tools

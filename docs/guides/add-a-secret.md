@@ -13,15 +13,20 @@ read what an encrypted file holds, so an encrypted change from anyone else could
 names the new variable, in `inventories/example/` with a made-up value and in its PRD; it never touches an
 encrypted file (it could not add even a placeholder without decrypting), and never decrypts, reads or writes a
 real value (CLAUDE.md, rule 3). CI enforces it: the check "Encrypted files author (base)" fails a pull
-request that touches `.sops.yaml` or a `*.sops.yaml` unless you opened it and signed every commit of it that
-touches one.
+request that changes `.sops.yaml` or a `*.sops.yaml` unless you opened it and signed every commit of it that
+introduces encrypted content of its own; when it brings an older encrypted version back (a rollback), every
+commit of it that changes an encrypted file, but for a clean merge of `main`, must be yours and signed.
 
 ## Name it
 
 Variables follow the role that uses them (`mounts_smb_password`), or, for a stack, go under
 `compose_stacks_env.<stack>` with the name the Compose file reads (`DUCKDNS_TOKEN`). The PR that introduces
 one adds a made-up value under the same name in `inventories/example/` so the tests pass, such as `changeme`
-or `admin@example.com`; the comments there say which variables are encrypted on the host.
+or `admin@example.com`; the comments there say which variables are encrypted on the host. A variable whose
+name holds password, passwd, secret, token, private_key or api_key is set nowhere else but role defaults
+(without a real value), `inventories/example/`, `molecule/` and the encrypted files: `make lint-core`
+(`dev/secret-vars.sh`) refuses one in a role's `vars/`, a playbook or the other inventories, where it would
+override the decrypted value.
 
 SSH public keys (`ssh_authorized_keys`) are not secrets: they go in plain text in `inventories/home/`, with
 their comments removed, so review sees which key is added
@@ -51,17 +56,19 @@ Once, on the machine you encrypt on:
   git config commit.gpgsign true    # in your clone; or pass -S to every git commit
   ```
 
-- The pre-commit hook, which runs the same encrypted-values check CI runs, on what you stage, and stops a
-  commit that holds a plain value in a `*.sops.yaml`. Create `.git/hooks/pre-commit` in your clone, with
-  these two lines, and make it executable (`chmod +x .git/hooks/pre-commit`):
+- The repository's hooks, once in your clone:
 
-  ```sh
-  #!/bin/sh
-  exec .github/scripts/sops-encrypted-values.sh --staged
+  ```bash
+  make git-hooks    # git config core.hooksPath .githooks
   ```
 
-  It reads the files' text only: no key, no decryption. It prints the file and the line numbers of a plain
-  value, never the value.
+  Git then runs `.githooks/pre-commit`, the repository's own copy: it refuses a commit on `main`, and when
+  the commit stages a `*.sops.yaml`, it runs the same encrypted-values check CI runs
+  (`.github/scripts/sops-encrypted-values.sh --staged`) on what you staged, and stops a commit that holds a
+  plain value. With `core.hooksPath` set, git ignores `.git/hooks/`: do not put a hook there. The check
+  reads the files' text only: no key, no decryption. It prints the file and the line numbers of a plain
+  value, never the value. It checks the shape of the file, not who wrote it: that is the author check's, in
+  CI.
 
 ## The recipients: `.sops.yaml`
 

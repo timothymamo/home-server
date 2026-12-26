@@ -39,8 +39,9 @@ how it runs. The user guide [How ansible-pull runs](../guides/ansible-pull.md) i
    the script never reads a key from the terminal or its arguments, and never sends the key anywhere: the
    backup copy in 1Password is the maintainer's step (A6, [secrets](secrets.md)). The identity is X25519:
    Debian 13's `age` (1.2.1) cannot generate a post-quantum one ([PRD #8](../../prds/8-secrets-backend.md)).
-   On a rerun with a valid key there, it keeps the key and prints its public key again, from the key file's
-   `# public key:` comment line (never the key), with the reminder of step 5's backup and registration.
+   On a rerun with a valid key there, it keeps the key and prints its public key again, derived with
+   `age-keygen -y` (never the key; a copy restored on a reinstall may lack the `# public key:` comment), with
+   the reminder of step 5's backup and registration.
 5. It writes `/etc/home-server/pull.env`, root's, mode `0644`, with three keys: `HOME_SERVER_REPO` (always),
    and `HOME_SERVER_REF=main` and `HOME_SERVER_PLAYBOOK=playbooks/site.yml` where the file has none, so a pin
    or a reinstall's host playbook is kept; and **stops**, before any run that decrypts. With a new age

@@ -116,11 +116,13 @@ came with [#5](../../prds/5-bootstrap-and-ansible-pull.md), and its key step (st
 
    Then:
    - If there is no `/etc/home-server/age.key` (a new host), it generates the host's age identity there with
-     `age-keygen -o /etc/home-server/age.key` under `umask 077`, makes it root's with mode `0400`, and prints
-     its **public** key (`age1...`), which you need in step 6. It is an X25519 identity: Debian 13's `age`
+     `age-keygen -o /etc/home-server/age.key` under `umask 077` (when `age-keygen` fails, it removes what was
+     written and stops, so no partial key is kept), makes it root's with mode `0400`, and prints its
+     **public** key (`age1...`), which you need in step 6. It is an X25519 identity: Debian 13's `age`
      cannot generate a post-quantum one ([PRD #8](../../prds/8-secrets-backend.md#decisions-and-open-questions)).
-   - If the key is there and valid, it keeps it and prints its public key again, from the key file's
-     `# public key:` comment line (never the key itself), with a reminder of step 6: a run that stopped part
+   - If the key is there and valid, it keeps it and prints its public key again, derived with
+     `age-keygen -y` (never the key itself; a copy restored on a reinstall may lack the `# public key:`
+     comment line), with a reminder of step 6: a run that stopped part
      way, after it generated the key, can lose the first run's output, and the key it keeps is the one to back
      up and register. A reinstall whose key is already a recipient skips step 6.
 5. It writes `/etc/home-server/pull.env` (`HOME_SERVER_REPO`, and `HOME_SERVER_REF=main` and

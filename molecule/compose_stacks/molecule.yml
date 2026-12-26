@@ -73,8 +73,9 @@ provisioner:
             DOMAIN: example.com
             SECRET_TOKEN: changeme-secret-marker-11
             PLEX_TRANSCODE_DIR: /var/cache/home-server/transcode
-            # $$ is molecule's escape for a literal $: molecule interpolates molecule.yml with string.Template
-            # before Ansible reads it, so the role must receive a b $HOME #x and quote it for Compose.
+            # A doubled dollar sign is molecule's escape for a literal one: molecule interpolates molecule.yml
+            # with string.Template before Ansible reads it, so the role must receive a b, a dollar sign, HOME
+            # and #x, and quote them for Compose.
             QUOTED_VALUE: "a b $$HOME #x"
         compose_stacks_secret_files:
           hello:

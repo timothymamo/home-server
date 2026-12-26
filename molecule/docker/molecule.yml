@@ -1,0 +1,55 @@
+---
+# The docker scenario: the docker role applied to two containers, one with the default docker_users: [] and one
+# with a made-up user svcdemo listed, covering every acceptance criterion of PRD #10 that a container can prove:
+# Docker Engine and the Compose plugin at the role's pinned versions from Docker's apt repository (D6),
+# daemon.json (A14), the systemd drop-in with RequiresMountsFor= the shares, the version guard below 28.0 and the
+# docker group membership (D15, no member by default).
+#
+# Two instances keep both group cases provable and the scenario idempotent: docker_default keeps the default
+# empty docker_users list so verify can assert the group has no member, while docker_member lists svcdemo. Both
+# are containers the project's own driver playbooks start and remove (molecule/driver/), through nerdctl in the
+# VM and docker in CI; molecule's driver is "default", which runs those playbooks and nothing else.
+#
+# The container has no systemd and cannot run the Docker daemon (ADR 0013): the role writes daemon.json and the
+# drop-in and skips daemon-reload and starting Docker when /run/systemd/system is absent, as the mounts role does.
+driver:
+  name: default
+
+platforms:
+  - name: "${MOLECULE_INSTANCE:-molecule-instance}-default"
+    groups:
+      - docker_default
+  - name: "${MOLECULE_INSTANCE:-molecule-instance}-member"
+    groups:
+      - docker_member
+
+provisioner:
+  name: ansible
+  playbooks:
+    create: ../driver/create.yml
+    destroy: ../driver/destroy.yml
+  env:
+    ANSIBLE_ROLES_PATH: "${MOLECULE_PROJECT_DIRECTORY}/roles"
+    ANSIBLE_CONNECTION_PLUGINS: "${MOLECULE_PROJECT_DIRECTORY}/molecule/driver/connection_plugins"
+  inventory:
+    group_vars:
+      all:
+        # Every task reaches the instances through the container CLI's exec, never over SSH.
+        ansible_connection: nerdctl
+        ansible_python_interpreter: /usr/local/bin/python3
+
+verifier:
+  name: ansible
+
+# make test's steps (molecule test). Molecule's own list, with only the steps the scenario has: no prepare,
+# dependency, cleanup or side-effect playbook exists, so those steps have nothing to run. Idempotence stays in
+# the sequence: the second converge must report no change.
+scenario:
+  test_sequence:
+    - destroy
+    - syntax
+    - create
+    - converge
+    - idempotence
+    - verify
+    - destroy

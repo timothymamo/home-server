@@ -26,16 +26,21 @@ how it runs. The user guide [How ansible-pull runs](../guides/ansible-pull.md) i
    with mode `0700`; `/etc/home-server/age.key` when it is there (the copy of a reinstall): a regular file
    (not a symlink or a folder) owned by root with mode `0400`; and `/usr/local/bin/sops` when it is there: a
    regular file, never a folder or a symlink (not followed). It refuses with a message naming what to fix
-   otherwise, and never changes or overwrites any of them. It then installs `git`, `python3-venv`, `curl` and Debian's `age` with apt, and `sops` from its GitHub
+   otherwise, and never changes or overwrites the folder or the key; a regular file at `/usr/local/bin/sops`
+   that does not match the pinned SHA-256, or is not owned by root with mode `0755`, is reinstalled from the
+   pinned release. It then installs `git`, `python3-venv`, `curl` and Debian's `age` with apt, and `sops` from its GitHub
    release, pinned by version and by the SHA-256 of the binary for the host's architecture, checked with
    `sha256sum -c` before it is installed as `/usr/local/bin/sops` (root, mode `0755`). It clones the
    repository into ansible-pull's checkout at the ref `pull.env` pins, or `main`, creates
    `/opt/home-server/venv` from `bootstrap/requirements-host.txt` (ansible-core pinned by hash, the version CI
    tests with), and installs the collections of `requirements.yml` (`community.sops` among them) into
    `/opt/home-server/collections`.
-4. On a new host, with no `/etc/home-server/age.key`, it generates the host's age identity there with
-   `age-keygen -o /etc/home-server/age.key` under `umask 077`, makes it root's with mode `0400`, and prints
-   its **public** key. The key never passes through the terminal, a command line or a file in the repository;
+4. On a new host, with no `/etc/home-server/age.key`, it generates the host's age identity with `age-keygen`
+   under `umask 077` into a temporary file beside it, `/etc/home-server/age.key.tmp` (a leftover of a run cut
+   short is removed first), makes that root's with mode `0400`, and only then moves it into place with `ln`,
+   which fails rather than overwrite a key at `age.key`, and removes the temporary name. When any of that
+   fails, it removes the temporary file and stops, so `age.key` is never a partial key. It then prints the
+   key's **public** key. The key never passes through the terminal, a command line or a file in the repository;
    the script never reads a key from the terminal or its arguments, and never sends the key anywhere: the
    backup copy in 1Password is the maintainer's step (A6, [secrets](secrets.md)). The identity is X25519:
    Debian 13's `age` (1.2.1) cannot generate a post-quantum one ([PRD #8](../../prds/8-secrets-backend.md)).

@@ -112,7 +112,7 @@ came with [#5](../../prds/5-bootstrap-and-ansible-pull.md), and its key step (st
      overwrites the key.
    - If `/usr/local/bin/sops` is there, it must be a regular file, not a folder or a symlink (a symlink is
      refused whatever it points at): move it out of the way. A regular file that does not match the pinned
-     SHA-256 is replaced by the pinned release (step 3).
+     SHA-256, or is not owned by root with mode `0755`, is reinstalled from the pinned release (step 3).
 
    Then:
    - If there is no `/etc/home-server/age.key` (a new host), it generates the host's age identity with

@@ -227,7 +227,7 @@
 
 # The second victim's .config and .vim are real folders and .vim/vim-plug is absent, so the role reaches the
 # vim-plug checkout and then its copy task that writes ~/.vim/autoload/plug.vim, a symlink to a root-owned canary
-# file. The copy must replace or refuse that link without following it into the canary; an empty plugin list keeps
+# file. The copy must replace that link without following it into the canary; an empty plugin list keeps
 # the run short. The outcome is recorded here, so the idempotence step still sees no change, and verify.yml checks
 # the root-owned canary file and the plug.vim path directly.
 - name: Attempt to write through a symlinked plug.vim planted in the second victim's home

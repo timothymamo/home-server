@@ -44,12 +44,17 @@ Rules:
   commits reach `main` is decision [D17](decisions.md#decisions-for-the-maintainer).
 - **Checks, not only review.** Two required CI checks back that rule (a later `.github` change, #8):
   every value in every `*.sops.yaml` is encrypted (`sops` metadata present, no plain value), and a PR that
-  changes `.sops.yaml` or a `*.sops.yaml` fails unless the maintainer opened it and every commit touching one
-  is signed by the maintainer's account (verified by GitHub), never judged by a commit's author name or email,
-  which the pusher sets. GitHub signs with web-flow every commit it creates for any user ("Update branch",
-  "Resolve conflicts", the web editor, the API), so a web-flow commit passes only if its author resolves to
-  the maintainer's account and it is a merge commit that brings each encrypted file in unchanged from one of
-  its parents (or, the alternative, the maintainer rebases locally and signs, and web-flow commits never pass). Since a `pull_request` run uses the PR's own copy of
+  changes `.sops.yaml` or a `*.sops.yaml` fails unless the maintainer opened it and every commit that
+  introduces encrypted content (a blob that differs from that file's blob in every parent) is signed by the
+  maintainer's account (verified by GitHub), never judged by a commit's author name or email, which the pusher
+  sets. GitHub signs with web-flow every commit it creates for any user ("Update branch", "Resolve conflicts",
+  the web editor, the API), so a web-flow commit that introduces content always fails, whoever its author; a
+  clean merge, which brings each encrypted file in unchanged, introduces nothing. On a PR that touches an
+  encrypted file, every other commit that changes an encrypted path must also be the maintainer's (author
+  and committer) and verified, but for a clean merge: one whose encrypted files match the base tip's, or come
+  unchanged from the one parent that changed them, on the PR's own side; so neither a rollback nor the replay
+  of a value a later commit superseded gets through, whoever opened the PR ([PRD #8](../../prds/8-secrets-backend.md)
+  has the full rule). Since a `pull_request` run uses the PR's own copy of
   a workflow, that check runs from the base branch's copy (`pull_request_target`, no checkout of the PR's
   code, read-only permissions, no secrets; #8 has the details), and the workflow is in CODEOWNERS as the
   human layer. On the maintainer's machine, a

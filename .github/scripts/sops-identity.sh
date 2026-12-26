@@ -27,13 +27,23 @@
 #   commit superseded) introduces nothing, so the commits that introduce content are not enough: on a pull
 #   request that touches an encrypted file, every commit that changes an encrypted path must be the
 #   maintainer's (author and committer, never web-flow) and verified, except a clean merge, whoever made it:
-#   each encrypted file it changes either has the base tip's blob, or comes unchanged from the one of its two
-#   parents that changed the file against every merge base of the two, a parent outside the base's history
-#   (the pull request's own side, whose commits are checked in turn). A replay is not clean: the side that
-#   superseded the value changed the file too. The pull request's author alone does not let it through: on
-#   the maintainer's own pull request another writer could push such a merge. The cost: a merge of main
-#   ("Update branch") whose encrypted files matched main's tip stops matching once main changes one of them,
-#   and then needs a new merge of main (or the maintainer's own signed merge).
+#   each encrypted file it changes either has the base tip's blob, or comes unchanged from one of its two
+#   parents while the other holds every merge base's blob of the file (left it unchanged). The parent taken is
+#   either in the base's history (a forward merge of the base, such as an "Update branch" that main has since
+#   moved past) or one of the pull request's listed commits (its own side, checked in turn; a parent that is
+#   neither fails the check). A replay or a rollback is not clean: the side that holds the later version
+#   changed the file too, so neither side was taken unchanged. The pull request's author alone does not let
+#   such a commit through: on the maintainer's own pull request another writer could push it.
+#   Why a forward merge of the base brings no value to main: the version it takes is one main itself held, and
+#   the side it merges into had not changed the file since their merge base, so the merge only moves that file
+#   along main's history. The head's blob is then that version of main's, the base tip's or one the pull
+#   request's own later commits set, and those commits are in touching or changing, checked like any other;
+#   the net diff still counts the file whenever the head differs from the base tip and a merge base, which
+#   requires the maintainer to have opened the pull request. Merging such a head into main (three-way, from
+#   the version the two share) keeps main's own later version, so the stale one is never brought back.
+#   What it costs: nothing for a merge of the base, old or new; a merge that takes the pull request's side of
+#   a file both sides changed (a conflict resolved, by hand or on GitHub) must be the maintainer's own signed
+#   commit.
 #   What remains: a verified commit of the maintainer's that changes an encrypted path counts as theirs
 #   wherever it came from, so an old one merged in from outside main (another branch, a fork) still passes.
 # - The API lists at most 250 commits of a pull request, and 3000 files: a pull request past either fails
@@ -209,11 +219,12 @@ introduces_content() {
 }
 
 # Succeeds when the merge is clean for each of its changed encrypted files (changed_paths, set for it): the
-# file has the base tip's blob, or (a merge of two parents) the merge took it from the one parent that changed
-# it against every merge base of the two, a parent outside the base's history (the pull request's own side,
-# whose commits are checked themselves). Such a merge cannot bring back a version a later commit superseded:
-# the side that holds the later version changed the file too, so neither side is taken unchanged. A version
-# from the base's history must be the base tip's, so an older one of main's (a rollback) is never clean.
+# file has the base tip's blob, or (a merge of two parents) the merge took it unchanged from one parent while
+# the other parent holds every merge base's blob of it (did not change it). The parent taken is either in the
+# base's history (a forward merge of the base) or one of the pull request's listed commits (its own side,
+# checked themselves). Such a merge cannot bring back a version a later commit superseded: the side that holds
+# the later version changed the file too, so neither side is taken unchanged. An older version of main's
+# merged over the pull request's newer one (a rollback) is not clean for the same reason.
 is_clean_merge() {
   local sha="$1" path own tip mb mb_blob p1_blob p2_blob provider rc
   local -a parents bases
@@ -262,13 +273,19 @@ is_clean_merge() {
     rc=0
     git_ merge-base --is-ancestor "${provider}" "${base_tip}" || rc=$?
     [ "${rc}" -le 1 ] || fail "cannot tell whether ${provider} is in the base's history"
-    [ "${rc}" -eq 1 ] || return 1
+    # rc 0: a forward merge of the base (the provider is in its history, the other side left the file as every
+    # merge base had it): clean. rc 1: the provider is on the pull request's side, so it must be one of the
+    # pull request's listed commits, each checked in turn; a list that misses it fails closed.
+    if [ "${rc}" -eq 1 ] && [ -z "${c_author[${provider}]+set}" ]; then
+      fail "the merge ${sha} takes an encrypted file from ${provider}, which is neither in the base's history nor one of the pull request's listed commits"
+    fi
   done
   return 0
 }
 
 # touching: the commits that introduce encrypted content. changing: the other commits that change an encrypted
-# path, but for clean merges of the base.
+# path and are not clean merges (the base tip's version, a forward merge of the base, or one side's version
+# taken unchanged from the pull request's own side).
 touching=()
 changing=()
 for sha in "${shas[@]}"; do
@@ -355,12 +372,13 @@ for sha in "${changing[@]}"; do
   author="${c_author[${sha}]}"
   committer="${c_committer[${sha}]}"
   if [ "${c_verified[${sha}]}" != "true" ]; then
-    problem "commit ${sha} brings an encrypted file's version in (a merge that does not match the base tip)" \
-      "and has no signature GitHub verifies: sign it with a key registered on ${maintainer}'s account, or" \
-      "merge the base's tip again"
+    problem "commit ${sha} changes an encrypted file and is not a clean merge (the base tip's version, a" \
+      "forward merge of the base, or one side's version unchanged) and has no signature GitHub verifies:" \
+      "sign it with a key registered on ${maintainer}'s account"
   fi
   if [ "${author}" != "${maintainer}" ] || [ "${committer}" != "${maintainer}" ]; then
-    problem "commit ${sha} brings an encrypted file's version in (a merge that does not match the base tip)" \
+    problem "commit ${sha} changes an encrypted file and is not a clean merge (the base tip's version, a" \
+      "forward merge of the base, or one side's version unchanged)" \
       "and was not made by ${maintainer} (author $(shown_login "${author:-(no account)}")," \
       "committer $(shown_login "${committer:-(no account)}"))"
   fi

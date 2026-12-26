@@ -5,3 +5,11 @@ if [ "$(git branch --show-current)" = "main" ]; then
   echo "pre-commit: commits on main are not allowed; work in a worktree: make worktree BRANCH=<type>/<issue>-<slug>" >&2
   exit 1
 fi
+
+# When the commit stages an encrypted file (added, copied, modified or renamed), runs the encrypted-values check
+# on the index, as staged (docs/guides/add-a-secret.md): a plain value never reaches a commit on this machine.
+# The check is the repository's own copy, found from its top level.
+if ! git diff --cached --quiet --diff-filter=ACMR -- '*.sops.yaml' '*.sops.yml' '*.sops.json'; then
+  top="$(git rev-parse --show-toplevel)" || exit 1
+  "${top}/.github/scripts/sops-encrypted-values.sh" --staged || exit 1
+fi

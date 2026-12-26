@@ -1,9 +1,16 @@
 ---
 # The collections the playbooks use, each pinned by version; bootstrap/bootstrap.sh installs them into
-# /opt/home-server/collections on the host (ansible.cfg's collections_path). community.docker arrives with the
-# Compose deployer (#10), with the reason in its commit. The maintainer owns this file (.github/CODEOWNERS).
+# /opt/home-server/collections on the host (ansible.cfg's collections_path). The maintainer owns this file
+# (.github/CODEOWNERS).
 collections:
   # The secrets backend (#8, ADR 0012): its vars plugin, enabled in ansible.cfg, decrypts the *.sops.yaml files
   # of inventories/home/ with the host's age identity (SOPS_AGE_KEY_FILE) on every ansible-pull run.
   - name: community.sops
     version: 2.5.2
+  # The Compose deployer (#10, ADR 0011): the compose_stacks role's docker_network and docker_compose_v2, which
+  # create the shared networks and bring the stacks up and down. From its git repository at the full commit of
+  # a release tag; the molecule scenarios do not load it (compose_stacks_deploy is off there).
+  # renovate: datasource=github-tags depName=ansible-collections/community.docker currentValue=5.4.2
+  - name: https://github.com/ansible-collections/community.docker.git
+    type: git
+    version: "ade613b433b4511d918141ad926b88b5c623a207"

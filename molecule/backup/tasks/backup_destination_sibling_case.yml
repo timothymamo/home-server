@@ -1,0 +1,100 @@
+---
+# Case 7: <mount>X, a sibling folder whose path starts with the mount's path: the script exits non-zero, a file
+# in <mount>X that the source lacks survives, and nothing under the mount changes.
+- name: Reset the sibling-path workspace and the sibling folder
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/sibling
+    - /mnt/testshareX
+  changed_when: false
+
+- name: Create the sibling source, log and sibling destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/sibling/source
+    - /var/tmp/backup-test/backup/sibling/logs
+    - /mnt/testshareX
+  changed_when: false
+
+- name: Create the sibling source file and the sibling destination file
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - dest: /var/tmp/backup-test/backup/sibling/source/file.txt
+      content: "appdata\n"
+    - dest: /mnt/testshareX/foreign.txt
+      content: "not on the share\n"
+  changed_when: false
+
+- name: Snapshot the mounted share before the sibling-path run
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /mnt/testshare
+
+- name: Record the mounted share manifest before the sibling-path run
+  ansible.builtin.set_fact:
+    backup_sibling_mount_before: "{{ tree_snapshot_manifest }}"
+
+- name: Snapshot the sibling folder before the sibling-path run
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /mnt/testshareX
+
+- name: Record the sibling folder manifest before the sibling-path run
+  ansible.builtin.set_fact:
+    backup_sibling_before: "{{ tree_snapshot_manifest }}"
+
+- name: Run the backup script with the mount's sibling as the destination
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/sibling/source
+    BACKUP_DESTINATION: /mnt/testshareX
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/sibling/logs
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/sibling/marker-absent
+  register: backup_sibling_run
+  changed_when: false
+  failed_when: false
+
+- name: Snapshot the mounted share after the sibling-path run
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /mnt/testshare
+
+- name: Record the mounted share manifest after the sibling-path run
+  ansible.builtin.set_fact:
+    backup_sibling_mount_after: "{{ tree_snapshot_manifest }}"
+
+- name: Snapshot the sibling folder after the sibling-path run
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /mnt/testshareX
+
+- name: Record the sibling folder manifest after the sibling-path run
+  ansible.builtin.set_fact:
+    backup_sibling_after: "{{ tree_snapshot_manifest }}"
+
+- name: The sibling path is refused and its file survives
+  ansible.builtin.assert:
+    that:
+      - backup_sibling_run.rc != 0
+      - backup_sibling_before == backup_sibling_after
+      - >-
+        backup_sibling_after.paths | select('equalto', 'foreign.txt') | list | length == 1
+      - backup_sibling_mount_before == backup_sibling_mount_after
+    fail_msg: >-
+      the backup script must exit non-zero for /mnt/testshareX (a path prefix but not below the mount), keep
+      /mnt/testshareX/foreign.txt and leave everything under /mnt/testshare unchanged; rc={{ backup_sibling_run.rc }}

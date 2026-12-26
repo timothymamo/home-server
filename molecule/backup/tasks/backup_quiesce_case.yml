@@ -1,0 +1,198 @@
+---
+# Case 12: backup_quiesce lists two services in two stacks; with the recording docker and rsync stubs first on
+# PATH, the record shows each stop before rsync and each start after it, and on a second run whose rsync stub
+# fails, the script exits non-zero and the record still shows each start after the failed rsync.
+- name: Reset the quiesce workspace, destinations and record folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/quiesce
+    - /mnt/testshare/work/quiesce-ok
+    - /mnt/testshare/work/quiesce-fail
+  changed_when: false
+
+- name: Create the quiesce source, log, destination and fail-case folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/quiesce/source
+    - /var/tmp/backup-test/backup/quiesce/logs-ok
+    - /var/tmp/backup-test/backup/quiesce/logs-fail
+    - /var/tmp/backup-test/backup/quiesce/source-fail
+    - /mnt/testshare/work/quiesce-ok
+    - /mnt/testshare/work/quiesce-fail
+  changed_when: false
+
+- name: Create the quiesce source files
+  ansible.builtin.copy:
+    content: "appdata\n"
+    dest: "{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - /var/tmp/backup-test/backup/quiesce/source/file.txt
+    - /var/tmp/backup-test/backup/quiesce/source-fail/file.txt
+  changed_when: false
+
+- name: Create empty stub record files for both quiesce runs
+  ansible.builtin.copy:
+    content: ""
+    dest: "{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - /var/tmp/backup-test/backup/quiesce/record-ok
+    - /var/tmp/backup-test/backup/quiesce/record-fail
+  changed_when: false
+
+- name: Run the backup script with quiesce and the recording stubs first on PATH
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/quiesce/source
+    BACKUP_DESTINATION: /mnt/testshare/work/quiesce-ok
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/quiesce/logs-ok
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/quiesce/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a stack-b:svc-b"
+    STUB_RECORD: /var/tmp/backup-test/backup/quiesce/record-ok
+  register: backup_quiesce_ok_run
+  changed_when: false
+  failed_when: false
+
+- name: Read the record of the successful quiesce run
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/backup/quiesce/record-ok
+  register: backup_quiesce_ok_record
+  changed_when: false
+
+- name: Parse the record of the successful quiesce run
+  ansible.builtin.set_fact:
+    backup_quiesce_ok_lines: "{{ (backup_quiesce_ok_record.content | b64decode).splitlines() }}"
+    backup_quiesce_ok_rsync: >-
+      {{ (backup_quiesce_ok_record.content | b64decode).splitlines()
+         | select('match', '^rsync ') | list }}
+
+- name: The successful quiesce run exits 0 and records both stops, an rsync and both starts
+  ansible.builtin.assert:
+    that:
+      - backup_quiesce_ok_run.rc == 0
+      - >-
+        backup_quiesce_ok_lines | select('equalto', 'docker compose -p stack-a stop svc-a') | list
+        | length == 1
+      - >-
+        backup_quiesce_ok_lines | select('equalto', 'docker compose -p stack-b stop svc-b') | list
+        | length == 1
+      - backup_quiesce_ok_rsync | length >= 1
+      - >-
+        backup_quiesce_ok_lines | select('equalto', 'docker compose -p stack-a start svc-a') | list
+        | length == 1
+      - >-
+        backup_quiesce_ok_lines | select('equalto', 'docker compose -p stack-b start svc-b') | list
+        | length == 1
+    fail_msg: >-
+      the backup script must stop each BACKUP_QUIESCE service with docker compose -p <stack> stop <service>
+      and start it after the copy; rc={{ backup_quiesce_ok_run.rc }}, record={{ backup_quiesce_ok_lines }}
+
+- name: Every quiesce stop comes before rsync and every start after it
+  ansible.builtin.assert:
+    that:
+      - >-
+        backup_quiesce_ok_lines.index('docker compose -p stack-a stop svc-a')
+        < backup_quiesce_ok_lines.index(backup_quiesce_ok_rsync[0])
+      - >-
+        backup_quiesce_ok_lines.index('docker compose -p stack-b stop svc-b')
+        < backup_quiesce_ok_lines.index(backup_quiesce_ok_rsync[0])
+      - >-
+        backup_quiesce_ok_lines.index('docker compose -p stack-a start svc-a')
+        > backup_quiesce_ok_lines.index(backup_quiesce_ok_rsync[-1])
+      - >-
+        backup_quiesce_ok_lines.index('docker compose -p stack-b start svc-b')
+        > backup_quiesce_ok_lines.index(backup_quiesce_ok_rsync[-1])
+    fail_msg: >-
+      every stopped service must be stopped before rsync runs and started after it; record={{
+      backup_quiesce_ok_lines }}
+
+- name: Run the backup script with quiesce and a failing rsync stub
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/quiesce/source-fail
+    BACKUP_DESTINATION: /mnt/testshare/work/quiesce-fail
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/quiesce/logs-fail
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/quiesce/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a stack-b:svc-b"
+    STUB_RECORD: /var/tmp/backup-test/backup/quiesce/record-fail
+    STUB_RSYNC_FAIL: "1"
+  register: backup_quiesce_fail_run
+  changed_when: false
+  failed_when: false
+
+- name: Read the record of the failed quiesce run
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/backup/quiesce/record-fail
+  register: backup_quiesce_fail_record
+  changed_when: false
+
+- name: Parse the record of the failed quiesce run
+  ansible.builtin.set_fact:
+    backup_quiesce_fail_lines: "{{ (backup_quiesce_fail_record.content | b64decode).splitlines() }}"
+    backup_quiesce_fail_rsync: >-
+      {{ (backup_quiesce_fail_record.content | b64decode).splitlines()
+         | select('match', '^rsync ') | list }}
+
+- name: A failed rsync makes the script exit non-zero and still records both stops, rsync and both starts
+  ansible.builtin.assert:
+    that:
+      - backup_quiesce_fail_run.rc != 0
+      - >-
+        backup_quiesce_fail_lines | select('equalto', 'docker compose -p stack-a stop svc-a') | list
+        | length == 1
+      - >-
+        backup_quiesce_fail_lines | select('equalto', 'docker compose -p stack-b stop svc-b') | list
+        | length == 1
+      - backup_quiesce_fail_rsync | length >= 1
+      - >-
+        backup_quiesce_fail_lines | select('equalto', 'docker compose -p stack-a start svc-a') | list
+        | length == 1
+      - >-
+        backup_quiesce_fail_lines | select('equalto', 'docker compose -p stack-b start svc-b') | list
+        | length == 1
+    fail_msg: >-
+      the backup script must exit non-zero when rsync fails and start every quiesced service anyway; rc={{
+      backup_quiesce_fail_run.rc }}, record={{ backup_quiesce_fail_lines }}
+
+- name: After a failed rsync every quiesced service is started
+  ansible.builtin.assert:
+    that:
+      - >-
+        backup_quiesce_fail_lines.index('docker compose -p stack-a stop svc-a')
+        < backup_quiesce_fail_lines.index(backup_quiesce_fail_rsync[0])
+      - >-
+        backup_quiesce_fail_lines.index('docker compose -p stack-b stop svc-b')
+        < backup_quiesce_fail_lines.index(backup_quiesce_fail_rsync[0])
+      - >-
+        backup_quiesce_fail_lines.index('docker compose -p stack-a start svc-a')
+        > backup_quiesce_fail_lines.index(backup_quiesce_fail_rsync[-1])
+      - >-
+        backup_quiesce_fail_lines.index('docker compose -p stack-b start svc-b')
+        > backup_quiesce_fail_lines.index(backup_quiesce_fail_rsync[-1])
+    fail_msg: >-
+      after a failed rsync every quiesced service must still be started after it; record={{
+      backup_quiesce_fail_lines }}

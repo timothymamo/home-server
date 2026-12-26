@@ -1,0 +1,71 @@
+---
+# Applies the mounts role to the container, then checks the failure cases: for each of uid, gid, file_mode and
+# dir_mode, a share without that key must make the role fail with an assert message naming the share and the
+# missing key. The container has no systemd, so the role writes the unit files and the credentials file and
+# installs cifs-utils; mounting itself is not tested (ADR 0013).
+- name: Converge
+  hosts: all
+  gather_facts: false
+  vars:
+    mounts_missing_key_cases:
+      - key: uid
+        share:
+          remote: //192.0.2.10/incomplete
+          path: /mnt/nas/incomplete
+          gid: 2001
+          file_mode: "0664"
+          dir_mode: "0775"
+          options:
+            - vers=3.0
+      - key: gid
+        share:
+          remote: //192.0.2.10/incomplete
+          path: /mnt/nas/incomplete
+          uid: 2000
+          file_mode: "0664"
+          dir_mode: "0775"
+          options:
+            - vers=3.0
+      - key: file_mode
+        share:
+          remote: //192.0.2.10/incomplete
+          path: /mnt/nas/incomplete
+          uid: 2000
+          gid: 2001
+          dir_mode: "0775"
+          options:
+            - vers=3.0
+      - key: dir_mode
+        share:
+          remote: //192.0.2.10/incomplete
+          path: /mnt/nas/incomplete
+          uid: 2000
+          gid: 2001
+          file_mode: "0664"
+          options:
+            - vers=3.0
+  tasks:
+    - name: Apply the mounts role
+      ansible.builtin.include_role:
+        name: mounts
+
+    - name: Check the mounts role refuses a share missing a required ownership key
+      ansible.builtin.include_tasks: tasks/missing_key_case.yml
+      loop: "{{ mounts_missing_key_cases }}"
+      loop_control:
+        loop_var: mounts_missing_key_case
+        label: "{{ mounts_missing_key_case.key }}"
+
+    - name: The mounts role recorded a refusal result for every missing-key case
+      ansible.builtin.assert:
+        that:
+          - >-
+            (mounts_missing_key_results | default({}) | dict2items | length)
+            == (mounts_missing_key_cases | length)
+          - >-
+            (mounts_missing_key_results | default({}) | dict2items | map(attribute='key') | list)
+            | difference(mounts_missing_key_cases | map(attribute='key') | list)
+            | length == 0
+        fail_msg: >-
+          every share missing uid, gid, file_mode or dir_mode must record a refusal result, never a silent
+          empty loop

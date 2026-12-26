@@ -23,7 +23,7 @@ readonly packages="ansible-core cffi cryptography jinja2 markupsafe packaging py
 
 # The packages of tools/requirements.txt the host does not get: ansible-lint, yamllint, molecule and theirs.
 readonly tools_only="ansible-compat ansible-lint attrs black bracex click distro enrich filelock jsonschema
-jsonschema-specifications markdown-it-py mdurl molecule mypy-extensions pathspec platformdirs pluggy pygments
+jsonschema-specifications markdown-it-py mdurl molecule mypy-extensions pathspec pip platformdirs pluggy pygments
 pytokens referencing rich rpds-py ruamel-yaml subprocess-tee wcmatch yamllint"
 
 render() {

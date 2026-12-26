@@ -1,0 +1,75 @@
+---
+# Case 8: a destination below the mount on another file system (/mnt/testshare/other/dest, the second tmpfs):
+# the script exits non-zero and copies nothing.
+- name: Reset the other-file-system workspace and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/other-fs
+    - /mnt/testshare/other/other-fs-destination
+  changed_when: false
+
+- name: Create the other-file-system source, log and destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/other-fs/source
+    - /var/tmp/backup-test/backup/other-fs/logs
+    - /mnt/testshare/other/other-fs-destination
+  changed_when: false
+
+- name: Create a source file for the other-file-system case
+  ansible.builtin.copy:
+    content: "appdata\n"
+    dest: /var/tmp/backup-test/backup/other-fs/source/file.txt
+    owner: root
+    group: root
+    mode: "0644"
+  changed_when: false
+
+- name: Snapshot the other-file-system destination before the run
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /mnt/testshare/other/other-fs-destination
+
+- name: Record the other-file-system destination manifest before the run
+  ansible.builtin.set_fact:
+    backup_other_fs_before: "{{ tree_snapshot_manifest }}"
+
+- name: Run the backup script with a destination on another file system below the mount
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/other-fs/source
+    BACKUP_DESTINATION: /mnt/testshare/other/other-fs-destination
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/other-fs/logs
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/other-fs/marker-absent
+  register: backup_other_fs_run
+  changed_when: false
+  failed_when: false
+
+- name: Snapshot the other-file-system destination after the run
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /mnt/testshare/other/other-fs-destination
+
+- name: Record the other-file-system destination manifest after the run
+  ansible.builtin.set_fact:
+    backup_other_fs_after: "{{ tree_snapshot_manifest }}"
+
+- name: A destination on another file system below the mount is refused and copies nothing
+  ansible.builtin.assert:
+    that:
+      - backup_other_fs_run.rc != 0
+      - backup_other_fs_before == backup_other_fs_after
+    fail_msg: >-
+      the backup script must exit non-zero when backup_destination is on another file system than
+      backup_destination_mount and copy nothing; rc={{ backup_other_fs_run.rc }}, before={{
+      backup_other_fs_before }}, after={{ backup_other_fs_after }}

@@ -1,0 +1,37 @@
+---
+# Snapshots a directory tree's entries into the fact tree_snapshot_manifest: relative path, mode, owner, group,
+# checksum and type (directory or symlink), so two snapshots compare with ==. Callers pass tree_snapshot_path.
+# The find module runs on the instance and never follows a symlink, and the base path itself is left out.
+- name: Snapshot the tree at {{ tree_snapshot_path }}
+  ansible.builtin.find:
+    paths: "{{ tree_snapshot_path }}"
+    recurse: true
+    file_type: any
+    hidden: true
+    get_checksum: true
+  register: tree_snapshot_find
+  changed_when: false
+
+- name: Record the manifest of the tree at {{ tree_snapshot_path }}
+  ansible.builtin.set_fact:
+    tree_snapshot_manifest:
+      paths: >-
+        {{ (tree_snapshot_entries | map(attribute='path')
+            | map('regex_replace', tree_snapshot_prefix_pattern, '') | list) }}
+      modes: >-
+        {{ (tree_snapshot_entries | map(attribute='mode') | list) }}
+      uids: >-
+        {{ (tree_snapshot_entries | map(attribute='uid') | list) }}
+      gids: >-
+        {{ (tree_snapshot_entries | map(attribute='gid') | list) }}
+      checksums: >-
+        {{ (tree_snapshot_entries | map(attribute='checksum', default='') | list) }}
+      dirs: >-
+        {{ (tree_snapshot_entries | map(attribute='isdir', default=false) | list) }}
+      links: >-
+        {{ (tree_snapshot_entries | map(attribute='islnk', default=false) | list) }}
+  vars:
+    tree_snapshot_entries: >-
+      {{ tree_snapshot_find.files | rejectattr('path', 'equalto', tree_snapshot_path)
+         | sort(attribute='path') }}
+    tree_snapshot_prefix_pattern: '^{{ tree_snapshot_path | regex_escape }}/'

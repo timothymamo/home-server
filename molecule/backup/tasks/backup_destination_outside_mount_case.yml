@@ -1,0 +1,77 @@
+---
+# Case 5: backup_destination exists but is not below backup_destination_mount (an unrelated folder): the script
+# exits non-zero and leaves it unchanged.
+- name: Reset the outside-mount workspace
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/backup/outside-mount
+    state: absent
+  changed_when: false
+
+- name: Create the outside-mount source, log and destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/outside-mount/source
+    - /var/tmp/backup-test/backup/outside-mount/logs
+    - /var/tmp/backup-test/backup/outside-mount/destination
+  changed_when: false
+
+- name: Create the outside-mount source and destination sentinel files
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - dest: /var/tmp/backup-test/backup/outside-mount/source/file.txt
+      content: "appdata\n"
+    - dest: /var/tmp/backup-test/backup/outside-mount/destination/foreign.txt
+      content: "not on the share\n"
+  changed_when: false
+
+- name: Snapshot the outside destination before the run
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /var/tmp/backup-test/backup/outside-mount/destination
+
+- name: Record the outside destination manifest before the run
+  ansible.builtin.set_fact:
+    backup_outside_mount_before: "{{ tree_snapshot_manifest }}"
+
+- name: Run the backup script with a destination outside the mount
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/outside-mount/source
+    BACKUP_DESTINATION: /var/tmp/backup-test/backup/outside-mount/destination
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/outside-mount/logs
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/outside-mount/marker-absent
+  register: backup_outside_mount_run
+  changed_when: false
+  failed_when: false
+
+- name: Snapshot the outside destination after the run
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /var/tmp/backup-test/backup/outside-mount/destination
+
+- name: Record the outside destination manifest after the run
+  ansible.builtin.set_fact:
+    backup_outside_mount_after: "{{ tree_snapshot_manifest }}"
+
+- name: A destination outside the mount is refused and left unchanged
+  ansible.builtin.assert:
+    that:
+      - backup_outside_mount_run.rc != 0
+      - backup_outside_mount_before == backup_outside_mount_after
+    fail_msg: >-
+      the backup script must exit non-zero when backup_destination is not below backup_destination_mount and
+      leave the destination unchanged; rc={{ backup_outside_mount_run.rc }}, before={{
+      backup_outside_mount_before }}, after={{ backup_outside_mount_after }}

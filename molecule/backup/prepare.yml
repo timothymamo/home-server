@@ -1,0 +1,39 @@
+---
+# Builds the starting state the backup scenario's verify needs before the role runs: a plain folder that is not
+# a mount point (/mnt/notmounted) and the docker and rsync stubs installed on the instance so the quiesce case
+# can put them first on PATH. Nothing here touches the paths the role or the scripts configure.
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Create the plain folder used as a not-a-mount-point destination
+      ansible.builtin.file:
+        path: /mnt/notmounted
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Create the folder of the quiesce stub commands
+      ansible.builtin.file:
+        path: /opt/backup-test/bin
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the docker stub for the quiesce cases
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/docker-stub.sh"
+        dest: /opt/backup-test/bin/docker
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the rsync stub for the quiesce cases
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/rsync-stub.sh"
+        dest: /opt/backup-test/bin/rsync
+        owner: root
+        group: root
+        mode: "0755"

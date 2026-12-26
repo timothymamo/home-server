@@ -16,10 +16,15 @@
 #   Then, before anything is copied, check every exception: its path relative, without . or .. or an empty
 #   component; its owner and group a number or a name; its mode one or more comma-separated clauses, each
 #   matching ^[ugo]+=[rwX]*$, none whose who-part holds o granting w (so no octal, a, +, -, s or t).
+#   Refuse a source or target that is /, or either inside the other. Set the target itself to
+#   root:BACKUP_RESTORE_GROUP, 0750, then refuse an exception whose path in the source is, or passes through, a
+#   symlink, does not exist, or whose realpath is not below the source: all before anything is copied.
 #   2. rsync --archive --no-devices --no-specials from the source into the target (no device node, socket or
-#      FIFO is created), then reset the target itself to root:BACKUP_RESTORE_GROUP, 0750.
-#   Refuse an exception whose path in the target is, or passes through, a symlink, does not exist, or whose
-#   realpath is not below the target: before any owner changes.
+#      FIFO is created), then reset the target itself to root:BACKUP_RESTORE_GROUP, 0750. The same exception
+#      check again, on the target, before any owner changes.
+#   From the copy on, a run that stops before the end (an error, a refusal, a signal) sets the target itself back
+#   to root:BACKUP_RESTORE_GROUP 0750, clears setuid and setgid on every regular file and group and other write
+#   on every file and folder, so no mode of the snapshot that grants more is left behind.
 #   3. find -P <target> -mindepth 1 -exec chown -h OWNER:GROUP {} +: no symlink is followed.
 #   4. Every folder 2750, group and other write taken from every file.
 #   5. The exceptions in their order: find -P <path> -exec chown -h, and their mode with find -P ... chmod on
@@ -179,38 +184,80 @@ fi
 if ! target="$(realpath -e -- "${BACKUP_RESTORE_TARGET}")" || [ ! -d "${target}" ]; then
   die "the target ${BACKUP_RESTORE_TARGET} is not a folder"
 fi
+if [ "${src}" = / ]; then
+  die "the source ${source_arg} is /"
+fi
 if [ "${target}" = / ]; then
   die "the target is /"
 fi
-case "${src}/" in "${target}"/*) die "the source ${src} is inside the target ${target}" ;; esac
-case "${target}/" in "${src}"/*) die "the target ${target} is inside the source ${src}" ;; esac
+# Each side with its one trailing / (none doubled, so / itself would be inside everything).
+case "${src%/}/" in "${target%/}/"*) die "the source ${src} is inside the target ${target}" ;; esac
+case "${target%/}/" in "${src%/}/"*) die "the target ${target} is inside the source ${src}" ;; esac
+
+# Each exception's path in a tree (the source before the copy, the target after it): no symlink on the way, it
+# exists, and it resolves below the tree.
+check_exception_paths() {
+  local tree=$1 i path walked component resolved
+  local -a components
+  for i in "${!exception_paths[@]}"; do
+    path="${exception_paths[$i]}"
+    walked="${tree}"
+    IFS=/ read -r -a components <<<"${path}"
+    for component in "${components[@]}"; do
+      walked="${walked}/${component}"
+      if [ -L "${walked}" ]; then
+        die "the exception path ${path} is or passes through a symlink (${walked}): nothing of it is changed"
+      fi
+    done
+    if [ ! -e "${tree}/${path}" ]; then
+      die "the exception path ${path} does not exist in ${tree}"
+    fi
+    resolved="$(realpath -e -- "${tree}/${path}")"
+    case "${resolved}" in
+      "${tree%/}/"*) ;;
+      *) die "the exception path ${path} resolves to ${resolved}, outside ${tree}" ;;
+    esac
+  done
+}
+
+# The target itself, closed before anything is copied into it (rsync then gives it the source's mode, which
+# the steps below and on_exit set back).
+lock_target() {
+  chown -h -- "0:${BACKUP_RESTORE_GROUP}" "${target}"
+  chmod -- 0750 "${target}"
+}
+
+# A restore that stops once the copy has started (an error, a failed check, a signal) leaves no mode of the
+# snapshot that grants more than the restore would: the target root:GROUP 0750, no setuid or setgid on a
+# regular file, and no group or other write on a file or folder. Owners are left as copied.
+copy_started=""
+on_exit() {
+  local status=$1
+  trap - EXIT
+  if [ "${status}" -ne 0 ] && [ -n "${copy_started}" ]; then
+    log "the restore stopped after the copy began: closing the modes below ${target}"
+    lock_target || status=1
+    find -P "${target}" -mindepth 1 -type f -perm /6000 -exec chmod -- ug-s {} + || status=1
+    find -P "${target}" -mindepth 1 \( -type d -o -type f \) -perm /0022 -exec chmod -- go-w {} + || status=1
+  fi
+  exit "${status}"
+}
+
+lock_target
+check_exception_paths "${src}"
 
 # 2. The copy, then the target itself.
+trap 'on_exit $?' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+copy_started=yes
 log "copying ${src}/ into ${target}/"
 rsync --archive --numeric-ids --no-devices --no-specials -- "${src}/" "${target}/"
-chown -h -- "0:${BACKUP_RESTORE_GROUP}" "${target}"
-chmod -- 0750 "${target}"
+lock_target
 
-# Each exception's path: no symlink on the way, and resolving below the target.
-for i in "${!exception_paths[@]}"; do
-  path="${exception_paths[$i]}"
-  walked="${target}"
-  IFS=/ read -r -a components <<<"${path}"
-  for component in "${components[@]}"; do
-    walked="${walked}/${component}"
-    if [ -L "${walked}" ]; then
-      die "the exception path ${path} is or passes through a symlink (${walked}): nothing of it is changed"
-    fi
-  done
-  if [ ! -e "${target}/${path}" ]; then
-    die "the exception path ${path} does not exist in ${target}"
-  fi
-  resolved="$(realpath -e -- "${target}/${path}")"
-  case "${resolved}" in
-    "${target}"/*) ;;
-    *) die "the exception path ${path} resolves to ${resolved}, outside ${target}" ;;
-  esac
-done
+# The exceptions' paths again, as copied: the target may have held a symlink of its own.
+check_exception_paths "${target}"
 
 # 3. The owners, never following a symlink.
 log "setting the owner ${BACKUP_RESTORE_OWNER}:${BACKUP_RESTORE_GROUP} below ${target}"

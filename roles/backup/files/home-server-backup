@@ -198,8 +198,19 @@ esac
 if [ "${dest}" = "${mount}" ]; then
   die "the destination ${BACKUP_DESTINATION} is the share's mount point ${mount} itself"
 fi
-if ! dest_fs="$(findmnt -n -o TARGET -T "${dest}")" || [ "${dest_fs}" != "${mount}" ]; then
+# On the host the share's mount point is a systemd automount: an autofs file system with the cifs mount stacked
+# on it once accessed. mountpoint -q above is true for the autofs alone, so the real guard is realpath -e (which
+# triggers the mount) and this check. findmnt -T prints every file system mounted at the path's mount point, in
+# mount order (util-linux 2.41: the autofs, then the cifs), so a plain -T gives two lines; -f -d backward gives
+# the last mounted one, the top of the stack, whose type must not be autofs. A tmpfs in the molecule scenario
+# cannot stack an autofs, so the maintainer checks findmnt -T /mnt/nas/backup/<folder> once on the host at the
+# cut-over (PRD #15, Decisions).
+if ! dest_fs="$(findmnt -n -f -d backward -o TARGET -T "${dest}")" || [ "${dest_fs}" != "${mount}" ]; then
   die "the destination ${dest} is on ${dest_fs:-an unknown file system}, not on the share mounted at ${mount}"
+fi
+if ! dest_fstype="$(findmnt -n -f -d backward -o FSTYPE -T "${dest}")" || [ -z "${dest_fstype}" ] ||
+  [ "${dest_fstype}" = autofs ]; then
+  die "the share at ${mount} is not mounted (${dest_fstype:-no file system}): only its automount is"
 fi
 if [ ! -d "${dest}" ]; then
   die "the destination ${dest} is not a folder"
@@ -209,11 +220,15 @@ fi
 if ! src="$(realpath -e -- "${BACKUP_SOURCE}")" || [ ! -d "${src}" ]; then
   die "the source ${BACKUP_SOURCE} is not a folder"
 fi
+if [ "${src}" = / ]; then
+  die "the source ${BACKUP_SOURCE} is /"
+fi
 if [ -z "$(find "${src}" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
   die "the source ${src} is empty: nothing to back up, and an rsync --delete would empty the NAS's copy"
 fi
-case "${src}/" in "${dest}"/*) die "the source ${src} is inside the destination ${dest}" ;; esac
-case "${dest}/" in "${src}"/*) die "the destination ${dest} is inside the source ${src}" ;; esac
+# Each side with its one trailing / (none doubled, so / itself would be inside everything).
+case "${src%/}/" in "${dest%/}/"*) die "the source ${src} is inside the destination ${dest}" ;; esac
+case "${dest%/}/" in "${src%/}/"*) die "the destination ${dest} is inside the source ${src}" ;; esac
 
 if [ -n "${log_file}" ]; then
   find "${log_dir}" -mindepth 1 -maxdepth 1 -type f -name 'backup-*.log' \

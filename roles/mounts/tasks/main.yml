@@ -200,9 +200,11 @@
   vars:
     mounts_share: "{{ mounts_unit }}"
     # systemd-escape --path for the paths the checks allow: the leading / dropped, each - written \x2d, each /
-    # then a -. A folded scalar, so YAML leaves the backslashes alone and Jinja's '\\x2d' is the text \x2d.
+    # then a -. The \x2d comes from a variable, a YAML single-quoted string that keeps its one backslash: a
+    # backslash in a Jinja string literal came out doubled in the unit's name.
+    mounts_unit_dash: '\x2d'
     mounts_unit_name: >-
-      {{ mounts_unit.path[1:] | replace('-', '\\x2d') | replace('/', '-') }}
+      {{ mounts_unit.path[1:] | replace('-', mounts_unit_dash) | replace('/', '-') }}
     mounts_managed_options:
       - credentials=/etc/home-server/smb-credentials
       - "uid={{ mounts_unit.uid }}"
@@ -226,7 +228,7 @@
   ansible.builtin.systemd_service:
     # The unit's name as the template task's mounts_unit_name gives it.
     name: >-
-      {{ mounts_share.path[1:] | replace('-', '\\x2d') | replace('/', '-') }}.automount
+      {{ mounts_share.path[1:] | replace('-', mounts_unit_dash) | replace('/', '-') }}.automount
     enabled: true
     state: started
     daemon_reload: "{{ mounts_units is changed }}"
@@ -234,4 +236,6 @@
   loop_control:
     loop_var: mounts_share
     label: "{{ mounts_share.path }}"
+  vars:
+    mounts_unit_dash: '\x2d'
   when: mounts_systemd.stat.exists and mounts_systemd.stat.isdir

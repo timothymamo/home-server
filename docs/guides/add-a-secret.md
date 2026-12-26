@@ -18,7 +18,10 @@ introduces encrypted content of its own, and every other commit of it that chang
 yours and signed too, but for a clean merge (one that brings a version of `main`'s, or your branch's own, in
 unchanged over a side that had not changed the file): so neither a rollback nor the replay of a value you
 have since replaced gets through. A merge of `main` into your branch stays clean when `main` later changes an
-encrypted file; only a merge that resolves a conflict in an encrypted file must be your own signed commit.
+encrypted file your branch did not change. A merge of a file both sides changed (a conflict resolved, or an
+automatic merge such as disjoint edits to `.sops.yaml` or a comment in a `*.sops.yaml`) must be your own
+signed commit, made locally with `git commit -S`, never with GitHub's "Update branch": once pushed, such a
+merge fails the check for good, since it stays in the branch's commits.
 
 ## Name it
 

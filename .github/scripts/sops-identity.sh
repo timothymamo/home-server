@@ -41,9 +41,9 @@
 #   the net diff still counts the file whenever the head differs from the base tip and a merge base, which
 #   requires the maintainer to have opened the pull request. Merging such a head into main (three-way, from
 #   the version the two share) keeps main's own later version, so the stale one is never brought back.
-#   What it costs: nothing for a merge of the base, old or new; a merge that takes the pull request's side of
-#   a file both sides changed (a conflict resolved, by hand or on GitHub) must be the maintainer's own signed
-#   commit.
+#   What it costs: nothing for a merge of the base, old or new; a merge that changes a file both sides
+#   changed (a conflict resolved, by hand or on GitHub, or a conflict-free blend) must be the maintainer's own
+#   signed commit.
 #   What remains: a verified commit of the maintainer's that changes an encrypted path counts as theirs
 #   wherever it came from, so an old one merged in from outside main (another branch, a fork) still passes.
 # - The API lists at most 250 commits of a pull request, and 3000 files: a pull request past either fails

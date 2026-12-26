@@ -4,10 +4,10 @@ name: Encrypted files author
 # changes .sops.yaml or an encrypted file (a rename and a deletion count) fails unless the maintainer opened it
 # and signed every commit of it that introduces encrypted content of its own, and every other commit of it that
 # changes an encrypted file is the maintainer's and signed too, but for a clean merge (the base tip's version,
-# a forward merge of main, or one side's version taken unchanged): so neither a rollback nor a replay of a
-# superseded value gets through. A pull request that changes none passes.
-# .github/scripts/sops-identity.sh holds the rules, and its header the full statement and the reasons. The job "Encrypted files author (base)" is a required status
-# check on main.
+# a forward merge of main, or one side's version taken unchanged over a side that left the file as every merge
+# base had it): so neither a rollback nor a replay of a superseded value gets through. A pull request that
+# changes none passes. .github/scripts/sops-identity.sh holds the rules, and its header the full statement and
+# the reasons. The job "Encrypted files author (base)" is a required status check on main.
 #
 # pull_request_target, never pull_request: GitHub reads this workflow from the base branch, never from the pull
 # request, so for every pull request into main the job's steps and the script that runs come from main. A pull

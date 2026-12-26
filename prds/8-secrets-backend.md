@@ -62,8 +62,10 @@ change and rotate one; the agents and the tests never need the backend.
     commits that introduce content alone let through (round-1 audit, B1). A merge of `main` ("Update branch")
     stays clean after `main` changes one of its encrypted files (a forward merge of the base, round-2 review):
     it takes a version `main` itself held over a side that had not changed the file, so it brings no value
-    to `main`, and merging the head into `main` keeps `main`'s later version. The cost: a merge that resolves
-    a conflict in an encrypted file must be the maintainer's own signed commit. What remains: a verified commit
+    to `main`, and merging the head into `main` keeps `main`'s later version. The cost: a merge that changes
+    a file both sides changed (a conflict resolved, or two edits git combines without a conflict, such as
+    disjoint edits to `.sops.yaml` or a comment in a `*.sops.yaml`) must be the maintainer's own signed
+    commit. What remains: a verified commit
     of the maintainer's counts as theirs wherever it came from, so an old one merged in from outside `main`
     (another branch, a fork) still passes.
   - GitHub signs with web-flow every commit it creates for any user ("Update branch", "Resolve conflicts", the

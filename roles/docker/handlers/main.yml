@@ -1,0 +1,9 @@
+---
+# Restarting Docker restarts the containers (no live-restore): it runs only when daemon.json, the drop-in or a
+# package changed, and only where systemd runs.
+- name: Restart Docker
+  ansible.builtin.systemd_service:
+    name: docker.service
+    state: restarted
+    daemon_reload: true
+  when: docker_systemd.stat.exists and docker_systemd.stat.isdir

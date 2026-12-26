@@ -1,0 +1,3 @@
+#!/bin/sh
+# Made-up fixture standing in for the pinned sops binary in the bootstrap scenario.
+exit 0

@@ -50,6 +50,29 @@
       ],
     },
     {
+      // bootstrap/bootstrap.sh pins the host's sops by version and by the SHA-256 of its linux amd64 and arm64
+      // binaries: one PR moves the three together. Every host bootstrapped later installs the new release; a
+      // host already bootstrapped keeps its sops until the maintainer reinstalls it.
+      description: 'sops, the host\'s: version and digests together',
+      matchDepNames: ['getsops/sops'],
+      groupName: '{{depName}}',
+      prBodyNotes: [
+        '**Before merging:** every `digestVersion` of `bootstrap/bootstrap.sh` must equal the new version, and each digest must equal the one in the release\'s `sops-<version>.checksums.txt` for its asset. Read the release notes for changes to the age key source and the encrypted file format.',
+      ],
+    },
+    {
+      // A digest update keeps the tag: the release asset behind an existing tag was replaced. Never automerged.
+      description: 'sops: a release asset changed under an existing tag',
+      matchDepNames: ['getsops/sops'],
+      matchUpdateTypes: ['digest'],
+      groupName: 'replaced sops release asset',
+      addLabels: ['security-review'],
+      automerge: false,
+      prBodyNotes: [
+        '**Security review required. Do not merge without investigation.** The asset of an existing sops release tag changed: the new digest is not a new version. Find out from the upstream project why the asset was replaced before merging.',
+      ],
+    },
+    {
       // tools/requirements.txt: ansible-core, ansible-lint, yamllint and molecule with every dependency, each
       // pinned by version and hashes. The VM installs its own copy of the list, which agents-host moves.
       // bootstrap/requirements-host.txt, the host's ansible-core, is the same packages' subset
@@ -110,9 +133,10 @@
       // hashing each asset when there is none), takes the same asset's digest from the new release, and
       // updates digestVersion and the digest together. In a workflow the digest is a YAML value
       // (KEY: "<digest>").
-      description: 'SHA-256 digests of GitHub release assets in dev/*.sh and the workflows',
+      // bootstrap/bootstrap.sh pins sops the same way.
+      description: 'SHA-256 digests of GitHub release assets in dev/*.sh, bootstrap/bootstrap.sh and the workflows',
       customType: 'regex',
-      managerFilePatterns: ['/^dev/[^/]+\\.sh$/', '/^\\.github/workflows/[^/]+\\.ya?ml$/'],
+      managerFilePatterns: ['/^dev/[^/]+\\.sh$/', '/^bootstrap/bootstrap\\.sh$/', '/^\\.github/workflows/[^/]+\\.ya?ml$/'],
       matchStrings: [
         '# renovate: datasource=(?<datasource>github-release-attachments) depName=(?<depName>\\S+) digestVersion=(?<currentValue>\\S+)\\s+[A-Za-z_][A-Za-z0-9_]*="(?<currentDigest>[a-f0-9]{64})"',
         '# renovate: datasource=(?<datasource>github-release-attachments) depName=(?<depName>\\S+) digestVersion=(?<currentValue>\\S+)\\s+[A-Za-z_][A-Za-z0-9_-]*:\\s*"(?<currentDigest>[a-f0-9]{64})"',
@@ -125,7 +149,7 @@
       // driver-opts): the tag and the digest are updated together.
       description: 'Versions annotated with "# renovate: datasource=... depName=..." on the line above',
       customType: 'regex',
-      managerFilePatterns: ['/^dev/[^/]+\\.sh$/', '/^\\.github/workflows/[^/]+\\.ya?ml$/'],
+      managerFilePatterns: ['/^dev/[^/]+\\.sh$/', '/^bootstrap/bootstrap\\.sh$/', '/^\\.github/workflows/[^/]+\\.ya?ml$/'],
       matchStrings: [
         '# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: versioning=(?<versioning>\\S+))?\\s+[A-Za-z_][A-Za-z0-9_]*="(?<currentValue>[^"\\s]+)"',
         '# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: versioning=(?<versioning>\\S+))?\\s+[A-Za-z_][A-Za-z0-9_-]*:\\s*(?:image=[^\\s:]+:)?"?(?<currentValue>[^"\\s@]+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?"?',

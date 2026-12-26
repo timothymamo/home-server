@@ -1,0 +1,34 @@
+name: Encrypted values
+
+# The secrets backend's first check (prds/8-secrets-backend.md, ADR 0012): every value in every *.sops.yaml git
+# tracks is encrypted, with sops's metadata present and no plain value. .github/scripts/sops-encrypted-values.sh
+# holds the rules; the maintainer's pre-commit hook runs the same script on what is staged
+# (docs/guides/add-a-secret.md). The job "Encrypted values" is a required status check on main.
+#
+# pull_request, so a pull request's own files are what is checked, and push to main, so main is checked as it
+# lands. The job reads the files' text alone: no key, no sops, no secret, no decryption. No paths: filter: a
+# required check that never reports blocks its pull request for good.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  encrypted-values:
+    name: Encrypted values
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every value in every encrypted file is encrypted
+        run: .github/scripts/sops-encrypted-values.sh

@@ -1,0 +1,131 @@
+---
+# One --pull age-key case for bootstrap.sh's second step: run a good first step, then either remove the age key
+# (missing) or widen its mode to 0644, clear the stub logs and run --pull; the script must refuse before
+# systemd-run, name /etc/home-server/age.key and what to fix, and leave the logs empty. Called in a loop from
+# converge.yml with bootstrap_pull_key_case set.
+- name: Clean the pull key case's home-server paths
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/home-server
+    - /var/lib/home-server
+    - /opt/home-server
+    - /run/home-server
+    - /usr/local/bin/sops
+  changed_when: false
+
+- name: Create the configuration directory for the pull key case
+  ansible.builtin.file:
+    path: /etc/home-server
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  changed_when: false
+
+- name: Seed a valid age identity for the pull key case
+  ansible.builtin.copy:
+    content: |
+      # created: 2000-01-01T00:00:00Z
+      # public key: age1examplepublickeyexample
+      AGE-SECRET-KEY-PLACEHOLDER
+    dest: /etc/home-server/age.key
+    owner: root
+    group: root
+    mode: "0400"
+  changed_when: false
+
+- name: Create the pull key case's results directory
+  ansible.builtin.file:
+    path: "{{ bootstrap_results_dir }}/{{ bootstrap_pull_key_case.name }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  changed_when: false
+
+- name: Run the bootstrap script's first step for the pull key case
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ bootstrap_test_dir }}/bootstrap.sh"
+  environment:
+    PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+  changed_when: false
+
+- name: Remove the age key before the missing-key --pull run
+  ansible.builtin.file:
+    path: /etc/home-server/age.key
+    state: absent
+  when: bootstrap_pull_key_case.kind == 'missing'
+  changed_when: false
+
+- name: Widen the age key's mode before the bad-mode --pull run
+  ansible.builtin.file:
+    path: /etc/home-server/age.key
+    owner: root
+    group: root
+    mode: "0644"
+  when: bootstrap_pull_key_case.kind == 'mode'
+  changed_when: false
+
+- name: Clear the stub's logs before the pull key --pull run
+  ansible.builtin.copy:
+    content: ""
+    dest: "{{ bootstrap_log_dir }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - cmd.log
+    - systemd-run.log
+    - systemd-run.marker
+    - ansible-pull.log
+  changed_when: false
+
+- name: Run the bootstrap script with --pull for the pull key case
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      - --pull
+  environment:
+    PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+  register: bootstrap_pull_key_run
+  changed_when: false
+  failed_when: false
+
+- name: Save the pull key case run's exit code
+  ansible.builtin.copy:
+    content: "{{ bootstrap_pull_key_run.rc }}"
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_pull_key_case.name }}/rc"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Save the pull key case run's output
+  ansible.builtin.copy:
+    content: "{{ (bootstrap_pull_key_run.stdout ~ bootstrap_pull_key_run.stderr) | trim }}"
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_pull_key_case.name }}/out"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Snapshot the pull key case run's stub logs
+  ansible.builtin.slurp:
+    src: "{{ bootstrap_log_dir }}/{{ item }}"
+  loop:
+    - systemd-run.log
+    - ansible-pull.log
+  register: bootstrap_pull_key_log_snapshots
+  changed_when: false
+
+- name: Save the pull key case run's stub logs
+  ansible.builtin.copy:
+    content: "{{ item.content | b64decode }}"
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_pull_key_case.name }}/{{ item.item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ bootstrap_pull_key_log_snapshots.results }}"

@@ -1,0 +1,68 @@
+name: Encrypted files author
+
+# The secrets backend's second check (prds/8-secrets-backend.md, CI acceptance criteria): a pull request that
+# changes .sops.yaml or an encrypted file (a rename and a deletion count) fails unless the maintainer opened it
+# and signed every commit of it that touches one, with one narrow exception for a merge GitHub made for the
+# maintainer that brings a parent's version in unchanged. A pull request that touches none passes.
+# .github/scripts/sops-identity.sh holds the rules. The job "Encrypted files author (base)" is a required status
+# check on main.
+#
+# pull_request_target, never pull_request: GitHub reads this workflow from the base branch, never from the pull
+# request, so for every pull request into main the job's steps and the script that runs come from main. A pull
+# request that changes this file or the script is still checked by main's copies.
+#
+# types: alone, and no branches:, branches-ignore:, paths: or paths-ignore: filter: a required check that never
+# reports blocks its pull request for good. A push moves the head (synchronize), and retargeting the base branch
+# is an edited event.
+#
+# Why pull_request_target is safe here: the job executes the base branch's code only. The checkout has no ref:
+# and no repository:, so it is the base branch's tip. The pull request's commits are then fetched as git
+# objects, which the script reads with git diff-tree and git rev-parse, and no step checks them out, switches
+# to them or builds them. The token reads contents and pull requests only, and is not persisted in .git/config.
+# The job references no secret (the token is the job's own), no environment and no cache. Every value that
+# comes from the pull request reaches the shell through env: only, never interpolated into run:, and the
+# script checks each before use (a number, a full SHA).
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+# Keyed on the pull request's number: under pull_request_target github.ref is the base branch, which every pull
+# request shares.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  sops-identity:
+    name: Encrypted files author (base)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # No ref: and no repository: under pull_request_target this is the base branch's commit. fetch-depth: 0
+      # brings the history the pull request's commits' parents are in.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # The pull request's head under refs/remotes/pull/head, as objects only: never checked out.
+      - name: Fetch the pull request's commits as objects, never checked out
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if ! [[ "${PR_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
+            echo >&2 "sops-identity: the pull request number is not a number: the check fails"
+            exit 1
+          fi
+          git fetch --no-tags --no-recurse-submodules origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pull/head"
+      - name: Only the maintainer changes encrypted files, in signed commits
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: .github/scripts/sops-identity.sh

@@ -1,0 +1,153 @@
+---
+# One non-regular /etc/home-server/age.key case: seed the path as a symlink or a directory, apply the pull role
+# in a block/rescue (so converge succeeds and records the refusal), stat the path and the symlink target before
+# and after the refused run, then restore the regular age key; the result is recorded in
+# pull_age_key_kind_results under the case name. Called in a loop from converge.yml with pull_age_key_kind_case
+# set.
+- name: Initialize the age key kind case facts
+  ansible.builtin.set_fact:
+    pull_age_key_case_rejected: false
+    pull_age_key_case_failed_task: ""
+    pull_age_key_case_error: ""
+    pull_age_key_case_after_state: ""
+    pull_age_key_target_before_content: ""
+    pull_age_key_target_after_content: ""
+
+- name: Remove any existing age key path before seeding the age key kind case
+  ansible.builtin.file:
+    path: /etc/home-server/age.key
+    state: absent
+  changed_when: false
+
+- name: Create the symlink target for the symlink age key case
+  ansible.builtin.copy:
+    content: "AGE-SECRET-KEY-PLACEHOLDER\n"
+    dest: "{{ pull_age_key_target }}"
+    owner: root
+    group: root
+    mode: "0400"
+  when: pull_age_key_kind_case.kind == 'symlink'
+  changed_when: false
+
+- name: Slurp the symlink target before the symlink age key case run
+  ansible.builtin.slurp:
+    src: "{{ pull_age_key_target }}"
+  register: pull_age_key_target_before
+  when: pull_age_key_kind_case.kind == 'symlink'
+
+- name: Record the symlink target content before the refused run
+  ansible.builtin.set_fact:
+    pull_age_key_target_before_content: "{{ pull_age_key_target_before.content }}"
+  when: pull_age_key_kind_case.kind == 'symlink'
+
+- name: Seed a symlink at /etc/home-server/age.key for the symlink age key case
+  ansible.builtin.file:
+    src: "{{ pull_age_key_target }}"
+    dest: /etc/home-server/age.key
+    state: link
+    force: true
+  when: pull_age_key_kind_case.kind == 'symlink'
+  changed_when: false
+
+- name: Seed a directory at /etc/home-server/age.key for the directory age key case
+  ansible.builtin.file:
+    path: /etc/home-server/age.key
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  when: pull_age_key_kind_case.kind == 'directory'
+  changed_when: false
+
+- name: Stat the seeded age key path before the refused pull role run
+  ansible.builtin.stat:
+    path: /etc/home-server/age.key
+    follow: false
+    get_checksum: false
+  register: pull_age_key_case_before
+  changed_when: false
+
+- name: Record the seeded age key path state before the refused pull role run
+  ansible.builtin.set_fact:
+    pull_age_key_case_before_state: >-
+      {{ pull_age_key_case_before.stat.exists }}
+      {{ pull_age_key_case_before.stat.isreg | default(false) }}
+      {{ pull_age_key_case_before.stat.isdir | default(false) }}
+      {{ pull_age_key_case_before.stat.islnk | default(false) }}
+      {{ pull_age_key_case_before.stat.uid | default(-1) }}
+      {{ pull_age_key_case_before.stat.gid | default(-1) }}
+      {{ pull_age_key_case_before.stat.mode | default('') }}
+
+- name: Check the pull role against the seeded age key path
+  block:
+    - name: Apply the pull role with the non-regular age key path
+      ansible.builtin.include_role:
+        name: pull
+
+    - name: Record that the pull role accepted the seeded age key path
+      ansible.builtin.set_fact:
+        pull_age_key_case_rejected: false
+  rescue:
+    - name: Record that the pull role rejected the seeded age key path and its message
+      ansible.builtin.set_fact:
+        pull_age_key_case_rejected: true
+        pull_age_key_case_failed_task: "{{ ansible_failed_task.name }}"
+        pull_age_key_case_error: "{{ ansible_failed_result.msg | default('') }}"
+
+    - name: Stat the seeded age key path after the refused pull role run
+      ansible.builtin.stat:
+        path: /etc/home-server/age.key
+        follow: false
+        get_checksum: false
+      register: pull_age_key_case_after
+      changed_when: false
+
+    - name: Record the seeded age key path state after the refused pull role run
+      ansible.builtin.set_fact:
+        pull_age_key_case_after_state: >-
+          {{ pull_age_key_case_after.stat.exists }}
+          {{ pull_age_key_case_after.stat.isreg | default(false) }}
+          {{ pull_age_key_case_after.stat.isdir | default(false) }}
+          {{ pull_age_key_case_after.stat.islnk | default(false) }}
+          {{ pull_age_key_case_after.stat.uid | default(-1) }}
+          {{ pull_age_key_case_after.stat.gid | default(-1) }}
+          {{ pull_age_key_case_after.stat.mode | default('') }}
+
+    - name: Slurp the symlink target after the refused pull role run
+      ansible.builtin.slurp:
+        src: "{{ pull_age_key_target }}"
+      register: pull_age_key_target_after
+      when: pull_age_key_kind_case.kind == 'symlink'
+
+    - name: Record the symlink target content after the refused run
+      ansible.builtin.set_fact:
+        pull_age_key_target_after_content: "{{ pull_age_key_target_after.content }}"
+      when: pull_age_key_kind_case.kind == 'symlink'
+  always:
+    - name: Remove the seeded age key path after the age key kind case run
+      ansible.builtin.file:
+        path: /etc/home-server/age.key
+        state: absent
+      changed_when: false
+
+    - name: Restore the regular age key after the age key kind case run
+      ansible.builtin.copy:
+        content: "AGE-SECRET-KEY-PLACEHOLDER\n"
+        dest: /etc/home-server/age.key
+        owner: root
+        group: root
+        mode: "0400"
+      changed_when: false
+
+- name: Record the age key kind case result
+  ansible.builtin.set_fact:
+    pull_age_key_kind_results: >-
+      {{ pull_age_key_kind_results | default({})
+         | combine({pull_age_key_kind_case.name: {
+              'rejected': pull_age_key_case_rejected | default(false) | bool,
+              'failed_task': pull_age_key_case_failed_task | default(''),
+              'error': pull_age_key_case_error | default(''),
+              'unchanged': (pull_age_key_case_before_state == pull_age_key_case_after_state),
+              'target_unchanged':
+                (pull_age_key_kind_case.kind != 'symlink')
+                or (pull_age_key_target_before_content == pull_age_key_target_after_content)}}) }}

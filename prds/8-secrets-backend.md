@@ -20,7 +20,7 @@ change and rotate one; the agents and the tests never need the backend.
 | | In scope | Out of scope |
 |---|---|---|
 | SOPS and age | `community.sops` in `requirements.yml`, the vars plugin enabled in `ansible.cfg`, the variable names of the roles built before it (#5 and #6; the admin password hash is the first secret) in `inventories/example/`, since #7 and every later PRD name their own; `bootstrap.sh`'s key step: it uses `/etc/home-server/age.key` when the maintainer has copied it there, streamed over `ssh` (a reinstall, [install guide](../docs/guides/install-debian.md#copy-the-age-identity)), checking owner root and mode `0400` and never overwriting it, or else generates the host's age identity (post-quantum if the pinned `sops` accepts it, else X25519), prints its public key and stops; installing `age` and a pinned `sops`; CLAUDE.md's "Never commit real data" rule reworded for encrypted values ([ADR 0015](../docs/adr/0015-keep-the-real-host-values-with-the-secrets.md)); by the maintainer, in commits of their own: `.sops.yaml` with the recipients and `inventories/home/host_vars/homeserver/secrets.sops.yaml` with the values | Encrypting the stacks' secrets (each stack's PRD names its own; the maintainer encrypts them); 1Password (rejected in ADR 0012) |
-| CI | A workflow under `.github/workflows/` (a later `.github` change, in this PRD's wiring milestone) with two checks made required on `main`: every value in every `*.sops.yaml` is encrypted; a PR that changes `.sops.yaml` or a `*.sops.yaml` fails unless the maintainer opened it and signed every commit that touches one (the one exception: a web-flow merge commit by the maintainer that brings `main`'s version of each encrypted file in unchanged), checked from the base branch's copy of the workflow. The workflow file added to CODEOWNERS. The guide recommends a pre-commit hook on the maintainer's machine running the same encrypted-values check | Checks on the maintainer's machine beyond that hook |
+| CI | A workflow under `.github/workflows/` (a later `.github` change, in this PRD's wiring milestone) with two checks made required on `main`: every value in every `*.sops.yaml` is encrypted; a PR that changes `.sops.yaml` or a `*.sops.yaml` fails unless the maintainer opened it and signed every commit that adds encrypted content of its own (a clean merge of `main`, which brings `main`'s version of each encrypted file in unchanged, adds none), checked from the base branch's copy of the workflow. The workflow file added to CODEOWNERS. The guide recommends a pre-commit hook on the maintainer's machine running the same encrypted-values check | Checks on the maintainer's machine beyond that hook |
 | Guides and bootstrap | The [Add a secret](../docs/guides/add-a-secret.md) guide made exact; the bootstrap guide's key step, including the copy of a new identity in 1Password (A6); `bootstrap.sh --pull` running its first run through `systemd-run` with `SOPS_AGE_KEY_FILE` | Rotating the agents' own secrets ([ADR 0006](../docs/adr/0006-keep-the-host-secrets-for-one-command-and-the-1password-token-out-of-what-it-starts.md)) |
 
 ## Acceptance criteria
@@ -40,38 +40,53 @@ change and rotate one; the agents and the tests never need the backend.
     pull-requests: read`, no secret referenced, and every value that comes from the PR (file names, branch,
     title) passed to `run:` through `env:`, never by `${{ }}` inside `run:`.
   - It trusts only what a pusher cannot forge, never a commit's author name or email (set by whoever pushes):
-    the PR's author (`pull_request.user.login`) is the maintainer, and every commit that touches an encrypted
-    file is signed with `verification.verified: true` and resolving to the maintainer's account.
-  - The web-flow exception is narrow. GitHub signs with web-flow every commit it creates for any user ("Update
-    branch", "Resolve conflicts", the web editor, the contents API), so a web-flow signature alone proves
-    nothing about who wrote the content. A web-flow commit that touches an encrypted file passes only if both
-    hold: (1) its author resolves to the maintainer's account, and (2) it is a merge commit whose tree, for
-    every encrypted file, equals that file's blob in one of its parents (it brings `main`'s version in
-    unchanged, adding no content of its own). The alternative is to drop the exception: the maintainer rebases
-    such a branch locally and signs the result.
+    the PR's author (`pull_request.user.login`) is the maintainer, and every commit that introduces encrypted
+    content is signed with `verification.verified: true` and resolving to the maintainer's account.
+  - A PR touches an encrypted file when its file list (the net diff against `main`) names one, or when any of
+    its commits introduces encrypted content: a path whose blob differs from that path's blob in every parent
+    (a root commit: any path; a commit of one parent: any change). A merge that takes each encrypted file
+    unchanged from one of its parents (a clean merge of `main`, local or GitHub's "Update branch", whoever made
+    it) introduces nothing and is not checked. A rollback merge, which brings an older version in from one
+    parent, introduces nothing either: the net-diff gate is what stops it, since the file list then names the
+    file.
+  - GitHub signs with web-flow every commit it creates for any user ("Update branch", "Resolve conflicts", the
+    web editor, the contents API), so a web-flow signature proves nothing about who wrote the content, and a
+    web-flow commit's `author.login` is only the account GitHub maps the commit's author e-mail to, which a
+    pusher sets: advisory. A web-flow commit that introduces encrypted content fails, whoever its author: the
+    maintainer makes such a commit locally and signs it.
   - The maintainer's commits that touch an encrypted file are signed (`git commit -S`, with a key registered on
     their GitHub account): the check fails an unsigned one.
   - The check lists the PR's commits through the API, which returns at most 250: a PR with more fails closed,
     never checked in part. A rename or a deletion of an encrypted file counts as touching it.
   - An option to weigh: a ruleset that lets only the maintainer create branches under one prefix, and the
     check requires encrypted-file PRs to come from that prefix.
-- [ ] Then a web-flow commit by the agents' account ("Update branch" or a conflict
-  resolution on GitHub) that touches an encrypted file fails the identity check.
+  - [x] The two scripts' rules, as far as tests without GitHub prove them: `make scripts-test` (part of
+    `make check`, so CI runs it) runs `.github/scripts/tests/sops-encrypted-values-test.sh` and
+    `sops-identity-test.sh` on scratch repositories, the identity test with a fake `gh` that applies the
+    script's own `--jq`. The required checks on `main` and the test PR from the agents' account stay the
+    maintainer's, and so does this criterion's box.
+- [ ] Then a web-flow commit by the agents' account that introduces encrypted content (a conflict resolution
+  on GitHub, or any commit that adds content of its own) fails the identity check, while a clean "Update
+  branch", which brings `main`'s blob in unchanged, passes. Why not the stricter rule: the project merges
+  `origin/main` into a PR's branch and never rebases, so failing every commit that touches an encrypted file
+  would block every agent PR open when a secret changes on `main`. The script tests
+  (`.github/scripts/tests/sops-identity-test.sh`, `make scripts-test`) prove the clean merge, local and
+  web-flow, and a local merge that adds content; a web-flow commit that adds content has no case of its own.
 - [ ] Given D17(a), then the ruleset's only bypass is the maintainer's account in the mode "for
   pull requests only", and the guide has the maintainer merge an encrypted-value PR on GitHub only once its
   checks pass.
-- [ ] Given the `pull` scenario, then both pull services set `Environment=SOPS_AGE_KEY_FILE=/etc/home-server/age.key`
+- [x] Given the `pull` scenario, then both pull services set `Environment=SOPS_AGE_KEY_FILE=/etc/home-server/age.key`
   (a path, never the key), and `/etc/home-server` is root-owned, mode `0700`, and
   `/etc/home-server/age.key`, when present, root-owned, mode `0400`.
-- [ ] Given the `site` scenario, then it still converges with plain made-up values and no backend.
-- [ ] Given `bootstrap.sh`, then: when `/etc/home-server/age.key` exists (copied by the maintainer), the script checks it
+- [x] Given the `site` scenario, then it still converges with plain made-up values and no backend.
+- [x] Given `bootstrap.sh`, then: when `/etc/home-server/age.key` exists (copied by the maintainer), the script checks it
   is a regular file owned by root, mode `0400`, in `/etc/home-server` (root, `0700`), fails with a message
   saying what to fix when it is not, and never overwrites it; when it does not exist, the script generates
   the identity under `umask 077` with mode `0400`, owner root, prints the public key and stops before any
   `ansible-pull`; it never reads a key from the terminal or its arguments; and `--pull` runs the first run
   through `systemd-run --wait --pipe --collect` with `-p Environment=SOPS_AGE_KEY_FILE=/etc/home-server/age.key`,
   under the pull services' lock.
-- [ ] Then the bootstrap guide ([Bootstrap a host](../docs/guides/bootstrap-a-host.md)) and the
+- [x] Then the bootstrap guide ([Bootstrap a host](../docs/guides/bootstrap-a-host.md)) and the
   [Add a secret](../docs/guides/add-a-secret.md) guide's key section have the step that backs up a newly
   generated host identity (A6): right after `bootstrap.sh` prints the public key and stops, and before the
   maintainer registers that key in `.sops.yaml`, the maintainer stores a copy of the private key in
@@ -79,7 +94,7 @@ change and rotate one; the agents and the tests never need the backend.
   clipboard or written to a file on the way; and then confirms that the copy in 1Password matches the host's
   public key (`age-keygen -y` on the copy, read back the same way, prints the key `bootstrap.sh` printed).
   `bootstrap.sh` itself never sends the key anywhere: the copy is the maintainer's step.
-- [ ] Then the plan notes which `sops` release is pinned and whether it accepts age's
+- [x] Then the plan notes which `sops` release is pinned and whether it accepts age's
   post-quantum recipients, and the identity type follows from it.
 - [ ] The maintainer's apply: an `ansible-pull` run on the host sets the admin user's password hash from the
   backend, and `journalctl -u home-server-pull` shows no secret value.
@@ -111,6 +126,20 @@ change and rotate one; the agents and the tests never need the backend.
     [secrets page](../docs/design/secrets.md#secrets) states the rule. A reinstall streams that copy back
     ([install guide](../docs/guides/install-debian.md#copy-the-age-identity)), so without it a reinstall
     would need a new identity and every encrypted file re-encrypted to it.
+- **The pinned `sops` and the identity type (wiring milestone, 2026-12-25):** `bootstrap.sh` pins `sops`
+  [v3.13.3](https://github.com/getsops/sops/releases/tag/v3.13.3), the current release, by version and by the
+  SHA-256 of its `linux.amd64` and `linux.arm64` binaries (the release's `sops-v3.13.3.checksums.txt`),
+  Renovate moving the three together. That release accepts age's post-quantum hybrid recipients: it builds on
+  `filippo.io/age` v1.3.1 ([go.mod](https://github.com/getsops/sops/blob/v3.13.3/go.mod)), and its age key
+  source parses an `age1pq1...` recipient with `age.ParseHybridRecipient`
+  ([age/keysource.go](https://github.com/getsops/sops/blob/v3.13.3/age/keysource.go)), as every release from
+  v3.12.0 does (v3.11.0 does not). But the identity is generated on the host with Debian 13's `age`, which is
+  1.2.1 in trixie ([sources.debian.org](https://sources.debian.org/src/age/); 1.3.2 and 1.4.0 are only in
+  forky and sid), and `age-keygen -pq` arrived with age 1.3.0
+  ([release](https://github.com/FiloSottile/age/releases/tag/v1.3.0)). So the host's identity is **X25519**,
+  generated with `age-keygen -o`; a post-quantum identity would need an age newer than Debian 13 ships. When
+  Debian's stable `age` reaches 1.3, a new identity can be post-quantum, and the recipients rotated to it
+  ([Add a secret](../docs/guides/add-a-secret.md#add-or-replace-a-recipient)).
 - `SOPS_AGE_KEY_FILE` keeps the key out of environments and command lines, not out of reach of a task running
   as root; review of what reaches `main` remains the control.
 - The maintainer alone creates the key, edits `.sops.yaml` and the encrypted files, in commits of their own

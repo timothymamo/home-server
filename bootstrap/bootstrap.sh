@@ -3,8 +3,9 @@
 # maintainer runs it, as root, on the host, after checking it against their own clone; never piped from the
 # network into a shell.
 #
-#   bash /root/bootstrap.sh                      first step: install git, python3-venv, the pinned ansible-core
-#                                                and the collections, write /etc/home-server/pull.env, and stop
+#   bash /root/bootstrap.sh                      first step: install git, python3-venv, age, the pinned sops and
+#                                                ansible-core and the collections, check or generate the host's
+#                                                age identity, write /etc/home-server/pull.env, and stop
 #   bash /root/bootstrap.sh --pull               second step: the first ansible-pull run, in the foreground
 #   bash /root/bootstrap.sh --pull --host-only   second step of a reinstall: the host play only (no Docker, no
 #                                                stack) and the restore-pending marker, until the restore is done
@@ -14,9 +15,13 @@
 # identity the same way they do: by its path, SOPS_AGE_KEY_FILE, never the key in an environment or on a
 # command line.
 #
-# The host's age identity, /etc/home-server/age.key, is never read, written or overwritten here: the secrets
-# backend (#8) adds that step. A new host identity is backed up as a copy in the maintainer's 1Password (the
-# bootstrap guide says how, without the key passing through a terminal or a file).
+# The host's age identity, /etc/home-server/age.key (the secrets backend, #8): when it is there (the
+# maintainer's copy of a reinstall), it must be a regular file of root's, mode 0400, in /etc/home-server
+# (root's, mode 0700); the script refuses anything else, naming what to fix, and never changes or overwrites
+# it. When it is not (a new host), the first step generates it with age-keygen under umask 077, makes it mode
+# 0400 and prints its public key. The script never reads a key from the terminal, its standard input or its
+# arguments, and never sends the key anywhere: the backup copy in the maintainer's 1Password is the
+# maintainer's step (the bootstrap guide says how, without the key passing through a terminal or a file).
 set -euo pipefail
 # Every grep, regex, od and bracket range below runs in the C locale, whatever the caller's (sudo keeps LANG, and
 # the installer sets en_US.UTF-8): there a range like A-Z is the ASCII bytes it names, and nothing else. The
@@ -42,6 +47,18 @@ readonly checkout="${state_dir}/checkout"
 readonly opt_dir="/opt/home-server"
 readonly venv="${opt_dir}/venv"
 readonly collections="${opt_dir}/collections"
+readonly sops_bin="/usr/local/bin/sops"
+
+# sops, from its GitHub release (the secrets backend, #8): the version, and the SHA-256 of the binary for each
+# architecture the host may have, from the release's sops-<version>.checksums.txt. Renovate moves the three
+# together (.github/renovate.json5). The PRD records why this release, and why the host's identity is X25519.
+# renovate: datasource=github-releases depName=getsops/sops
+sops_version="v3.13.3"
+# renovate: datasource=github-release-attachments depName=getsops/sops digestVersion=v3.13.3
+sops_sha256_linux_amd64="e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b"
+# renovate: datasource=github-release-attachments depName=getsops/sops digestVersion=v3.13.3
+sops_sha256_linux_arm64="53b0abacd38ef1b12a66d6c100956691b9cefce018d91f81e73ddf7438b94d77"
+readonly sops_version sops_sha256_linux_amd64 sops_sha256_linux_arm64
 
 die() {
   echo "bootstrap.sh: $*" >&2
@@ -55,8 +72,9 @@ say() {
 usage() {
   cat <<'EOF'
 Usage, as root on the host:
-  bash /root/bootstrap.sh                      first step: install git, python3-venv, the pinned ansible-core
-                                               and the collections, write /etc/home-server/pull.env, and stop
+  bash /root/bootstrap.sh                      first step: install git, python3-venv, age, the pinned sops and
+                                               ansible-core and the collections, check or generate the host's
+                                               age identity, write /etc/home-server/pull.env, and stop
   bash /root/bootstrap.sh --pull               second step: the first ansible-pull run, in the foreground
   bash /root/bootstrap.sh --pull --host-only   second step of a reinstall: the host play only (no Docker, no
                                                stack) and the restore-pending marker, until the restore is done
@@ -203,20 +221,142 @@ check_pull_env() {
   done <"${pull_env}"
 }
 
-# The first step: the tools, the pinned ansible-core and collections, and pull.env.
+# Checks /etc/home-server when it is there, with or without a key in it: a folder, not a symbolic link or
+# anything else, owned by root with mode 0700. Then the host's age identity when there is one (the maintainer's
+# copy of a reinstall, or one a first step generated): a regular file, not a symlink or anything else, owned by
+# root:root with mode 0400. Refuses anything else with a message naming the path and what to fix, and changes
+# nothing: neither the key nor the folder, so the maintainer sees what was wrong. Runs before any command does.
+# Reads metadata only, never the key.
+check_age_key() {
+  local meta owner group mode
+  if [ ! -e "${config_dir}" ] && [ ! -L "${config_dir}" ]; then
+    return 0
+  fi
+  if [ -L "${config_dir}" ] || [ ! -d "${config_dir}" ]; then
+    die "${config_dir} must be a folder owned by root with mode 0700, not a symbolic link or a file:" \
+      "correct it, then run this again (nothing was changed)"
+  fi
+  meta="$(stat -c '%u %a' -- "${config_dir}")" || die "cannot read ${config_dir}"
+  read -r owner mode <<<"${meta}"
+  if [ "${owner}" != 0 ] || [ "${mode}" != 700 ]; then
+    die "${config_dir} is owned by uid ${owner} with mode ${mode}: it must be owned by root with mode 0700" \
+      "(chown root:root ${config_dir}; chmod 0700 ${config_dir}), then run this again" \
+      "(nothing was changed)"
+  fi
+  if [ ! -e "${age_key}" ] && [ ! -L "${age_key}" ]; then
+    return 0
+  fi
+  if [ -L "${age_key}" ]; then
+    die "${age_key} is a symbolic link: it must be a regular file holding the host's age identity, owned by" \
+      "root with mode 0400; replace the link with the file itself, then run this again"
+  fi
+  if [ ! -f "${age_key}" ]; then
+    die "${age_key} is not a regular file: it must be a regular file holding the host's age identity, owned" \
+      "by root with mode 0400; replace it with the file, then run this again"
+  fi
+  meta="$(stat -c '%u %g %a' -- "${age_key}")" || die "cannot read ${age_key}'s owner and mode"
+  read -r owner group mode <<<"${meta}"
+  if [ "${owner}" != 0 ] || [ "${group}" != 0 ]; then
+    die "${age_key} is owned by uid:gid ${owner}:${group}: it must be owned by root" \
+      "(chown root:root ${age_key}), then run this again"
+  fi
+  if [ "${mode}" != 400 ]; then
+    die "${age_key} has mode ${mode}: it must have mode 0400 (chmod 0400 ${age_key}), then run this again"
+  fi
+}
+
+# Refuses /usr/local/bin/sops when it is there and is not a regular file: a directory, a symbolic link (never
+# followed, whatever it points at) or anything else. Why: install_sops would keep or replace what is there, and
+# mv onto a directory moves the download into it and reports success. Runs before any command does, and
+# changes nothing.
+check_sops_bin() {
+  if [ -L "${sops_bin}" ]; then
+    die "${sops_bin} is a symbolic link: it must be the sops binary itself, a regular file; remove the link" \
+      "(rm ${sops_bin}), then run this again, which installs the pinned sops there"
+  fi
+  if [ -e "${sops_bin}" ] && [ ! -f "${sops_bin}" ]; then
+    die "${sops_bin} is not a regular file (a directory or another kind of file): it must be the sops binary;" \
+      "move it out of the way, then run this again, which installs the pinned sops there"
+  fi
+}
+
+# Installs sops from its GitHub release, the version and SHA-256 pinned above for the host's architecture: the
+# download is checked with sha256sum -c before it is installed, and one that does not match is removed and
+# installs nothing. A sops already installed that matches the pin is kept.
+install_sops() {
+  local machine arch sha tmp url
+  machine="$(uname -m)"
+  case "${machine}" in
+    x86_64 | amd64)
+      arch=amd64
+      sha="${sops_sha256_linux_amd64}"
+      ;;
+    aarch64 | arm64)
+      arch=arm64
+      sha="${sops_sha256_linux_arm64}"
+      ;;
+    *) die "no sops binary is pinned for this machine's architecture (${machine}): only amd64 and arm64" ;;
+  esac
+  check_sops_bin
+  if [ -f "${sops_bin}" ] && [ ! -L "${sops_bin}" ] &&
+    printf '%s  %s\n' "${sha}" "${sops_bin}" | sha256sum -c --strict --status - 2>/dev/null; then
+    say "sops ${sops_version} is installed at ${sops_bin}"
+    return 0
+  fi
+  url="https://github.com/getsops/sops/releases/download/${sops_version}/sops-${sops_version}.linux.${arch}"
+  say "installing sops ${sops_version} into ${sops_bin} from ${url}, checked against its pinned SHA-256"
+  # A fixed name beside the target, in a folder only root writes to: removed first, so the download never
+  # writes through a file or link left there, and moved into place only once checked.
+  tmp="${sops_bin}.download"
+  rm -f "${tmp}"
+  if ! curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --connect-timeout 20 --max-time 300 -o "${tmp}" "${url}"; then
+    rm -f "${tmp}"
+    die "cannot download sops ${sops_version}: nothing installed"
+  fi
+  if ! printf '%s  %s\n' "${sha}" "${tmp}" | sha256sum -c --strict -; then
+    rm -f "${tmp}"
+    die "the downloaded sops ${sops_version} does not match its pinned SHA-256: nothing installed"
+  fi
+  chown root:root "${tmp}"
+  chmod 0755 "${tmp}"
+  mv -f "${tmp}" "${sops_bin}"
+}
+
+# Generates the host's age identity when there is none (a new host): age-keygen writes it under the script's
+# umask 077, so it is never readable by anyone but root, and it is then made read-only. X25519: Debian 13's age
+# (1.2.1) has no post-quantum identities (prds/8-secrets-backend.md). Nothing is read from standard input.
+new_identity=0
+generate_age_key() {
+  if [ -e "${age_key}" ] || [ -L "${age_key}" ]; then
+    say "${age_key} is there: checked (root, mode 0400) and left as it is"
+    return 0
+  fi
+  say "no age identity at ${age_key}: generating the host's identity there"
+  age-keygen -o "${age_key}" </dev/null
+  chown root:root "${age_key}"
+  chmod 0400 "${age_key}"
+  new_identity=1
+}
+
+# The first step: the tools, the pinned ansible-core and collections, the age identity, and pull.env.
 prepare() {
   check_pull_env
+  check_age_key
+  check_sops_bin
 
-  say "installing git and python3-venv"
+  say "installing git, python3-venv, curl and age"
   # apt and dpkg keep the caller's umask: under 077 the packages' maintainer scripts (the CA bundle, ldconfig's
   # cache, Python bytecode) would write root-only files, so apt-get alone runs under 022.
   (
     umask 022
     DEBIAN_FRONTEND=noninteractive apt-get update
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git python3-venv ca-certificates
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      git python3-venv ca-certificates curl age
   )
+  install_sops
 
   install -d -o root -g root -m 0700 "${config_dir}"
+  generate_age_key
   install -d -o root -g root -m 0755 "${state_dir}"
   install -d -o root -g root -m 0700 "${checkout}"
   install -d -o root -g root -m 0755 "${opt_dir}"
@@ -252,14 +392,6 @@ prepare() {
   install -d -o root -g root -m 0755 "${collections}"
   LC_ALL=C.UTF-8 "${venv}/bin/ansible-galaxy" collection install -r "${checkout}/requirements.yml" -p "${collections}"
 
-  # The age identity: never read, written or overwritten here (#8 adds the key step).
-  if [ -e "${age_key}" ]; then
-    say "${age_key} is there: left as it is"
-  else
-    say "no age identity at ${age_key}: this version does not create one (#8 adds the key step);" \
-      "a new host identity must be backed up as a copy in your 1Password (docs/guides/bootstrap-a-host.md)"
-  fi
-
   # pull.env: the repository always; the ref and the playbook only where the file has none, so a pin or a
   # reinstall's host playbook set there is kept.
   set_env_value HOME_SERVER_REPO "${repo_url}"
@@ -270,8 +402,30 @@ prepare() {
     set_env_value HOME_SERVER_PLAYBOOK "${default_playbook}"
   fi
   say "wrote ${pull_env}; stopping before any ansible-pull run."
-  say "next: with a new age identity, register it (docs/guides/bootstrap-a-host.md, step 6);" \
-    "then run: bash $0 --pull   (a reinstall: bash $0 --pull --host-only)"
+  if [ "${new_identity}" -eq 1 ]; then
+    say "the host's new age identity is in ${age_key}; its public key:"
+    print_public_key ||
+      die "cannot find the public key in ${age_key}'s comment; it is printed above (Public key: ...)"
+    say "next (docs/guides/bootstrap-a-host.md, step 6): store a copy of it in your 1Password, streamed over" \
+      "ssh, and check the copy; then register this public key in .sops.yaml, re-encrypt and merge;" \
+      "then run: bash $0 --pull"
+  else
+    # A rerun (a first step that stopped part way, or a reinstall with the maintainer's copy): the key is kept,
+    # and its public key and step 6 are repeated, since the first run's output may be gone.
+    say "the host's age identity in ${age_key} is kept; its public key:"
+    print_public_key ||
+      say "(${age_key} has no '# public key:' comment line; the key is left as it is)"
+    say "next: if this public key is not yet in .sops.yaml (a new host; docs/guides/bootstrap-a-host.md," \
+      "step 6): store a copy of the identity in your 1Password, streamed over ssh, and check the copy; then" \
+      "register the public key in .sops.yaml, re-encrypt and merge; then run: bash $0 --pull." \
+      "A reinstall whose key is registered already: bash $0 --pull --host-only"
+  fi
+}
+
+# Prints the host's public key alone, from the comment line age-keygen writes above the key: the key line is
+# never printed or read into the shell. Fails when there is no such line.
+print_public_key() {
+  LC_ALL=C grep -a -m 1 -E '^# public key: age1[0-9a-z]+$' "${age_key}" | cut -d' ' -f4
 }
 
 # The second step: the first ansible-pull run, as a transient unit with the pull services' properties.
@@ -287,6 +441,12 @@ first_pull() {
         "or add the line by hand, then run this again"
     fi
   done
+  # The run decrypts with the host's identity: it must be there, as the first step checks it.
+  if [ ! -e "${age_key}" ] && [ ! -L "${age_key}" ]; then
+    die "no age identity at ${age_key}: run the first step (bash $0), which generates it, and register its" \
+      "public key in .sops.yaml first (docs/guides/bootstrap-a-host.md, step 6)"
+  fi
+  check_age_key
 
   if [ "${host_only}" -eq 1 ]; then
     # Both before the run starts: the run, and every timer run after it, applies the host play alone, and the

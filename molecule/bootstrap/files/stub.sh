@@ -101,7 +101,8 @@ if [ "${name}" = "git" ]; then
   exit 0
 fi
 
-# curl and wget: serve the requirements fixtures, or a harmless placeholder for any other download.
+# curl and wget: serve the requirements fixtures or the sops fixture, or a harmless placeholder for any other
+# download.
 if [ "${name}" = "curl" ] || [ "${name}" = "wget" ]; then
   out=""
   url=""
@@ -132,6 +133,9 @@ if [ "${name}" = "curl" ] || [ "${name}" = "wget" ]; then
       *requirements.yml)
         cp "${fixtures}/requirements.yml" "${out}"
         ;;
+      *sops*|*SOPS*)
+        cp "${fixtures}/sops" "${out}"
+        ;;
       *)
         printf '%s\n' '#!/bin/sh' 'exit 0' > "${out}"
         ;;
@@ -144,6 +148,9 @@ if [ "${name}" = "curl" ] || [ "${name}" = "wget" ]; then
       *requirements.yml)
         cat "${fixtures}/requirements.yml"
         ;;
+      *sops*|*SOPS*)
+        cat "${fixtures}/sops"
+        ;;
       *)
         printf '%s\n' '#!/bin/sh' 'exit 0'
         ;;
@@ -152,26 +159,46 @@ if [ "${name}" = "curl" ] || [ "${name}" = "wget" ]; then
   exit 0
 fi
 
-# sha256sum -c: accept the script's pinned checksum; a plain hash prints zeros.
+# sha256sum -c: accept the script's pinned checksum, unless BOOTSTRAP_TEST_BAD_CHECKSUM=1, which simulates a
+# download whose checksum does not match; a plain hash prints zeros (or a mismatch with that setting).
 if [ "${name}" = "sha256sum" ]; then
-  if [ "${1:-}" = "-c" ] || [ "${1:-}" = "--check" ]; then
+  bad_checksum="${BOOTSTRAP_TEST_BAD_CHECKSUM:-0}"
+  check=0
+  for arg in "$@"; do
+    case "${arg}" in
+      -c|--check) check=1 ;;
+    esac
+  done
+  if [ "${check}" -eq 1 ]; then
     cat >/dev/null 2>&1 || true
+    if [ "${bad_checksum}" = "1" ]; then
+      printf '%s\n' "stub: FAILED"
+      exit 1
+    fi
     printf '%s\n' "stub: OK"
     exit 0
   fi
   for arg in "$@"; do
     case "${arg}" in
       -*) ;;
-      *) printf '%064d  %s\n' 0 "${arg}" ;;
+      *)
+        if [ "${bad_checksum}" = "1" ]; then
+          printf '%064d  %s\n' 1 "${arg}"
+        else
+          printf '%064d  %s\n' 0 "${arg}"
+        fi
+        ;;
     esac
   done
   exit 0
 fi
 
-# age-keygen: a made-up identity if asked for one, so a script that creates a key still runs.
+# age-keygen: writes a made-up identity to -o's path (with the caller's umask, as the real tool does) and prints
+# a made-up public key, so a script that generates the host identity still runs.
 if [ "${name}" = "age-keygen" ]; then
   out=""
   want_out=0
+  derive=0
   for arg in "$@"; do
     if [ "${want_out}" -eq 1 ]; then
       out="${arg}"
@@ -180,13 +207,21 @@ if [ "${name}" = "age-keygen" ]; then
     fi
     case "${arg}" in
       -o|--output) want_out=1 ;;
+      -y) derive=1 ;;
     esac
   done
-  if [ -n "${out}" ]; then
-    printf '%s\n' 'AGE-SECRET-KEY-1CHANGEME' > "${out}"
-    chmod 0400 "${out}"
+  if [ "${derive}" -eq 1 ]; then
+    printf '%s\n' 'age1examplepublickeyexample'
+    exit 0
   fi
-  printf '%s\n' 'age1changeme'
+  if [ -n "${out}" ]; then
+    {
+      printf '%s\n' '# created: 2000-01-01T00:00:00Z'
+      printf '%s\n' '# public key: age1examplepublickeyexample'
+      printf '%s\n' 'AGE-SECRET-KEY-PLACEHOLDER'
+    } > "${out}"
+  fi
+  printf '%s\n' 'Public key: age1examplepublickeyexample' >&2
   exit 0
 fi
 

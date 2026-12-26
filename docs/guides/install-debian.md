@@ -218,10 +218,10 @@ The remote command first removes whatever is at `/dev/shm/age.key`, so it never 
 symlink left there. If any step fails, run `rm -f /dev/shm/age.key` on the host (or reboot it) before you
 try again.
 
-On a **new host**, skip this: there is no identity yet, and this version of `bootstrap.sh` creates none. The
-key step, which creates it and prints its public key for `.sops.yaml`, arrives with
-[#8](../../prds/8-secrets-backend.md); you then save a copy of the new identity in your 1Password as its
-backup, as [Bootstrap a host](bootstrap-a-host.md#steps) (step 6) says.
+On a **new host**, skip this: there is no identity yet. `bootstrap.sh` generates it and prints its public key
+for `.sops.yaml` ([#8](../../prds/8-secrets-backend.md)); you then save a copy of the new identity in your
+1Password as its backup and check it, before you register it, as [Bootstrap a host](bootstrap-a-host.md#steps)
+(step 6) says.
 
 ## 5. Run the bootstrap
 

@@ -113,6 +113,42 @@
         env_name: HOME_SERVER_REF
       - name: missing-repo
         env_name: HOME_SERVER_REPO
+    bootstrap_pull_key_cases:
+      - name: pull-no-key
+        kind: missing
+      - name: pull-key-mode
+        kind: mode
+    bootstrap_sops_cases:
+      - name: sops-install
+        bad_checksum: false
+      - name: bad-checksum
+        bad_checksum: true
+      - name: sops-directory
+        kind: directory
+        bad_checksum: false
+    bootstrap_invalid_key_cases:
+      - name: key-mode
+        kind: file
+        mode: "0644"
+      - name: key-directory
+        kind: directory
+      - name: key-symlink
+        kind: symlink
+      - name: key-owner
+        kind: file
+        mode: "0400"
+        owner: "65534"
+        group: "65534"
+      - name: config-dir-mode
+        kind: file
+        mode: "0400"
+        dir_mode: "0755"
+      - name: config-dir-symlink-no-key
+        kind: none
+        dir_kind: symlink
+      - name: config-dir-mode-no-key
+        kind: none
+        dir_mode: "0755"
     bootstrap_stub_commands:
       - apt-get
       - apt
@@ -149,6 +185,7 @@
         - "{{ bootstrap_results_dir }}/no-pull"
         - "{{ bootstrap_results_dir }}/no-key"
         - "{{ bootstrap_results_dir }}/no-key/modes"
+        - "{{ bootstrap_results_dir }}/key-rerun"
         - "{{ bootstrap_results_dir }}/tag-ref"
         - "{{ bootstrap_results_dir }}/short-ref"
         - "{{ bootstrap_results_dir }}/noncanonical-ref"
@@ -178,6 +215,14 @@
       loop:
         - /bootstrap/requirements-host.txt
         - /requirements.yml
+
+    - name: Copy the sops download fixture for the stub
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/sops"
+        dest: "{{ bootstrap_fixtures_dir }}/sops"
+        owner: root
+        group: root
+        mode: "0755"
 
     - name: Copy the test stub into the container
       ansible.builtin.copy:
@@ -362,6 +407,8 @@
           dest: age-key.sha256.before
         - content: "{{ bootstrap_age_after.stat.checksum }}"
           dest: age-key.sha256.after
+        - content: "{{ bootstrap_age_before.stat.mtime == bootstrap_age_after.stat.mtime }}"
+          dest: age-key.mtime.unchanged
 
     - name: Save whether the no-pull run created the restore-pending marker
       ansible.builtin.copy:
@@ -543,8 +590,9 @@
         mode: "0644"
       loop: "{{ bootstrap_pull_snapshots.results }}"
 
-    # --- A fresh host, no --pull and no age key: the first step creates the folders with root's modes and leaves
-    # /etc/home-server/age.key absent (#8 adds the key step). ---
+    # --- A fresh host, no --pull and no age key: the first step creates the folders with root's modes, generates
+    # the host's age identity under umask 077, prints its public key and stops before any ansible-pull. The script
+    # is given text on standard input, which must never be written to a file under /etc/home-server. ---
     - name: Start the no-key case with no home-server directories
       ansible.builtin.file:
         path: "{{ item }}"
@@ -566,6 +614,7 @@
       loop:
         - cmd.log
         - systemd-run.log
+        - systemd-run.marker
         - ansible-pull.log
       changed_when: false
 
@@ -574,9 +623,12 @@
         argv:
           - bash
           - "{{ bootstrap_test_dir }}/bootstrap.sh"
+        stdin: "AGE-SECRET-KEY-FROM-STDIN\n"
       environment:
         PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      register: bootstrap_nokey_run
       changed_when: false
+      failed_when: false
 
     - name: Check whether the no-key run created an age key
       ansible.builtin.stat:
@@ -591,19 +643,103 @@
         group: root
         mode: "0644"
 
-    - name: Snapshot the no-key run's command log
-      ansible.builtin.slurp:
-        src: "{{ bootstrap_log_dir }}/cmd.log"
-      register: bootstrap_nokey_cmd_log
-      changed_when: false
-
-    - name: Save the no-key run's command log
+    - name: Save the no-key run's exit code
       ansible.builtin.copy:
-        content: "{{ bootstrap_nokey_cmd_log.content | b64decode }}"
-        dest: "{{ bootstrap_results_dir }}/no-key/cmd.log"
+        content: "{{ bootstrap_nokey_run.rc }}"
+        dest: "{{ bootstrap_results_dir }}/no-key/rc"
         owner: root
         group: root
         mode: "0644"
+
+    - name: Save the no-key run's output
+      ansible.builtin.copy:
+        content: "{{ (bootstrap_nokey_run.stdout ~ bootstrap_nokey_run.stderr) | trim }}"
+        dest: "{{ bootstrap_results_dir }}/no-key/out"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Save the no-key run's age key stat
+      ansible.builtin.copy:
+        content: >-
+          {{ bootstrap_nokey_age.stat.exists }}
+          {{ bootstrap_nokey_age.stat.isreg | default(false) }}
+          {{ bootstrap_nokey_age.stat.isdir | default(false) }}
+          {{ bootstrap_nokey_age.stat.uid | default(-1) }}
+          {{ bootstrap_nokey_age.stat.gid | default(-1) }}
+          {{ bootstrap_nokey_age.stat.mode | default('') }}
+        dest: "{{ bootstrap_results_dir }}/no-key/age-key.stat"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Read the no-key run's generated age key when it exists
+      ansible.builtin.slurp:
+        src: /etc/home-server/age.key
+      register: bootstrap_nokey_age_content
+      when: bootstrap_nokey_age.stat.exists
+      failed_when: false
+
+    - name: Save the no-key run's generated age key content
+      ansible.builtin.copy:
+        content: >-
+          {{ (bootstrap_nokey_age_content.content | b64decode)
+             if (bootstrap_nokey_age_content.content is defined) else '' }}
+        dest: "{{ bootstrap_results_dir }}/no-key/age.key"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Find every file under /etc/home-server after the no-key run
+      ansible.builtin.find:
+        paths: /etc/home-server
+        recurse: true
+        file_type: file
+        hidden: true
+        patterns:
+          - "*"
+      register: bootstrap_nokey_files
+
+    - name: Read every file under /etc/home-server for the stdin text check
+      ansible.builtin.slurp:
+        src: "{{ item.path }}"
+      loop: "{{ bootstrap_nokey_files.files }}"
+      register: bootstrap_nokey_file_slurps
+      changed_when: false
+
+    - name: Record whether any file under /etc/home-server holds the stdin text
+      ansible.builtin.set_fact:
+        bootstrap_nokey_stdin_leaked: >-
+          {{ bootstrap_nokey_file_slurps.results
+             | map(attribute='content') | map('b64decode')
+             | select('search', 'AGE-SECRET-KEY-FROM-STDIN') | list | length > 0 }}
+
+    - name: Save whether any file under /etc/home-server holds the stdin text
+      ansible.builtin.copy:
+        content: "{{ bootstrap_nokey_stdin_leaked }}"
+        dest: "{{ bootstrap_results_dir }}/no-key/stdin-leaked"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Snapshot the no-key run's stub logs and command log
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - "{{ bootstrap_log_dir }}/cmd.log"
+        - "{{ bootstrap_log_dir }}/systemd-run.log"
+        - "{{ bootstrap_log_dir }}/ansible-pull.log"
+      register: bootstrap_nokey_log_snapshots
+      changed_when: false
+
+    - name: Save the no-key run's stub logs and command log
+      ansible.builtin.copy:
+        content: "{{ item.content | b64decode }}"
+        dest: "{{ bootstrap_results_dir }}/no-key/{{ item.item | basename }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ bootstrap_nokey_log_snapshots.results }}"
 
     - name: Stat the directories the no-key run created
       ansible.builtin.stat:
@@ -625,6 +761,100 @@
         group: root
         mode: "0644"
       loop: "{{ bootstrap_nokey_stats.results }}"
+
+    # --- A second first-step run when a valid identity is already there (the first step stopped part way): it
+    # keeps the key, prints its public key from the key file's comment and the step-6 reminder, and runs no pull.
+    - name: Start the key-rerun case with clean home-server directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/home-server
+        - /var/lib/home-server
+        - /opt/home-server
+        - /run/home-server
+        - /usr/local/bin/sops
+      changed_when: false
+
+    - name: Create the configuration directory for the key-rerun case
+      ansible.builtin.file:
+        path: /etc/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      changed_when: false
+
+    - name: Seed a valid age identity with its public key comment for the key-rerun case
+      ansible.builtin.copy:
+        content: |
+          # created: 2000-01-01T00:00:00Z
+          # public key: age1examplepublickeyexample
+          AGE-SECRET-KEY-PLACEHOLDER
+        dest: /etc/home-server/age.key
+        owner: root
+        group: root
+        mode: "0400"
+      changed_when: false
+
+    - name: Clear the stub's logs before the key-rerun run
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ bootstrap_log_dir }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - cmd.log
+        - systemd-run.log
+        - ansible-pull.log
+      changed_when: false
+
+    - name: Run the bootstrap script's first step with an existing age identity
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      register: bootstrap_key_rerun_run
+      changed_when: false
+      failed_when: false
+
+    - name: Save the key-rerun run's exit code
+      ansible.builtin.copy:
+        content: "{{ bootstrap_key_rerun_run.rc }}"
+        dest: "{{ bootstrap_results_dir }}/key-rerun/rc"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Save the key-rerun run's output
+      ansible.builtin.copy:
+        content: "{{ (bootstrap_key_rerun_run.stdout ~ bootstrap_key_rerun_run.stderr) | trim }}"
+        dest: "{{ bootstrap_results_dir }}/key-rerun/out"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Snapshot the key-rerun run's files
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /etc/home-server/age.key
+        - "{{ bootstrap_log_dir }}/systemd-run.log"
+        - "{{ bootstrap_log_dir }}/ansible-pull.log"
+      register: bootstrap_key_rerun_snapshots
+      changed_when: false
+
+    - name: Save the key-rerun run's files
+      ansible.builtin.copy:
+        content: "{{ item.content | b64decode }}"
+        dest: "{{ bootstrap_results_dir }}/key-rerun/{{ item.item | basename }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ bootstrap_key_rerun_snapshots.results }}"
 
     # --- A pre-seeded tag HOME_SERVER_REF: the script refuses it before any checkout or pull (D4). ---
     - name: Start the tag-ref case with clean home-server directories
@@ -1228,6 +1458,14 @@
         loop_var: bootstrap_missing_env_case
         label: "{{ bootstrap_missing_env_case.name }}"
 
+    # --- --pull with no age key or a key of mode 0644: refuses before systemd-run and names the path. ---
+    - name: Run each --pull age key case
+      ansible.builtin.include_tasks: tasks/pull_key_case.yml
+      loop: "{{ bootstrap_pull_key_cases }}"
+      loop_control:
+        loop_var: bootstrap_pull_key_case
+        label: "{{ bootstrap_pull_key_case.name }}"
+
     # --- An empty HOME_SERVER_REF in pull.env after a good first step: --pull refuses it before any command. ---
     - name: Start the empty-ref case with clean home-server directories
       ansible.builtin.file:
@@ -1419,3 +1657,27 @@
         group: root
         mode: "0644"
       loop: "{{ bootstrap_pinned_snapshots.results }}"
+
+    # --- The first step installs age and a checksum-verified sops binary from a download, and a download whose
+    # checksum does not match fails before /usr/local/bin/sops is installed. ---
+    - name: Run each sops install case
+      ansible.builtin.include_tasks: tasks/sops_case.yml
+      loop: "{{ bootstrap_sops_cases }}"
+      loop_control:
+        loop_var: bootstrap_sops_case
+        label: "{{ bootstrap_sops_case.name }}"
+
+    # --- An invalid /etc/home-server/age.key or configuration directory: the first step refuses it, names what
+    # to fix, leaves the age key and the directory unchanged and runs no pull. ---
+    - name: Run each invalid age key case
+      ansible.builtin.include_tasks: tasks/invalid_key_case.yml
+      loop: "{{ bootstrap_invalid_key_cases }}"
+      loop_control:
+        loop_var: bootstrap_invalid_key_case
+        label: "{{ bootstrap_invalid_key_case.name }}"
+
+    - name: Leave /usr/local/bin/sops absent so the next converge starts as a fresh container
+      ansible.builtin.file:
+        path: /usr/local/bin/sops
+        state: absent
+      changed_when: false

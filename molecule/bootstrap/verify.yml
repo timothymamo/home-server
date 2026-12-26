@@ -8,14 +8,27 @@
       - /opt/bootstrap-test/results/nonroot/out
       - /opt/bootstrap-test/results/nonroot/pull-env.exists
       - /opt/bootstrap-test/results/no-key/age-key.exists
+      - /opt/bootstrap-test/results/no-key/age-key.stat
+      - /opt/bootstrap-test/results/no-key/age.key
+      - /opt/bootstrap-test/results/no-key/rc
+      - /opt/bootstrap-test/results/no-key/out
+      - /opt/bootstrap-test/results/no-key/stdin-leaked
+      - /opt/bootstrap-test/results/no-key/systemd-run.log
+      - /opt/bootstrap-test/results/no-key/ansible-pull.log
       - /opt/bootstrap-test/results/no-key/modes/etc-home-server
       - /opt/bootstrap-test/results/no-key/modes/var-lib-home-server
       - /opt/bootstrap-test/results/no-key/modes/checkout
       - /opt/bootstrap-test/results/no-key/modes/opt-home-server
+      - /opt/bootstrap-test/results/key-rerun/rc
+      - /opt/bootstrap-test/results/key-rerun/out
+      - /opt/bootstrap-test/results/key-rerun/age.key
+      - /opt/bootstrap-test/results/key-rerun/systemd-run.log
+      - /opt/bootstrap-test/results/key-rerun/ansible-pull.log
       - /opt/bootstrap-test/results/no-pull/pull.env
       - /opt/bootstrap-test/results/no-pull/age.key
       - /opt/bootstrap-test/results/no-pull/age-key.sha256.before
       - /opt/bootstrap-test/results/no-pull/age-key.sha256.after
+      - /opt/bootstrap-test/results/no-pull/age-key.mtime.unchanged
       - /opt/bootstrap-test/results/no-pull/cmd.log
       - /opt/bootstrap-test/results/no-pull/systemd-run.log
       - /opt/bootstrap-test/results/no-pull/ansible-pull.log
@@ -118,6 +131,39 @@
         token: HOME_SERVER_REF
       - name: missing-repo
         token: HOME_SERVER_REPO
+    verify_pull_key_cases:
+      - name: pull-no-key
+        path_token: /etc/home-server/age.key
+        token_pattern: '(?i)first step'
+      - name: pull-key-mode
+        path_token: /etc/home-server/age.key
+        token_pattern: '(?i)(mode 0?644|chmod 0?400)'
+    verify_sops_cases:
+      - name: sops-install
+      - name: bad-checksum
+      - name: sops-directory
+    verify_invalid_key_cases:
+      - name: key-mode
+        path_token: /etc/home-server/age.key
+        token_pattern: '\b0?400\b'
+      - name: key-directory
+        path_token: /etc/home-server/age.key
+        token_pattern: '(?i)regular'
+      - name: key-symlink
+        path_token: /etc/home-server/age.key
+        token_pattern: '(?i)regular'
+      - name: key-owner
+        path_token: /etc/home-server/age.key
+        token_pattern: '(?i)\broot\b'
+      - name: config-dir-mode
+        path_token: /etc/home-server
+        token_pattern: '\b0?700\b'
+      - name: config-dir-symlink-no-key
+        path_token: /etc/home-server
+        token_pattern: '(?i)(symbolic link|not a folder)'
+      - name: config-dir-mode-no-key
+        path_token: /etc/home-server
+        token_pattern: '\b0?700\b'
   tasks:
     - name: Read the bootstrap scenario's snapshots
       ansible.builtin.slurp:
@@ -183,12 +229,25 @@
             verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/age-key.sha256.before']
             | trim ==
             verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/age-key.sha256.after'] | trim
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/age-key.mtime.unchanged']
+            | trim == 'True'
           - verify_bootstrap_files['/opt/bootstrap-test/results/no-pull/age.key'] == "changeme\n"
 
-    - name: Without an age key the script creates the root-only folders and no age key
+    - name: Without an age key the script creates the root-only folders and generates the age identity
       ansible.builtin.assert:
         that:
-          - verify_bootstrap_files['/opt/bootstrap-test/results/no-key/age-key.exists'] | trim == 'False'
+          - verify_bootstrap_files['/opt/bootstrap-test/results/no-key/age-key.exists'] | trim == 'True'
+          - (verify_bootstrap_files['/opt/bootstrap-test/results/no-key/rc'] | trim | int) == 0
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-key/age-key.stat'].split()
+            == ['True', 'True', 'False', '0', '0', '0400']
+          - >-
+            'AGE-SECRET-KEY-PLACEHOLDER' in
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-key/age.key']
+          - >-
+            'age1examplepublickeyexample' in
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-key/out']
           - >-
             verify_bootstrap_files['/opt/bootstrap-test/results/no-key/modes/etc-home-server'].split()
             == ['True', 'True', '0', '0', '0700']
@@ -201,6 +260,76 @@
           - >-
             verify_bootstrap_files['/opt/bootstrap-test/results/no-key/modes/opt-home-server'].split()
             == ['True', 'True', '0', '0', '0755']
+
+    - name: The no-key run's output never shows the private key
+      ansible.builtin.assert:
+        that:
+          - >-
+            'AGE-SECRET-KEY-PLACEHOLDER' not in
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-key/out']
+          - >-
+            'AGE-SECRET-KEY-' not in
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-key/out']
+        fail_msg: >-
+          bootstrap.sh must never print the private key or any AGE-SECRET-KEY- text to its output
+
+    - name: A repeated first step with an existing valid key prints its public key and the step-6 reminder
+      ansible.builtin.assert:
+        that:
+          - verify_bootstrap_files['/opt/bootstrap-test/results/key-rerun/rc'] | trim | int == 0
+          - >-
+            'age1examplepublickeyexample' in
+            verify_bootstrap_files['/opt/bootstrap-test/results/key-rerun/out']
+          - >-
+            '1Password' in
+            verify_bootstrap_files['/opt/bootstrap-test/results/key-rerun/out']
+          - >-
+            '.sops.yaml' in
+            verify_bootstrap_files['/opt/bootstrap-test/results/key-rerun/out']
+          - >-
+            '--pull' in
+            verify_bootstrap_files['/opt/bootstrap-test/results/key-rerun/out']
+          - >-
+            'AGE-SECRET-KEY-' not in
+            verify_bootstrap_files['/opt/bootstrap-test/results/key-rerun/out']
+          - verify_bootstrap_files['/opt/bootstrap-test/results/key-rerun/systemd-run.log'] | trim == ''
+          - verify_bootstrap_files['/opt/bootstrap-test/results/key-rerun/ansible-pull.log'] | trim == ''
+        fail_msg: >-
+          a second first-step run with an existing valid age identity must print the key's public key and the
+          step-6 reminder (back up to 1Password, register it in .sops.yaml, then run --pull), never the
+          private key
+
+    - name: The generated age key was written by age-keygen under umask 077 and stopped before any pull
+      ansible.builtin.assert:
+        that:
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/no-key/cmd.log']).splitlines()
+            | select('match', '^age-keygen ') | list | length > 0
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/no-key/cmd.log']).splitlines()
+            | select('match', '^age-keygen ')
+            | reject('search', '\\bumask=0077(?: |$)') | list | length == 0
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/no-key/cmd.log']).splitlines()
+            | select('match', '^age-keygen ')
+            | reject('search', '(?:-o|--output) /etc/home-server/age\\.key(?: |$)')
+            | list | length == 0
+          - verify_bootstrap_files['/opt/bootstrap-test/results/no-key/systemd-run.log'] | trim == ''
+          - verify_bootstrap_files['/opt/bootstrap-test/results/no-key/ansible-pull.log'] | trim == ''
+        fail_msg: >-
+          bootstrap.sh must generate /etc/home-server/age.key with age-keygen under umask 077 and stop before any
+          ansible-pull or systemd-run
+
+    - name: The script never reads an age key from its standard input
+      ansible.builtin.assert:
+        that:
+          - verify_bootstrap_files['/opt/bootstrap-test/results/no-key/stdin-leaked'] | trim == 'False'
+          - >-
+            'AGE-SECRET-KEY-FROM-STDIN' not in
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-key/out']
+        fail_msg: >-
+          bootstrap.sh must never read an age key from its standard input or write that text under
+          /etc/home-server
 
     - name: A tag HOME_SERVER_REF in pull.env is refused before any command runs (D4)
       ansible.builtin.assert:
@@ -546,6 +675,36 @@
       loop_control:
         label: "{{ item.name }}"
 
+    - name: Read the --pull age key case snapshots
+      ansible.builtin.slurp:
+        src: "/opt/bootstrap-test/results/{{ item.0 }}/{{ item.1 }}"
+      loop: >-
+        {{ verify_pull_key_cases | map(attribute='name') | list
+           | product(['rc', 'out', 'systemd-run.log', 'ansible-pull.log']) | list }}
+      register: verify_pull_key_slurps
+
+    - name: Build the map of --pull age key case contents
+      ansible.builtin.set_fact:
+        verify_pull_key_files: >-
+          {{ verify_pull_key_files | default({})
+             | combine({item.item.0 ~ '/' ~ item.item.1: item.content | b64decode}) }}
+      loop: "{{ verify_pull_key_slurps.results }}"
+
+    - name: --pull refuses a missing or wrongly permissioned age key before systemd-run, naming what to fix
+      ansible.builtin.assert:
+        that:
+          - (verify_pull_key_files[item.name ~ '/rc'] | trim | int) != 0
+          - item.path_token in verify_pull_key_files[item.name ~ '/out']
+          - verify_pull_key_files[item.name ~ '/out'] is search(item.token_pattern)
+          - verify_pull_key_files[item.name ~ '/systemd-run.log'] | trim == ''
+          - verify_pull_key_files[item.name ~ '/ansible-pull.log'] | trim == ''
+        fail_msg: >-
+          bootstrap.sh --pull must refuse the {{ item.name }} age key state before running systemd-run, name
+          /etc/home-server/age.key and what to fix, and run no ansible-pull
+      loop: "{{ verify_pull_key_cases }}"
+      loop_control:
+        label: "{{ item.name }}"
+
     - name: A pinned full SHA ref and the host playbook survive the first step and the SHA is checked out
       ansible.builtin.assert:
         that:
@@ -638,3 +797,107 @@
         - log: "{{ verify_bootstrap_files['/opt/bootstrap-test/results/host-only/systemd-run.log'] }}"
           args: >-
             {{ verify_bootstrap_files['/opt/bootstrap-test/results/host-only/systemd-run.log'].splitlines() }}
+
+    - name: Read each invalid key case's snapshots
+      ansible.builtin.slurp:
+        src: "/opt/bootstrap-test/results/{{ item.0 }}/{{ item.1 }}"
+      loop: >-
+        {{ verify_invalid_key_cases | map(attribute='name') | list
+           | product(['rc', 'out', 'age-key.before', 'age-key.after',
+                      'etc-home-server.before', 'etc-home-server.after',
+                      'cmd.log', 'systemd-run.log', 'ansible-pull.log']) | list }}
+      register: verify_invalid_key_slurps
+
+    - name: Build the map of invalid key case contents
+      ansible.builtin.set_fact:
+        verify_invalid_key_files: >-
+          {{ verify_invalid_key_files | default({})
+             | combine({item.item.0 ~ '/' ~ item.item.1: item.content | b64decode}) }}
+      loop: "{{ verify_invalid_key_slurps.results }}"
+
+    - name: Every invalid age key or configuration directory is refused, named, unchanged and runs no pull
+      ansible.builtin.assert:
+        that:
+          - (verify_invalid_key_files[item.name ~ '/rc'] | trim | int) != 0
+          - item.path_token in verify_invalid_key_files[item.name ~ '/out']
+          - verify_invalid_key_files[item.name ~ '/out'] is search(item.token_pattern)
+          - >-
+            verify_invalid_key_files[item.name ~ '/age-key.before'] | trim
+            == verify_invalid_key_files[item.name ~ '/age-key.after'] | trim
+          - >-
+            verify_invalid_key_files[item.name ~ '/etc-home-server.before'] | trim
+            == verify_invalid_key_files[item.name ~ '/etc-home-server.after'] | trim
+          - verify_invalid_key_files[item.name ~ '/cmd.log'] | trim == ''
+          - verify_invalid_key_files[item.name ~ '/systemd-run.log'] | trim == ''
+          - verify_invalid_key_files[item.name ~ '/ansible-pull.log'] | trim == ''
+        fail_msg: >-
+          bootstrap.sh must refuse the {{ item.name }} age key or /etc/home-server state before any command
+          runs, exit non-zero, name what to fix, leave the file and directory unchanged, and run no
+          ansible-pull or systemd-run
+      loop: "{{ verify_invalid_key_cases }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Read each sops install case's snapshots
+      ansible.builtin.slurp:
+        src: "/opt/bootstrap-test/results/{{ item.0 }}/{{ item.1 }}"
+      loop: >-
+        {{ verify_sops_cases | map(attribute='name') | list
+           | product(['rc', 'out', 'cmd.log', 'systemd-run.log', 'ansible-pull.log',
+                      'sops.exists', 'sops.stat']) | list }}
+      register: verify_sops_slurps
+
+    - name: Build the map of sops install case contents
+      ansible.builtin.set_fact:
+        verify_sops_files: >-
+          {{ verify_sops_files | default({})
+             | combine({item.item.0 ~ '/' ~ item.item.1: item.content | b64decode}) }}
+      loop: "{{ verify_sops_slurps.results }}"
+
+    - name: The first step installs age and a checksum-verified sops binary at /usr/local/bin/sops
+      ansible.builtin.assert:
+        that:
+          - verify_sops_files['sops-install/rc'] | trim | int == 0
+          - >-
+            verify_sops_files['sops-install/sops.stat'].split()
+            == ['True', 'True', '0', '0', '0755']
+          - >-
+            verify_sops_files['sops-install/cmd.log']
+            is search('(?m)^apt-get .*\\binstall\\b.*\\bage\\b')
+          - >-
+            verify_sops_files['sops-install/cmd.log']
+            is search('(?im)^(curl|wget) .*sops')
+          - verify_sops_files['sops-install/cmd.log'] is search('(?m)^sha256sum ')
+          - verify_sops_files['sops-install/systemd-run.log'] | trim == ''
+          - verify_sops_files['sops-install/ansible-pull.log'] | trim == ''
+        fail_msg: >-
+          bootstrap.sh must install age through apt and /usr/local/bin/sops (root, mode 0755) from a download
+          checked by sha256sum before installing it, and run no ansible-pull or systemd-run
+
+    - name: A sops download whose checksum does not match fails the first step and installs no sops
+      ansible.builtin.assert:
+        that:
+          - (verify_sops_files['bad-checksum/rc'] | trim | int) != 0
+          - verify_sops_files['bad-checksum/sops.exists'] | trim == 'False'
+          - >-
+            verify_sops_files['bad-checksum/cmd.log']
+            is search('(?im)^(curl|wget) .*sops')
+          - verify_sops_files['bad-checksum/cmd.log'] is search('(?m)^sha256sum ')
+          - verify_sops_files['bad-checksum/systemd-run.log'] | trim == ''
+          - verify_sops_files['bad-checksum/ansible-pull.log'] | trim == ''
+        fail_msg: >-
+          bootstrap.sh must fail when the downloaded sops binary's checksum does not match, install no
+          /usr/local/bin/sops, and run no ansible-pull or systemd-run
+
+    - name: A directory at /usr/local/bin/sops fails the first step and is named
+      ansible.builtin.assert:
+        that:
+          - (verify_sops_files['sops-directory/rc'] | trim | int) != 0
+          - >-
+            '/usr/local/bin/sops' in verify_sops_files['sops-directory/out']
+          - verify_sops_files['sops-directory/out'] is search('(?i)(directory|not a regular file)')
+          - verify_sops_files['sops-directory/systemd-run.log'] | trim == ''
+          - verify_sops_files['sops-directory/ansible-pull.log'] | trim == ''
+        fail_msg: >-
+          bootstrap.sh must fail when /usr/local/bin/sops is a directory, name the path and what to fix,
+          and never report the sops install as successful

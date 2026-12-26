@@ -2,8 +2,8 @@
 
 How the maintainer brings a freshly installed machine under management, so that it applies this repository to
 itself from then on. It starts where [Install Debian on the host](install-debian.md) ends. `bootstrap/bootstrap.sh`
-came with [#5](../../prds/5-bootstrap-and-ansible-pull.md); the key step (steps 4 and 6) is planned, and arrives
-with [#8](../../prds/8-secrets-backend.md). Only the maintainer does this, on the host; no agent runs it.
+came with [#5](../../prds/5-bootstrap-and-ansible-pull.md), and its key step (steps 4 and 6) with
+[#8](../../prds/8-secrets-backend.md). Only the maintainer does this, on the host; no agent runs it.
 
 ## Before you start
 
@@ -22,8 +22,10 @@ with [#8](../../prds/8-secrets-backend.md). Only the maintainer does this, on th
 - The host's age identity ([ADR 0012](../adr/0012-choose-the-secrets-backend-sops-and-age-or-1password.md)):
   on a reinstall, you have copied it from its backup to `/etc/home-server/age.key` with one copy, streamed
   over `ssh` into the host's memory ([install guide](install-debian.md#copy-the-age-identity)); on a new
-  host, there is none, and this version of the script creates none: the key step, which creates it and has
-  you keep a backup copy in your 1Password, arrives with [#8](../../prds/8-secrets-backend.md).
+  host, there is none: the script generates it (step 4), and you keep a backup copy in your 1Password
+  (step 6).
+- On your own machine: `op` (the 1Password CLI, signed in), `age` and the `sops` release
+  `bootstrap/bootstrap.sh` pins, for step 6 ([Add a secret](add-a-secret.md#your-own-machine)).
 - You have checked the host's SSH key fingerprint on its console before your first `ssh`
   ([install guide](install-debian.md#check-the-host-key-before-the-first-connection)).
 - For a reinstall of the existing host, the last backup on the NAS is recent, and you have taken a snapshot or
@@ -78,12 +80,15 @@ with [#8](../../prds/8-secrets-backend.md). Only the maintainer does this, on th
 
    The script refuses to run as anyone but root. `bash /root/bootstrap.sh --help` lists its three forms (and
    needs no root).
-3. The script installs `git` and `python3-venv`, clones the repository into ansible-pull's checkout
+3. The script installs `git`, `python3-venv`, `curl` and `age` with apt, and `sops` from its GitHub release,
+   pinned in the script by version and by the SHA-256 of the binary for the host's architecture, checked with
+   `sha256sum -c` before it becomes `/usr/local/bin/sops` (a download that does not match stops the script
+   and installs nothing). It clones the repository into ansible-pull's checkout
    (`/var/lib/home-server/checkout`, mode `0700`) at the ref `pull.env` pins, or `main`, creates
    `/opt/home-server/venv` with the ansible-core of `bootstrap/requirements-host.txt` (every package pinned by
    version and SHA-256, installed with `--require-hashes`: the same versions CI tests with), and installs the
-   collections of `requirements.yml` into `/opt/home-server/collections`. `age` and a pinned `sops` come with
-   the key step (#8). After the checkout it prints `installed commit: <sha>` (`git rev-parse HEAD` of the
+   collections of `requirements.yml` (`community.sops`, whose vars plugin decrypts the secrets on every run)
+   into `/opt/home-server/collections`. After the checkout it prints `installed commit: <sha>` (`git rev-parse HEAD` of the
    checkout): compare it with the commit you checked in your own clone in step 2. With `main` it can be a
    later commit; check that one the same way before you go on, in your clone:
 
@@ -96,34 +101,67 @@ with [#8](../../prds/8-secrets-backend.md). Only the maintainer does this, on th
    That printed commit covers only this first step. Step 7 (`--pull`) checks the ref out again: unpinned,
    it runs whatever `main` holds at that moment, not this commit.
 4. It sets `umask 077` before it writes anything, so no key file can ever exist with wider permissions. It
-   never reads, writes or overwrites `/etc/home-server/age.key`, never reads a key from the terminal or its
-   arguments, and never asks you to paste one. Planned with #8: if the file is there (your copy of a
-   reinstall), the script checks it is owned by root with mode `0400` and uses it; if not, it creates the
-   host's age identity and prints its **public** key. A new host identity is backed up as a copy in your
-   1Password (step 6).
+   never reads a key from the terminal or its arguments, never asks you to paste one, and never sends the key
+   anywhere.
+   Before it runs any command, it checks what is already there, and stops with a message naming the path and
+   what to fix if anything is wrong. It changes nothing it refuses: fix it yourself, then run it again.
+   - If `/etc/home-server` is there, with or without a key in it, it must be a folder (not a symlink or a
+     file) owned by root with mode `0700` (`chown root:root` and `chmod 0700` on it).
+   - If `/etc/home-server/age.key` is there (your copy of a reinstall), it must be a regular file (not a
+     symlink or a folder) owned by root with mode `0400` (`chown root:root` and `chmod 0400` on it). It never
+     overwrites the key.
+   - If `/usr/local/bin/sops` is there, it must be a regular file, not a folder or a symlink (a symlink is
+     refused whatever it points at): move it out of the way. A regular file that does not match the pinned
+     SHA-256 is replaced by the pinned release (step 3).
+
+   Then:
+   - If there is no `/etc/home-server/age.key` (a new host), it generates the host's age identity there with
+     `age-keygen -o /etc/home-server/age.key` under `umask 077`, makes it root's with mode `0400`, and prints
+     its **public** key (`age1...`), which you need in step 6. It is an X25519 identity: Debian 13's `age`
+     cannot generate a post-quantum one ([PRD #8](../../prds/8-secrets-backend.md#decisions-and-open-questions)).
+   - If the key is there and valid, it keeps it and prints its public key again, from the key file's
+     `# public key:` comment line (never the key itself), with a reminder of step 6: a run that stopped part
+     way, after it generated the key, can lose the first run's output, and the key it keeps is the one to back
+     up and register. A reinstall whose key is already a recipient skips step 6.
 5. It writes `/etc/home-server/pull.env` (`HOME_SERVER_REPO`, and `HOME_SERVER_REF=main` and
    `HOME_SERVER_PLAYBOOK=playbooks/site.yml` where the file has none: a pin you wrote there is kept) and
    **stops**, before any `ansible-pull` run. Nothing has decrypted yet.
-6. With a newly created age identity only (from #8): on your own machine, add its public key to `.sops.yaml` and run
-   `sops updatekeys` on every `*.sops.yaml`, in a commit of your own, and merge it
-   ([Add a secret](add-a-secret.md)); save a copy of the private key in your 1Password as its backup, without it ever reaching
-   your terminal, scrollback, clipboard or a file on your own machine: copy it into the host's memory, stream
-   it from there into 1Password, and remove the copy.
+6. With a newly generated age identity only (on a rerun, the one the first run generated and this run kept).
+   Do these in order: the backup first, so that the identity the
+   encrypted files are re-encrypted to is never one you could lose.
 
-   ```bash
-   # on the host:
-   sudo rm -f /dev/shm/age.key
-   sudo install -o admin -g admin -m 0400 /etc/home-server/age.key /dev/shm/age.key   # your admin user
-   # on your own machine:
-   ssh admin@homeserver 'cat /dev/shm/age.key' \
-     | op document create - --file-name age.key --title '<age identity item>' --vault '<vault>'
-   # on the host:
-   rm -f /dev/shm/age.key
-   ```
+   1. **Back it up.** Store a copy of the private key in your 1Password, streamed from the host over `ssh`
+      straight into `op`, never shown in a terminal, copied to a clipboard or written to a file on the way
+      (not on your own machine; on the host only in its memory, `/dev/shm`, for the one stream, since root
+      cannot log in over SSH):
 
-   If any step fails, run `rm -f /dev/shm/age.key` on the host (or reboot it) before you try again.
-   `/dev/shm` is memory (tmpfs) and can be swapped out; the key's protection at rest is the host's disk,
-   which holds it in `/etc/home-server/age.key` anyway.
+      ```bash
+      # on the host, as root: a copy your admin user can read, in memory
+      rm -f /dev/shm/age.key
+      install -o admin -g admin -m 0400 /etc/home-server/age.key /dev/shm/age.key   # admin: your admin user
+      # on your own machine: from the host's memory straight into 1Password
+      ssh admin@homeserver 'cat /dev/shm/age.key' \
+        | op document create - --file-name age.key --title '<age identity item>' --vault '<vault>'
+      # on the host, as root:
+      rm -f /dev/shm/age.key
+      ```
+
+      `op document create` prints the new item's summary, never the document. If any step fails, run
+      `rm -f /dev/shm/age.key` on the host (or reboot it) before you try again. `/dev/shm` is memory (tmpfs)
+      and can be swapped out; the key's protection at rest is the host's disk, which holds it in
+      `/etc/home-server/age.key` anyway.
+   2. **Check the copy.** Read it back from 1Password the same way, straight into `age-keygen -y`, which
+      prints only the public key it derives:
+
+      ```bash
+      # on your own machine: must print the public key bootstrap.sh printed in step 4
+      op document get '<age identity item>' --vault '<vault>' | age-keygen -y
+      ```
+
+      If it prints anything else, or fails, do not go on: delete the item and store the copy again.
+   3. **Register it.** Add the public key to `.sops.yaml` and run `sops updatekeys` on every `*.sops.yaml`,
+      in a signed commit of your own, and merge it on GitHub once its checks pass
+      ([Add a secret](add-a-secret.md#add-or-replace-a-recipient)).
 
    A copied identity that is already a recipient needs nothing here.
 7. Run the first `ansible-pull` in the foreground. It checks out `HOME_SERVER_REF` from `pull.env` again and

@@ -1,0 +1,8 @@
+---
+# Molecule's base configuration, merged under every scenario's molecule.yml (molecule finds it here, in the
+# repository). No prerun: by default molecule first runs ansible-galaxy on requirements.yml, which would fetch
+# the host's collections (community.sops, #8) from the network on every make test and install them into
+# ansible.cfg's collections_path, the host's /opt/home-server/collections. No scenario needs them: the roles use
+# ansible.builtin alone, and no scenario decrypts (the site scenario runs with the example inventory's plain
+# made-up values and no backend). So make test fetches nothing but the pinned image (CLAUDE.md, Commands).
+prerun: false

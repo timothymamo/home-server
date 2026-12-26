@@ -13,6 +13,7 @@
       - /opt/bootstrap-test/results/no-key/rc
       - /opt/bootstrap-test/results/no-key/out
       - /opt/bootstrap-test/results/no-key/stdin-leaked
+      - /opt/bootstrap-test/results/no-key/etc-home-server.entries
       - /opt/bootstrap-test/results/no-key/systemd-run.log
       - /opt/bootstrap-test/results/no-key/ansible-pull.log
       - /opt/bootstrap-test/results/no-key/modes/etc-home-server
@@ -35,6 +36,7 @@
       - /opt/bootstrap-test/results/age-keygen-failure/rc
       - /opt/bootstrap-test/results/age-keygen-failure/out
       - /opt/bootstrap-test/results/age-keygen-failure/age-key.exists
+      - /opt/bootstrap-test/results/age-keygen-failure/etc-home-server.entries
       - /opt/bootstrap-test/results/age-keygen-failure/cmd.log
       - /opt/bootstrap-test/results/age-keygen-failure/systemd-run.log
       - /opt/bootstrap-test/results/age-keygen-failure/ansible-pull.log
@@ -334,7 +336,9 @@
           step-6 reminder (back up to 1Password, register it in .sops.yaml, then run --pull), never the
           private key, and keep the key's content as it was seeded
 
-    - name: The generated age key was written by age-keygen under umask 077 and stopped before any pull
+    - name: >-
+        The generated age key was written by age-keygen to a temporary file under /etc/home-server
+        under umask 077, moved into place, and stopped before any pull
       ansible.builtin.assert:
         that:
           - >-
@@ -347,13 +351,23 @@
           - >-
             (verify_bootstrap_files['/opt/bootstrap-test/results/no-key/cmd.log']).splitlines()
             | select('match', '^age-keygen ')
-            | reject('search', '(?:-o|--output) /etc/home-server/age\\.key(?: |$)')
+            | reject('search', '(?:-o|--output) /etc/home-server/[^/ ]+(?: |$)')
             | list | length == 0
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/no-key/cmd.log']).splitlines()
+            | select('match', '^age-keygen ')
+            | select('search', '(?:-o|--output) /etc/home-server/age\\.key(?: |$)')
+            | list | length == 0
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/no-key/etc-home-server.entries']
+            | trim).splitlines() == ['/etc/home-server/age.key', '/etc/home-server/pull.env']
           - verify_bootstrap_files['/opt/bootstrap-test/results/no-key/systemd-run.log'] | trim == ''
           - verify_bootstrap_files['/opt/bootstrap-test/results/no-key/ansible-pull.log'] | trim == ''
         fail_msg: >-
-          bootstrap.sh must generate /etc/home-server/age.key with age-keygen under umask 077 and stop before any
-          ansible-pull or systemd-run
+          bootstrap.sh must generate /etc/home-server/age.key with age-keygen into a temporary file directly
+          under /etc/home-server (never /etc/home-server/age.key itself) under umask 077, move it into place
+          as the only key file (root:root, mode 0400) with no temporary file left beside it (only age.key and
+          pull.env remain in /etc/home-server), and stop before any ansible-pull or systemd-run
 
     - name: The script never reads an age key from its standard input
       ansible.builtin.assert:
@@ -1063,6 +1077,9 @@
             verify_bootstrap_files['/opt/bootstrap-test/results/age-keygen-failure/age-key.exists']
             | trim == 'False'
           - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/age-keygen-failure/etc-home-server.entries']
+            | trim) == ''
+          - >-
             'AGE-SECRET-KEY-PARTIAL' not in
             verify_bootstrap_files['/opt/bootstrap-test/results/age-keygen-failure/out']
           - >-
@@ -1093,5 +1110,6 @@
             verify_bootstrap_files['/opt/bootstrap-test/results/age-keygen-failure/next-ansible-pull.log']
             | trim == ''
         fail_msg: >-
-          when age-keygen fails after writing part of a key, bootstrap.sh must remove the partial
-          /etc/home-server/age.key so none is left behind, and its next run must generate a complete key
+          when age-keygen fails after writing part of a key, bootstrap.sh must remove the partial temporary
+          file and leave no age.key or other entry in /etc/home-server, and its next run must generate a
+          complete key

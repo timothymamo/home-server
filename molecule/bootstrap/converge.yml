@@ -714,6 +714,26 @@
         group: root
         mode: "0644"
 
+    - name: List the entries directly under /etc/home-server after the no-key run
+      ansible.builtin.find:
+        paths: /etc/home-server
+        recurse: false
+        file_type: any
+        hidden: true
+        patterns:
+          - "*"
+      register: bootstrap_nokey_entries
+
+    - name: Save the entries directly under /etc/home-server after the no-key run
+      ansible.builtin.copy:
+        content: >-
+          {{ bootstrap_nokey_entries.files | map(attribute='path')
+             | reject('equalto', '/etc/home-server') | sort | join('\n') }}
+        dest: "{{ bootstrap_results_dir }}/no-key/etc-home-server.entries"
+        owner: root
+        group: root
+        mode: "0644"
+
     - name: Find every file under /etc/home-server after the no-key run
       ansible.builtin.find:
         paths: /etc/home-server

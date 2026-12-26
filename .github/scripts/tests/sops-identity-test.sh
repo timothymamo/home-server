@@ -581,5 +581,71 @@ write_commits "${data}" \
   "$(json_commit "${head}" "${agent}" "${agent}" false "${branch_commit}" "${old_main}")"
 run_case "${repo}" "${data}" "${head}" reject maintainer-introduces-and-other-writer-rollback
 
+# 17. The maintainer's pull request with two verified touching commits (v1 -> v2 -> v3) and no replay passes.
+new_case maintainer-pr-two-verified-commits
+base="$(write_commit "${repo}" secrets.sops.yaml $'value: v1\n' "base")"
+git -C "${repo}" checkout -q -b pr "${base}"
+m1="$(write_commit "${repo}" secrets.sops.yaml $'value: v2\n' "change secret")"
+head="$(write_commit "${repo}" secrets.sops.yaml $'value: v3\n' "change secret again")"
+set_head "${repo}" "${head}"
+write_pr "${data}" "${maintainer}" "${head}" 2
+write_files "${data}" "$(json_file secrets.sops.yaml '' modified)"
+write_commits "${data}" \
+  "$(json_commit "${m1}" "${maintainer}" "${maintainer}" true "${base}")" \
+  "$(json_commit "${head}" "${maintainer}" "${maintainer}" true "${m1}")"
+run_case "${repo}" "${data}" "${head}" accept maintainer-pr-two-verified-commits
+
+# 18. A replay of a superseded encrypted blob on the maintainer's pull request: after M1 (v1 -> v2) and M2
+#     (v2 -> v3), both verified and made by the maintainer, a merge with parents M2 and M1 that takes M1's tree
+#     brings v2 back. Introduced holds M1's v2, so rollback never starts, yet the merge changes an encrypted file
+#     and must be the verified maintainer's too; another writer's merge and the maintainer's unverified merge
+#     both fail.
+make_replay_case() {
+  local name="$1" merge_author="$2" merge_committer="$3" merge_verified="$4"
+  local base m1 m2 tree
+  new_case "${name}"
+  base="$(write_commit "${repo}" secrets.sops.yaml $'value: v1\n' "base")"
+  git -C "${repo}" checkout -q -b pr "${base}"
+  m1="$(write_commit "${repo}" secrets.sops.yaml $'value: v2\n' "change secret")"
+  m2="$(write_commit "${repo}" secrets.sops.yaml $'value: v3\n' "change secret again")"
+  tree="$(git -C "${repo}" rev-parse "${m1}^{tree}")"
+  head="$(git -C "${repo}" -c user.name="Fixture Author" -c user.email="fixture@example.com" \
+    commit-tree "${tree}" -p "${m2}" -p "${m1}" -m "replay merge")"
+  set_head "${repo}" "${head}"
+  write_pr "${data}" "${maintainer}" "${head}" 3
+  write_files "${data}" "$(json_file secrets.sops.yaml '' modified)"
+  write_commits "${data}" \
+    "$(json_commit "${m1}" "${maintainer}" "${maintainer}" true "${base}")" \
+    "$(json_commit "${m2}" "${maintainer}" "${maintainer}" true "${m1}")" \
+    "$(json_commit "${head}" "${merge_author}" "${merge_committer}" "${merge_verified}" \
+      "${m2}" "${m1}")"
+}
+make_replay_case maintainer-pr-replay-by-other-writer "${agent}" "${agent}" false
+run_case "${repo}" "${data}" "${head}" reject maintainer-pr-replay-by-other-writer
+make_replay_case maintainer-pr-replay-by-maintainer-unverified "${maintainer}" "${maintainer}" false
+run_case "${repo}" "${data}" "${head}" reject maintainer-pr-replay-by-maintainer-unverified
+
+# 19. A maintainer's pull request with a verified encrypted change (M1 adds b.sops.yaml) plus an unverified
+#     "Update branch" merge of main that brings main's encrypted blob in unchanged (the base tip's blob) passes:
+#     the merge takes the base tip's blob, so it adds no encrypted content of its own.
+new_case maintainer-pr-clean-merge-by-other-writer
+base="$(write_commit "${repo}" secrets.sops.yaml $'value: v1\n' "base")"
+base="$(write_commit "${repo}" app.yaml $'base\n' "base app")"
+git -C "${repo}" checkout -q -b pr "${base}"
+branch_commit="$(write_commit "${repo}" app.yaml $'branch\n' "branch app")"
+branch_commit="$(write_commit "${repo}" b.sops.yaml $'value: b1\n' "maintainer secret")"
+git -C "${repo}" checkout -q main
+main_commit="$(write_commit "${repo}" secrets.sops.yaml $'value: v2\n' "main secret")"
+git -C "${repo}" checkout -q pr
+git -C "${repo}" -c user.name="Fixture Author" -c user.email="fixture@example.com" merge -q --no-ff --no-edit main
+head="$(git -C "${repo}" rev-parse HEAD)"
+set_head "${repo}" "${head}"
+write_pr "${data}" "${maintainer}" "${head}" 2
+write_files "${data}" "$(json_file app.yaml '' modified)" "$(json_file b.sops.yaml '' added)"
+write_commits "${data}" \
+  "$(json_commit "${branch_commit}" "${maintainer}" "${maintainer}" true "${base}")" \
+  "$(json_commit "${head}" "${agent}" "${agent}" false "${branch_commit}" "${main_commit}")"
+run_case "${repo}" "${data}" "${head}" accept maintainer-pr-clean-merge-by-other-writer
+
 printf 'sops-identity-test: %d passed, %d failed\n' "${passed}" "${failed}"
 [ "${failed}" -eq 0 ]

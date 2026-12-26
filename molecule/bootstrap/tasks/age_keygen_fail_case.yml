@@ -66,9 +66,10 @@
 
 - name: Save the entries directly under /etc/home-server after the failing age-keygen run
   ansible.builtin.copy:
-    content: >-
-      {{ bootstrap_age_keygen_fail_entries.files | map(attribute='path')
-         | reject('equalto', '/etc/home-server') | sort | join('\n') }}
+    content: |
+      {% for path in bootstrap_age_keygen_fail_entries.files | map(attribute='path')
+         | reject('equalto', '/etc/home-server') | sort %}{{ path }}
+      {% endfor %}
     dest: "{{ bootstrap_results_dir }}/age-keygen-failure/etc-home-server.entries"
     owner: root
     group: root

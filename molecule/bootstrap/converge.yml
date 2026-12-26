@@ -726,9 +726,10 @@
 
     - name: Save the entries directly under /etc/home-server after the no-key run
       ansible.builtin.copy:
-        content: >-
-          {{ bootstrap_nokey_entries.files | map(attribute='path')
-             | reject('equalto', '/etc/home-server') | sort | join('\n') }}
+        content: |
+          {% for path in bootstrap_nokey_entries.files | map(attribute='path')
+             | reject('equalto', '/etc/home-server') | sort %}{{ path }}
+          {% endfor %}
         dest: "{{ bootstrap_results_dir }}/no-key/etc-home-server.entries"
         owner: root
         group: root

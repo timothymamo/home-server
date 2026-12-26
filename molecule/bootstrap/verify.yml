@@ -163,6 +163,7 @@
       - name: sops-install
       - name: bad-checksum
       - name: sops-directory
+      - name: sops-symlink
       - name: sops-existing-owner
       - name: sops-existing-mode
     verify_config_dir_pull_env_cases:
@@ -324,10 +325,14 @@
             verify_bootstrap_files['/opt/bootstrap-test/results/key-rerun/out']
           - verify_bootstrap_files['/opt/bootstrap-test/results/key-rerun/systemd-run.log'] | trim == ''
           - verify_bootstrap_files['/opt/bootstrap-test/results/key-rerun/ansible-pull.log'] | trim == ''
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/key-rerun/age.key']
+            == "# created: 2000-01-01T00:00:00Z\n# public key: age1examplepublickeyexample\n"
+               ~ "AGE-SECRET-KEY-PLACEHOLDER\n"
         fail_msg: >-
           a second first-step run with an existing valid age identity must print the key's public key and the
           step-6 reminder (back up to 1Password, register it in .sops.yaml, then run --pull), never the
-          private key
+          private key, and keep the key's content as it was seeded
 
     - name: The generated age key was written by age-keygen under umask 077 and stopped before any pull
       ansible.builtin.assert:
@@ -874,7 +879,8 @@
       loop: >-
         {{ verify_sops_cases | map(attribute='name') | list
            | product(['rc', 'out', 'cmd.log', 'systemd-run.log', 'ansible-pull.log',
-                      'sops.exists', 'sops.stat', 'sops.sha256.before', 'sops.sha256.after']) | list }}
+                      'sops.exists', 'sops.stat', 'sops.sha256.before', 'sops.sha256.after',
+                      'sops.islnk']) | list }}
       register: verify_sops_slurps
 
     - name: Build the map of sops install case contents
@@ -926,11 +932,27 @@
           - >-
             '/usr/local/bin/sops' in verify_sops_files['sops-directory/out']
           - verify_sops_files['sops-directory/out'] is search('(?i)(directory|not a regular file)')
+          - verify_sops_files['sops-directory/cmd.log'] | trim == ''
           - verify_sops_files['sops-directory/systemd-run.log'] | trim == ''
           - verify_sops_files['sops-directory/ansible-pull.log'] | trim == ''
         fail_msg: >-
           bootstrap.sh must fail when /usr/local/bin/sops is a directory, name the path and what to fix,
-          and never report the sops install as successful
+          run no command, and never report the sops install as successful
+
+    - name: A /usr/local/bin/sops that is a symbolic link is refused before any command, and kept
+      ansible.builtin.assert:
+        that:
+          - (verify_sops_files['sops-symlink/rc'] | trim | int) != 0
+          - >-
+            '/usr/local/bin/sops' in verify_sops_files['sops-symlink/out']
+          - verify_sops_files['sops-symlink/out'] is search('(?i)symbolic link')
+          - verify_sops_files['sops-symlink/sops.islnk'] | trim == 'True'
+          - verify_sops_files['sops-symlink/cmd.log'] | trim == ''
+          - verify_sops_files['sops-symlink/systemd-run.log'] | trim == ''
+          - verify_sops_files['sops-symlink/ansible-pull.log'] | trim == ''
+        fail_msg: >-
+          bootstrap.sh must fail when /usr/local/bin/sops is a symbolic link, name the path and say it is a
+          symbolic link, run no command and leave the link as it is (never follow or replace it)
 
     - name: An existing checksum-matching sops with a wrong owner or mode is made root:root 0755, content unchanged
       ansible.builtin.assert:

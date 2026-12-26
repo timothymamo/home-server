@@ -34,6 +34,15 @@
   when: bootstrap_sops_case.kind | default('') == 'directory'
   changed_when: false
 
+- name: Seed /usr/local/bin/sops as a symbolic link to the sops fixture for the symlink case
+  ansible.builtin.file:
+    src: "{{ bootstrap_fixtures_dir }}/sops"
+    path: /usr/local/bin/sops
+    state: link
+    force: true
+  when: bootstrap_sops_case.kind | default('') == 'symlink'
+  changed_when: false
+
 - name: Seed an existing sops binary for the existing-file case
   ansible.builtin.copy:
     src: "{{ bootstrap_fixtures_dir }}/sops"
@@ -102,6 +111,20 @@
     path: /usr/local/bin/sops
     get_checksum: true
   register: bootstrap_sops_installed
+
+- name: Stat /usr/local/bin/sops without following a link for the sops case
+  ansible.builtin.stat:
+    path: /usr/local/bin/sops
+    follow: false
+  register: bootstrap_sops_link
+
+- name: Save whether /usr/local/bin/sops is a symbolic link after the sops case run
+  ansible.builtin.copy:
+    content: "{{ bootstrap_sops_link.stat.islnk | default(false) }}"
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_sops_case.name }}/sops.islnk"
+    owner: root
+    group: root
+    mode: "0644"
 
 - name: Save the sops case run's exit code
   ansible.builtin.copy:

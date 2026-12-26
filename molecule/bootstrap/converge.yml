@@ -126,6 +126,9 @@
       - name: sops-directory
         kind: directory
         bad_checksum: false
+      - name: sops-symlink
+        kind: symlink
+        bad_checksum: false
       - name: sops-existing-owner
         kind: file
         owner: "65534"

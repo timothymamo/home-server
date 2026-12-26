@@ -15,11 +15,12 @@ work="$(mktemp -d)"
 
 readonly enc='ENC[AES256_GCM,data:YWJj,iv:YWJj,tag:YWJj,type:str]'
 readonly enc_comment='ENC[AES256_GCM,data:YWJj,iv:YWJj,tag:YWJj,type:comment]'
+readonly age_recipient='age1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 
 # The allowlisted sops metadata block: an age recipient with its enc armour, unencrypted_suffix (sops's own
 # default, which it writes into every file when .sops.yaml sets no other crypt rule), lastmodified, mac and
 # version.
-readonly sops_prefix=$'sops:\n    age:\n        - recipient: age1exampleexample\n          enc: |\n            -----BEGIN AGE ENCRYPTED FILE-----\n            YWJj\n            -----END AGE ENCRYPTED FILE-----\n'
+readonly sops_prefix=$'sops:\n    age:\n        - recipient: '"${age_recipient}"$'\n          enc: |\n            -----BEGIN AGE ENCRYPTED FILE-----\n            YWJj\n            -----END AGE ENCRYPTED FILE-----\n'
 readonly sops_suffix=$'    lastmodified: "2020-01-01T00:00:00Z"\n    mac: '"${enc}"$'\n    version: 3.9.1\n'
 readonly default_rule=$'    unencrypted_suffix: _unencrypted\n'
 readonly metadata="${sops_prefix}${default_rule}${sops_suffix}"
@@ -171,6 +172,27 @@ expect_case no-sops-block reject secrets.sops.yaml \
   $'admin_password: '"${enc}"$'\n'
 expect_case sops-without-mac reject secrets.sops.yaml \
   $'value: '"${enc}"$'\n'"${sops_prefix}"$'    lastmodified: "2020-01-01T00:00:00Z"\n    version: 3.9.1\n'
+
+# --- A file whose last value is an age armour block never closed by END at end of file is refused. ---
+expect_case unclosed-age-armour reject secrets.sops.yaml \
+  $'value: '"${enc}"$'\nsops:\n    lastmodified: "2020-01-01T00:00:00Z"\n    mac: '"${enc}"$'\n    version: 3.9.1\n    unencrypted_suffix: _unencrypted\n    age:\n        - recipient: '"${age_recipient}"$'\n          enc: |\n            -----BEGIN AGE ENCRYPTED FILE-----\n            YWJj\n'
+
+# --- An age recipient is age1 followed by exactly 58 letters and digits, no fewer and no more. ---
+metadata_with_recipient() {
+  printf 'sops:\n    age:\n        - recipient: %s\n          enc: |\n            -----BEGIN AGE ENCRYPTED FILE-----\n            YWJj\n            -----END AGE ENCRYPTED FILE-----\n    unencrypted_suffix: _unencrypted\n    lastmodified: "2020-01-01T00:00:00Z"\n    mac: %s\n    version: 3.9.1\n' \
+    "$1" "${enc}"
+}
+readonly age_recipient_57='age1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+readonly age_recipient_59='age1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+readonly age_recipient_long='age1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+expect_case recipient-58 accept secrets.sops.yaml \
+  $'value: '"${enc}"$'\n'"$(metadata_with_recipient "${age_recipient}")"$'\n'
+expect_case recipient-57 reject secrets.sops.yaml \
+  $'value: '"${enc}"$'\n'"$(metadata_with_recipient "${age_recipient_57}")"$'\n'
+expect_case recipient-59 reject secrets.sops.yaml \
+  $'value: '"${enc}"$'\n'"$(metadata_with_recipient "${age_recipient_59}")"$'\n'
+expect_case recipient-long reject secrets.sops.yaml \
+  $'value: '"${enc}"$'\n'"$(metadata_with_recipient "${age_recipient_long}")"$'\n'
 
 # --- *.sops.json is refused, and an unsafe file name is never echoed verbatim. ---
 expect_case json-file reject secrets.sops.json $'{}\n'

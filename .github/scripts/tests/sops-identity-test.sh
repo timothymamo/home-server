@@ -346,6 +346,87 @@ write_commits "${data}" \
   "$(json_commit "${head}" "${agent}" "${agent}" false "${branch_commit}" "${old_main}")"
 run_case "${repo}" "${data}" "${head}" reject agent-rollback-merge
 
+# 9a. A criss-cross history: the base tip merges two ancestors X (newer encrypted blob) and Y (older blob),
+#     and the pull request's head merges X and Y taking Y's older blob back. GitHub's file list, computed
+#     against one merge base (Y), names no encrypted file, and the merge takes its blob unchanged from Y, so
+#     no commit introduces content against all of its parents. The check must still compare the head's
+#     encrypted blobs with the base tip and every merge-base result and fail.
+new_case criss-cross-older-blob
+root="$(write_commit "${repo}" secrets.sops.yaml $'value: v1\n' "root")"
+root="$(write_commit "${repo}" app.yaml $'root\n' "root app")"
+git -C "${repo}" checkout -q -b x "${root}"
+x_commit="$(write_commit "${repo}" secrets.sops.yaml $'value: v2\n' "newer secret")"
+git -C "${repo}" checkout -q -b y "${root}"
+y_commit="$(write_commit "${repo}" app.yaml $'y\n' "y app")"
+git -C "${repo}" checkout -q x
+git -C "${repo}" checkout -q y -- app.yaml
+base_tree="$(git -C "${repo}" write-tree)"
+base="$(git -C "${repo}" -c user.name="Fixture Author" -c user.email="fixture@example.com" \
+  commit-tree "${base_tree}" -p "${x_commit}" -p "${y_commit}" -m "base merge")"
+git -C "${repo}" update-ref refs/heads/main "${base}"
+head_tree="$(git -C "${repo}" rev-parse "${y_commit}^{tree}")"
+head="$(git -C "${repo}" -c user.name="Fixture Author" -c user.email="fixture@example.com" \
+  commit-tree "${head_tree}" -p "${x_commit}" -p "${y_commit}" -m "pr merge with older blob")"
+git -C "${repo}" checkout -q -f -b pr "${head}"
+set_head "${repo}" "${head}"
+write_pr "${data}" "${agent}" "${head}" 1
+write_files "${data}" "$(json_file app.yaml '' modified)"
+write_commits "${data}" "$(json_commit "${head}" "${agent}" "${agent}" false "${x_commit}" "${y_commit}")"
+run_case "${repo}" "${data}" "${head}" reject criss-cross-older-blob
+
+# 9b. A maintainer-opened pull request with a pure rollback merge: the net diff names an encrypted file, but
+#     no commit introduces content against all of its parents. The rollback merge commit must itself have been
+#     made and signed by the maintainer; made by another writer or unverified, it fails; made by the verified
+#     maintainer, it passes.
+make_rollback_case() {
+  local name="$1" merge_author="$2" merge_committer="$3" merge_verified="$4"
+  local old_main current_main branch_commit tree
+  new_case "${name}"
+  old_main="$(write_commit "${repo}" secrets.sops.yaml $'value: v1\n' "old main")"
+  current_main="$(write_commit "${repo}" secrets.sops.yaml $'value: v2\n' "current main")"
+  git -C "${repo}" checkout -q -b pr "${current_main}"
+  branch_commit="$(write_commit "${repo}" app.yaml $'branch\n' "branch app")"
+  git -C "${repo}" checkout -q "${old_main}" -- secrets.sops.yaml
+  git -C "${repo}" add -- secrets.sops.yaml
+  tree="$(git -C "${repo}" write-tree)"
+  head="$(git -C "${repo}" -c user.name="Fixture Author" -c user.email="fixture@example.com" \
+    commit-tree "${tree}" -p "${branch_commit}" -p "${old_main}" -m "rollback merge")"
+  set_head "${repo}" "${head}"
+  write_pr "${data}" "${maintainer}" "${head}" 2
+  write_files "${data}" "$(json_file app.yaml '' modified)" "$(json_file secrets.sops.yaml '' modified)"
+  write_commits "${data}" \
+    "$(json_commit "${branch_commit}" "${maintainer}" "${maintainer}" true "${current_main}")" \
+    "$(json_commit "${head}" "${merge_author}" "${merge_committer}" "${merge_verified}" \
+      "${branch_commit}" "${old_main}")"
+}
+make_rollback_case maintainer-rollback-other-writer "${agent}" "${agent}" false
+run_case "${repo}" "${data}" "${head}" reject maintainer-rollback-other-writer
+make_rollback_case maintainer-rollback-unverified "${maintainer}" "${maintainer}" false
+run_case "${repo}" "${data}" "${head}" reject maintainer-rollback-unverified
+make_rollback_case maintainer-rollback-made-by-maintainer "${maintainer}" "${maintainer}" true
+run_case "${repo}" "${data}" "${head}" accept maintainer-rollback-made-by-maintainer
+
+# 9c. A clean merge whose encrypted files match the base tip stays exempt, whoever made it and however signed:
+#     the net diff names no encrypted file and the head matches main's blob.
+new_case clean-merge-matches-base-tip-by-anyone
+base="$(write_commit "${repo}" secrets.sops.yaml $'value: v1\n' "base")"
+base="$(write_commit "${repo}" app.yaml $'base\n' "base app")"
+git -C "${repo}" checkout -q -b pr "${base}"
+branch_commit="$(write_commit "${repo}" app.yaml $'branch\n' "branch app")"
+git -C "${repo}" checkout -q main
+main_commit="$(write_commit "${repo}" secrets.sops.yaml $'value: v2\n' "main secret")"
+git -C "${repo}" checkout -q pr
+git -C "${repo}" -c user.name="Fixture Author" -c user.email="fixture@example.com" \
+  merge -q --no-ff --no-edit main
+head="$(git -C "${repo}" rev-parse HEAD)"
+set_head "${repo}" "${head}"
+write_pr "${data}" "${maintainer}" "${head}" 2
+write_files "${data}" "$(json_file app.yaml '' modified)"
+write_commits "${data}" \
+  "$(json_commit "${branch_commit}" "${agent}" "${agent}" false "${base}")" \
+  "$(json_commit "${head}" "${agent}" "${agent}" false "${branch_commit}" "${main_commit}")"
+run_case "${repo}" "${data}" "${head}" accept clean-merge-matches-base-tip-by-anyone
+
 # 10. An agent's rename and deletion of an encrypted file both fail.
 new_case agent-rename-encrypted
 base="$(write_commit "${repo}" old.sops.yaml $'value: v1\n' "base")"

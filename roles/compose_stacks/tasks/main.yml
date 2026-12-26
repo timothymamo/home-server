@@ -1,0 +1,208 @@
+---
+# The compose_stacks role, the deployer (PRD #10, ADR 0011, docs/design/compose-stacks.md): for each stack of
+# compose_stacks_enabled, in order, it copies stacks/<stack>/ verbatim to compose_stacks_dir/<stack>/ (copy, never
+# template: a stack's files are plain Compose and may hold {{ }} of their own), renders its .env (root, 0600) and
+# its secret files, then, with compose_stacks_deploy on, creates the shared networks and brings the stacks up
+# with community.docker. It creates the appdata root and the allowlist's writable folder (PLEX_TRANSCODE_DIR),
+# takes the stacks of compose_stacks_absent down and removes their folders, and leaves every other stack alone.
+#
+# Every check runs before anything changes, the symlink check on the writable folder included. A task that
+# handles a value of compose_stacks_env or compose_stacks_secret_files sets no_log: true.
+
+- name: Check the ids the role sets
+  ansible.builtin.assert:
+    that:
+      - compose_stacks_service_uid is defined
+      - compose_stacks_service_gid is defined
+      - compose_stacks_appdata_gid is defined
+      - compose_stacks_service_uid | string is match('^[0-9]+\Z')
+      - compose_stacks_service_gid | string is match('^[0-9]+\Z')
+      - compose_stacks_appdata_gid | string is match('^[0-9]+\Z')
+      - compose_stacks_service_uid | int != 0
+      - compose_stacks_service_gid | int != 0
+      - compose_stacks_service_gid | int != compose_stacks_appdata_gid | int
+    fail_msg: >-
+      compose_stacks: compose_stacks_service_uid, compose_stacks_service_gid (each stack's PUID and PGID, never 0)
+      and compose_stacks_appdata_gid (a gid other than PGID) are required numbers: the users role's fixed ids,
+      passed by playbooks/services.yml (docs/design/ownership.md)
+    quiet: true
+
+- name: Check the stacks to deploy and to take down
+  ansible.builtin.assert:
+    that:
+      - compose_stacks_enabled is sequence and compose_stacks_enabled is not string
+      - compose_stacks_enabled is not mapping
+      - compose_stacks_absent is sequence and compose_stacks_absent is not string
+      - compose_stacks_absent is not mapping
+      - (compose_stacks_enabled + compose_stacks_absent) | map('string')
+        | reject('match', compose_stacks_name_pattern) | list | length == 0
+      - compose_stacks_enabled | unique | length == compose_stacks_enabled | length
+      - compose_stacks_enabled | intersect(compose_stacks_absent) | length == 0
+      - compose_stacks_missing | length == 0
+      - compose_stacks_dir is match('^(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+\Z')
+      - compose_stacks_appdata_root is match('^(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+\Z')
+      - compose_stacks_cache_dir is match('^(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+\Z')
+      - compose_stacks_deploy is boolean
+    fail_msg: >-
+      compose_stacks: compose_stacks_enabled and compose_stacks_absent must be lists of stack names (lower-case
+      letters, digits, _ and -), with no stack twice or in both, and every enabled stack a folder of
+      compose_stacks_src holding compose.yaml ({{ compose_stacks_src }}); compose_stacks_dir,
+      compose_stacks_appdata_root and compose_stacks_cache_dir absolute paths, and compose_stacks_deploy a
+      boolean. Enabled: {{ compose_stacks_enabled }}, absent: {{ compose_stacks_absent }}, without compose.yaml:
+      {{ compose_stacks_missing }}
+    quiet: true
+  vars:
+    # Read on the controller, where the repository is.
+    compose_stacks_missing: >-
+      {{ compose_stacks_enabled | map('string')
+         | map('regex_replace', '^(.*)$', compose_stacks_src ~ '/\1/compose.yaml')
+         | reject('file') | list }}
+
+# The messages name the stack and the key, never a value (vars/main.yml).
+- name: Check each stack's variables and secret files
+  ansible.builtin.assert:
+    that:
+      - compose_stacks_variable_problems | default('', true) | length == 0
+      - compose_stacks_secret_problems | default('', true) | length == 0
+    fail_msg: >-
+      compose_stacks: {{ compose_stacks_variable_problems | default('', true) }}
+      {{ compose_stacks_secret_problems | default('', true) }}(the values are not shown)
+    quiet: true
+
+- name: Check the allowlist's writable folder
+  ansible.builtin.assert:
+    that:
+      - compose_stacks_transcode_dirs | reject('match', compose_stacks_transcode_pattern) | list | length == 0
+    fail_msg: >-
+      compose_stacks: PLEX_TRANSCODE_DIR must be a folder directly under {{ compose_stacks_cache_dir }}
+      (docs/design/compose-stacks.md#host-path-allowlist), never under a sticky world-writable folder; found
+      {{ compose_stacks_transcode_dirs }}
+    quiet: true
+
+- name: Stat the writable folder and its parent
+  ansible.builtin.stat:
+    path: "{{ compose_stacks_path }}"
+    follow: false
+    get_checksum: false
+  loop: "{{ ([compose_stacks_cache_dir] + compose_stacks_transcode_dirs) if compose_stacks_transcode_dirs else [] }}"
+  loop_control:
+    loop_var: compose_stacks_path
+  register: compose_stacks_transcode_stats
+
+# A symlink would let the chown and chmod below, and the container's writes, reach its target.
+- name: Check that the writable folder and its parent are no symlink
+  ansible.builtin.assert:
+    that:
+      - compose_stacks_transcode_bad | length == 0
+    fail_msg: >-
+      compose_stacks: PLEX_TRANSCODE_DIR and its parent must be folders, never a symlink or a file; the role
+      changed nothing. Not a folder: {{ compose_stacks_transcode_bad }}
+    quiet: true
+  vars:
+    compose_stacks_transcode_bad: >-
+      {{ compose_stacks_transcode_stats.results | selectattr('stat.exists')
+         | rejectattr('stat.isdir') | map(attribute='compose_stacks_path') | list
+         + compose_stacks_transcode_stats.results | selectattr('stat.exists') | selectattr('stat.islnk')
+         | map(attribute='compose_stacks_path') | list }}
+
+- name: Create the appdata root
+  ansible.builtin.file:
+    path: "{{ compose_stacks_appdata_root }}"
+    state: directory
+    owner: root
+    group: "{{ compose_stacks_appdata_gid }}"
+    mode: "0750"
+
+- name: Create the stacks folder
+  ansible.builtin.file:
+    path: "{{ compose_stacks_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create each enabled stack's folder
+  ansible.builtin.file:
+    path: "{{ compose_stacks_dir }}/{{ compose_stacks_stack }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ compose_stacks_enabled }}"
+  loop_control:
+    loop_var: compose_stacks_stack
+
+# Verbatim: copy, never template. A file the repository no longer has stays until the stack is taken down.
+- name: Copy each enabled stack's files
+  ansible.builtin.copy:
+    src: "{{ compose_stacks_src }}/{{ compose_stacks_stack }}/"
+    dest: "{{ compose_stacks_dir }}/{{ compose_stacks_stack }}/"
+    owner: root
+    group: root
+    mode: "0644"
+    directory_mode: "0755"
+  loop: "{{ compose_stacks_enabled }}"
+  loop_control:
+    loop_var: compose_stacks_stack
+  register: compose_stacks_copied
+
+- name: Render each enabled stack's .env
+  ansible.builtin.template:
+    src: env.j2
+    dest: "{{ compose_stacks_dir }}/{{ compose_stacks_stack }}/.env"
+    owner: root
+    group: root
+    mode: "0600"
+  loop: "{{ compose_stacks_enabled }}"
+  loop_control:
+    loop_var: compose_stacks_stack
+  no_log: true
+
+- name: Render each enabled stack's secret files
+  ansible.builtin.copy:
+    content: "{{ compose_stacks_secret.1.content }}"
+    dest: "{{ compose_stacks_dir }}/{{ compose_stacks_secret.0.key }}/{{ compose_stacks_secret.1.name }}"
+    owner: "{{ compose_stacks_secret.1.owner }}"
+    group: "{{ compose_stacks_secret.1.group }}"
+    mode: "{{ compose_stacks_secret.1.mode }}"
+  loop: >-
+    {{ compose_stacks_secret_files | dict2items | selectattr('key', 'in', compose_stacks_enabled) | list
+       | subelements('value') }}
+  loop_control:
+    loop_var: compose_stacks_secret
+  register: compose_stacks_secrets_written
+  no_log: true
+
+- name: Create the writable folder's parent
+  ansible.builtin.file:
+    path: "{{ compose_stacks_cache_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: compose_stacks_transcode_dirs | length > 0
+
+- name: Create the writable folder for the service account
+  ansible.builtin.file:
+    path: "{{ compose_stacks_path }}"
+    state: directory
+    owner: "{{ compose_stacks_service_uid }}"
+    group: "{{ compose_stacks_service_gid }}"
+    mode: "0700"
+  loop: "{{ compose_stacks_transcode_dirs }}"
+  loop_control:
+    loop_var: compose_stacks_path
+
+# community.docker is loaded only here: where no Docker daemon runs (compose_stacks_deploy off) the role writes
+# the files alone.
+- name: Create the shared networks and bring the stacks up and down
+  ansible.builtin.include_tasks: deploy.yml
+  when: compose_stacks_deploy
+
+- name: Remove the folder of each stack taken down
+  ansible.builtin.file:
+    path: "{{ compose_stacks_dir }}/{{ compose_stacks_stack }}"
+    state: absent
+  loop: "{{ compose_stacks_absent }}"
+  loop_control:
+    loop_var: compose_stacks_stack

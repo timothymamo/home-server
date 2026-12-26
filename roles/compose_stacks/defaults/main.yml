@@ -1,0 +1,62 @@
+---
+# The compose_stacks role's variables (docs/design/roles-and-playbooks.md, docs/design/compose-stacks.md, PRD #10).
+# The role reads only these: the users role's ids reach it through playbooks/services.yml.
+
+# The stacks to deploy, in this order (proxy, monitoring, media, home_automation on the host): each is the folder
+# stacks/<stack>/ of the repository, copied to compose_stacks_dir/<stack>/ and brought up with Compose. A stack
+# removed from this list is left running: list it in compose_stacks_absent to take it down.
+compose_stacks_enabled: []
+
+# The stacks to take down (Compose down, where Compose runs) and whose folder under compose_stacks_dir is removed.
+# A stack in neither list is left alone; one in both is refused.
+compose_stacks_absent: []
+
+# Each stack's .env variables, by stack: { <stack>: { NAME: value } }. May hold secrets and real data: on the host
+# they come from the secrets backend. The role adds PUID, PGID (the service account) and APPDATA
+# (compose_stacks_appdata_root) itself and refuses them here. A value is a string, number or boolean on one line;
+# one with characters other than letters, digits and _ . / : @ % + , = - is written single-quoted, so Compose
+# reads it literally, and may not hold a single quote. PLEX_TRANSCODE_DIR, when an enabled stack sets it, is the
+# allowlist's writable folder (docs/design/compose-stacks.md#host-path-allowlist): the role creates it, a folder
+# directly under compose_stacks_cache_dir, and fails if it is a symlink.
+compose_stacks_env: {}
+
+# Secrets rendered as files beside a stack's .env, for a service that reads a secret from a file (Compose
+# secrets: file:, or a *_FILE variable), by stack: { <stack>: [ { name, content, owner, group, mode } ] }.
+#   name:    the file name in the stack's folder (letters, digits and _ . -, not starting with a dot, not
+#            compose.yaml); content: the secret; owner, group: a name or a number; mode: a quoted four-digit
+#            octal string with nothing for others ("0640"). Compose outside Swarm bind-mounts the file with its
+#            host owner and mode, so these are what the service sees: root and the service's own group, 0640.
+compose_stacks_secret_files: {}
+
+# Where the stacks come from (the repository's stacks/) and where the role puts them on the host.
+compose_stacks_src: "{{ role_path }}/../../stacks"
+compose_stacks_dir: /opt/home-server/stacks
+
+# The appdata root, ${APPDATA} in every stack: root, the appdata group, 0750 (docs/design/ownership.md#appdata).
+compose_stacks_appdata_root: /srv/appdata
+
+# The parent of the allowlist's writable folder (root, 0755): never a sticky world-writable folder.
+compose_stacks_cache_dir: /var/cache/home-server
+
+# The users role's fixed ids, required, no default: the service account's uid and gid (each stack's PUID and
+# PGID) and the appdata group's gid.
+# compose_stacks_service_uid:
+# compose_stacks_service_gid:
+# compose_stacks_appdata_gid:
+
+# Whether to run Docker: create the shared networks, bring the enabled stacks up and the absent ones down with
+# community.docker. Off only where no Docker daemon runs (a molecule container, ADR 0013): the role then writes the
+# files alone.
+compose_stacks_deploy: true
+
+# The shared networks every stack that joins one declares external: name, and subnet for a pinned one. media-net
+# keeps its pinned subnet, which SABnzbd's trusted-proxy setting relies on; the others take Docker's.
+compose_stacks_networks:
+  - name: proxy-net
+  - name: media-net
+    subnet: "{{ compose_stacks_media_net_subnet }}"
+  - name: monitoring-net
+
+# media-net's subnet, a CIDR, required when compose_stacks_deploy is on: the maintainer's, real data, from the
+# secrets backend (inventories/example/ has 198.51.100.0/24).
+# compose_stacks_media_net_subnet:

@@ -1,0 +1,73 @@
+---
+# Docker's side of the deployer, included by main.yml only with compose_stacks_deploy on: the shared networks,
+# each enabled stack brought up in order, and each stack of compose_stacks_absent taken down. Not run in molecule,
+# whose containers have no Docker daemon (ADR 0013, PRD #10): the maintainer's apply proves it.
+
+- name: Check the shared networks
+  ansible.builtin.assert:
+    that:
+      - compose_stacks_networks is sequence and compose_stacks_networks is not string
+      - compose_stacks_networks is not mapping
+      - compose_stacks_networks | reject('mapping') | list | length == 0
+      - compose_stacks_networks | rejectattr('name', 'defined') | list | length == 0
+      - compose_stacks_networks | map(attribute='name') | map('string')
+        | reject('match', '^[a-z0-9][a-z0-9_.-]*\Z') | list | length == 0
+      - compose_stacks_networks | selectattr('subnet', 'defined') | map(attribute='subnet') | map('string')
+        | reject('match', '^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}\Z') | list | length == 0
+    fail_msg: >-
+      compose_stacks: compose_stacks_networks must be a list of networks, each with a name and, for a pinned
+      one, subnet an IPv4 CIDR (compose_stacks_media_net_subnet for media-net, required with
+      compose_stacks_deploy on)
+    quiet: true
+
+- name: Create the shared networks
+  community.docker.docker_network:
+    name: "{{ compose_stacks_network.name }}"
+    driver: bridge
+    ipam_config: >-
+      {{ [{'subnet': compose_stacks_network.subnet}] if compose_stacks_network.subnet is defined else omit }}
+    state: present
+  loop: "{{ compose_stacks_networks }}"
+  loop_control:
+    loop_var: compose_stacks_network
+    label: "{{ compose_stacks_network.name }}"
+
+- name: Check which stacks taken down still have a Compose file
+  ansible.builtin.stat:
+    path: "{{ compose_stacks_dir }}/{{ compose_stacks_stack }}/compose.yaml"
+    get_checksum: false
+  loop: "{{ compose_stacks_absent }}"
+  loop_control:
+    loop_var: compose_stacks_stack
+  register: compose_stacks_absent_files
+
+- name: Take down each stack listed as absent
+  community.docker.docker_compose_v2:
+    project_src: "{{ compose_stacks_dir }}/{{ compose_stacks_absent_file.compose_stacks_stack }}"
+    state: absent
+    remove_orphans: true
+  loop: "{{ compose_stacks_absent_files.results | selectattr('stat.exists') | list }}"
+  loop_control:
+    loop_var: compose_stacks_absent_file
+    label: "{{ compose_stacks_absent_file.compose_stacks_stack }}"
+
+# Compose recreates a container whose configuration (the .env's values included) changed. A changed file the
+# stack mounts (a copied file or a secret file) does not change the configuration, so the stack's containers are
+# recreated when one did.
+- name: Bring each enabled stack up
+  community.docker.docker_compose_v2:
+    project_src: "{{ compose_stacks_dir }}/{{ compose_stacks_stack }}"
+    state: present
+    remove_orphans: true
+    pull: missing
+    recreate: "{{ 'always' if compose_stacks_files_changed else 'auto' }}"
+  loop: "{{ compose_stacks_enabled }}"
+  loop_control:
+    loop_var: compose_stacks_stack
+  vars:
+    compose_stacks_files_changed: >-
+      {{ (compose_stacks_copied.results | selectattr('compose_stacks_stack', 'equalto', compose_stacks_stack)
+          | selectattr('changed') | list | length > 0)
+         or (compose_stacks_secrets_written.results | default([])
+          | selectattr('compose_stacks_secret.0.key', 'equalto', compose_stacks_stack)
+          | selectattr('changed') | list | length > 0) }}

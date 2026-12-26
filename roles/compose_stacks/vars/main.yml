@@ -1,0 +1,96 @@
+---
+# The compose_stacks role's own derived values: not settings. Each problem list is a string naming the stack and
+# the key, never a value, so the checks that read them show their message without no_log: a value of
+# compose_stacks_env or compose_stacks_secret_files may be a secret.
+
+# A stack's name: a Compose project name.
+compose_stacks_name_pattern: '^[a-z0-9][a-z0-9_-]*\Z'
+# A .env variable's name, and a value written as it is; any other value is written single-quoted, which Compose
+# reads literally (no ${} interpolation).
+compose_stacks_env_key_pattern: '^[A-Za-z_][A-Za-z0-9_]*\Z'
+compose_stacks_env_plain_pattern: '^[A-Za-z0-9_./:@%+,=-]*\Z'
+compose_stacks_env_reserved: [PUID, PGID, APPDATA]
+# A secret file's name in the stack's folder, and its mode: nothing for others.
+compose_stacks_secret_name_pattern: '^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z'
+compose_stacks_secret_mode_pattern: '^0[0-7][0-7]0\Z'
+compose_stacks_secret_owner_pattern: '^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z'
+# The allowlist's writable folder: a folder directly under compose_stacks_cache_dir.
+compose_stacks_transcode_pattern: >-
+  {{ '^' ~ (compose_stacks_cache_dir | regex_escape) ~ '/[A-Za-z0-9_][A-Za-z0-9_.-]*\Z' }}
+
+compose_stacks_variable_problems: >-
+  {%- if compose_stacks_env is not mapping -%}
+  compose_stacks_env is not a mapping of stacks;{{ ' ' }}
+  {%- else -%}
+  {%- for compose_stacks_stack, compose_stacks_vars in compose_stacks_env.items() -%}
+  {%- if compose_stacks_vars is not mapping -%}
+  the stack {{ compose_stacks_stack }} has no mapping of variables;{{ ' ' }}
+  {%- else -%}
+  {%- for compose_stacks_key, compose_stacks_value in compose_stacks_vars.items() -%}
+  {%- if compose_stacks_key is not string or compose_stacks_key is not match(compose_stacks_env_key_pattern) -%}
+  the stack {{ compose_stacks_stack }} has a variable whose name is not letters, digits and _;{{ ' ' }}
+  {%- elif compose_stacks_key in compose_stacks_env_reserved -%}
+  the stack {{ compose_stacks_stack }} sets {{ compose_stacks_key }}, which the role sets itself;{{ ' ' }}
+  {%- elif compose_stacks_value is none or compose_stacks_value is mapping
+        or (compose_stacks_value is iterable and compose_stacks_value is not string) -%}
+  the stack {{ compose_stacks_stack }}'s {{ compose_stacks_key }} is not a string, number or boolean;{{ ' ' }}
+  {%- elif compose_stacks_value | string is search('[\r\n\x00]') -%}
+  the stack {{ compose_stacks_stack }}'s {{ compose_stacks_key }} is not on one line;{{ ' ' }}
+  {%- elif compose_stacks_value | string is not match(compose_stacks_env_plain_pattern)
+        and "'" in compose_stacks_value | string -%}
+  the stack {{ compose_stacks_stack }}'s {{ compose_stacks_key }} needs quoting and holds a single quote;{{ ' ' }}
+  {%- endif -%}
+  {%- endfor -%}
+  {%- endif -%}
+  {%- endfor -%}
+  {%- endif -%}
+
+compose_stacks_secret_problems: >-
+  {%- if compose_stacks_secret_files is not mapping -%}
+  compose_stacks_secret_files is not a mapping of stacks;{{ ' ' }}
+  {%- else -%}
+  {%- for compose_stacks_stack, compose_stacks_files in compose_stacks_secret_files.items() -%}
+  {%- if compose_stacks_files is string or compose_stacks_files is mapping
+        or compose_stacks_files is not sequence -%}
+  the stack {{ compose_stacks_stack }} has no list of secret files;{{ ' ' }}
+  {%- else -%}
+  {%- for compose_stacks_file in compose_stacks_files -%}
+  {%- if compose_stacks_file is not mapping -%}
+  the stack {{ compose_stacks_stack }} has a secret file that is not a mapping;{{ ' ' }}
+  {%- else -%}
+  {%- set compose_stacks_label = compose_stacks_file.name | default('file ' ~ loop.index) -%}
+  {%- for compose_stacks_key in ['name', 'content', 'owner', 'group', 'mode']
+        if compose_stacks_file[compose_stacks_key] is not defined or compose_stacks_file[compose_stacks_key] is none -%}
+  the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} has no {{ compose_stacks_key }};{{ ' ' }}
+  {%- endfor -%}
+  {%- if compose_stacks_file.name is defined and (compose_stacks_file.name is not string
+        or compose_stacks_file.name is not match(compose_stacks_secret_name_pattern)
+        or compose_stacks_file.name in ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml']) -%}
+  the stack {{ compose_stacks_stack }} has a secret file with an invalid name;{{ ' ' }}
+  {%- endif -%}
+  {%- if compose_stacks_file.content is defined and compose_stacks_file.content is not string -%}
+  the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} has content that is not a string;{{ ' ' }}
+  {%- endif -%}
+  {%- for compose_stacks_key in ['owner', 'group']
+        if compose_stacks_file[compose_stacks_key] is defined
+        and compose_stacks_file[compose_stacks_key] | string is not match(compose_stacks_secret_owner_pattern) -%}
+  the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} has an invalid
+  {{ compose_stacks_key }};{{ ' ' }}
+  {%- endfor -%}
+  {%- if compose_stacks_file.mode is defined and (compose_stacks_file.mode is not string
+        or compose_stacks_file.mode is not match(compose_stacks_secret_mode_pattern)) -%}
+  the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} needs a quoted mode with nothing for
+  others ("0640");{{ ' ' }}
+  {%- endif -%}
+  {%- endif -%}
+  {%- endfor -%}
+  {%- endif -%}
+  {%- endfor -%}
+  {%- endif -%}
+
+# The allowlist's writable folder of each enabled stack that sets PLEX_TRANSCODE_DIR (only the media stack does on
+# the host). A path, not a secret.
+compose_stacks_transcode_dirs: >-
+  {{ compose_stacks_env | dict2items | selectattr('key', 'in', compose_stacks_enabled)
+     | map(attribute='value') | selectattr('PLEX_TRANSCODE_DIR', 'defined')
+     | map(attribute='PLEX_TRANSCODE_DIR') | map('string') | unique | list }}

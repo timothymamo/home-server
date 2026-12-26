@@ -129,13 +129,23 @@ plan now mounts so the backup holds it (a gap found with the
 
 `flaresolverr` and `telegraf` have no config data. `${APPDATA}` is `/srv/appdata` on the host.
 
-Deployment: for each enabled stack, in order, the role copies the folder verbatim (`copy`, never `template`),
-renders `.env`, and runs
-`community.docker.docker_compose_v2` with `state: present`, `remove_orphans: true` and `pull: missing`. It
+Deployment: the role checks every variable, and that `PLEX_TRANSCODE_DIR` and its parent are no symlink, before
+it changes anything. It creates `${APPDATA}` (root, the appdata group, `0750`) and `/opt/home-server/stacks`
+(root, `0755`); for each enabled stack, in order, it copies the folder verbatim (`copy`, never `template`; files
+root `0644`, folders `0755`, so a script a service runs is started through its interpreter), renders `.env`
+(root, `0600`: `PUID`, `PGID` and `APPDATA` from the role, then `compose_stacks_env.<stack>`, a value that needs
+quoting single-quoted so Compose reads it literally) and the stack's secret files, all in `no_log` tasks; it
+creates the writable folder; then, with `compose_stacks_deploy` on, it creates the shared networks and runs
+`community.docker.docker_compose_v2` with `state: present`, `remove_orphans: true` and `pull: missing`
+(`recreate: always` when a copied or secret file of the stack changed, which Compose does not see). It
 reports a change only when a container was created or recreated, so the second molecule converge, and an
 `ansible-pull` run with nothing new, change nothing. A stack removed from `compose_stacks_enabled` is not
-stopped automatically: `compose_stacks_absent` lists stacks to take down, so removing one is a deliberate
-change.
+stopped automatically: `compose_stacks_absent` lists stacks to take down (Compose down, then its folder is
+removed), so removing one is a deliberate change; a stack in neither list is left alone, and a file removed
+from a stack's folder in the repository stays on the host until the stack is taken down.
+`compose_stacks_deploy` is off only where no Docker daemon runs (the molecule scenarios and the example
+inventory's site scenario, [testing](testing.md)): the role then writes the files alone and never loads
+`community.docker`.
 
 ## Later: GitOps for Compose
 

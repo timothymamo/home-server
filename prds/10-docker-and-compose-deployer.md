@@ -25,36 +25,36 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
 
 ## Acceptance criteria
 
-- [ ] Given the `docker` scenario, then `docker-ce` (from Docker's apt repository, D6) and the Compose plugin are
+- [x] Given the `docker` scenario, then `docker-ce` (from Docker's apt repository, D6) and the Compose plugin are
   installed at `docker_version` and `docker_compose_version`, `docker compose version` runs, and
   `/etc/docker/daemon.json` holds `docker_daemon_options`, whose default sets `log-driver` to `journald`
   and `log-level` to `warn` (A14); the role asserts `docker_version` is 28.0 or later
   (before 28.0, a port published on `127.0.0.1` is reachable from the LAN segment, which the design's
   loopback-only rule depends on).
-- [ ] Then `/etc/systemd/system/docker.service.d/10-home-server.conf` has `RequiresMountsFor=` with each path
+- [x] Then `/etc/systemd/system/docker.service.d/10-home-server.conf` has `RequiresMountsFor=` with each path
   in `docker_requires_mounts`.
 - [ ] Then, with the default `docker_users: []`, the `docker` group has no member (D15); with a user listed,
   that user is a member.
-- [ ] Then `/opt/home-server/stacks` and each stack's folder and files are owned by root and not writable by
+- [x] Then `/opt/home-server/stacks` and each stack's folder and files are owned by root and not writable by
   group or others.
-- [ ] Given the `compose_stacks` scenario with a test stack, then `/opt/home-server/stacks/<stack>/` holds its
+- [x] Given the `compose_stacks` scenario with a test stack, then `/opt/home-server/stacks/<stack>/` holds its
   `compose.yaml` and a `.env` of mode `0600`, owner root, with each variable of `compose_stacks_env[<stack>]`,
   and `docker compose config` in that folder passes.
-- [ ] Then the role copies `stacks/<stack>/` verbatim (the `copy` module, never `template`): a file of the
+- [x] Then the role copies `stacks/<stack>/` verbatim (the `copy` module, never `template`): a file of the
   test stack containing `{{ env "X" }}` arrives byte-identical (its checksum on the instance equals the
   source's).
-- [ ] Then `compose_stacks_appdata_root` (`/srv/appdata`) is owner root, group the appdata gid, mode `0750`,
+- [x] Then `compose_stacks_appdata_root` (`/srv/appdata`) is owner root, group the appdata gid, mode `0750`,
   and each stack's `.env` sets `PUID` and `PGID` to the service account's fixed uid and gid from the
   inventory, which the scenario asserts differ from the admin user's uid and groups and from the appdata gid.
-- [ ] Then a variable marked secret never appears in the converge output (`no_log`).
-- [ ] Then each secret file of `compose_stacks_secret_files[<stack>]` is rendered beside the stack's `.env`,
+- [x] Then a variable marked secret never appears in the converge output (`no_log`).
+- [x] Then each secret file of `compose_stacks_secret_files[<stack>]` is rendered beside the stack's `.env`,
   owner root and readable only by root and the service's own uid.
-- [ ] Then, with `PLEX_TRANSCODE_DIR` set, `/var/cache/home-server` is root, mode `0755`, and the folder is
+- [x] Then, with `PLEX_TRANSCODE_DIR` set, `/var/cache/home-server` is root, mode `0755`, and the folder is
   the media stack's `PUID`:`PGID` (the `users` role's service account, never the admin user's uid or gids,
   #6), mode `0700`; when the path is a symlink the role fails and changes
   nothing.
-- [ ] Converged twice, the second run reports no change.
-- [ ] Given a stack listed in neither `compose_stacks_enabled` nor `compose_stacks_absent`, then the role
+- [x] Converged twice, the second run reports no change.
+- [x] Given a stack listed in neither `compose_stacks_enabled` nor `compose_stacks_absent`, then the role
   leaves it alone.
 - [ ] The maintainer's apply: after a reboot Docker starts only once `findmnt` shows the shares, and the test
   stack's container (if deployed on the host) runs.
@@ -62,7 +62,7 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
 ## Milestones
 
 1. [ ] The `docker` role and `molecule/docker/`.
-2. [ ] The `compose_stacks` role and `molecule/compose_stacks/`, with the shared networks, the secret files
+2. [x] The `compose_stacks` role and `molecule/compose_stacks/`, with the shared networks, the secret files
    and the allowlist's writable folder.
 
 ## Decisions and open questions
@@ -72,9 +72,18 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
   the `docker` group, the maintainer uses `sudo docker`; `PUID`/`PGID` the service account's fixed uid and
   gid, per the [ownership plan](../docs/design/ownership.md#service-account-and-file-ownership)), with the
   design's [security model](../docs/design/security-model.md#security-model).
-- The container cannot run the Docker daemon ([ADR 0013](../docs/adr/0013-test-the-roles-with-molecule-in-containers.md)):
-  the `docker_compose_v2` task is tested for its arguments only, or skipped in molecule by a variable, which
-  the PRD's first milestone settles.
+- The container cannot run the Docker daemon ([ADR 0013](../docs/adr/0013-test-the-roles-with-molecule-in-containers.md)).
+  Settled: the role's Docker side (the shared networks, `docker_compose_v2` up for the enabled stacks and down
+  for the absent ones) is `roles/compose_stacks/tasks/deploy.yml`, included only with `compose_stacks_deploy`
+  on (the default). The scenarios, and the example inventory's site scenario, set it off, so molecule never
+  loads `community.docker`, which is not installed for the tests (the tools pin ansible-core alone); those tasks
+  are proved by the maintainer's apply.
+- New real value for the secrets backend: `compose_stacks_media_net_subnet`, `media-net`'s pinned subnet
+  (`198.51.100.0/24` in `inventories/example/`), required with `compose_stacks_deploy` on. The stack PRDs
+  (#11 to #14) add each stack's `compose_stacks_env` and `compose_stacks_secret_files`. The `docker` role adds
+  none.
+- `community.docker` is installed by `bootstrap.sh` with the other collections of `requirements.yml`; a host
+  bootstrapped before this PR gets it only when the maintainer installs `requirements.yml` again.
 - Compose `secrets: file:` outside Swarm bind-mounts the host file with its host owner and mode (`uid`, `gid`
   and `mode` are ignored), so the scenario asserts each secret file's exact owner and mode (for example
   `root:<service gid>` `0640`).

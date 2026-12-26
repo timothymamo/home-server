@@ -1,0 +1,285 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars:
+    verify_smb_credentials_path: /etc/home-server/smb-credentials
+    verify_mounts_shares:
+      - escaped: mnt-nas-data
+        remote: //192.0.2.10/data
+        path: /mnt/nas/data
+        expected_options:
+          - credentials=/etc/home-server/smb-credentials
+          - uid=2000
+          - gid=2001
+          - file_mode=0664
+          - dir_mode=0775
+          - forceuid
+          - forcegid
+          - _netdev
+          - vers=3.0
+      - escaped: mnt-nas-backup
+        remote: //192.0.2.10/backup
+        path: /mnt/nas/backup
+        expected_options:
+          - credentials=/etc/home-server/smb-credentials
+          - uid=0
+          - gid=0
+          - file_mode=0600
+          - dir_mode=0700
+          - forceuid
+          - forcegid
+          - _netdev
+          - vers=3.0
+    verify_mount_unit_paths:
+      - /etc/systemd/system/mnt-nas-data.mount
+      - /etc/systemd/system/mnt-nas-data.automount
+      - /etc/systemd/system/mnt-nas-backup.mount
+      - /etc/systemd/system/mnt-nas-backup.automount
+  tasks:
+    - name: Stat the mount and automount unit files
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: "{{ verify_mount_unit_paths }}"
+      register: verify_mount_unit_stats
+
+    - name: Map the unit file stats by path
+      ansible.builtin.set_fact:
+        verify_unit_stats_by_path: >-
+          {{ verify_unit_stats_by_path | default({})
+             | combine({item.item: item.stat}) }}
+      loop: "{{ verify_mount_unit_stats.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Read the mount and automount unit files where they exist
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop: "{{ verify_mount_unit_paths }}"
+      register: verify_mount_unit_slurps
+      failed_when: false
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Record the unit file contents, empty for a missing file
+      ansible.builtin.set_fact:
+        verify_unit_contents: >-
+          {{ verify_unit_contents | default({})
+             | combine({item.item: ((item.content | default('')) | b64decode)}) }}
+      loop: "{{ verify_mount_unit_slurps.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Parse each unit's What, Where, Type and Options values
+      ansible.builtin.set_fact:
+        verify_unit_parsed: >-
+          {{ verify_unit_parsed | default({})
+             | combine({item.key: {
+                  'what': (item.value | regex_findall('(?m)^What=(.*)$') | first | default('')) | trim,
+                  'where': (item.value | regex_findall('(?m)^Where=(.*)$') | first | default('')) | trim,
+                  'type': (item.value | regex_findall('(?m)^Type=(.*)$') | first | default('')) | trim,
+                  'options': (((item.value | regex_findall('(?m)^Options=(.*)$')
+                                 | first | default('')) | trim).split(',')
+                              | map('trim') | reject('equalto', '') | list)}}) }}
+      loop: "{{ verify_unit_contents | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+
+    - name: Each share's mount unit exists with What, Where, Type=cifs and the expected parsed Options
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_unit_stats_by_path['/etc/systemd/system/' ~ item.escaped ~ '.mount'].exists
+          - >-
+            verify_unit_stats_by_path['/etc/systemd/system/' ~ item.escaped ~ '.mount'].isreg
+          - >-
+            verify_unit_parsed['/etc/systemd/system/' ~ item.escaped ~ '.mount'].what == item.remote
+          - >-
+            verify_unit_parsed['/etc/systemd/system/' ~ item.escaped ~ '.mount'].where == item.path
+          - >-
+            verify_unit_parsed['/etc/systemd/system/' ~ item.escaped ~ '.mount'].type == 'cifs'
+          - >-
+            item.expected_options
+            | reject('in', verify_unit_parsed['/etc/systemd/system/' ~ item.escaped ~ '.mount'].options)
+            | list | length == 0
+        fail_msg: >-
+          the mounts role must write /etc/systemd/system/{{ item.escaped }}.mount for {{ item.remote }} at
+          {{ item.path }} with What={{ item.remote }}, Where={{ item.path }}, Type=cifs and an Options= line
+          holding the parsed items {{ item.expected_options | join(', ') }}; found
+          {{ verify_unit_parsed['/etc/systemd/system/' ~ item.escaped ~ '.mount'] | default({}) }}
+      loop: "{{ verify_mounts_shares }}"
+      loop_control:
+        label: "{{ item.escaped }}"
+
+    - name: Each share's automount unit exists beside its mount unit with Where set to the share's path
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_unit_stats_by_path['/etc/systemd/system/' ~ item.escaped ~ '.automount'].exists
+          - >-
+            verify_unit_stats_by_path['/etc/systemd/system/' ~ item.escaped ~ '.automount'].isreg
+          - >-
+            verify_unit_parsed['/etc/systemd/system/' ~ item.escaped ~ '.automount'].where == item.path
+        fail_msg: >-
+          the mounts role must write /etc/systemd/system/{{ item.escaped }}.automount beside the share's mount
+          unit with Where={{ item.path }}; found
+          {{ verify_unit_parsed['/etc/systemd/system/' ~ item.escaped ~ '.automount'] | default({}) }}
+      loop: "{{ verify_mounts_shares }}"
+      loop_control:
+        label: "{{ item.escaped }}"
+
+    - name: Stat the SMB credentials file
+      ansible.builtin.stat:
+        path: "{{ verify_smb_credentials_path }}"
+      register: verify_smb_credentials_stat
+
+    - name: Slurp the SMB credentials file
+      ansible.builtin.slurp:
+        src: "{{ verify_smb_credentials_path }}"
+      register: verify_smb_credentials_slurp
+      no_log: true
+      failed_when: false
+
+    - name: The SMB credentials file is a root-owned regular file with mode 0600
+      ansible.builtin.assert:
+        that:
+          - verify_smb_credentials_stat.stat.exists
+          - verify_smb_credentials_stat.stat.isreg
+          - verify_smb_credentials_stat.stat.uid == 0
+          - verify_smb_credentials_stat.stat.gid == 0
+          - verify_smb_credentials_stat.stat.mode == '0600'
+        fail_msg: >-
+          the mounts role must write {{ verify_smb_credentials_path }} as a root-owned regular file with mode
+          0600; found {{ verify_smb_credentials_stat.stat | default({}) }}
+
+    - name: The SMB credentials file holds the configured username and password lines
+      ansible.builtin.assert:
+        that:
+          - >-
+            ((verify_smb_credentials_slurp.content | default('')) | b64decode).splitlines()
+            | select('equalto', 'username=example') | list | length == 1
+          - >-
+            ((verify_smb_credentials_slurp.content | default('')) | b64decode).splitlines()
+            | select('equalto', 'password=changeme') | list | length == 1
+        fail_msg: >-
+          the mounts role must write the username=example and password=changeme lines to
+          {{ verify_smb_credentials_path }} from mounts_smb_username and mounts_smb_password
+
+    - name: Read /etc/fstab where it exists
+      ansible.builtin.slurp:
+        src: /etc/fstab
+      register: verify_fstab_slurp
+      failed_when: false
+
+    - name: /etc/fstab holds no line naming the scenario's NAS address or mount paths
+      ansible.builtin.assert:
+        that:
+          - >-
+            ((verify_fstab_slurp.content | default('')) | b64decode).splitlines()
+            | select('search', '//192\\.0\\.2\\.10|/mnt/nas')
+            | list | length == 0
+        fail_msg: >-
+          the mounts role must not add the shares to /etc/fstab; found
+          {{ ((verify_fstab_slurp.content | default('')) | b64decode).splitlines()
+             | select('search', '//192\\.0\\.2\\.10|/mnt/nas') | list }}
+
+    - name: Gather the installed package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Cifs-utils is installed
+      ansible.builtin.assert:
+        that:
+          - "'cifs-utils' in ansible_facts.packages"
+        fail_msg: the mounts role must install cifs-utils for the CIFS mounts
+
+    - name: Stat each share's mount point
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+      loop: "{{ verify_mounts_shares }}"
+      loop_control:
+        label: "{{ item.path }}"
+      register: verify_mount_point_stats
+
+    - name: Each share's mount point exists as a directory
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.isdir
+        fail_msg: >-
+          the mounts role must create the mount point {{ item.item.path }} as a directory; found
+          {{ item.stat | default({}) }}
+      loop: "{{ verify_mount_point_stats.results }}"
+      loop_control:
+        label: "{{ item.item.path }}"
+
+    - name: List the mounts role's files on the controller
+      ansible.builtin.set_fact:
+        verify_mounts_role_task_files: >-
+          {{ query('ansible.builtin.fileglob', playbook_dir ~ '/../../roles/mounts/tasks/*.yml') }}
+        verify_mounts_role_default_files: >-
+          {{ query('ansible.builtin.fileglob', playbook_dir ~ '/../../roles/mounts/defaults/*.yml') }}
+
+    - name: Read the mounts role's defaults from the controller where present
+      ansible.builtin.set_fact:
+        verify_mounts_role_defaults: >-
+          {{ ((lookup('ansible.builtin.file', verify_mounts_role_default_files[0]) | from_yaml)
+              | default({}, true)) }}
+      when: verify_mounts_role_default_files | length > 0
+
+    - name: Read the mounts role's task files from the controller
+      ansible.builtin.set_fact:
+        verify_mounts_role_tasks: >-
+          {{ verify_mounts_role_tasks | default([])
+             + ((lookup('ansible.builtin.file', item) | from_yaml) | default([], true)) }}
+      loop: "{{ verify_mounts_role_task_files }}"
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Find the mounts role's task that writes the SMB credentials file
+      ansible.builtin.set_fact:
+        verify_mounts_credentials_tasks: >-
+          {{ verify_mounts_credentials_tasks | default([]) + [item] }}
+      loop: "{{ verify_mounts_role_tasks }}"
+      loop_control:
+        label: "{{ item.name | default('unnamed') if item is mapping else 'non-mapping' }}"
+      vars:
+        verify_copy_modules:
+          - ansible.builtin.copy
+          - ansible.builtin.template
+          - ansible.legacy.copy
+          - ansible.legacy.template
+          - copy
+          - template
+        verify_module_args_list: >-
+          {{ verify_copy_modules | select('in', item.keys() | list)
+             | map('extract', item) | list }}
+        verify_module_args: >-
+          {{ (verify_module_args_list | select('mapping') | list | first) | default({}) }}
+        verify_dest: "{{ verify_module_args.dest | default('') }}"
+        verify_dest_identifiers: "{{ verify_dest | regex_findall('[A-Za-z_][A-Za-z0-9_]*') }}"
+        verify_path_default_keys: >-
+          {{ (verify_mounts_role_defaults | default({}) | dict2items
+              | selectattr('value', 'equalto', '/etc/home-server/smb-credentials')
+              | map(attribute='key') | list) }}
+      when: >-
+        item is mapping
+        and (verify_copy_modules | select('in', item.keys() | list) | list | length > 0)
+        and (
+          verify_dest == '/etc/home-server/smb-credentials'
+          or 'smb-credentials' in verify_dest
+          or (verify_path_default_keys | select('in', verify_dest_identifiers) | list | length > 0)
+        )
+
+    - name: The mounts role writes the SMB credentials file in a task with no_log true
+      ansible.builtin.assert:
+        that:
+          - verify_mounts_credentials_tasks | default([]) | length > 0
+          - >-
+            verify_mounts_credentials_tasks | default([])
+            | map(attribute='no_log', default=false) | map('bool')
+            | select('equalto', false) | list | length == 0
+        fail_msg: >-
+          the mounts role must write {{ verify_smb_credentials_path }} in a task that sets no_log: true so the
+          SMB password never reaches the output; matching tasks found:
+          {{ verify_mounts_credentials_tasks | default([]) | length }}

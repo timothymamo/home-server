@@ -1,0 +1,65 @@
+---
+# The mounts scenario: the mounts role applied to one container, with the SMB credentials file and each share's
+# systemd .mount and .automount units verified from the files the role leaves there. Its instance is a container
+# the project's own driver playbooks start and remove (molecule/driver/), through nerdctl in the VM and docker
+# in CI; molecule's driver is "default", which runs those playbooks and nothing else.
+#
+# The container has no systemd: the role writes the unit files and the credentials file, installs cifs-utils and
+# skips daemon-reload and enabling when /run/systemd/system is absent, so the scenario sets no extra variable
+# for that. Mounting itself cannot run in a container (ADR 0013).
+driver:
+  name: default
+
+platforms:
+  - name: "${MOLECULE_INSTANCE:-molecule-instance}"
+
+provisioner:
+  name: ansible
+  playbooks:
+    create: ../driver/create.yml
+    destroy: ../driver/destroy.yml
+  env:
+    ANSIBLE_ROLES_PATH: "${MOLECULE_PROJECT_DIRECTORY}/roles"
+    ANSIBLE_CONNECTION_PLUGINS: "${MOLECULE_PROJECT_DIRECTORY}/molecule/driver/connection_plugins"
+  inventory:
+    group_vars:
+      all:
+        # Every task reaches the instance through the container CLI's exec, never over SSH.
+        ansible_connection: nerdctl
+        ansible_python_interpreter: /usr/local/bin/python3
+        # The scenario's two shares and made-up SMB credentials; the host's values come from the secrets backend.
+        mounts_shares:
+          - remote: //192.0.2.10/data
+            path: /mnt/nas/data
+            uid: 2000
+            gid: 2001
+            file_mode: "0664"
+            dir_mode: "0775"
+            options:
+              - vers=3.0
+          - remote: //192.0.2.10/backup
+            path: /mnt/nas/backup
+            uid: 0
+            gid: 0
+            file_mode: "0600"
+            dir_mode: "0700"
+            options:
+              - vers=3.0
+        mounts_smb_username: example
+        mounts_smb_password: changeme
+
+verifier:
+  name: ansible
+
+# make test's steps (molecule test). Molecule's own list, with only the steps the scenario has: no prepare,
+# dependency, cleanup or side-effect playbook exists, so those steps have nothing to run. Idempotence stays in
+# the sequence: the second converge must report no change.
+scenario:
+  test_sequence:
+    - destroy
+    - syntax
+    - create
+    - converge
+    - idempotence
+    - verify
+    - destroy

@@ -17,8 +17,9 @@
 #   - a list item holding an encrypted value (- ENC[...]).
 # Anything else fails: a plain value, a block scalar, an anchor, a tag, a tab, a carriage return. Every line of
 # the sops: block is one of the shapes sops writes for an age-only file, and nothing else: age:, an age
-# recipient (- recipient: age1...), its enc: | and the age armour under it (the BEGIN and END lines and base64
-# between them), lastmodified, mac: ENC[...], version, and unencrypted_suffix: _unencrypted, sops's default when
+# recipient's list item, opened by either of its keys (- recipient: age1... and then enc: |, or - enc: | and
+# then recipient: age1... after the armour, as sops v3.13.3 writes it), its enc: | and the age armour under it
+# (the BEGIN and END lines and base64 between them), lastmodified, mac: ENC[...], version, and unencrypted_suffix: _unencrypted, sops's default when
 # .sops.yaml sets no other rule. Any other crypt rule (encrypted_regex and the like), another key group (kms,
 # pgp, ...) or a plain comment fails. A key sops left unencrypted holds a plain value, which the lines above
 # already refuse. The sops: block must hold mac: ENC[...] and at least one age recipient. *.sops.json is
@@ -60,7 +61,7 @@ readonly mac_re="^[ ]+mac:[ ]+${enc}[ ]*\$"
 # PRD #8; a post-quantum age1pq1 recipient would need this widened).
 readonly recipient_re='^[ ]+(-[ ]+)?recipient:[ ]+age1[0-9a-z]{58}[ ]*$'
 readonly age_re='^[ ]+age:[ ]*$'
-readonly enc_key_re='^[ ]+enc:[ ]+\|[ ]*$'
+readonly enc_key_re='^[ ]+(-[ ]+)?enc:[ ]+\|[ ]*$'
 readonly armour_begin_re='^[ ]+-----BEGIN AGE ENCRYPTED FILE-----[ ]*$'
 readonly armour_end_re='^[ ]+-----END AGE ENCRYPTED FILE-----[ ]*$'
 readonly armour_body_re='^[ ]+[A-Za-z0-9+/]+={0,2}[ ]*$'

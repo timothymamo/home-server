@@ -194,6 +194,18 @@ expect_case recipient-59 reject secrets.sops.yaml \
 expect_case recipient-long reject secrets.sops.yaml \
   $'value: '"${enc}"$'\n'"$(metadata_with_recipient "${age_recipient_long}")"$'\n'
 
+# --- The age list item as sops v3.13.3 writes it: enc: | opens the item, recipient: follows the armour. ---
+readonly sops_v3_13_3=$'sops:\n    age:\n        - enc: |\n            -----BEGIN AGE ENCRYPTED FILE-----\n            YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXphYmNkZWZnaGlqa2xtbm9wcXJzdHV2\n            d3h5ejAxMjM0NTY3ODk=\n            -----END AGE ENCRYPTED FILE-----\n          recipient: '"${age_recipient}"$'\n    lastmodified: "2026-01-01T00:00:00Z"\n    mac: '"${enc}"$'\n    unencrypted_suffix: _unencrypted\n    version: 3.13.3\n'
+expect_case sops-v3.13.3-age-enc-first accept secrets.sops.yaml \
+  $'value: '"${enc}"$'\n'"${sops_v3_13_3}"
+# The - prefix is allowed for enc: | (and recipient:), the keys that open an age list item, and for no other key.
+expect_case sops-list-item-mac reject secrets.sops.yaml \
+  $'value: '"${enc}"$'\n'"${sops_prefix}${default_rule}"$'    lastmodified: "2020-01-01T00:00:00Z"\n    - mac: '"${enc}"$'\n    version: 3.9.1\n'
+expect_case sops-list-item-lastmodified reject secrets.sops.yaml \
+  $'value: '"${enc}"$'\n'"${sops_prefix}${default_rule}"$'    - lastmodified: "2020-01-01T00:00:00Z"\n    mac: '"${enc}"$'\n    version: 3.9.1\n'
+expect_case sops-list-item-enc-plain reject secrets.sops.yaml \
+  $'value: '"${enc}"$'\n'$'sops:\n    age:\n        - enc: changeme\n          recipient: '"${age_recipient}"$'\n'"${default_rule}${sops_suffix}"
+
 # --- *.sops.json is refused, and an unsafe file name is never echoed verbatim. ---
 expect_case json-file reject secrets.sops.json $'{}\n'
 readonly bad_content=$'db_password: changeme\n'"${metadata}"

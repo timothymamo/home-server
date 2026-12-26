@@ -36,10 +36,24 @@
     that:
       - mounts_missing_key_rejected | default(false) | bool
       - mounts_missing_key_case.share.path in (mounts_missing_key_error | default(''))
-      - mounts_missing_key_case.key in (mounts_missing_key_error | default(''))
+      - >-
+        ('has no ' ~ mounts_missing_key_case.key)
+        in (mounts_missing_key_error | default(''))
+      - >-
+        mounts_missing_other_keys
+        | reject('equalto', mounts_missing_key_case.key)
+        | map('regex_replace', '^', 'has no ')
+        | select('in', mounts_missing_key_error | default(''))
+        | list | length == 0
       - "'has no attribute' not in (mounts_missing_key_error | default(''))"
     fail_msg: >-
       the mounts role must fail with an assert message naming the share {{ mounts_missing_key_case.share.path }}
-      and the missing key {{ mounts_missing_key_case.key }} when a share omits it; failed task:
-      {{ mounts_missing_key_failed_task | default('') }}, error:
+      and saying it has no {{ mounts_missing_key_case.key }} (and no other missing key) when a share omits it;
+      failed task: {{ mounts_missing_key_failed_task | default('') }}, error:
       {{ mounts_missing_key_error | default('') }}
+  vars:
+    mounts_missing_other_keys:
+      - uid
+      - gid
+      - file_mode
+      - dir_mode

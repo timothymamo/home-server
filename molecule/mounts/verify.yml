@@ -5,7 +5,8 @@
   vars:
     verify_smb_credentials_path: /etc/home-server/smb-credentials
     verify_mounts_shares:
-      - escaped: mnt-nas-data
+      - mount_unit: /etc/systemd/system/mnt-nas-data.mount
+        automount_unit: /etc/systemd/system/mnt-nas-data.automount
         remote: //192.0.2.10/data
         path: /mnt/nas/data
         expected_options:
@@ -18,7 +19,8 @@
           - forcegid
           - _netdev
           - vers=3.0
-      - escaped: mnt-nas-backup
+      - mount_unit: /etc/systemd/system/mnt-nas-backup.mount
+        automount_unit: /etc/systemd/system/mnt-nas-backup.automount
         remote: //192.0.2.10/backup
         path: /mnt/nas/backup
         expected_options:
@@ -31,11 +33,27 @@
           - forcegid
           - _netdev
           - vers=3.0
+      - mount_unit: '/etc/systemd/system/mnt-nas\x2dshare-media\x2ddata.mount'
+        automount_unit: '/etc/systemd/system/mnt-nas\x2dshare-media\x2ddata.automount'
+        remote: //192.0.2.10/media-share
+        path: /mnt/nas-share/media-data
+        expected_options:
+          - credentials=/etc/home-server/smb-credentials
+          - uid=2000
+          - gid=2001
+          - file_mode=0664
+          - dir_mode=0775
+          - forceuid
+          - forcegid
+          - _netdev
+          - vers=3.0
     verify_mount_unit_paths:
       - /etc/systemd/system/mnt-nas-data.mount
       - /etc/systemd/system/mnt-nas-data.automount
       - /etc/systemd/system/mnt-nas-backup.mount
       - /etc/systemd/system/mnt-nas-backup.automount
+      - '/etc/systemd/system/mnt-nas\x2dshare-media\x2ddata.mount'
+      - '/etc/systemd/system/mnt-nas\x2dshare-media\x2ddata.automount'
   tasks:
     - name: Stat the mount and automount unit files
       ansible.builtin.stat:
@@ -88,45 +106,36 @@
     - name: Each share's mount unit exists with What, Where, Type=cifs and the expected parsed Options
       ansible.builtin.assert:
         that:
-          - >-
-            verify_unit_stats_by_path['/etc/systemd/system/' ~ item.escaped ~ '.mount'].exists
-          - >-
-            verify_unit_stats_by_path['/etc/systemd/system/' ~ item.escaped ~ '.mount'].isreg
-          - >-
-            verify_unit_parsed['/etc/systemd/system/' ~ item.escaped ~ '.mount'].what == item.remote
-          - >-
-            verify_unit_parsed['/etc/systemd/system/' ~ item.escaped ~ '.mount'].where == item.path
-          - >-
-            verify_unit_parsed['/etc/systemd/system/' ~ item.escaped ~ '.mount'].type == 'cifs'
+          - verify_unit_stats_by_path[item.mount_unit].exists
+          - verify_unit_stats_by_path[item.mount_unit].isreg
+          - verify_unit_parsed[item.mount_unit].what == item.remote
+          - verify_unit_parsed[item.mount_unit].where == item.path
+          - verify_unit_parsed[item.mount_unit].type == 'cifs'
           - >-
             item.expected_options
-            | reject('in', verify_unit_parsed['/etc/systemd/system/' ~ item.escaped ~ '.mount'].options)
+            | reject('in', verify_unit_parsed[item.mount_unit].options)
             | list | length == 0
         fail_msg: >-
-          the mounts role must write /etc/systemd/system/{{ item.escaped }}.mount for {{ item.remote }} at
-          {{ item.path }} with What={{ item.remote }}, Where={{ item.path }}, Type=cifs and an Options= line
-          holding the parsed items {{ item.expected_options | join(', ') }}; found
-          {{ verify_unit_parsed['/etc/systemd/system/' ~ item.escaped ~ '.mount'] | default({}) }}
+          the mounts role must write {{ item.mount_unit }} for {{ item.remote }} at {{ item.path }} with
+          What={{ item.remote }}, Where={{ item.path }}, Type=cifs and an Options= line holding the parsed
+          items {{ item.expected_options | join(', ') }}; found
+          {{ verify_unit_parsed[item.mount_unit] | default({}) }}
       loop: "{{ verify_mounts_shares }}"
       loop_control:
-        label: "{{ item.escaped }}"
+        label: "{{ item.path }}"
 
     - name: Each share's automount unit exists beside its mount unit with Where set to the share's path
       ansible.builtin.assert:
         that:
-          - >-
-            verify_unit_stats_by_path['/etc/systemd/system/' ~ item.escaped ~ '.automount'].exists
-          - >-
-            verify_unit_stats_by_path['/etc/systemd/system/' ~ item.escaped ~ '.automount'].isreg
-          - >-
-            verify_unit_parsed['/etc/systemd/system/' ~ item.escaped ~ '.automount'].where == item.path
+          - verify_unit_stats_by_path[item.automount_unit].exists
+          - verify_unit_stats_by_path[item.automount_unit].isreg
+          - verify_unit_parsed[item.automount_unit].where == item.path
         fail_msg: >-
-          the mounts role must write /etc/systemd/system/{{ item.escaped }}.automount beside the share's mount
-          unit with Where={{ item.path }}; found
-          {{ verify_unit_parsed['/etc/systemd/system/' ~ item.escaped ~ '.automount'] | default({}) }}
+          the mounts role must write {{ item.automount_unit }} beside the share's mount unit with
+          Where={{ item.path }}; found {{ verify_unit_parsed[item.automount_unit] | default({}) }}
       loop: "{{ verify_mounts_shares }}"
       loop_control:
-        label: "{{ item.escaped }}"
+        label: "{{ item.path }}"
 
     - name: Stat the SMB credentials file
       ansible.builtin.stat:
@@ -176,12 +185,12 @@
         that:
           - >-
             ((verify_fstab_slurp.content | default('')) | b64decode).splitlines()
-            | select('search', '//192\\.0\\.2\\.10|/mnt/nas')
+            | select('search', '//192\\.0\\.2\\.10|/mnt/nas-share|/mnt/nas')
             | list | length == 0
         fail_msg: >-
           the mounts role must not add the shares to /etc/fstab; found
           {{ ((verify_fstab_slurp.content | default('')) | b64decode).splitlines()
-             | select('search', '//192\\.0\\.2\\.10|/mnt/nas') | list }}
+             | select('search', '//192\\.0\\.2\\.10|/mnt/nas-share|/mnt/nas') | list }}
 
     - name: Gather the installed package facts
       ansible.builtin.package_facts:

@@ -42,6 +42,32 @@
     state: link
   changed_when: false
 
+- name: Create the world-writable folder in the exception-component-symlink source
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/restore/symlink-component/source/world-writable
+    state: directory
+    owner: 4242
+    group: 4242
+    mode: "0777"
+  changed_when: false
+
+- name: Create the setuid file in the exception-component-symlink source
+  ansible.builtin.copy:
+    content: "setuid file\n"
+    dest: /var/tmp/backup-test/restore/symlink-component/source/setuid-file
+    owner: 4242
+    group: 4242
+    mode: "4755"
+  changed_when: false
+
+- name: Ensure the exception-component-symlink source file keeps its setuid bit
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/restore/symlink-component/source/setuid-file
+    owner: 4242
+    group: 4242
+    mode: "4755"
+  changed_when: false
+
 - name: Create the restore exception-component-symlink marker and exception files
   ansible.builtin.copy:
     content: "{{ item.content }}"
@@ -96,6 +122,36 @@
   register: restore_symlink_component_outside_stat
   changed_when: false
 
+- name: List every entry below the exception-component-symlink restore target
+  ansible.builtin.find:
+    paths: /var/tmp/backup-test/restore/symlink-component/target
+    recurse: true
+    file_type: any
+    hidden: true
+  register: restore_symlink_component_find
+  changed_when: false
+
+- name: Stat the exception-component-symlink restore target itself
+  ansible.builtin.stat:
+    path: /var/tmp/backup-test/restore/symlink-component/target
+  register: restore_symlink_component_target_stat
+  changed_when: false
+
+- name: Classify the exception-component-symlink restore target entries
+  ansible.builtin.set_fact:
+    restore_symlink_component_entries: >-
+      {{ restore_symlink_component_find.files
+         | rejectattr('path', 'equalto', '/var/tmp/backup-test/restore/symlink-component/target')
+         | list }}
+    restore_symlink_component_dirs: >-
+      {{ restore_symlink_component_find.files
+         | rejectattr('path', 'equalto', '/var/tmp/backup-test/restore/symlink-component/target')
+         | selectattr('isdir') | list }}
+    restore_symlink_component_files: >-
+      {{ restore_symlink_component_find.files
+         | rejectattr('path', 'equalto', '/var/tmp/backup-test/restore/symlink-component/target')
+         | selectattr('isreg') | list }}
+
 - name: The exception path below a symlink is refused and the outside target keeps owner and mode
   ansible.builtin.assert:
     that:
@@ -104,8 +160,21 @@
       - restore_symlink_component_outside_stat.stat.uid == 3000
       - restore_symlink_component_outside_stat.stat.gid == 3001
       - restore_symlink_component_outside_stat.stat.mode == "0711"
+      - restore_symlink_component_target_stat.stat.exists
+      - restore_symlink_component_target_stat.stat.isdir
+      - restore_symlink_component_target_stat.stat.uid == 0
+      - restore_symlink_component_target_stat.stat.gid == 3001
+      - restore_symlink_component_target_stat.stat.mode == "0750"
+      - restore_symlink_component_files | selectattr('isuid') | list | length == 0
+      - restore_symlink_component_files | selectattr('isgid') | list | length == 0
+      - restore_symlink_component_dirs | selectattr('wgrp') | list | length == 0
+      - restore_symlink_component_dirs | selectattr('woth') | list | length == 0
     fail_msg: >-
-      the restore script must exit non-zero when an exception path is below a symlinked folder, and leave
-      the symlink's target with its owner and mode; rc={{ restore_symlink_component_run.rc }}, outside stat={{
-      restore_symlink_component_outside_stat.stat | default({}) }}, before={{
+      the restore script must exit non-zero when an exception path is below a symlinked folder, leave the
+      symlink's target with its owner and mode, and leave no setuid or setgid regular file and no group- or
+      world-writable folder below the target, with the target itself root:3001 0750; rc={{
+      restore_symlink_component_run.rc }}, outside stat={{
+      restore_symlink_component_outside_stat.stat | default({}) }}, target entries={{
+      restore_symlink_component_entries | map(attribute='path') | list }}, target stat={{
+      restore_symlink_component_target_stat.stat | default({}) }}, before={{
       restore_symlink_component_outside_before }}, after={{ restore_symlink_component_outside_after }}

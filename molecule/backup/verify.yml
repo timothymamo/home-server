@@ -247,6 +247,9 @@
     - name: The backup script stops and starts the quiesced services around rsync, also when rsync fails
       ansible.builtin.include_tasks: tasks/backup_quiesce_case.yml
 
+    - name: The backup script refuses BACKUP_SOURCE=/ and writes nothing under the destination
+      ansible.builtin.include_tasks: tasks/backup_root_source_case.yml
+
     # --- Restore script cases (PRD #15 acceptance criteria). ---
     - name: The restore script restores owners, setgid folders, dotfiles, symlinks and exceptions
       ansible.builtin.include_tasks: tasks/restore_happy_case.yml
@@ -268,3 +271,9 @@
 
     - name: The restore script refuses to run without the restore marker
       ansible.builtin.include_tasks: tasks/restore_no_marker_case.yml
+
+    - name: The restore script refuses a missing exception path and leaves no dangerous modes in the target
+      ansible.builtin.include_tasks: tasks/restore_failure_after_copy_case.yml
+
+    - name: The restore script refuses / as the source and leaves the target empty
+      ansible.builtin.include_tasks: tasks/restore_root_source_case.yml

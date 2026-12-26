@@ -27,7 +27,8 @@ provisioner:
         # Every task reaches the instance through the container CLI's exec, never over SSH.
         ansible_connection: nerdctl
         ansible_python_interpreter: /usr/local/bin/python3
-        # The scenario's two shares and made-up SMB credentials; the host's values come from the secrets backend.
+        # The scenario's three shares and made-up SMB credentials; the host's values come from the secrets backend.
+        # The third share's path holds a hyphen so the unit names must come from systemd-escape --path.
         mounts_shares:
           - remote: //192.0.2.10/data
             path: /mnt/nas/data
@@ -43,6 +44,14 @@ provisioner:
             gid: 0
             file_mode: "0600"
             dir_mode: "0700"
+            options:
+              - vers=3.0
+          - remote: //192.0.2.10/media-share
+            path: /mnt/nas-share/media-data
+            uid: 2000
+            gid: 2001
+            file_mode: "0664"
+            dir_mode: "0775"
             options:
               - vers=3.0
         mounts_smb_username: example

@@ -100,7 +100,8 @@ change and rotate one; the agents and the tests never need the backend.
 - [x] Given `bootstrap.sh`, then: when `/etc/home-server/age.key` exists (copied by the maintainer), the script checks it
   is a regular file owned by root, mode `0400`, in `/etc/home-server` (root, `0700`), fails with a message
   saying what to fix when it is not, and never overwrites it; when it does not exist, the script generates
-  the identity under `umask 077` with mode `0400`, owner root, prints the public key and stops before any
+  the identity under `umask 077` with mode `0400`, owner root, into a temporary file it moves into place
+  with `ln` (never overwriting a key, and removing the temporary file when anything fails), prints the public key and stops before any
   `ansible-pull`; it never reads a key from the terminal or its arguments; and `--pull` runs the first run
   through `systemd-run --wait --pipe --collect` with `-p Environment=SOPS_AGE_KEY_FILE=/etc/home-server/age.key`,
   under the pull services' lock.

@@ -18,8 +18,9 @@
 # The host's age identity, /etc/home-server/age.key (the secrets backend, #8): when it is there (the
 # maintainer's copy of a reinstall), it must be a regular file of root's, mode 0400, in /etc/home-server
 # (root's, mode 0700); the script refuses anything else, naming what to fix, and never changes or overwrites
-# it. When it is not (a new host), the first step generates it with age-keygen under umask 077 (removing what a
-# failed age-keygen wrote), makes it mode 0400 and prints its public key. A rerun prints the kept key's public
+# it. When it is not (a new host), the first step generates it with age-keygen under umask 077 into a temporary
+# file beside it (removed when anything fails), makes that mode 0400, moves it into place without ever
+# overwriting a key, and prints its public key. A rerun prints the kept key's public
 # key derived with age-keygen -y, and stops when it cannot be derived. The script never reads a key from the terminal, its standard input or its
 # arguments, and never sends the key anywhere: the backup copy in the maintainer's 1Password is the
 # maintainer's step (the bootstrap guide says how, without the key passing through a terminal or a file).
@@ -327,24 +328,46 @@ install_sops() {
 }
 
 # Generates the host's age identity when there is none (a new host): age-keygen writes it under the script's
-# umask 077, so it is never readable by anyone but root, and it is then made read-only. X25519: Debian 13's age
-# (1.2.1) has no post-quantum identities (prds/8-secrets-backend.md). Nothing is read from standard input.
-# A failed age-keygen leaves no partial key that the next run would keep: what it wrote is removed, and the
-# script stops. A key cut short another way (the host lost power) is caught by the next run, which derives the
-# public key with age-keygen -y and stops when it cannot.
+# umask 077, so it is never readable by anyone but root, to a temporary file in /etc/home-server, which is made
+# root's and read-only and only then put in place as age.key, so age.key is never a key half written. X25519:
+# Debian 13's age (1.2.1) has no post-quantum identities (prds/8-secrets-backend.md). Nothing is read from
+# standard input.
+#
+# The temporary file has a fixed name, age.key.tmp, and age-keygen creates it itself (it refuses an output file
+# that exists, so mktemp could not create it first). Only root can create a file there: /etc/home-server is
+# root's with mode 0700 (check_age_key, install -d), so the name needs no randomness, and a leftover of a run cut
+# short (the host lost power) is this script's own and is removed before age-keygen runs. It is in the same
+# folder as age.key, so putting it in place is a link on the same file system: ln, which fails when age.key
+# exists, so a key is never overwritten (mv -n would skip without failing on some coreutils), and then the
+# temporary name is removed. Whatever stops the script before that (age-keygen failed after writing part of a
+# key, chown, chmod, ln) removes the temporary file (the EXIT trap), so a failed run leaves nothing in the folder.
+readonly age_key_new="${config_dir}/age.key.tmp"
 new_identity=0
+age_key_tmp=""
+remove_age_key_tmp() {
+  if [ -n "${age_key_tmp}" ]; then
+    rm -f -- "${age_key_tmp}"
+  fi
+}
 generate_age_key() {
   if [ -e "${age_key}" ] || [ -L "${age_key}" ]; then
     say "${age_key} is there: checked (root, mode 0400) and left as it is"
     return 0
   fi
   say "no age identity at ${age_key}: generating the host's identity there"
-  if ! age-keygen -o "${age_key}" </dev/null; then
-    rm -f "${age_key}"
-    die "age-keygen failed: what it wrote to ${age_key} was removed; run this again"
+  age_key_tmp="${age_key_new}"
+  trap remove_age_key_tmp EXIT
+  remove_age_key_tmp
+  if ! age-keygen -o "${age_key_tmp}" </dev/null; then
+    die "age-keygen failed: what it wrote was removed and ${age_key} was not created; run this again"
   fi
-  chown root:root "${age_key}"
-  chmod 0400 "${age_key}"
+  chown root:root "${age_key_tmp}"
+  chmod 0400 "${age_key_tmp}"
+  ln -- "${age_key_tmp}" "${age_key}" ||
+    die "cannot put the new identity in place as ${age_key} (it was removed); run this again"
+  remove_age_key_tmp
+  age_key_tmp=""
+  trap - EXIT
   new_identity=1
 }
 

@@ -115,9 +115,12 @@ came with [#5](../../prds/5-bootstrap-and-ansible-pull.md), and its key step (st
      SHA-256 is replaced by the pinned release (step 3).
 
    Then:
-   - If there is no `/etc/home-server/age.key` (a new host), it generates the host's age identity there with
-     `age-keygen -o /etc/home-server/age.key` under `umask 077` (when `age-keygen` fails, it removes what was
-     written and stops, so no partial key is kept), makes it root's with mode `0400`, and prints its
+   - If there is no `/etc/home-server/age.key` (a new host), it generates the host's age identity with
+     `age-keygen` under `umask 077` into a temporary file beside it, `/etc/home-server/age.key.tmp` (a
+     leftover of a run cut short is removed first), makes that root's with mode `0400`, and only then moves
+     it into place with `ln`, which fails rather than overwrite a key at `age.key`, and removes the temporary
+     name. When any of that fails, it removes the temporary file and stops, so `age.key` is never a partial
+     key and nothing is left behind. It then prints the key's
      **public** key (`age1...`), which you need in step 6. It is an X25519 identity: Debian 13's `age`
      cannot generate a post-quantum one ([PRD #8](../../prds/8-secrets-backend.md#decisions-and-open-questions)).
    - If the key is there and valid, it keeps it and prints its public key again, derived with

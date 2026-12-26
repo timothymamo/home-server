@@ -2,8 +2,11 @@ name: Encrypted files author
 
 # The secrets backend's second check (prds/8-secrets-backend.md, CI acceptance criteria): a pull request that
 # changes .sops.yaml or an encrypted file (a rename and a deletion count) fails unless the maintainer opened it
-# and signed every commit of it that touches one, with one narrow exception for a merge GitHub made for the
-# maintainer that brings a parent's version in unchanged. A pull request that touches none passes.
+# and signed every commit of it that introduces encrypted content of its own. A merge that brings a parent's
+# version in unchanged (a clean merge of main, local or GitHub's "Update branch") introduces none. When the net
+# diff brings an older version back that no commit of the pull request introduced (a rollback), every commit
+# that changes an encrypted file, but for a clean merge matching main's tip, must be the maintainer's and
+# signed. A pull request that changes none passes.
 # .github/scripts/sops-identity.sh holds the rules. The job "Encrypted files author (base)" is a required status
 # check on main.
 #
@@ -65,4 +68,6 @@ jobs:
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # The base branch's name: the checkout made its local branch, the base tip the script compares with.
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: .github/scripts/sops-identity.sh

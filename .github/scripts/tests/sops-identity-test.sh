@@ -478,5 +478,108 @@ write_commits "${data}" \
   "$(json_commit "${head}" "${maintainer}" "${web_flow}" true "${branch_commit}" "${main_commit}")"
 run_case "${repo}" "${data}" "${head}" accept maintainer-web-flow-merge
 
+# 13. A web-flow commit that introduces encrypted content (an edit on GitHub, the contents API) fails, whoever
+#     GitHub maps its author to: the agent, and the maintainer on the maintainer's own pull request.
+make_web_flow_case() {
+  local name="$1" pr_author="$2" commit_author="$3"
+  new_case "${name}"
+  base="$(write_commit "${repo}" secrets.sops.yaml $'value: v1\n' "base")"
+  git -C "${repo}" checkout -q -b pr "${base}"
+  head="$(write_commit "${repo}" secrets.sops.yaml $'value: v2\n' "edit on GitHub")"
+  set_head "${repo}" "${head}"
+  write_pr "${data}" "${pr_author}" "${head}" 1
+  write_files "${data}" "$(json_file secrets.sops.yaml '' modified)"
+  write_commits "${data}" "$(json_commit "${head}" "${commit_author}" "${web_flow}" true "${base}")"
+}
+make_web_flow_case agent-web-flow-introduces "${agent}" "${agent}"
+run_case "${repo}" "${data}" "${head}" reject agent-web-flow-introduces web-flow
+make_web_flow_case maintainer-web-flow-introduces "${maintainer}" "${maintainer}"
+run_case "${repo}" "${data}" "${head}" reject maintainer-web-flow-introduces web-flow
+
+# 14. Octopus merges: one that takes each encrypted file unchanged from one of its three parents passes; one
+#     whose encrypted blob differs from all three fails.
+make_octopus_case() {
+  local name="$1" evil="$2"
+  local branch_commit side_commit main_commit tree
+  new_case "${name}"
+  base="$(write_commit "${repo}" secrets.sops.yaml $'value: v1\n' "base")"
+  base="$(write_commit "${repo}" app.yaml $'base\n' "base app")"
+  git -C "${repo}" checkout -q -b side "${base}"
+  side_commit="$(write_commit "${repo}" side.yaml $'side\n' "side")"
+  git -C "${repo}" checkout -q -b pr "${base}"
+  branch_commit="$(write_commit "${repo}" app.yaml $'branch\n' "branch app")"
+  git -C "${repo}" checkout -q main
+  main_commit="$(write_commit "${repo}" secrets.sops.yaml $'value: v2\n' "main secret")"
+  git -C "${repo}" checkout -q pr
+  git -C "${repo}" checkout -q "${side_commit}" -- side.yaml
+  git -C "${repo}" checkout -q "${main_commit}" -- secrets.sops.yaml
+  if [ "${evil}" = 1 ]; then
+    printf '%s' $'value: evil\n' > "${repo}/secrets.sops.yaml"
+    git -C "${repo}" add -- secrets.sops.yaml
+  fi
+  tree="$(git -C "${repo}" write-tree)"
+  head="$(git -C "${repo}" -c user.name="Fixture Author" -c user.email="fixture@example.com" \
+    commit-tree "${tree}" -p "${branch_commit}" -p "${side_commit}" -p "${main_commit}" -m "octopus merge")"
+  set_head "${repo}" "${head}"
+  write_pr "${data}" "${agent}" "${head}" 3
+  if [ "${evil}" = 1 ]; then
+    write_files "${data}" "$(json_file app.yaml '' modified)" "$(json_file side.yaml '' added)" \
+      "$(json_file secrets.sops.yaml '' modified)"
+  else
+    write_files "${data}" "$(json_file app.yaml '' modified)" "$(json_file side.yaml '' added)"
+  fi
+  write_commits "${data}" \
+    "$(json_commit "${branch_commit}" "${agent}" "${agent}" false "${base}")" \
+    "$(json_commit "${side_commit}" "${agent}" "${agent}" false "${base}")" \
+    "$(json_commit "${head}" "${agent}" "${agent}" false "${branch_commit}" "${side_commit}" "${main_commit}")"
+}
+make_octopus_case agent-octopus-clean 0
+run_case "${repo}" "${data}" "${head}" accept agent-octopus-clean
+make_octopus_case agent-octopus-evil 1
+run_case "${repo}" "${data}" "${head}" reject agent-octopus-evil
+
+# 15. A merge that introduces encrypted content fails even when the file list names no encrypted file (the list
+#     is GitHub's, against one merge base; the commits are read from git).
+new_case agent-evil-merge-unlisted
+base="$(write_commit "${repo}" secrets.sops.yaml $'value: v1\n' "base")"
+base="$(write_commit "${repo}" app.yaml $'base\n' "base app")"
+git -C "${repo}" checkout -q -b pr "${base}"
+branch_commit="$(write_commit "${repo}" app.yaml $'branch\n' "branch app")"
+git -C "${repo}" checkout -q main
+main_commit="$(write_commit "${repo}" secrets.sops.yaml $'value: v2\n' "main secret")"
+git -C "${repo}" checkout -q pr
+git -C "${repo}" -c user.name="Fixture Author" -c user.email="fixture@example.com" merge -q --no-ff --no-commit main >/dev/null 2>&1
+printf '%s' $'value: evil\n' > "${repo}/secrets.sops.yaml"
+git -C "${repo}" add -- secrets.sops.yaml
+head="$(commit_all "${repo}" "evil merge")"
+set_head "${repo}" "${head}"
+write_pr "${data}" "${agent}" "${head}" 2
+write_files "${data}" "$(json_file app.yaml '' modified)"
+write_commits "${data}" \
+  "$(json_commit "${branch_commit}" "${agent}" "${agent}" false "${base}")" \
+  "$(json_commit "${head}" "${agent}" "${agent}" false "${branch_commit}" "${main_commit}")"
+run_case "${repo}" "${data}" "${head}" reject agent-evil-merge-unlisted
+
+# 16. The maintainer's pull request whose signed commit introduces one encrypted file, and into which another
+#     writer pushed a rollback merge of another: the rolled-back blob was introduced by no commit of the pull
+#     request, so the rollback merge must be the maintainer's too, and it fails.
+new_case maintainer-introduces-and-other-writer-rollback
+old_main="$(write_commit "${repo}" a.sops.yaml $'value: v1\n' "old main")"
+current_main="$(write_commit "${repo}" a.sops.yaml $'value: v2\n' "current main")"
+git -C "${repo}" checkout -q -b pr "${current_main}"
+branch_commit="$(write_commit "${repo}" b.sops.yaml $'value: b1\n' "maintainer secret")"
+git -C "${repo}" checkout -q "${old_main}" -- a.sops.yaml
+git -C "${repo}" add -- a.sops.yaml
+tree="$(git -C "${repo}" write-tree)"
+head="$(git -C "${repo}" -c user.name="Fixture Author" -c user.email="fixture@example.com" \
+  commit-tree "${tree}" -p "${branch_commit}" -p "${old_main}" -m "rollback merge")"
+set_head "${repo}" "${head}"
+write_pr "${data}" "${maintainer}" "${head}" 2
+write_files "${data}" "$(json_file a.sops.yaml '' modified)" "$(json_file b.sops.yaml '' added)"
+write_commits "${data}" \
+  "$(json_commit "${branch_commit}" "${maintainer}" "${maintainer}" true "${current_main}")" \
+  "$(json_commit "${head}" "${agent}" "${agent}" false "${branch_commit}" "${old_main}")"
+run_case "${repo}" "${data}" "${head}" reject maintainer-introduces-and-other-writer-rollback
+
 printf 'sops-identity-test: %d passed, %d failed\n' "${passed}" "${failed}"
 [ "${failed}" -eq 0 ]

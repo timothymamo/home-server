@@ -10,6 +10,8 @@ export HISTFILE=~/.zhistory
 setopt INC_APPEND_HISTORY
 #save only one command if 2 common are same and consistent
 setopt HIST_IGNORE_DUPS
+#keep a command typed with a leading space (one carrying a secret) out of history
+setopt HIST_IGNORE_SPACE
 #add timestamp for each entry
 setopt EXTENDED_HISTORY
 #Ignore some commands

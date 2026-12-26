@@ -112,8 +112,22 @@
       - name: repo-url-trailing-newline
         pull_repo_url: "https://example.com/example/home-server.git\n"
     pull_notify_command_cases:
-      - "/usr/local/bin/home-server-notify --to admin@example.com --tag it's"
-      - "/usr/local/bin/home-server-notify --to admin@example.com --tag line1\nline2"
+      - name: single-quote
+        command: "/usr/local/bin/home-server-notify --to admin@example.com --tag it's"
+        broken_rule: no single quote
+        other_rules:
+          - non empty
+          - one line without backslash
+          - every percent or dollar doubled
+        distinctive_part: "tag it's"
+      - name: line-break
+        command: "/usr/local/bin/home-server-notify --to admin@example.com --tag line1\nline2"
+        broken_rule: one line without backslash
+        other_rules:
+          - non empty
+          - no single quote
+          - every percent or dollar doubled
+        distinctive_part: line1
   tasks:
     - name: Create the byte fixture directory
       ansible.builtin.file:
@@ -273,7 +287,7 @@
           - pull_percent_notify_rejected | default(false) | bool
           - >-
             pull_percent_notify_failed_task | default('')
-            is match("Check the pull role's")
+            == "Check the pull role's notify command"
           - (pull_percent_notify_error | default('')) | length > 0
           - >-
             'the output has been hidden'
@@ -282,20 +296,27 @@
             'admin@example.com'
             not in (pull_percent_notify_error | default(''))
           - >-
+            '100%'
+            not in (pull_percent_notify_error | default(''))
+          - >-
             '/usr/local/bin/home-server-notify --to admin@example.com --tag 100%'
             not in (pull_percent_notify_error | default(''))
           - "'pull_notify_command' in (pull_percent_notify_error | default(''))"
-          - "'%%' in (pull_percent_notify_error | default(''))"
+          - "'every percent or dollar doubled' in (pull_percent_notify_error | default(''))"
+          - "'non empty' not in (pull_percent_notify_error | default(''))"
+          - "'no single quote' not in (pull_percent_notify_error | default(''))"
+          - "'one line without backslash' not in (pull_percent_notify_error | default(''))"
         fail_msg: >-
-          the pull role must reject an unescaped % in pull_notify_command without echoing the value, and the
-          readable message must name pull_notify_command and the %% or $$ rule
+          the pull role must reject an unescaped % in pull_notify_command in the task "Check the pull role's
+          notify command" without echoing the value, naming only the broken rule "every percent or dollar
+          doubled" and not another rule's name
 
     - name: The pull role refuses each other bad pull_notify_command
       ansible.builtin.include_tasks: tasks/notify_command_case.yml
       loop: "{{ pull_notify_command_cases }}"
       loop_control:
         loop_var: pull_notify_command_case
-        label: "{{ pull_notify_command_case | length }} characters"
+        label: "{{ pull_notify_command_case.name }}"
 
     - name: The pull role recorded a result for every bad pull_notify_command case
       ansible.builtin.assert:
@@ -304,29 +325,52 @@
             (pull_notify_command_case_results | dict2items | length)
             == (pull_notify_command_cases | length)
           - >-
-            pull_notify_command_cases
-            | difference(pull_notify_command_case_results | dict2items | map(attribute='key') | list)
+            (pull_notify_command_case_results | dict2items | map(attribute='key') | list)
+            | difference(pull_notify_command_cases | map(attribute='name') | list)
             | length == 0
         fail_msg: >-
           every bad pull_notify_command case must record a refusal result, never a silent empty loop
 
-    - name: The pull role rejects each bad pull_notify_command without echoing it, naming the rule
+    - name: The pull role rejects each bad pull_notify_command without echoing it, naming only the broken rule
       ansible.builtin.assert:
         that:
-          - item.value.rejected | bool
-          - (item.value.failed_task | default('')) is match("Check the pull role's")
-          - (item.value.error | default('')) | length > 0
-          - "'the output has been hidden' not in (item.value.error | default(''))"
-          - "'admin@example.com' not in (item.value.error | default(''))"
-          - item.key not in (item.value.error | default(''))
-          - "'pull_notify_command' in (item.value.error | default(''))"
-          - "'%%' in (item.value.error | default(''))"
+          - pull_notify_command_current_result.rejected | bool
+          - >-
+            pull_notify_command_current_result.failed_task
+            == "Check the pull role's notify command"
+          - (pull_notify_command_current_result.error | default('')) | length > 0
+          - >-
+            'the output has been hidden'
+            not in (pull_notify_command_current_result.error | default(''))
+          - >-
+            'admin@example.com'
+            not in (pull_notify_command_current_result.error | default(''))
+          - >-
+            pull_notify_command_current.distinctive_part
+            not in (pull_notify_command_current_result.error | default(''))
+          - >-
+            'pull_notify_command'
+            in (pull_notify_command_current_result.error | default(''))
+          - >-
+            pull_notify_command_current.broken_rule
+            in (pull_notify_command_current_result.error | default(''))
+          - >-
+            (pull_notify_command_current_result.error | default(''))
+            is not search(pull_notify_command_other_rules_pattern)
         fail_msg: >-
-          the pull role must reject a bad pull_notify_command without echoing the value, and the readable
-          message must name pull_notify_command and the %% or $$ rule
-      loop: "{{ pull_notify_command_case_results | dict2items }}"
+          the pull role must reject the {{ pull_notify_command_current.name }} pull_notify_command in the task
+          "Check the pull role's notify command", naming only the broken rule
+          "{{ pull_notify_command_current.broken_rule }}" and not echoing the value or another rule's name;
+          failed task: {{ pull_notify_command_current_result.failed_task | default('') }}
+      vars:
+        pull_notify_command_current: "{{ pull_notify_command_cases[item] }}"
+        pull_notify_command_current_result: >-
+          {{ pull_notify_command_case_results[pull_notify_command_cases[item].name] }}
+        pull_notify_command_other_rules_pattern: >-
+          {{ pull_notify_command_current.other_rules | map('regex_escape') | join('|') }}
+      loop: "{{ range(pull_notify_command_cases | length) | list }}"
       loop_control:
-        label: "{{ item.key | length }} characters"
+        label: "{{ pull_notify_command_cases[item].name }}"
 
     - name: The pull role refuses each bad variable value
       ansible.builtin.include_tasks: tasks/variable_case.yml

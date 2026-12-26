@@ -110,6 +110,25 @@
       groupName: 'molecule image',
     },
     {
+      // roles/*/defaults/main.yml pins vim-plug and the vim plugins to commits (datasource git-refs, the custom
+      // manager below): each update is a bare commit on a branch, with no release, no changelog and no review
+      // upstream. They wait a week (a commit pushed by mistake or by a hijacked account is usually reverted by
+      // then), arrive once a month in one PR, and the maintainer reads each compare view before merging.
+      // git-refs may report no commit date. Renovate's default (timestamp-required) would then hold the bump
+      // back for good; timestamp-optional lets it through without the week's wait, so the monthly schedule is
+      // the delay that always applies, and the week's wait only when the date is known.
+      description: 'Vim plugins and vim-plug: commit bumps, delayed, monthly, in one PR',
+      matchDatasources: ['git-refs'],
+      matchFileNames: ['roles/*/defaults/main.yml'],
+      groupName: 'vim plugins',
+      minimumReleaseAge: '7 days',
+      minimumReleaseAgeBehaviour: 'timestamp-optional',
+      schedule: ['* 22-23,0-5 1 * *'],
+      prBodyNotes: [
+        '**Before merging:** each update moves a vim plugin (or vim-plug) to a new commit, run as the admin user on the host. For each one, open the upstream compare view (`https://github.com/<owner>/<repo>/compare/<old commit>...<new commit>`) and read every change: look for new autoload or plugin files, `system()`, `:!`, `job_start` or network calls. Do not merge a bump you have not read.',
+      ],
+    },
+    {
       // A digest update keeps the tag: the release asset behind an existing tag was replaced. That is how a
       // compromised release looks, so it gets a PR of its own that is never automerged. Defence in depth
       // only: the github-release-attachments datasource keeps the pinned digest when the tag is unchanged,

@@ -1,0 +1,32 @@
+---
+# One dotfiles vim-plug repo failure case: apply the role with a dotfiles_vim_plug_repo carrying a forbidden
+# character and record the refusal, its failed task and its message. Called in a loop from converge.yml with
+# dotfiles_vim_plug_repo_case set.
+- name: Check the dotfiles role against a forbidden vim-plug repo
+  block:
+    - name: Apply the dotfiles role with a forbidden vim-plug repo
+      ansible.builtin.include_role:
+        name: dotfiles
+      vars:
+        dotfiles_vim_plug_repo: "{{ dotfiles_vim_plug_repo_case.repo }}"
+
+    - name: Record that the dotfiles role accepted the forbidden vim-plug repo
+      ansible.builtin.set_fact:
+        dotfiles_vim_plug_repo_case_rejected: false
+        dotfiles_vim_plug_repo_case_failed_task: ''
+        dotfiles_vim_plug_repo_case_error: ''
+  rescue:
+    - name: Record that the dotfiles role rejected the forbidden vim-plug repo
+      ansible.builtin.set_fact:
+        dotfiles_vim_plug_repo_case_rejected: true
+        dotfiles_vim_plug_repo_case_failed_task: "{{ ansible_failed_task.name }}"
+        dotfiles_vim_plug_repo_case_error: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: Record the forbidden vim-plug repo refusal result
+  ansible.builtin.set_fact:
+    dotfiles_vim_plug_repo_results: >-
+      {{ dotfiles_vim_plug_repo_results | default({})
+         | combine({dotfiles_vim_plug_repo_case.name: {
+              'rejected': dotfiles_vim_plug_repo_case_rejected | default(false) | bool,
+              'failed_task': dotfiles_vim_plug_repo_case_failed_task | default(''),
+              'error': dotfiles_vim_plug_repo_case_error | default('')}}) }}

@@ -1,0 +1,37 @@
+---
+# One dotfiles failure case: dotfiles_user root must be refused at a check task with a message naming
+# dotfiles_user. An empty plugin list and a made-up vim-plug repo keep the run short if the check is missing.
+- name: Check the dotfiles role refuses dotfiles_user root
+  block:
+    - name: Apply the dotfiles role with dotfiles_user root
+      ansible.builtin.include_role:
+        name: dotfiles
+      vars:
+        dotfiles_user: root
+        dotfiles_git_name: Example Root
+        dotfiles_git_email: root@example.com
+        dotfiles_vim_plugins: []
+        dotfiles_vim_plug_repo: https://example.com/example/vim-plug.git
+
+    - name: Record that the dotfiles role accepted dotfiles_user root
+      ansible.builtin.set_fact:
+        dotfiles_root_user_rejected: false
+        dotfiles_root_user_failed_task: ''
+        dotfiles_root_user_error: ''
+  rescue:
+    - name: Record that the dotfiles role rejected dotfiles_user root
+      ansible.builtin.set_fact:
+        dotfiles_root_user_rejected: true
+        dotfiles_root_user_failed_task: "{{ ansible_failed_task.name }}"
+        dotfiles_root_user_error: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: The dotfiles role rejects dotfiles_user root at a check task naming dotfiles_user
+  ansible.builtin.assert:
+    that:
+      - dotfiles_root_user_rejected | default(false) | bool
+      - dotfiles_root_user_failed_task | default('') is match('^Check ')
+      - "'dotfiles_user' in (dotfiles_root_user_error | default(''))"
+    fail_msg: >-
+      the dotfiles role must refuse dotfiles_user root at a check task with a message naming dotfiles_user;
+      failed task: {{ dotfiles_root_user_failed_task | default('') }}, error:
+      {{ dotfiles_root_user_error | default('') }}

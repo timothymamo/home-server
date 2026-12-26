@@ -12,6 +12,7 @@
     verify_keyboard_layout: nl
     verify_keyboard_model: pc105
     verify_alternate_keyboard_layout: de
+    verify_failure_keyboard_layout: fr
     verify_timesyncd_link_path: /etc/systemd/system/sysinit.target.wants/systemd-timesyncd.service
     verify_d7_packages:
       - nfs-common
@@ -678,3 +679,139 @@
       ansible.builtin.assert:
         that:
           - (verify_default_keyboard_restored_slurp.content | b64decode) == verify_default_keyboard
+
+    # --- A keyboard change must still rebuild the cached keymap when a later packages task fails in the same run.
+    # /etc/dhcpcd.conf is made a directory so the role's last task fails after the keyboard task; the role must
+    # flush its handlers right after the keyboard task, not lose the rebuild when the later task fails. ---
+    - name: Check a keyboard change rebuilds the cached keymap before a later packages task fails
+      block:
+        - name: Read /etc/dhcpcd.conf before making it a directory
+          ansible.builtin.slurp:
+            src: /etc/dhcpcd.conf
+          register: verify_dhcpcd_before_failure
+
+        - name: Remove /etc/dhcpcd.conf so it can be replaced with a directory
+          ansible.builtin.file:
+            path: /etc/dhcpcd.conf
+            state: absent
+
+        - name: Make /etc/dhcpcd.conf a directory so a later packages task fails
+          ansible.builtin.file:
+            path: /etc/dhcpcd.conf
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Check the packages role fails after changing the console keyboard
+          block:
+            - name: Apply the packages role with another keyboard layout while /etc/dhcpcd.conf is a directory
+              ansible.builtin.include_role:
+                name: packages
+              vars:
+                packages_uplink_interface: eth0
+                packages_keyboard_layout: "{{ verify_failure_keyboard_layout }}"
+
+            - name: Record that the packages role did not fail when a later task's target is a directory
+              ansible.builtin.set_fact:
+                packages_later_failure_rejected: false
+          rescue:
+            - name: Record that the packages role failed when a later task's target is a directory
+              ansible.builtin.set_fact:
+                packages_later_failure_rejected: true
+                packages_later_failure_task: "{{ ansible_failed_task.name }}"
+                packages_later_failure_error: "{{ ansible_failed_result.msg | default('') }}"
+      always:
+        - name: Remove the /etc/dhcpcd.conf directory after the failing converge
+          ansible.builtin.file:
+            path: /etc/dhcpcd.conf
+            state: absent
+
+        - name: Restore /etc/dhcpcd.conf after the failing converge
+          ansible.builtin.copy:
+            content: "{{ verify_dhcpcd_before_failure.content | b64decode }}"
+            dest: /etc/dhcpcd.conf
+            owner: root
+            group: root
+            mode: "0644"
+
+    - name: Read /etc/default/keyboard after the failing converge
+      ansible.builtin.slurp:
+        src: /etc/default/keyboard
+      register: verify_default_keyboard_after_failure_slurp
+
+    - name: Stat the cached keymaps after the failing converge
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        checksum_algorithm: sha256
+      loop: "{{ verify_cached_keymaps_initial.keys() | list }}"
+      register: verify_keymap_stats_after_failure
+
+    - name: Record the cached keymaps rebuilt before the later task failed
+      ansible.builtin.set_fact:
+        verify_rebuilt_keymaps_before_failure: >-
+          {{ verify_rebuilt_keymaps_before_failure | default([]) + [item.item] }}
+      loop: "{{ verify_keymap_stats_after_failure.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: >-
+        item.stat.exists
+        and (item.stat.checksum | default('')) != verify_cached_keymaps_initial[item.item].checksum
+
+    - name: The cached keymap is rebuilt before a later packages task fails
+      ansible.builtin.assert:
+        that:
+          - packages_later_failure_rejected | default(false) | bool
+          - packages_later_failure_task | default('') == "Keep dhcpcd from taking IPv6 addresses"
+          - >-
+            (verify_default_keyboard_after_failure_slurp.content | b64decode)
+            is search('(?m)^XKBLAYOUT="' ~ (verify_failure_keyboard_layout | regex_escape) ~ '"\s*$')
+          - verify_rebuilt_keymaps_before_failure | default([]) | length > 0
+        fail_msg: >-
+          the console's cached keymap under /etc/console-setup must be rebuilt for the new keyboard layout even
+          when a later packages task fails in the same run: the keymap rebuild is lost when a later task fails;
+          flush the handlers after the keyboard task; failed task:
+          {{ packages_later_failure_task | default('') }}, error:
+          {{ packages_later_failure_error | default('') }}
+
+    - name: Re-apply the packages role with the original console keyboard layout after the failure
+      ansible.builtin.include_role:
+        name: packages
+      vars:
+        packages_uplink_interface: eth0
+
+    - name: Flush handlers after restoring the keyboard layout following the failure
+      ansible.builtin.meta: flush_handlers
+
+    - name: Stat the cached keymaps after restoring the keyboard layout following the failure
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        checksum_algorithm: sha256
+      loop: "{{ verify_cached_keymaps_initial.keys() | list }}"
+      register: verify_keymap_stats_after_failure_restore
+
+    - name: Restoring the keyboard layout after the failure rebuilds the cached keymaps as they began
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - >-
+            (item.stat.checksum | default(''))
+            == verify_cached_keymaps_initial[item.item].checksum
+        fail_msg: >-
+          restoring the console keyboard layout after a later packages task failed must rebuild the cached
+          keymap {{ item.item }} back to its original content
+      loop: "{{ verify_keymap_stats_after_failure_restore.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Read /etc/default/keyboard after restoring the keyboard layout following the failure
+      ansible.builtin.slurp:
+        src: /etc/default/keyboard
+      register: verify_default_keyboard_after_failure_restore_slurp
+
+    - name: The console keyboard is restored after the failing converge
+      ansible.builtin.assert:
+        that:
+          - >-
+            (verify_default_keyboard_after_failure_restore_slurp.content | b64decode)
+            == verify_default_keyboard

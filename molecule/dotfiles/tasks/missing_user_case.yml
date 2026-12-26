@@ -1,0 +1,38 @@
+---
+# One dotfiles failure case: dotfiles_user naming an account that does not exist must fail at a check task with
+# its own message naming the user, not a missing-key or undefined-attribute error.
+- name: Check the dotfiles role refuses a dotfiles_user that does not exist
+  block:
+    - name: Apply the dotfiles role with a nonexistent dotfiles_user
+      ansible.builtin.include_role:
+        name: dotfiles
+      vars:
+        dotfiles_user: dotfilesghost
+        dotfiles_git_name: Example Ghost
+        dotfiles_git_email: ghost@example.com
+
+    - name: Record that the dotfiles role accepted a nonexistent dotfiles_user
+      ansible.builtin.set_fact:
+        dotfiles_missing_user_rejected: false
+        dotfiles_missing_user_failed_task: ''
+        dotfiles_missing_user_error: ''
+  rescue:
+    - name: Record that the dotfiles role rejected a nonexistent dotfiles_user
+      ansible.builtin.set_fact:
+        dotfiles_missing_user_rejected: true
+        dotfiles_missing_user_failed_task: "{{ ansible_failed_task.name }}"
+        dotfiles_missing_user_error: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: The dotfiles role rejects a nonexistent dotfiles_user at a check task with its own message
+  ansible.builtin.assert:
+    that:
+      - dotfiles_missing_user_rejected | default(false) | bool
+      - dotfiles_missing_user_failed_task | default('') is match('^Check ')
+      - "'dotfilesghost' in (dotfiles_missing_user_error | default(''))"
+      - "'does not exist' in (dotfiles_missing_user_error | default(''))"
+      - "'has no attribute' not in (dotfiles_missing_user_error | default(''))"
+    fail_msg: >-
+      the dotfiles role must refuse a dotfiles_user that does not exist at a check task with its own message
+      naming dotfilesghost, not a dict-key or undefined-attribute error; failed task:
+      {{ dotfiles_missing_user_failed_task | default('') }}, error:
+      {{ dotfiles_missing_user_error | default('') }}

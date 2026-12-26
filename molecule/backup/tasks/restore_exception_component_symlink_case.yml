@@ -1,6 +1,7 @@
 ---
-# Case 16b: an exception path below a symlinked folder: the restore exits non-zero, and the symlink's outside
-# target keeps its owner and mode.
+# Case 16b: an exception path below a symlinked folder: the restore refuses it before the copy, exits non-zero
+# naming the symlink, leaves the target with no entries, and the symlink's outside target keeps its owner and
+# mode.
 - name: Reset the restore exception-component-symlink workspace
   ansible.builtin.file:
     path: /var/tmp/backup-test/restore/symlink-component
@@ -137,25 +138,21 @@
   register: restore_symlink_component_target_stat
   changed_when: false
 
-- name: Classify the exception-component-symlink restore target entries
+- name: Record the exception-component-symlink restore target entries
   ansible.builtin.set_fact:
     restore_symlink_component_entries: >-
       {{ restore_symlink_component_find.files
          | rejectattr('path', 'equalto', '/var/tmp/backup-test/restore/symlink-component/target')
          | list }}
-    restore_symlink_component_dirs: >-
-      {{ restore_symlink_component_find.files
-         | rejectattr('path', 'equalto', '/var/tmp/backup-test/restore/symlink-component/target')
-         | selectattr('isdir') | list }}
-    restore_symlink_component_files: >-
-      {{ restore_symlink_component_find.files
-         | rejectattr('path', 'equalto', '/var/tmp/backup-test/restore/symlink-component/target')
-         | selectattr('isreg') | list }}
 
-- name: The exception path below a symlink is refused and the outside target keeps owner and mode
+- name: The exception path below a symlink is refused before copying and the outside target keeps owner and mode
   ansible.builtin.assert:
     that:
       - restore_symlink_component_run.rc != 0
+      - >-
+        'is or passes through a symlink'
+        in restore_symlink_component_run.stderr
+      - restore_symlink_component_entries | length == 0
       - restore_symlink_component_outside_before == restore_symlink_component_outside_after
       - restore_symlink_component_outside_stat.stat.uid == 3000
       - restore_symlink_component_outside_stat.stat.gid == 3001
@@ -165,15 +162,11 @@
       - restore_symlink_component_target_stat.stat.uid == 0
       - restore_symlink_component_target_stat.stat.gid == 3001
       - restore_symlink_component_target_stat.stat.mode == "0750"
-      - restore_symlink_component_files | selectattr('isuid') | list | length == 0
-      - restore_symlink_component_files | selectattr('isgid') | list | length == 0
-      - restore_symlink_component_dirs | selectattr('wgrp') | list | length == 0
-      - restore_symlink_component_dirs | selectattr('woth') | list | length == 0
     fail_msg: >-
-      the restore script must exit non-zero when an exception path is below a symlinked folder, leave the
-      symlink's target with its owner and mode, and leave no setuid or setgid regular file and no group- or
-      world-writable folder below the target, with the target itself root:3001 0750; rc={{
-      restore_symlink_component_run.rc }}, outside stat={{
+      the restore script must refuse an exception path below a symlinked folder before copying, name that the
+      path passes through a symlink, leave the target with no entries (root:3001 0750), and leave the symlink's
+      target with its owner and mode; rc={{ restore_symlink_component_run.rc }}, stderr={{
+      restore_symlink_component_run.stderr }}, outside stat={{
       restore_symlink_component_outside_stat.stat | default({}) }}, target entries={{
       restore_symlink_component_entries | map(attribute='path') | list }}, target stat={{
       restore_symlink_component_target_stat.stat | default({}) }}, before={{

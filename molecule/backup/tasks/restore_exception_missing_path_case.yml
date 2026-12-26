@@ -1,0 +1,98 @@
+---
+# Case 16d: an exception path missing from the source is refused before the copy: the restore exits non-zero,
+# names the missing path, leaves the target with no entries, and locks the target itself to
+# root:<group> 0750 before refusing.
+- name: Reset the restore missing-exception workspace
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/restore/missing-exception
+    state: absent
+  changed_when: false
+
+- name: Create the restore missing-exception source, target and log folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /var/tmp/backup-test/restore/missing-exception/source, owner: 0, group: 0, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/missing-exception/target, owner: 0, group: 0, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/missing-exception/logs, owner: 0, group: 0, mode: "0755" }
+  changed_when: false
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Create the restore missing-exception source file, marker and exceptions file
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: 0
+    group: 0
+    mode: "0644"
+  loop:
+    - dest: /var/tmp/backup-test/restore/missing-exception/source/keep.txt
+      content: "keep me\n"
+    - dest: /var/tmp/backup-test/restore/missing-exception/restore-pending
+      content: "changeme\n"
+    - dest: /var/tmp/backup-test/restore/missing-exception/exceptions
+      content: "missing 0 0 -\n"
+  changed_when: false
+
+- name: Run the restore script with an exception path that does not exist in the source
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - /var/tmp/backup-test/restore/missing-exception/source
+  environment:
+    BACKUP_RESTORE_TARGET: /var/tmp/backup-test/restore/missing-exception/target
+    BACKUP_RESTORE_OWNER: "3000"
+    BACKUP_RESTORE_GROUP: "3001"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/restore/missing-exception/restore-pending
+    BACKUP_RESTORE_EXCEPTIONS_FILE: /var/tmp/backup-test/restore/missing-exception/exceptions
+    BACKUP_LOG_DIR: /var/tmp/backup-test/restore/missing-exception/logs
+  register: restore_missing_exception_run
+  changed_when: false
+  failed_when: false
+
+- name: List every entry below the missing-exception restore target
+  ansible.builtin.find:
+    paths: /var/tmp/backup-test/restore/missing-exception/target
+    recurse: true
+    file_type: any
+    hidden: true
+  register: restore_missing_exception_find
+  changed_when: false
+
+- name: Stat the missing-exception restore target itself
+  ansible.builtin.stat:
+    path: /var/tmp/backup-test/restore/missing-exception/target
+  register: restore_missing_exception_target_stat
+  changed_when: false
+
+- name: Record the missing-exception restore target entries
+  ansible.builtin.set_fact:
+    restore_missing_exception_entries: >-
+      {{ restore_missing_exception_find.files
+         | rejectattr('path', 'equalto', '/var/tmp/backup-test/restore/missing-exception/target')
+         | list }}
+
+- name: A missing exception path is refused before copying and leaves the target empty
+  ansible.builtin.assert:
+    that:
+      - restore_missing_exception_run.rc != 0
+      - >-
+        'the exception path missing does not exist in'
+        in restore_missing_exception_run.stderr
+      - restore_missing_exception_entries | length == 0
+      - restore_missing_exception_target_stat.stat.exists
+      - restore_missing_exception_target_stat.stat.isdir
+      - restore_missing_exception_target_stat.stat.uid == 0
+      - restore_missing_exception_target_stat.stat.gid == 3001
+      - restore_missing_exception_target_stat.stat.mode == "0750"
+    fail_msg: >-
+      the restore script must refuse an exception path missing from the source before copying, name that the
+      path does not exist in the source, leave no entry below the target, and leave the target itself root:3001
+      0750; rc={{ restore_missing_exception_run.rc }}, stderr={{ restore_missing_exception_run.stderr }}, target
+      entries={{ restore_missing_exception_entries | map(attribute='path') | list }}, target stat={{
+      restore_missing_exception_target_stat.stat | default({}) }}

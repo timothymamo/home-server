@@ -1,14 +1,16 @@
 ---
-# Case 19: a restore that fails after copying (an exception path missing from the source) must not leave the
-# snapshot's dangerous modes behind: no regular file below the target has setuid or setgid, no folder below the
-# target is group- or world-writable, and the target itself is root:<group> 0750.
+# Case 16c: a restore that fails after copying (the owner does not exist, so step 3's chown fails after rsync and
+# the EXIT trap runs) must not leave the snapshot's dangerous modes behind: no regular file below the target has
+# setuid or setgid, no folder or file below the target is group- or world-writable, and the target itself is
+# root:<group> 0750. The source carries the dangerous modes and the target entries must still hold them, so the
+# mode assertions cannot pass on an empty target.
 - name: Reset the restore failure-after-copy workspace
   ansible.builtin.file:
     path: /var/tmp/backup-test/restore/failure-after-copy
     state: absent
   changed_when: false
 
-- name: Create the restore failure-after-copy source, target and log folders
+- name: Create the restore failure-after-copy source, world-writable folder, target and log folders
   ansible.builtin.file:
     path: "{{ item.path }}"
     state: directory
@@ -26,7 +28,7 @@
   loop_control:
     label: "{{ item.path }}"
 
-- name: Create the restore failure-after-copy source file, marker and exceptions file
+- name: Create the restore failure-after-copy source files, marker and empty exceptions file
   ansible.builtin.copy:
     content: "{{ item.content }}"
     dest: "{{ item.dest }}"
@@ -39,13 +41,18 @@
       owner: 4242
       group: 4242
       mode: "4755"
+    - dest: /var/tmp/backup-test/restore/failure-after-copy/source/world-writable/inner-file
+      content: "world writable file\n"
+      owner: 4242
+      group: 4242
+      mode: "0666"
     - dest: /var/tmp/backup-test/restore/failure-after-copy/restore-pending
       content: "changeme\n"
       owner: 0
       group: 0
       mode: "0644"
     - dest: /var/tmp/backup-test/restore/failure-after-copy/exceptions
-      content: "missing 0 0 -\n"
+      content: ""
       owner: 0
       group: 0
       mode: "0644"
@@ -59,14 +66,14 @@
     mode: "4755"
   changed_when: false
 
-- name: Run the restore script with an exception path that does not exist in the source
+- name: Run the restore script with an owner that does not exist so it fails after copying
   ansible.builtin.command:
     argv:
       - /usr/local/sbin/home-server-restore
       - /var/tmp/backup-test/restore/failure-after-copy/source
   environment:
     BACKUP_RESTORE_TARGET: /var/tmp/backup-test/restore/failure-after-copy/target
-    BACKUP_RESTORE_OWNER: "3000"
+    BACKUP_RESTORE_OWNER: nosuchuser
     BACKUP_RESTORE_GROUP: "3001"
     BACKUP_RESTORE_MARKER: /var/tmp/backup-test/restore/failure-after-copy/restore-pending
     BACKUP_RESTORE_EXCEPTIONS_FILE: /var/tmp/backup-test/restore/failure-after-copy/exceptions
@@ -96,19 +103,29 @@
       {{ restore_failure_after_copy_find.files
          | rejectattr('path', 'equalto', '/var/tmp/backup-test/restore/failure-after-copy/target')
          | list }}
-    restore_failure_after_copy_dirs: >-
-      {{ restore_failure_after_copy_find.files
-         | rejectattr('path', 'equalto', '/var/tmp/backup-test/restore/failure-after-copy/target')
-         | selectattr('isdir') | list }}
     restore_failure_after_copy_files: >-
       {{ restore_failure_after_copy_find.files
          | rejectattr('path', 'equalto', '/var/tmp/backup-test/restore/failure-after-copy/target')
          | selectattr('isreg') | list }}
+    restore_failure_after_copy_paths: >-
+      {{ restore_failure_after_copy_find.files
+         | rejectattr('path', 'equalto', '/var/tmp/backup-test/restore/failure-after-copy/target')
+         | map(attribute='path') | list }}
+    restore_failure_after_copy_names: >-
+      {{ restore_failure_after_copy_find.files
+         | rejectattr('path', 'equalto', '/var/tmp/backup-test/restore/failure-after-copy/target')
+         | map(attribute='path') | map('basename') | list }}
 
-- name: A restore that fails after copying leaves no dangerous modes or owners in the target
+- name: A restore that fails after copying closes the modes below the target
   ansible.builtin.assert:
     that:
       - restore_failure_after_copy_run.rc != 0
+      - >-
+        'the restore stopped after the copy began: closing the modes'
+        in restore_failure_after_copy_run.stderr
+      - "'setuid-file' in restore_failure_after_copy_names"
+      - "'world-writable' in restore_failure_after_copy_names"
+      - "'inner-file' in restore_failure_after_copy_names"
       - restore_failure_after_copy_target_stat.stat.exists
       - restore_failure_after_copy_target_stat.stat.isdir
       - restore_failure_after_copy_target_stat.stat.uid == 0
@@ -116,12 +133,12 @@
       - restore_failure_after_copy_target_stat.stat.mode == "0750"
       - restore_failure_after_copy_files | selectattr('isuid') | list | length == 0
       - restore_failure_after_copy_files | selectattr('isgid') | list | length == 0
-      - restore_failure_after_copy_dirs | selectattr('wgrp') | list | length == 0
-      - restore_failure_after_copy_dirs | selectattr('woth') | list | length == 0
+      - restore_failure_after_copy_entries | selectattr('wgrp') | list | length == 0
+      - restore_failure_after_copy_entries | selectattr('woth') | list | length == 0
     fail_msg: >-
-      the restore script must exit non-zero for an exception path missing from the source and leave no setuid or
-      setgid regular file and no group- or world-writable folder below the target, with the target itself
-      root:3001 0750; rc={{ restore_failure_after_copy_run.rc }}, stderr={{
-      restore_failure_after_copy_run.stderr }}, target entries={{
-      restore_failure_after_copy_entries | map(attribute='path') | list }}, target stat={{
+      the restore script must exit non-zero when its owner does not exist after the copy, say it is closing the
+      modes below the target, leave the copied entries in place, and leave no setuid or setgid regular file and
+      no group- or world-writable file or folder below the target, with the target itself root:3001 0750; rc={{
+      restore_failure_after_copy_run.rc }}, stderr={{ restore_failure_after_copy_run.stderr }}, target entries={{
+      restore_failure_after_copy_paths }}, target stat={{
       restore_failure_after_copy_target_stat.stat | default({}) }}

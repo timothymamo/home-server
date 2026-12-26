@@ -263,8 +263,11 @@
     - name: The restore script refuses an exception path that is a symlink
       ansible.builtin.include_tasks: tasks/restore_exception_path_symlink_case.yml
 
-    - name: The restore script refuses an exception path below a symlinked folder
+    - name: The restore script refuses an exception path below a symlinked folder before copying
       ansible.builtin.include_tasks: tasks/restore_exception_component_symlink_case.yml
+
+    - name: The restore script refuses a missing exception path before copying
+      ansible.builtin.include_tasks: tasks/restore_exception_missing_path_case.yml
 
     - name: The restore script does not create device nodes or FIFOs from the source
       ansible.builtin.include_tasks: tasks/restore_specials_case.yml
@@ -272,7 +275,7 @@
     - name: The restore script refuses to run without the restore marker
       ansible.builtin.include_tasks: tasks/restore_no_marker_case.yml
 
-    - name: The restore script refuses a missing exception path and leaves no dangerous modes in the target
+    - name: The restore script closes the modes below the target when it fails after copying
       ansible.builtin.include_tasks: tasks/restore_failure_after_copy_case.yml
 
     - name: The restore script refuses / as the source and leaves the target empty

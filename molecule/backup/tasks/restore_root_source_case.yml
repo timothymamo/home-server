@@ -68,14 +68,16 @@
   ansible.builtin.set_fact:
     restore_root_source_after: "{{ tree_snapshot_manifest }}"
 
-- name: The root restore source is refused and the target stays empty
+- name: The root restore source is refused by name and the target stays empty
   ansible.builtin.assert:
     that:
       - "'rc' in restore_root_source_run"
       - restore_root_source_run.rc != 0
+      - "'the source / is /' in restore_root_source_run.stderr"
       - restore_root_source_before == restore_root_source_after
       - restore_root_source_after.paths | length == 0
     fail_msg: >-
-      the restore script must exit non-zero when its source is / and leave the target empty; rc={{
-      restore_root_source_run.rc | default('unset') }}, before={{ restore_root_source_before }},
+      the restore script must exit non-zero naming the / source refusal when its source is / and leave the target
+      empty; rc={{ restore_root_source_run.rc | default('unset') }}, stderr={{
+      restore_root_source_run.stderr | default('unset') }}, before={{ restore_root_source_before }},
       after={{ restore_root_source_after }}

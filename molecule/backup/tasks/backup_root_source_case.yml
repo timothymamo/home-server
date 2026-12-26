@@ -64,13 +64,15 @@
   ansible.builtin.set_fact:
     backup_root_source_after: "{{ tree_snapshot_manifest }}"
 
-- name: The root source is refused and the destination is unchanged
+- name: The root source is refused by name and the destination is unchanged
   ansible.builtin.assert:
     that:
       - "'rc' in backup_root_source_run"
       - backup_root_source_run.rc != 0
+      - "'the source / is /' in backup_root_source_run.stderr"
       - backup_root_source_before == backup_root_source_after
     fail_msg: >-
-      the backup script must exit non-zero when backup_source is / and write nothing under backup_destination;
-      rc={{ backup_root_source_run.rc | default('unset') }}, before={{ backup_root_source_before }},
+      the backup script must exit non-zero naming the / source refusal when backup_source is / and write nothing
+      under backup_destination; rc={{ backup_root_source_run.rc | default('unset') }}, stderr={{
+      backup_root_source_run.stderr | default('unset') }}, before={{ backup_root_source_before }},
       after={{ backup_root_source_after }}

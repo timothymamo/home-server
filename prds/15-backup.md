@@ -72,7 +72,7 @@ that passed the checks by mistake cannot empty the share.
   a file the source does not), then the script exits non-zero, and that file is still in `<mount>X` and
   nothing under `backup_destination_mount` has changed.
 - [x] Given a destination below the mount point whose resolved path lies on another file system than the
-  mount (`findmnt -n -o TARGET -T <dest>` is not the resolved mount, such as a second tmpfs mounted below
+  mount (`findmnt -n -f -d backward -o TARGET -T <dest>` is not the resolved mount, such as a second tmpfs mounted below
   it), then the script exits non-zero and copies nothing.
 - [x] Given `backup_max_delete: 2` and a destination holding five files the source does not, then the script
   exits non-zero, logs the failure, and at most two of those files are deleted.
@@ -179,11 +179,15 @@ that passed the checks by mistake cannot empty the share.
     and the restore refuses to run until both are set; the exceptions are empty.
   - **An exception path missing from the source is refused**, like a symlinked one, before the copy, and
     checked again in the restored copy before any owner changes: a typo in the list must not leave a folder
-    with the service account's owner unnoticed.
+    with the service account's owner unnoticed. An exception's mode keeps a folder's setgid bit (GNU `chmod`
+    with a symbolic mode), so `u=rwX,g=rX,o=` gives `2750`, as the
+    [restore](../docs/design/ownership.md#restore) steps say.
   - **A restore that stops after the copy began closes the modes** (review round 1): an `EXIT` trap sets the
     target back to `root:<backup_restore_group>` `0750`, clears setuid and setgid on regular files and takes
-    group and other write from files and folders, so no mode of the snapshot that grants more is left behind
-    whatever stopped it. The target itself is set so before the copy too.
+    group and other write from files and folders, whatever stopped it short of a `SIGKILL` or a power loss
+    (after which the restore must be run again before the marker is removed). Owners stay as copied, and
+    folders may stay readable by others until a restore completes. The trap ignores a second `HUP`, `INT` or
+    `TERM` while it runs (review round 3). The target itself is set so before the copy too.
   - **Neither script takes `/` as its source** (review round 1): each refuses a source that resolves to `/`
     before its containment checks, which compare each path with one trailing `/`, so `/` cannot slip past.
   - **The destination check and the automount.** On the host `/mnt/nas/backup` is a systemd automount: an
@@ -193,8 +197,7 @@ that passed the checks by mistake cannot empty the share.
     (the `autofs`, then the cifs), so a plain `-T` gives two lines and refuses every backup;
     `-f -d backward` gives the top of the stack, whose type must not be `autofs`. The scenario's tmpfs cannot
     stack an `autofs`, so the maintainer runs `findmnt -T /mnt/nas/backup/<folder>` once on the host at the
-    cut-over (#16) and checks that the script's form names the cifs mount. An exception's mode keeps a folder's setgid bit (GNU `chmod` with a symbolic mode), so
-    `u=rwX,g=rX,o=` gives `2750`, as the [restore](../docs/design/ownership.md#restore) steps say.
+    cut-over (#16) and checks that the script's form names the cifs mount.
   - **The device node is tested only where `mknod` works.** The VM's rootless containers refuse `mknod`, so
     the scenario asserts the FIFO always and the device node only when it could create one; `--no-devices`
     is the same option for both.

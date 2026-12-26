@@ -152,8 +152,10 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
    and again in the restored copy before step 3, so a refusal changes no owner. From the copy on, a restore
    that stops before the end (an error, a refusal, a signal) sets `/srv/appdata` back to
    `root:<backup_restore_group>` `0750`, clears setuid and setgid on every regular file and takes group and
-   other write from every file and folder, so no mode of the snapshot that grants more is left behind.
-   Then `find -P /srv/appdata/<path> -exec chown -h <owner>:<group> {} +` and, where the entry gives a mode,
+   other write from every file and folder. Owners stay as copied, and folders may stay readable by others
+   until a restore completes; a second `HUP`, `INT` or `TERM` during that cleanup is ignored. A restore
+   killed outright (`SIGKILL`, a power loss) runs no cleanup at all, so it must be run again, to its end,
+   before the marker is removed. Then `find -P /srv/appdata/<path> -exec chown -h <owner>:<group> {} +` and, where the entry gives a mode,
    `find -P /srv/appdata/<path> \( -type d -o -type f \) -exec chmod <mode> {} +`. Never `chown -R` or
    `chmod -R`, which would follow a symlinked path given on the command line. The same mode reaches folders
    and files alike, so it must be symbolic and use `X` for the execute bit (`u=rwX,go=`), never octal (which

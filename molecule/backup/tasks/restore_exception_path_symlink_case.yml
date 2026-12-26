@@ -1,0 +1,108 @@
+---
+# Case 16a: an exception path that is a symlink in the source to a folder outside the target: the restore exits
+# non-zero, and the symlink's target (the outside folder and its file) keeps its owner and mode.
+- name: Reset the restore exception-path-symlink workspace
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/restore/symlink-path
+    state: absent
+  changed_when: false
+
+- name: Create the restore exception-path-symlink source, outside, target and log folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /var/tmp/backup-test/restore/symlink-path/source, owner: 0, group: 0, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/symlink-path/outside, owner: 3000, group: 3001, mode: "0711" }
+    - { path: /var/tmp/backup-test/restore/symlink-path/target, owner: 0, group: 0, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/symlink-path/logs, owner: 0, group: 0, mode: "0755" }
+  changed_when: false
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Create the outside file the source symlink points at
+  ansible.builtin.copy:
+    content: "outside\n"
+    dest: /var/tmp/backup-test/restore/symlink-path/outside/secret.txt
+    owner: 3000
+    group: 3001
+    mode: "0600"
+  changed_when: false
+
+- name: Create the source symlink named like the exception path
+  ansible.builtin.file:
+    src: /var/tmp/backup-test/restore/symlink-path/outside
+    dest: /var/tmp/backup-test/restore/symlink-path/source/traefik
+    state: link
+  changed_when: false
+
+- name: Create the restore exception-path-symlink marker and exception files
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - dest: /var/tmp/backup-test/restore/symlink-path/restore-pending
+      content: "changeme\n"
+    - dest: /var/tmp/backup-test/restore/symlink-path/exceptions
+      content: "traefik 0 0 -\n"
+  changed_when: false
+
+- name: Snapshot the outside folder before the exception-path-symlink run
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /var/tmp/backup-test/restore/symlink-path/outside
+
+- name: Record the outside folder manifest before the exception-path-symlink run
+  ansible.builtin.set_fact:
+    restore_symlink_path_outside_before: "{{ tree_snapshot_manifest }}"
+
+- name: Run the restore script with a symlink as the exception path
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - /var/tmp/backup-test/restore/symlink-path/source
+  environment:
+    BACKUP_RESTORE_TARGET: /var/tmp/backup-test/restore/symlink-path/target
+    BACKUP_RESTORE_OWNER: "3000"
+    BACKUP_RESTORE_GROUP: "3001"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/restore/symlink-path/restore-pending
+    BACKUP_RESTORE_EXCEPTIONS_FILE: /var/tmp/backup-test/restore/symlink-path/exceptions
+    BACKUP_LOG_DIR: /var/tmp/backup-test/restore/symlink-path/logs
+  register: restore_symlink_path_run
+  changed_when: false
+  failed_when: false
+
+- name: Snapshot the outside folder after the exception-path-symlink run
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /var/tmp/backup-test/restore/symlink-path/outside
+
+- name: Record the outside folder manifest after the exception-path-symlink run
+  ansible.builtin.set_fact:
+    restore_symlink_path_outside_after: "{{ tree_snapshot_manifest }}"
+
+- name: Stat the outside folder itself after the exception-path-symlink run
+  ansible.builtin.stat:
+    path: /var/tmp/backup-test/restore/symlink-path/outside
+  register: restore_symlink_path_outside_stat
+  changed_when: false
+
+- name: The symlink exception path is refused and its outside target keeps owner and mode
+  ansible.builtin.assert:
+    that:
+      - restore_symlink_path_run.rc != 0
+      - restore_symlink_path_outside_before == restore_symlink_path_outside_after
+      - restore_symlink_path_outside_stat.stat.uid == 3000
+      - restore_symlink_path_outside_stat.stat.gid == 3001
+      - restore_symlink_path_outside_stat.stat.mode == "0711"
+    fail_msg: >-
+      the restore script must exit non-zero when an exception path is a symlink in the source, and leave the
+      symlink's target with its owner and mode; rc={{ restore_symlink_path_run.rc }}, outside stat={{
+      restore_symlink_path_outside_stat.stat | default({}) }}, before={{
+      restore_symlink_path_outside_before }}, after={{ restore_symlink_path_outside_after }}

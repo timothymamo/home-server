@@ -1,0 +1,12 @@
+# Managed by the home-server mounts role (roles/mounts): edits here are put back by the next run.
+# Mounts {{ mounts_unit_name }}.mount on first access to {{ mounts_share.path }}, so a boot never waits on the NAS.
+[Unit]
+Description=home-server: mount the NAS share at {{ mounts_share.path }} on access
+Wants=network-online.target
+After=network-online.target
+
+[Automount]
+Where={{ mounts_share.path }}
+
+[Install]
+WantedBy=remote-fs.target

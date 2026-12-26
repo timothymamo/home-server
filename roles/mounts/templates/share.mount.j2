@@ -1,0 +1,14 @@
+# Managed by the home-server mounts role (roles/mounts): edits here are put back by the next run.
+# Started on first access by {{ mounts_unit_name }}.automount, or by a unit that requires the path
+# (RequiresMountsFor=, the docker role).
+[Unit]
+Description=home-server: the NAS share at {{ mounts_share.path }}
+Wants=network-online.target
+After=network-online.target
+
+[Mount]
+What={{ mounts_share.remote }}
+Where={{ mounts_share.path }}
+Type=cifs
+Options={{ (mounts_managed_options + (mounts_share.options | default([]))) | join(',') }}
+TimeoutSec=30

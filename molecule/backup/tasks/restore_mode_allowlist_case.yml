@@ -1,0 +1,26 @@
+---
+# Case 15: exception modes o+w, a+w, go=rwX, u=rwXs and u=rwX,o=t are each refused non-zero before anything is
+# copied (the target stays empty), while u=rwX,g=rX,o= is accepted and applied to folders and files alike.
+- name: Define the exception mode allow-list cases
+  ansible.builtin.set_fact:
+    restore_mode_cases:
+      - name: o-plus-w
+        mode: "o+w"
+      - name: a-plus-w
+        mode: "a+w"
+      - name: go-rwx
+        mode: "go=rwX"
+      - name: u-setuid
+        mode: "u=rwXs"
+      - name: u-sticky-o
+        mode: "u=rwX,o=t"
+      - name: valid-symbolic
+        mode: "u=rwX,g=rX,o="
+        valid: true
+
+- name: Check each exception mode case
+  ansible.builtin.include_tasks: tasks/restore_mode_case.yml
+  loop: "{{ restore_mode_cases }}"
+  loop_control:
+    loop_var: restore_mode_case
+    label: "{{ restore_mode_case.name }}"

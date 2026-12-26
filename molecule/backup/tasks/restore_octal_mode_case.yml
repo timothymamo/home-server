@@ -1,0 +1,73 @@
+---
+# Case 14: an exception with an octal mode ("0700") is refused non-zero before anything is copied.
+- name: Reset the restore octal-mode workspace
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/restore/octal
+    state: absent
+  changed_when: false
+
+- name: Create the restore octal-mode source, target and log folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/restore/octal/source/traefik
+    - /var/tmp/backup-test/restore/octal/target
+    - /var/tmp/backup-test/restore/octal/logs
+  changed_when: false
+
+- name: Create the restore octal-mode source file, marker and exceptions file
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - dest: /var/tmp/backup-test/restore/octal/source/traefik/acme.json
+      content: "acme\n"
+    - dest: /var/tmp/backup-test/restore/octal/restore-pending
+      content: "changeme\n"
+    - dest: /var/tmp/backup-test/restore/octal/exceptions
+      content: "traefik 0 0 0700\n"
+  changed_when: false
+
+- name: Run the restore script with an octal exception mode
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - /var/tmp/backup-test/restore/octal/source
+  environment:
+    BACKUP_RESTORE_TARGET: /var/tmp/backup-test/restore/octal/target
+    BACKUP_RESTORE_OWNER: "3000"
+    BACKUP_RESTORE_GROUP: "3001"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/restore/octal/restore-pending
+    BACKUP_RESTORE_EXCEPTIONS_FILE: /var/tmp/backup-test/restore/octal/exceptions
+    BACKUP_LOG_DIR: /var/tmp/backup-test/restore/octal/logs
+  register: restore_octal_run
+  changed_when: false
+  failed_when: false
+
+- name: List anything below the octal-mode restore target
+  ansible.builtin.find:
+    paths: /var/tmp/backup-test/restore/octal/target
+    recurse: true
+    file_type: any
+    hidden: true
+  register: restore_octal_find
+  changed_when: false
+
+- name: An octal exception mode is refused before anything is copied
+  ansible.builtin.assert:
+    that:
+      - restore_octal_run.rc != 0
+      - >-
+        (restore_octal_find.files | rejectattr('path', 'equalto', '/var/tmp/backup-test/restore/octal/target')
+         | list) | length == 0
+    fail_msg: >-
+      the restore script must exit non-zero for the octal exception mode 0700 before copying anything; rc={{
+      restore_octal_run.rc }}, target entries={{
+      restore_octal_find.files | map(attribute='path') | list }}

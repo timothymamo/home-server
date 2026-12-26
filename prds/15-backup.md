@@ -42,8 +42,8 @@ exits non-zero, deleting and copying nothing, at the first that fails:
    `rsync` is given the resolved `"$dest/"`, never the variable as written.
 3. `dest` is strictly below `mount`: it starts with `"$mount/"` and differs from `mount` (a plain string
    prefix test on the resolved paths, so `<mount>X` and `<mount>/<folder>/..` both fail).
-4. `dest` is on the share itself: `findmnt -n -o TARGET -T "$dest"` (or `stat -c %m -- "$dest"`) equals
-   `mount`.
+4. `dest` is on the share itself: `findmnt -n -f -d backward -o TARGET -T "$dest"` (the last file system
+   mounted there, the top of the stack) equals `mount`, and its `FSTYPE` is not `autofs` (Decisions).
 
 As a second layer, `rsync` runs with `--max-delete` set to `backup_max_delete` (default `1000`, the host's
 value too, A17; a run that
@@ -52,67 +52,69 @@ that passed the checks by mistake cannot empty the share.
 
 ## Acceptance criteria
 
-- [ ] Given the `backup` scenario, then `/usr/local/sbin/home-server-backup` and its service and timer exist,
+- [x] Given the `backup` scenario, then `/usr/local/sbin/home-server-backup` and its service and timer exist,
   the timer runs at `backup_schedule`, and the service has `RequiresMountsFor=` the destination.
-- [ ] Given the script run inside the container with a source folder and a destination folder below
+- [x] Given the script run inside the container with a source folder and a destination folder below
   `backup_destination_mount`, a mount point (a tmpfs the container already has, such as `/dev/shm`, or a
   tmpfs the driver adds), then the destination matches the source, a dated log is
   written, and logs older than the retention are removed.
-- [ ] Given a destination that does not exist, then the script exits non-zero and copies nothing.
-- [ ] Given a destination that exists but whose `backup_destination_mount` is not a mount point, then the
+- [x] Given a destination that does not exist, then the script exits non-zero and copies nothing.
+- [x] Given a destination that exists but whose `backup_destination_mount` is not a mount point, then the
   script exits non-zero and copies nothing (nothing is written under it).
-- [ ] Given a destination equal to `backup_destination_mount`, or not below it, then the script exits non-zero
+- [x] Given a destination equal to `backup_destination_mount`, or not below it, then the script exits non-zero
   and copies nothing: the backup share holds other machines' backups, which `--delete` at its top would
   remove.
-- [ ] Given each of these destinations, which resolve to the mount itself, then the script exits non-zero
+- [x] Given each of these destinations, which resolve to the mount itself, then the script exits non-zero
   and deletes nothing under `backup_destination_mount` (a file at the mount's top, standing in for another
   machine's backup, is still there): `<mount>/<folder>/..` (`..` back to the top), `<mount>/` (a trailing
   slash), and a symlink below the mount that points to `<mount>` itself.
-- [ ] Given `<mount>X` as the destination (a sibling folder whose path starts with the mount's path, holding
+- [x] Given `<mount>X` as the destination (a sibling folder whose path starts with the mount's path, holding
   a file the source does not), then the script exits non-zero, and that file is still in `<mount>X` and
   nothing under `backup_destination_mount` has changed.
-- [ ] Given a destination below the mount point whose resolved path lies on another file system than the
-  mount (`findmnt -n -o TARGET -T <dest>` is not the resolved mount, such as a second tmpfs mounted below
+- [x] Given a destination below the mount point whose resolved path lies on another file system than the
+  mount (`findmnt -n -f -d backward -o TARGET -T <dest>` is not the resolved mount, such as a second tmpfs mounted below
   it), then the script exits non-zero and copies nothing.
-- [ ] Given `backup_max_delete: 2` and a destination holding five files the source does not, then the script
+- [x] Given `backup_max_delete: 2` and a destination holding five files the source does not, then the script
   exits non-zero, logs the failure, and at most two of those files are deleted.
-- [ ] Given an empty source, then the script exits non-zero and the destination is unchanged.
-- [ ] Given a non-empty source and the restore marker present, then the script exits non-zero, logs that a
+- [x] Given an empty source, then the script exits non-zero and the destination is unchanged.
+- [x] Given a non-empty source and the restore marker present, then the script exits non-zero, logs that a
   restore is pending, and the destination is unchanged.
-- [ ] Given `backup_quiesce` with services, then the script stops each listed service before `rsync` and starts
+- [x] Given `backup_quiesce` with services, then the script stops each listed service before `rsync` and starts
   it after, and starts it again when `rsync` fails (checked with a stub `docker` command on the `PATH` in the
   container that records its calls).
-- [ ] Given the restore script run inside the container with the marker present, a source folder holding a
+- [x] Given the restore script run inside the container with the marker present, a source folder holding a
   file, a nested folder and a symlink to a file outside the destination, `backup_restore_owner` and
   `backup_restore_group` set to a test uid and gid, and one exception (`path: traefik`, owner `0`, group `0`),
   then every restored file and folder is owned by the test uid and gid except `traefik` and what is under it
   (root), every folder has the setgid bit, the symlink itself is owned by the test uid and its target outside
   the destination keeps its owner.
-- [ ] Given the same restore, then no folder under the destination has group write (`find <dest> -type d
+- [x] Given the same restore, then no folder under the destination has group write (`find <dest> -type d
   -perm -g+w` lists nothing) except a listed exception, and no regular file has setuid or setgid (a source
   file with mode `4755` is restored without it).
-- [ ] Given a source whose top folder has mode `0775` and is owned by the test uid, then after the restore the
+- [x] Given a source whose top folder has mode `0775` and is owned by the test uid, then after the restore the
   destination itself is owner root, group `backup_restore_group`, mode `0750`, and `find <dest> -type d -perm
   -g+w` does not list it.
-- [ ] Given a source holding a top-level dotfile, then the restored dotfile has the test owner and group.
-- [ ] Given an exception with an octal mode (`mode: "0700"`), then the script exits non-zero.
-- [ ] Given an exception with each of the modes `o+w`, `a+w`, `go=rwX`, `u=rwXs` and `u=rwX,o=t`, then the
+- [x] Given a source holding a top-level dotfile, then the restored dotfile has the test owner and group.
+- [x] Given an exception with an octal mode (`mode: "0700"`), then the script exits non-zero.
+- [x] Given an exception with each of the modes `o+w`, `a+w`, `go=rwX`, `u=rwXs` and `u=rwX,o=t`, then the
   script exits non-zero before it copies anything; given `u=rwX,g=rX,o=`, it applies it.
-- [ ] Given an exception whose path is a symlink in the source (`traefik` a symlink to a folder outside the
+- [x] Given an exception whose path is a symlink in the source (`traefik` a symlink to a folder outside the
   destination), or a path below a symlinked folder, then the script exits non-zero and the symlink's target
   keeps its owner and mode.
 - [ ] Given a source holding a device node (made with `mknod` in the container) and a FIFO, then neither is
-  created in the destination.
-- [ ] Given the restore script without the marker, then it exits non-zero and copies nothing.
-- [ ] Then `shellcheck` passes on both scripts.
-- [ ] Converged twice, the second run reports no change.
+  created in the destination. The FIFO is proved; the device node only where the container allows `mknod`,
+  which the VM's rootless containers do not (the scenario skips that assertion there, so it stays open until
+  a run where `mknod` works, such as CI's docker).
+- [x] Given the restore script without the marker, then it exits non-zero and copies nothing.
+- [x] Then `shellcheck` passes on both scripts (`make lint-core`).
+- [x] Converged twice, the second run reports no change.
 - [ ] The maintainer's apply: a run started by hand writes a copy and a log on the NAS, the quiesced services
   are back up after it, and a run with the share unmounted fails, notifies, and writes nothing under the
   mount point.
 
 ## Milestones
 
-1. [ ] The `backup` role and `molecule/backup/`.
+1. [x] The `backup` role and `molecule/backup/`.
 
 ## Decisions and open questions
 
@@ -154,3 +156,51 @@ that passed the checks by mistake cannot empty the share.
   confirms that the NAS snapshot holds the unmapped folders, then raises `backup_max_delete` for one run.
 - The backup itself copies as root and keeps owners and modes (`rsync --archive`), so a later restore of a
   copy the new host made needs only the same script.
+- **Decided while building milestone 1:**
+  - **The settings file is parsed, never sourced.** The role writes `/etc/home-server/backup.env` (root,
+    `0600`: it names this host's folder on the NAS) as `KEY=value` lines; both scripts read only their known
+    keys, take the value as the rest of the line, unquoted, and refuse any other line, so nothing in it runs
+    as shell. A variable of the same name in the environment wins, which is how the scenario runs them.
+  - **The backup takes the ansible-pull runs' lock** (`/run/home-server/pull.lock`, waiting up to two hours)
+    before it stops a service, and holds it until every stopped service is started again: a pull run's
+    `docker compose up` would otherwise start a database writer in the middle of the copy
+    ([design](../docs/design/ansible-pull-flow.md#every-run)).
+  - **A service that fails to stop aborts the run** before the copy (no copy of a database being written);
+    the services already stopped are started again on the way out, and the run fails and notifies. A service
+    that fails to start again also fails the run.
+  - **`backup_run_timeout`** (default `6h`) is the service's `TimeoutStartSec=`: a hung copy is stopped and
+    its services started again, rather than holding the lock and the stopped services for ever.
+  - **Defaults:** `backup_source` and `backup_restore_target` `/srv/appdata`, `backup_destination_mount`
+    `/mnt/nas/backup`, `backup_log_dir` a `logs` folder beside the destination (never created: missing, or on
+    an unmounted share, the run logs to the journal alone), `backup_log_retention_days` `30`,
+    `backup_max_delete` `1000`, `backup_schedule` `*-*-* 04:00:00` (after the daily full pull run at 03:00,
+    `Persistent=true`), `backup_quiesce` the database writers above. `backup_destination` has no default (real
+    data, from the secrets backend on the host); `backup_restore_owner` and `backup_restore_group` are empty
+    and the restore refuses to run until both are set; the exceptions are empty.
+  - **An exception path missing from the source is refused**, like a symlinked one, before the copy, and
+    checked again in the restored copy before any owner changes: a typo in the list must not leave a folder
+    with the service account's owner unnoticed. An exception's mode keeps a folder's setgid bit (GNU `chmod`
+    with a symbolic mode), so `u=rwX,g=rX,o=` gives `2750`, as the
+    [restore](../docs/design/ownership.md#restore) steps say.
+  - **A restore that stops after the copy began closes the modes** (review round 1): an `EXIT` trap sets the
+    target back to `root:<backup_restore_group>` `0750`, clears setuid and setgid on regular files and takes
+    group and other write from files and folders, whatever stopped it short of a `SIGKILL` or a power loss
+    (after which the restore must be run again before the marker is removed). Owners stay as copied, and
+    folders may stay readable by others until a restore completes. The trap ignores a second `HUP`, `INT` or
+    `TERM` while it runs (review round 3). The target itself is set so before the copy too.
+  - **Neither script takes `/` as its source** (review round 1): each refuses a source that resolves to `/`
+    before its containment checks, which compare each path with one trailing `/`, so `/` cannot slip past.
+  - **The destination check and the automount.** On the host `/mnt/nas/backup` is a systemd automount: an
+    `autofs` file system, with the cifs mount stacked on it once accessed. `mountpoint -q` is true for the
+    `autofs` alone; the guard is `realpath -e` (whose access triggers the mount) and the `findmnt` check.
+    util-linux 2.41's `findmnt -T` prints every file system mounted at the path's mount point, in mount order
+    (the `autofs`, then the cifs), so a plain `-T` gives two lines and refuses every backup;
+    `-f -d backward` gives the top of the stack, whose type must not be `autofs`. The scenario's tmpfs cannot
+    stack an `autofs`, so the maintainer runs `findmnt -T /mnt/nas/backup/<folder>` once on the host at the
+    cut-over (#16) and checks that the script's form names the cifs mount.
+  - **The device node is tested only where `mknod` works.** The VM's rootless containers refuse `mknod`, so
+    the scenario asserts the FIFO always and the device node only when it could create one; `--no-devices`
+    is the same option for both.
+  - **Values to encrypt** (the maintainer, ADR 0015): `backup_destination`, and `backup_log_dir` when the
+    host sets one. The example inventory gives a made-up destination and the ownership plan's example
+    exceptions; the real list is the cut-over's (#16).

@@ -1,0 +1,17 @@
+# Managed by the home-server backup role (roles/backup): edits here are put back by the next run.
+# Copies /srv/appdata to the NAS's backup share (PRD #15). RequiresMountsFor= mounts the share first (its
+# automount's .mount unit) and fails the run when it cannot; the script refuses an unmounted share all the same.
+# A failure starts the same notification as the ansible-pull runs, which names this unit.
+[Unit]
+Description=home-server: copy the services' config data to the NAS
+Documentation=https://github.com/timothymamo/home-server/blob/main/prds/15-backup.md
+RequiresMountsFor={{ backup_destination }}
+After=docker.service
+OnFailure=home-server-pull-failure.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/home-server-backup
+TimeoutStartSec={{ backup_run_timeout }}
+Nice=10
+IOSchedulingClass=idle

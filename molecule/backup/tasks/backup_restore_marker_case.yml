@@ -1,0 +1,101 @@
+---
+# Case 11: backup_restore_marker points at an existing scratch file: the script exits non-zero, says in its
+# log that a restore is pending, and leaves the destination unchanged.
+- name: Reset the restore-marker workspace and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/restore-marker
+    - /mnt/testshare/work/restore-marker
+  changed_when: false
+
+- name: Create the restore-marker source, log and destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/restore-marker/source
+    - /var/tmp/backup-test/backup/restore-marker/logs
+    - /mnt/testshare/work/restore-marker
+  changed_when: false
+
+- name: Create the restore-marker source file, destination sentinel and restore marker
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - dest: /var/tmp/backup-test/backup/restore-marker/source/file.txt
+      content: "appdata\n"
+    - dest: /mnt/testshare/work/restore-marker/keep.txt
+      content: "keep me\n"
+    - dest: /var/tmp/backup-test/backup/restore-marker/restore-pending
+      content: "changeme\n"
+  changed_when: false
+
+- name: Snapshot the restore-marker destination before the run
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /mnt/testshare/work/restore-marker
+
+- name: Record the restore-marker destination manifest before the run
+  ansible.builtin.set_fact:
+    backup_restore_marker_before: "{{ tree_snapshot_manifest }}"
+
+- name: Run the backup script while the restore marker is present
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/restore-marker/source
+    BACKUP_DESTINATION: /mnt/testshare/work/restore-marker
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/restore-marker/logs
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/restore-marker/restore-pending
+  register: backup_restore_marker_run
+  changed_when: false
+  failed_when: false
+
+- name: Snapshot the restore-marker destination after the run
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /mnt/testshare/work/restore-marker
+
+- name: Record the restore-marker destination manifest after the run
+  ansible.builtin.set_fact:
+    backup_restore_marker_after: "{{ tree_snapshot_manifest }}"
+
+- name: Find the log files written by the restore-marker run
+  ansible.builtin.find:
+    paths: /var/tmp/backup-test/backup/restore-marker/logs
+    patterns:
+      - "*.log"
+    file_type: file
+  register: backup_restore_marker_log_find
+  changed_when: false
+
+- name: Read the log files written by the restore-marker run
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop: "{{ backup_restore_marker_log_find.files | map(attribute='path') | list }}"
+  register: backup_restore_marker_log_slurps
+
+- name: The pending restore is refused, logged and leaves the destination unchanged
+  ansible.builtin.assert:
+    that:
+      - backup_restore_marker_run.rc != 0
+      - backup_restore_marker_before == backup_restore_marker_after
+      - backup_restore_marker_log_slurps.results | length >= 1
+      - >-
+        (backup_restore_marker_log_slurps.results | map(attribute='content') | map('b64decode')
+         | join('\n')) is search('(?i)restore.*pending')
+    fail_msg: >-
+      the backup script must exit non-zero while backup_restore_marker exists, log that a restore is pending
+      and leave the destination unchanged; rc={{ backup_restore_marker_run.rc }}, logs={{
+      backup_restore_marker_log_find.files | map(attribute='path') | list }}

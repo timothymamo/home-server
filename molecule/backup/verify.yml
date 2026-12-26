@@ -1,0 +1,282 @@
+---
+# The interface this scenario pins, which the backup role and its scripts implement:
+#
+# Files:
+#   /usr/local/sbin/home-server-backup                  root, 0755, no arguments
+#   /usr/local/sbin/home-server-restore <source>        root, 0755
+#   /etc/systemd/system/home-server-backup.service      RequiresMountsFor=<backup_destination>,
+#                                                       OnFailure=home-server-pull-failure.service,
+#                                                       ExecStart=/usr/local/sbin/home-server-backup
+#   /etc/systemd/system/home-server-backup.timer        OnCalendar=<backup_schedule>
+#   /etc/home-server/backup.env                         root-owned, not world-writable, shell KEY=value lines
+#   /etc/home-server/restore-exceptions                 root-owned, not world-writable
+#
+# /etc/home-server/backup.env keys:
+#   BACKUP_SOURCE, BACKUP_DESTINATION, BACKUP_DESTINATION_MOUNT, BACKUP_LOG_DIR,
+#   BACKUP_LOG_RETENTION_DAYS, BACKUP_MAX_DELETE, BACKUP_RESTORE_MARKER,
+#   BACKUP_QUIESCE, BACKUP_RESTORE_TARGET, BACKUP_RESTORE_OWNER, BACKUP_RESTORE_GROUP,
+#   BACKUP_RESTORE_EXCEPTIONS_FILE
+# Every key is overridable by a same-named environment variable of the script's call, and the environment wins
+# over backup.env. BACKUP_QUIESCE is a space-separated list of <stack>:<service> pairs (empty for none). Both
+# scripts look up rsync and docker by name on PATH, never by absolute path, so the quiesce cases can put stubs
+# first there; the role installs rsync so the scripts can run in the container. The backup script writes each
+# run's log to $BACKUP_LOG_DIR/backup-YYYYMMDD-HHMMSS.log (UTC),
+# also when the run fails, holding the script's messages and rsync's output (a failed run names its error in the
+# log), and prunes regular files in $BACKUP_LOG_DIR older than $BACKUP_LOG_RETENTION_DAYS days by mtime. A
+# refusal while a restore is pending says so in the log.
+#
+# /etc/home-server/restore-exceptions format: one exception per line, four space-separated fields:
+#   <path relative to the restore target> <owner> <group> <mode or "-">
+# "-" means the entry changes no mode; blank lines are ignored; paths contain no spaces. Every exception mode is
+# validated against docs/design/ownership.md#restore step 5 (comma-separated clauses each matching
+# ^[ugo]+=[rwX]*$, none granting o write) before the restore copies anything.
+#
+# The scenario runs the scripts for real inside the container: every case file below sets up fresh scratch
+# folders, runs the script with environment overrides, and asserts on the observable result.
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars:
+    verify_backup_script: /usr/local/sbin/home-server-backup
+    verify_restore_script: /usr/local/sbin/home-server-restore
+    verify_backup_service: /etc/systemd/system/home-server-backup.service
+    verify_backup_timer: /etc/systemd/system/home-server-backup.timer
+    verify_backup_env_file: /etc/home-server/backup.env
+    verify_restore_exceptions_file: /etc/home-server/restore-exceptions
+    verify_test_mount: /mnt/testshare
+    verify_nested_mount: /mnt/testshare/other
+    verify_not_mounted: /mnt/notmounted
+  tasks:
+    # --- Sanity check of the container's mount setup: the driver added both tmpfs mounts, and the second is a
+    # separate file system below the first. ---
+    - name: Check that the test mount and the nested file system are mount points
+      ansible.builtin.command:
+        argv:
+          - mountpoint
+          - -q
+          - "{{ item }}"
+      loop:
+        - /mnt/testshare
+        - /mnt/testshare/other
+        - /mnt/notmounted
+      register: verify_mountpoints
+      changed_when: false
+      failed_when: false
+
+    - name: The test mount and the nested file system are mount points and the plain folder is not
+      ansible.builtin.assert:
+        that:
+          - verify_mountpoints.results[0].rc == 0
+          - verify_mountpoints.results[1].rc == 0
+          - verify_mountpoints.results[2].rc != 0
+        fail_msg: >-
+          the container setup must make /mnt/testshare and /mnt/testshare/other mount points and leave
+          /mnt/notmounted a plain folder; mountpoint rc values were
+          {{ verify_mountpoints.results | map(attribute='rc') | list }}
+
+    - name: Read the mount target of the test mount and its nested file system
+      ansible.builtin.command:
+        argv:
+          - findmnt
+          - -n
+          - -o
+          - TARGET
+          - -T
+          - "{{ item }}"
+      loop:
+        - /mnt/testshare
+        - /mnt/testshare/other
+      register: verify_findmnt
+      changed_when: false
+
+    - name: The second test mount is on another file system below the first
+      ansible.builtin.assert:
+        that:
+          - verify_findmnt.results[0].stdout | trim == '/mnt/testshare'
+          - verify_findmnt.results[1].stdout | trim == '/mnt/testshare/other'
+        fail_msg: >-
+          /mnt/testshare/other must be its own tmpfs below /mnt/testshare so the destination-on-another-file-
+          system case can fail; findmnt gave
+          {{ verify_findmnt.results | map(attribute='stdout') | map('trim') | list }}
+
+    # --- Role output: scripts, units, backup.env and the rendered restore-exceptions file. ---
+    - name: Stat the backup and restore scripts
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ verify_backup_script }}"
+        - "{{ verify_restore_script }}"
+      register: verify_script_stats
+
+    - name: The backup and restore scripts are root-owned 0755 regular files
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.isreg
+          - item.stat.uid == 0
+          - item.stat.gid == 0
+          - item.stat.mode == "0755"
+        fail_msg: >-
+          {{ item.item }} must exist as a root-owned regular file with mode 0755; found
+          {{ item.stat | default({}) }}
+      loop: "{{ verify_script_stats.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Stat the backup service and timer units
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ verify_backup_service }}"
+        - "{{ verify_backup_timer }}"
+      register: verify_unit_stats
+
+    - name: The backup service and timer units exist as root-owned regular files
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.isreg
+          - item.stat.uid == 0
+          - item.stat.gid == 0
+        fail_msg: >-
+          {{ item.item }} must exist as a root-owned regular file; found {{ item.stat | default({}) }}
+      loop: "{{ verify_unit_stats.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Read the backup service and timer units
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - "{{ verify_backup_service }}"
+        - "{{ verify_backup_timer }}"
+      register: verify_unit_slurps
+
+    - name: Decode the backup service and timer units and parse their settings
+      ansible.builtin.set_fact:
+        verify_backup_service_content: "{{ verify_unit_slurps.results[0].content | b64decode }}"
+        verify_backup_timer_content: "{{ verify_unit_slurps.results[1].content | b64decode }}"
+        verify_backup_service_requires_mounts_for: >-
+          {{ (verify_unit_slurps.results[0].content | b64decode)
+             | regex_findall('(?m)^RequiresMountsFor=(.*)$') | join(' ') | split() }}
+        verify_backup_service_on_failure: >-
+          {{ (verify_unit_slurps.results[0].content | b64decode)
+             | regex_findall('(?m)^OnFailure=(.*)$') | join(' ') | split() }}
+        verify_backup_timer_on_calendar: >-
+          {{ (verify_unit_slurps.results[1].content | b64decode)
+             | regex_findall('(?m)^OnCalendar=(.*)$') | map('trim') | list }}
+
+    - name: The backup service needs the destination mounted, fails to the pull notification unit and runs the script
+      ansible.builtin.assert:
+        that:
+          - backup_destination in verify_backup_service_requires_mounts_for
+          - "'home-server-pull-failure.service' in verify_backup_service_on_failure"
+          - >-
+            verify_backup_service_content
+            is search('(?m)^ExecStart=/usr/local/sbin/home-server-backup(?:\\s|$)')
+        fail_msg: >-
+          {{ verify_backup_service }} must set RequiresMountsFor={{ backup_destination }}, set
+          OnFailure=home-server-pull-failure.service and run /usr/local/sbin/home-server-backup; found
+          RequiresMountsFor={{ verify_backup_service_requires_mounts_for }},
+          OnFailure={{ verify_backup_service_on_failure }}
+
+    - name: The backup timer runs at backup_schedule
+      ansible.builtin.assert:
+        that:
+          - backup_schedule in verify_backup_timer_on_calendar
+        fail_msg: >-
+          {{ verify_backup_timer }} must set OnCalendar={{ backup_schedule }}; found
+          {{ verify_backup_timer_on_calendar }}
+
+    - name: Stat backup.env and the restore-exceptions file
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ verify_backup_env_file }}"
+        - "{{ verify_restore_exceptions_file }}"
+      register: verify_config_stats
+
+    - name: The backup.env and restore-exceptions files are root-owned regular files and not world-writable
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.isreg
+          - item.stat.uid == 0
+          - item.stat.mode[-1] not in ['2', '3', '6', '7']
+        fail_msg: >-
+          {{ item.item }} must exist as a root-owned regular file that is not world-writable; found
+          {{ item.stat | default({}) }}
+      loop: "{{ verify_config_stats.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    # --- Backup script cases (PRD #15 acceptance criteria). ---
+    - name: The backup script succeeds on the happy path and writes and prunes its dated logs
+      ansible.builtin.include_tasks: tasks/backup_happy_case.yml
+
+    - name: The backup script refuses a destination that does not exist
+      ansible.builtin.include_tasks: tasks/backup_destination_missing_case.yml
+
+    - name: The backup script refuses a destination whose configured mount is not a mount point
+      ansible.builtin.include_tasks: tasks/backup_destination_mount_not_mountpoint_case.yml
+
+    - name: The backup script refuses a destination equal to the mount
+      ansible.builtin.include_tasks: tasks/backup_destination_at_mount_case.yml
+
+    - name: The backup script refuses a destination outside the mount
+      ansible.builtin.include_tasks: tasks/backup_destination_outside_mount_case.yml
+
+    - name: The backup script refuses each destination that resolves to the mount
+      ansible.builtin.include_tasks: tasks/backup_destination_resolves_to_mount_case.yml
+
+    - name: The backup script refuses the mount's sibling path
+      ansible.builtin.include_tasks: tasks/backup_destination_sibling_case.yml
+
+    - name: The backup script refuses a destination on another file system below the mount
+      ansible.builtin.include_tasks: tasks/backup_destination_other_fs_case.yml
+
+    - name: The backup script stops at backup_max_delete and logs the failure
+      ansible.builtin.include_tasks: tasks/backup_max_delete_case.yml
+
+    - name: The backup script refuses an empty source
+      ansible.builtin.include_tasks: tasks/backup_empty_source_case.yml
+
+    - name: The backup script refuses to run while a restore is pending and says so in its log
+      ansible.builtin.include_tasks: tasks/backup_restore_marker_case.yml
+
+    - name: The backup script stops and starts the quiesced services around rsync, also when rsync fails
+      ansible.builtin.include_tasks: tasks/backup_quiesce_case.yml
+
+    - name: The backup script refuses BACKUP_SOURCE=/ and writes nothing under the destination
+      ansible.builtin.include_tasks: tasks/backup_root_source_case.yml
+
+    # --- Restore script cases (PRD #15 acceptance criteria). ---
+    - name: The restore script restores owners, setgid folders, dotfiles, symlinks and exceptions
+      ansible.builtin.include_tasks: tasks/restore_happy_case.yml
+
+    - name: The restore script refuses an octal exception mode
+      ansible.builtin.include_tasks: tasks/restore_octal_mode_case.yml
+
+    - name: The restore script checks exception modes against the allow-list before copying
+      ansible.builtin.include_tasks: tasks/restore_mode_allowlist_case.yml
+
+    - name: The restore script refuses an exception path that is a symlink
+      ansible.builtin.include_tasks: tasks/restore_exception_path_symlink_case.yml
+
+    - name: The restore script refuses an exception path below a symlinked folder before copying
+      ansible.builtin.include_tasks: tasks/restore_exception_component_symlink_case.yml
+
+    - name: The restore script refuses a missing exception path before copying
+      ansible.builtin.include_tasks: tasks/restore_exception_missing_path_case.yml
+
+    - name: The restore script does not create device nodes or FIFOs from the source
+      ansible.builtin.include_tasks: tasks/restore_specials_case.yml
+
+    - name: The restore script refuses to run without the restore marker
+      ansible.builtin.include_tasks: tasks/restore_no_marker_case.yml
+
+    - name: The restore script closes the modes below the target when it fails after copying
+      ansible.builtin.include_tasks: tasks/restore_failure_after_copy_case.yml
+
+    - name: The restore script refuses / as the source and leaves the target empty
+      ansible.builtin.include_tasks: tasks/restore_root_source_case.yml

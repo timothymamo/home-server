@@ -20,7 +20,7 @@ change and rotate one; the agents and the tests never need the backend.
 | | In scope | Out of scope |
 |---|---|---|
 | SOPS and age | `community.sops` in `requirements.yml`, the vars plugin enabled in `ansible.cfg`, the variable names of the roles built before it (#5 and #6; the admin password hash is the first secret) in `inventories/example/`, since #7 and every later PRD name their own; `bootstrap.sh`'s key step: it uses `/etc/home-server/age.key` when the maintainer has copied it there, streamed over `ssh` (a reinstall, [install guide](../docs/guides/install-debian.md#copy-the-age-identity)), checking owner root and mode `0400` and never overwriting it, or else generates the host's age identity (post-quantum if the pinned `sops` accepts it, else X25519), prints its public key and stops; installing `age` and a pinned `sops`; CLAUDE.md's "Never commit real data" rule reworded for encrypted values ([ADR 0015](../docs/adr/0015-keep-the-real-host-values-with-the-secrets.md)); by the maintainer, in commits of their own: `.sops.yaml` with the recipients and `inventories/home/host_vars/homeserver/secrets.sops.yaml` with the values | Encrypting the stacks' secrets (each stack's PRD names its own; the maintainer encrypts them); 1Password (rejected in ADR 0012) |
-| CI | A workflow under `.github/workflows/` (a later `.github` change, in this PRD's wiring milestone) with two checks made required on `main`: every value in every `*.sops.yaml` is encrypted; a PR that changes `.sops.yaml` or a `*.sops.yaml` fails unless the maintainer opened it and signed every commit that adds encrypted content of its own (a clean merge of `main`, which brings `main`'s version of each encrypted file in unchanged, adds none), checked from the base branch's copy of the workflow. The workflow file added to CODEOWNERS. The guide recommends a pre-commit hook on the maintainer's machine running the same encrypted-values check | Checks on the maintainer's machine beyond that hook |
+| CI | A workflow under `.github/workflows/` (a later `.github` change, in this PRD's wiring milestone) with two checks made required on `main`: every value in every `*.sops.yaml` is encrypted; a PR that changes `.sops.yaml` or a `*.sops.yaml` fails unless the maintainer opened it and signed every commit that adds encrypted content of its own (a clean merge of `main`, which brings `main`'s version of each encrypted file in unchanged, adds none) and every other commit that changes an encrypted file, but for a clean merge (the base tip's version, a forward merge of `main`, or one side's version unchanged), checked from the base branch's copy of the workflow. The workflow file added to CODEOWNERS. The guide recommends a pre-commit hook on the maintainer's machine running the same encrypted-values check | Checks on the maintainer's machine beyond that hook |
 | Guides and bootstrap | The [Add a secret](../docs/guides/add-a-secret.md) guide made exact; the bootstrap guide's key step, including the copy of a new identity in 1Password (A6); `bootstrap.sh --pull` running its first run through `systemd-run` with `SOPS_AGE_KEY_FILE` | Rotating the agents' own secrets ([ADR 0006](../docs/adr/0006-keep-the-host-secrets-for-one-command-and-the-1password-token-out-of-what-it-starts.md)) |
 
 ## Acceptance criteria
@@ -46,20 +46,24 @@ change and rotate one; the agents and the tests never need the backend.
     its commits introduces encrypted content: a path whose blob differs from that path's blob in every parent
     (a root commit: any path; a commit of one parent: any change). A merge that takes each encrypted file
     unchanged from one of its parents (a clean merge of `main`, local or GitHub's "Update branch", whoever made
-    it) introduces nothing and is not checked. A rollback merge, which brings an older version in from one
-    parent, introduces nothing either: the net-diff gate is what stops it. GitHub's file list compares with
+    it) introduces nothing. A rollback merge, which brings an older version in from one parent, introduces
+    nothing either: the rule for the commits that change an encrypted path, below, is what stops it, and the
+    net diff makes the PR count as touching one. GitHub's file list compares with
     one common ancestor only, so the check also computes the net diff from git: a path counts when the head's
     blob differs from the base tip's and from at least one `git merge-base --all` result, which a criss-cross
     history cannot hide (#52, item 1). On a PR that touches an encrypted file, every commit that changes an
     encrypted path must be the maintainer's (author and committer) and verified, but for a clean merge: one
-    whose each changed encrypted file has the base tip's blob, or comes unchanged from the one of its two
-    parents that changed the file against every merge base of the two, a parent outside the base's history
-    (the PR's own side, whose commits are checked in turn). So another writer's rollback on the maintainer's
+    whose each changed encrypted file has the base tip's blob, or comes unchanged from one of its two parents
+    while the other holds every merge base's blob of the file (left it unchanged): the parent taken is either
+    in the base's history (a forward merge of `main`) or one of the PR's listed commits (its own side, checked
+    in turn; any other parent fails the check closed). So another writer's rollback on the maintainer's
     own PR fails (#52, item 2), and so does a merge that replays a value a later commit of the PR superseded
     (the side holding the later value changed the file too, so the merge is not clean), which a check of the
-    commits that introduce content alone let through (round-1 audit, B1). The cost: a merge of `main` ("Update
-    branch") whose encrypted files matched `main`'s tip stops matching once `main` changes one of them, and
-    then needs a new merge of `main` (or the maintainer's own signed merge). What remains: a verified commit
+    commits that introduce content alone let through (round-1 audit, B1). A merge of `main` ("Update branch")
+    stays clean after `main` changes one of its encrypted files (a forward merge of the base, round-2 review):
+    it takes a version `main` itself held over a side that had not changed the file, so it brings no value
+    to `main`, and merging the head into `main` keeps `main`'s later version. The cost: a merge that resolves
+    a conflict in an encrypted file must be the maintainer's own signed commit. What remains: a verified commit
     of the maintainer's counts as theirs wherever it came from, so an old one merged in from outside `main`
     (another branch, a fork) still passes.
   - GitHub signs with web-flow every commit it creates for any user ("Update branch", "Resolve conflicts", the
@@ -90,9 +94,10 @@ change and rotate one; the agents and the tests never need the backend.
     maintainer's, and so does this criterion's box.
 - [x] Then a web-flow commit by the agents' account that introduces encrypted content (a conflict resolution
   on GitHub, or any commit that adds content of its own) fails the identity check, while a clean "Update
-  branch", which brings `main`'s blob in unchanged, passes. Why not the stricter rule: the project merges
-  `origin/main` into a PR's branch and never rebases, so failing every commit that touches an encrypted file
-  would block every agent PR open when a secret changes on `main`. The script tests
+  branch", which brings `main`'s blob in unchanged, passes, and keeps passing after `main` changes that file
+  again. Why not the stricter rule: the project merges `origin/main` into a PR's branch and never rebases or
+  rewrites it, so failing every commit that changes an encrypted file, or every merge of `main` that no
+  longer matches its tip, would block every PR open when a secret changes on `main`, for good. The script tests
   (`.github/scripts/tests/sops-identity-test.sh`, `make scripts-test`) prove the clean merge, local and
   web-flow, and a local merge that adds content, and a web-flow commit that adds content fails whoever GitHub
   maps its author to (the agents' account and the maintainer's: `agent-web-flow-introduces`,

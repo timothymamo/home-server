@@ -52,7 +52,8 @@ Rules:
   clean merge, which brings each encrypted file in unchanged, introduces nothing. On a PR that touches an
   encrypted file, every other commit that changes an encrypted path must also be the maintainer's (author
   and committer) and verified, but for a clean merge: one whose encrypted files match the base tip's, or come
-  unchanged from the one parent that changed them, on the PR's own side; so neither a rollback nor the replay
+  unchanged from one parent while the other left them as every merge base had them (a forward merge of
+  `main`, even one `main` has since moved past, or the PR's own side); so neither a rollback nor the replay
   of a value a later commit superseded gets through, whoever opened the PR ([PRD #8](../../prds/8-secrets-backend.md)
   has the full rule). Since a `pull_request` run uses the PR's own copy of
   a workflow, that check runs from the base branch's copy (`pull_request_target`, no checkout of the PR's

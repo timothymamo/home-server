@@ -15,9 +15,10 @@ encrypted file (it could not add even a placeholder without decrypting), and nev
 real value (CLAUDE.md, rule 3). CI enforces it: the check "Encrypted files author (base)" fails a pull
 request that changes `.sops.yaml` or a `*.sops.yaml` unless you opened it and signed every commit of it that
 introduces encrypted content of its own, and every other commit of it that changes an encrypted file must be
-yours and signed too, but for a clean merge (one that brings `main`'s current version, or your branch's own,
-in unchanged): so neither a rollback nor the replay of a value you have since replaced gets through. When
-`main` changes an encrypted file after someone merged `main` into your branch, merge `main` again.
+yours and signed too, but for a clean merge (one that brings a version of `main`'s, or your branch's own, in
+unchanged over a side that had not changed the file): so neither a rollback nor the replay of a value you
+have since replaced gets through. A merge of `main` into your branch stays clean when `main` later changes an
+encrypted file; only a merge that resolves a conflict in an encrypted file must be your own signed commit.
 
 ## Name it
 

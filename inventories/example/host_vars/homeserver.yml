@@ -52,3 +52,27 @@ dotfiles_ssh_aliases:
   - name: nas
     destination: admin@nas.example.com
     identity: ~/.ssh/id_ed25519
+
+# mounts (#9). Encrypted: mounts_shares (each remote names the NAS's address and share, real data, D2; the host
+# keeps the whole list in the encrypted file, paths, owners and modes with it), mounts_smb_username (real data)
+# and mounts_smb_password (a secret). The owners follow the ownership plan (docs/design/ownership.md, NAS
+# mounts): the data share as users_service_uid and users_appdata_gid above, the backup share as root alone.
+mounts_shares:
+  - remote: //192.0.2.10/data
+    path: /mnt/nas/data
+    uid: "{{ users_service_uid }}"
+    gid: "{{ users_appdata_gid }}"
+    file_mode: "0664"
+    dir_mode: "0775"
+    options:
+      - vers=3.0
+  - remote: //192.0.2.10/backup
+    path: /mnt/nas/backup
+    uid: 0
+    gid: 0
+    file_mode: "0600"
+    dir_mode: "0700"
+    options:
+      - vers=3.0
+mounts_smb_username: example
+mounts_smb_password: changeme

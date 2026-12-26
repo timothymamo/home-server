@@ -560,9 +560,10 @@ write_commits "${data}" \
   "$(json_commit "${head}" "${agent}" "${agent}" false "${branch_commit}" "${main_commit}")"
 run_case "${repo}" "${data}" "${head}" reject agent-evil-merge-unlisted
 
-# 16. The maintainer's pull request whose signed commit introduces one encrypted file, and into which another
-#     writer pushed a rollback merge of another: the rolled-back blob was introduced by no commit of the pull
-#     request, so the rollback merge must be the maintainer's too, and it fails.
+# 16. The maintainer's pull request whose signed commit adds b.sops.yaml, and into which another writer pushed a
+#     rollback merge of a.sops.yaml back to an older main blob: the merge is not clean (its other parent changed
+#     a.sops.yaml against the merge base of its parents, and the older blob is not the base tip's), so it sits in
+#     changing rather than being exempt, and it must be the verified maintainer's too; it fails.
 new_case maintainer-introduces-and-other-writer-rollback
 old_main="$(write_commit "${repo}" a.sops.yaml $'value: v1\n' "old main")"
 current_main="$(write_commit "${repo}" a.sops.yaml $'value: v2\n' "current main")"
@@ -597,20 +598,27 @@ run_case "${repo}" "${data}" "${head}" accept maintainer-pr-two-verified-commits
 
 # 18. A replay of a superseded encrypted blob on the maintainer's pull request: after M1 (v1 -> v2) and M2
 #     (v2 -> v3), both verified and made by the maintainer, a merge with parents M2 and M1 that takes M1's tree
-#     brings v2 back. Introduced holds M1's v2, so rollback never starts, yet the merge changes an encrypted file
-#     and must be the verified maintainer's too; another writer's merge and the maintainer's unverified merge
-#     both fail.
+#     brings v2 back. The merge is not clean: v2 is not the base tip's blob (v1) and the other parent changed the
+#     file against the merge base of the parents (v3 against M1's v2), so it sits in changing and must be the
+#     verified maintainer's too; another writer's merge in either parent order, and the maintainer's unverified
+#     merge, all fail.
 make_replay_case() {
-  local name="$1" merge_author="$2" merge_committer="$3" merge_verified="$4"
-  local base m1 m2 tree
+  local name="$1" merge_author="$2" merge_committer="$3" merge_verified="$4" parent_order="${5:-m2-m1}"
+  local base m1 m2 tree p_first p_second
   new_case "${name}"
   base="$(write_commit "${repo}" secrets.sops.yaml $'value: v1\n' "base")"
   git -C "${repo}" checkout -q -b pr "${base}"
   m1="$(write_commit "${repo}" secrets.sops.yaml $'value: v2\n' "change secret")"
   m2="$(write_commit "${repo}" secrets.sops.yaml $'value: v3\n' "change secret again")"
   tree="$(git -C "${repo}" rev-parse "${m1}^{tree}")"
+  p_first="${m2}"
+  p_second="${m1}"
+  if [ "${parent_order}" = m1-m2 ]; then
+    p_first="${m1}"
+    p_second="${m2}"
+  fi
   head="$(git -C "${repo}" -c user.name="Fixture Author" -c user.email="fixture@example.com" \
-    commit-tree "${tree}" -p "${m2}" -p "${m1}" -m "replay merge")"
+    commit-tree "${tree}" -p "${p_first}" -p "${p_second}" -m "replay merge")"
   set_head "${repo}" "${head}"
   write_pr "${data}" "${maintainer}" "${head}" 3
   write_files "${data}" "$(json_file secrets.sops.yaml '' modified)"
@@ -618,10 +626,12 @@ make_replay_case() {
     "$(json_commit "${m1}" "${maintainer}" "${maintainer}" true "${base}")" \
     "$(json_commit "${m2}" "${maintainer}" "${maintainer}" true "${m1}")" \
     "$(json_commit "${head}" "${merge_author}" "${merge_committer}" "${merge_verified}" \
-      "${m2}" "${m1}")"
+      "${p_first}" "${p_second}")"
 }
 make_replay_case maintainer-pr-replay-by-other-writer "${agent}" "${agent}" false
 run_case "${repo}" "${data}" "${head}" reject maintainer-pr-replay-by-other-writer
+make_replay_case maintainer-pr-replay-by-other-writer-reversed-parents "${agent}" "${agent}" false m1-m2
+run_case "${repo}" "${data}" "${head}" reject maintainer-pr-replay-by-other-writer-reversed-parents
 make_replay_case maintainer-pr-replay-by-maintainer-unverified "${maintainer}" "${maintainer}" false
 run_case "${repo}" "${data}" "${head}" reject maintainer-pr-replay-by-maintainer-unverified
 
@@ -632,7 +642,7 @@ new_case maintainer-pr-clean-merge-by-other-writer
 base="$(write_commit "${repo}" secrets.sops.yaml $'value: v1\n' "base")"
 base="$(write_commit "${repo}" app.yaml $'base\n' "base app")"
 git -C "${repo}" checkout -q -b pr "${base}"
-branch_commit="$(write_commit "${repo}" app.yaml $'branch\n' "branch app")"
+app_commit="$(write_commit "${repo}" app.yaml $'branch\n' "branch app")"
 branch_commit="$(write_commit "${repo}" b.sops.yaml $'value: b1\n' "maintainer secret")"
 git -C "${repo}" checkout -q main
 main_commit="$(write_commit "${repo}" secrets.sops.yaml $'value: v2\n' "main secret")"
@@ -640,12 +650,74 @@ git -C "${repo}" checkout -q pr
 git -C "${repo}" -c user.name="Fixture Author" -c user.email="fixture@example.com" merge -q --no-ff --no-edit main
 head="$(git -C "${repo}" rev-parse HEAD)"
 set_head "${repo}" "${head}"
-write_pr "${data}" "${maintainer}" "${head}" 2
-write_files "${data}" "$(json_file app.yaml '' modified)" "$(json_file b.sops.yaml '' added)"
+write_pr "${data}" "${maintainer}" "${head}" 3
+write_files "${data}" "$(json_file app.yaml '' modified)" "$(json_file b.sops.yaml '' added)" \
+  "$(json_file secrets.sops.yaml '' modified)"
 write_commits "${data}" \
-  "$(json_commit "${branch_commit}" "${maintainer}" "${maintainer}" true "${base}")" \
+  "$(json_commit "${app_commit}" "${agent}" "${agent}" false "${base}")" \
+  "$(json_commit "${branch_commit}" "${maintainer}" "${maintainer}" true "${app_commit}")" \
   "$(json_commit "${head}" "${agent}" "${agent}" false "${branch_commit}" "${main_commit}")"
 run_case "${repo}" "${data}" "${head}" accept maintainer-pr-clean-merge-by-other-writer
+
+# 20. A maintainer's pull request whose old "Update branch" merge of main (U1) took main's encrypted blob at v2
+#     while main was at v2, and main then moved to v3: U1's provider is main_v2, an ancestor of the base tip
+#     (main at v3), and U1's other parent still holds the merge base's blob (v1), so U1 is a forward merge of
+#     the base and clean, even after a later maintainer-verified merge U2 of main at v3. Like any PR that touches
+#     b.sops.yaml, it passes.
+new_case maintainer-pr-old-update-branch-after-main-moves
+base="$(write_commit "${repo}" secrets.sops.yaml $'value: v1\n' "main v1")"
+base="$(write_commit "${repo}" app.yaml $'base\n' "base app")"
+git -C "${repo}" checkout -q -b pr "${base}"
+app_commit="$(write_commit "${repo}" app.yaml $'branch\n' "branch app")"
+m1="$(write_commit "${repo}" b.sops.yaml $'value: b1\n' "maintainer secret")"
+git -C "${repo}" checkout -q main
+main_v2="$(write_commit "${repo}" secrets.sops.yaml $'value: v2\n' "main v2")"
+git -C "${repo}" checkout -q pr
+git -C "${repo}" -c user.name="Fixture Author" -c user.email="fixture@example.com" merge -q --no-ff --no-edit main
+u1="$(git -C "${repo}" rev-parse HEAD)"
+git -C "${repo}" checkout -q main
+main_v3="$(write_commit "${repo}" secrets.sops.yaml $'value: v3\n' "main v3")"
+git -C "${repo}" checkout -q pr
+git -C "${repo}" -c user.name="Fixture Author" -c user.email="fixture@example.com" merge -q --no-ff --no-edit main
+head="$(git -C "${repo}" rev-parse HEAD)"
+set_head "${repo}" "${head}"
+write_pr "${data}" "${maintainer}" "${head}" 4
+write_files "${data}" "$(json_file app.yaml '' modified)" "$(json_file b.sops.yaml '' added)" \
+  "$(json_file secrets.sops.yaml '' modified)"
+write_commits "${data}" \
+  "$(json_commit "${app_commit}" "${agent}" "${agent}" false "${base}")" \
+  "$(json_commit "${m1}" "${maintainer}" "${maintainer}" true "${app_commit}")" \
+  "$(json_commit "${u1}" "${agent}" "${agent}" false "${m1}" "${main_v2}")" \
+  "$(json_commit "${head}" "${maintainer}" "${maintainer}" true "${u1}" "${main_v3}")"
+run_case "${repo}" "${data}" "${head}" accept maintainer-pr-old-update-branch-after-main-moves
+
+# 21. The same old "Update branch" merge U1 (head still holds main's v2) with no later merge, while main moved on
+#     to v3 (the base tip). Its head blob v2 equals the merge base's blob (main_v2, the merge base of head and base
+#     tip), so the net diff does not name secrets.sops.yaml, and U1 is a clean forward merge of the base. Merging
+#     this pull request cannot roll main back: head changed nothing in secrets.sops.yaml against its merge base
+#     main_v2, while main_v3 did, so a merge into main keeps main_v3's v3. The pull request touches b.sops.yaml
+#     and passes.
+new_case maintainer-pr-old-update-branch-without-second-merge
+base="$(write_commit "${repo}" secrets.sops.yaml $'value: v1\n' "main v1")"
+base="$(write_commit "${repo}" app.yaml $'base\n' "base app")"
+git -C "${repo}" checkout -q -b pr "${base}"
+app_commit="$(write_commit "${repo}" app.yaml $'branch\n' "branch app")"
+m1="$(write_commit "${repo}" b.sops.yaml $'value: b1\n' "maintainer secret")"
+git -C "${repo}" checkout -q main
+main_v2="$(write_commit "${repo}" secrets.sops.yaml $'value: v2\n' "main v2")"
+git -C "${repo}" checkout -q pr
+git -C "${repo}" -c user.name="Fixture Author" -c user.email="fixture@example.com" merge -q --no-ff --no-edit main
+head="$(git -C "${repo}" rev-parse HEAD)"
+git -C "${repo}" checkout -q main
+write_commit "${repo}" secrets.sops.yaml $'value: v3\n' "main v3" >/dev/null
+set_head "${repo}" "${head}"
+write_pr "${data}" "${maintainer}" "${head}" 3
+write_files "${data}" "$(json_file app.yaml '' modified)" "$(json_file b.sops.yaml '' added)"
+write_commits "${data}" \
+  "$(json_commit "${app_commit}" "${agent}" "${agent}" false "${base}")" \
+  "$(json_commit "${m1}" "${maintainer}" "${maintainer}" true "${app_commit}")" \
+  "$(json_commit "${head}" "${agent}" "${agent}" false "${m1}" "${main_v2}")"
+run_case "${repo}" "${data}" "${head}" accept maintainer-pr-old-update-branch-without-second-merge
 
 printf 'sops-identity-test: %d passed, %d failed\n' "${passed}" "${failed}"
 [ "${failed}" -eq 0 ]

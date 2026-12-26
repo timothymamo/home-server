@@ -97,6 +97,7 @@
     owner: root
     group: root
     mode: "0644"
+  register: docker_apt_key
 
 - name: Add Docker's apt repository
   ansible.builtin.copy:
@@ -113,12 +114,12 @@
     mode: "0644"
   register: docker_apt_source
 
-# A new or changed source is read at once, whatever the age of the cache: an earlier role may have refreshed it
-# within cache_valid_time, before the source existed.
+# A new or changed source or key is read at once, whatever the age of the cache: an earlier role may have
+# refreshed it within cache_valid_time, before the source existed or while apt could not check its signature.
 - name: Read Docker's apt repository
   ansible.builtin.apt:
     update_cache: true
-  when: docker_apt_source is changed
+  when: docker_apt_source is changed or docker_apt_key is changed
 
 # Each package at the repository's build of the pinned upstream version (5:29.10.2-1~debian.13~trixie for
 # docker-ce): the role pins the upstream version and the repository supplies one build of it per release.

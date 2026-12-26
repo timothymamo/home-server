@@ -1,8 +1,10 @@
 ---
 # Verifies the main instance: the deployed hello stack folder and its files are root-owned and not group/other
 # writable, compose.yaml is present and its .env is root-owned 0600 with every compose_stacks_env.hello variable
-# and PUID/PGID set to the service account (differing from the admin user and the appdata gid), docker compose
-# config passes, the {{ env "..." }} file arrived byte-identical, /srv/appdata is root:appdata 0750, the secret
+# (a value needing quoting single-quoted so Compose reads it literally), APPDATA=/srv/appdata and PUID/PGID set
+# to the service account (differing from the admin user and the appdata gid), docker compose config passes and
+# resolves the quoted value literally, the {{ env "..." }} file arrived byte-identical, /srv/appdata is
+# root:appdata 0750, the secret
 # file is root:svc-home 0640 beside .env with its content, PLEX_TRANSCODE_DIR created /var/cache/home-server
 # 0755 and its folder service-owned 0700, other/ is untouched and old/ is gone, and the role's tasks that handle
 # compose_stacks_env values or secret files set no_log: true.
@@ -21,6 +23,8 @@
       DOMAIN: example.com
       SECRET_TOKEN: changeme-secret-marker-11
       PLEX_TRANSCODE_DIR: /var/cache/home-server/transcode
+    verify_env_quoted_line: "QUOTED_VALUE='a b $HOME #x'"
+    verify_env_quoted_value: 'a b $HOME #x'
     verify_secret_path: /opt/home-server/stacks/hello/hello_secret
     verify_secret_content: changeme-secret-marker-10
     verify_plex_transcode_parent: /var/cache/home-server
@@ -109,6 +113,22 @@
       loop: "{{ verify_compose_env_hello | dict2items }}"
       loop_control:
         label: "{{ item.key }}"
+
+    - name: The hello .env holds QUOTED_VALUE single-quoted so Compose reads it literally
+      ansible.builtin.assert:
+        that:
+          - verify_env_quoted_line in verify_env_lines
+        fail_msg: >-
+          the compose_stacks role must write {{ verify_env_quoted_line }} to
+          /opt/home-server/stacks/hello/.env for a value that needs quoting; the exact line is missing
+
+    - name: The hello .env holds APPDATA=/srv/appdata from the role's appdata root
+      ansible.builtin.assert:
+        that:
+          - "'APPDATA=/srv/appdata' in verify_env_lines"
+        fail_msg: >-
+          the compose_stacks role must set APPDATA=/srv/appdata in /opt/home-server/stacks/hello/.env;
+          APPDATA is {{ verify_env_map.APPDATA | default('<missing>') }}
 
     - name: Read the admin and service accounts and the appdata group
       ansible.builtin.command:
@@ -243,6 +263,45 @@
           docker compose config must exit 0 in /opt/home-server/stacks/hello with the role's .env and Compose
           plugin; exit {{ verify_compose_config.rc }}, stderr
           {{ verify_compose_config.stderr | default('') }}
+
+    - name: Render docker compose config as JSON in the hello stack folder
+      ansible.builtin.command:
+        argv:
+          - docker
+          - compose
+          - config
+          - --format
+          - json
+        chdir: /opt/home-server/stacks/hello
+      register: verify_compose_config_json
+      changed_when: false
+      failed_when: false
+
+    - name: Parse docker compose config JSON
+      ansible.builtin.set_fact:
+        verify_compose_config_data: >-
+          {{ (verify_compose_config_json.stdout | from_json)
+             if (verify_compose_config_json.rc | default(1) == 0
+                 and (verify_compose_config_json.stdout | default('') | trim | length > 0))
+             else {} }}
+
+    - name: Extract the hello service's QUOTED_VALUE from the parsed config
+      ansible.builtin.set_fact:
+        verify_compose_config_quoted_value: >-
+          {{ ((((verify_compose_config_data | default({}))['services'] | default({}))['hello']
+               | default({}))['environment'] | default({}))['QUOTED_VALUE'] | default('') }}
+
+    - name: Docker compose config resolves the quoted .env value literally
+      ansible.builtin.assert:
+        that:
+          - verify_compose_config_json.rc == 0
+          - "verify_compose_config_quoted_value == verify_env_quoted_value"
+        fail_msg: >-
+          docker compose config must read {{ verify_env_quoted_line }} from .env as the literal value
+          {{ verify_env_quoted_value }} in the hello service's environment; exit
+          {{ verify_compose_config_json.rc }}, found
+          {{ verify_compose_config_quoted_value | default('<missing>') }}, stderr
+          {{ verify_compose_config_json.stderr | default('') }}
 
     - name: Stat the source template file on the controller
       ansible.builtin.stat:

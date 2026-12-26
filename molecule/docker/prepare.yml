@@ -1,0 +1,65 @@
+---
+# Builds the starting state the docker scenario's group assertions need before the role runs: on the default
+# instance a made-up user strayuser in the docker group (the role with docker_users: [] must remove it), and on
+# the member instance a made-up user straymember in the docker group (the role with docker_users: [svcdemo] must
+# set the members to exactly svcdemo). prepare runs once, so the second converge reports no change after the
+# role set the members.
+- name: Prepare the stray docker group member on the default instance
+  hosts: docker_default
+  gather_facts: false
+  tasks:
+    - name: Create the docker group before the package does
+      ansible.builtin.group:
+        name: docker
+        state: present
+
+    - name: Create the strayuser group
+      ansible.builtin.group:
+        name: strayuser
+        state: present
+
+    - name: Create the made-up strayuser
+      ansible.builtin.user:
+        name: strayuser
+        group: strayuser
+        shell: /usr/sbin/nologin
+        create_home: false
+        system: true
+        state: present
+
+    - name: Add strayuser to the docker group
+      ansible.builtin.user:
+        name: strayuser
+        groups:
+          - docker
+        append: false
+
+- name: Prepare the stray docker group member on the member instance
+  hosts: docker_member
+  gather_facts: false
+  tasks:
+    - name: Create the docker group before the package does
+      ansible.builtin.group:
+        name: docker
+        state: present
+
+    - name: Create the straymember group
+      ansible.builtin.group:
+        name: straymember
+        state: present
+
+    - name: Create the made-up straymember
+      ansible.builtin.user:
+        name: straymember
+        group: straymember
+        shell: /usr/sbin/nologin
+        create_home: false
+        system: true
+        state: present
+
+    - name: Add straymember to the docker group
+      ansible.builtin.user:
+        name: straymember
+        groups:
+          - docker
+        append: false

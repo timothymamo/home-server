@@ -1,0 +1,70 @@
+---
+# One compose_stacks refusal case: applies the role with the case's env and secret files to unique stacks,
+# appdata and cache paths, captures the failure, and asserts that the message names the stack and key without
+# the value and that the refused run created none of its paths. The block is rescued on every converge so
+# molecule's idempotence run covers the refusal too.
+- name: Set the refusal case's unique paths
+  ansible.builtin.set_fact:
+    compose_refusal_dir: "/opt/home-server/refuse-{{ compose_refusal_case.name }}/stacks"
+    compose_refusal_appdata: "/opt/home-server/refuse-{{ compose_refusal_case.name }}/appdata"
+    compose_refusal_cache: "/var/cache/home-server-refuse-{{ compose_refusal_case.name }}"
+
+- name: Check the compose_stacks role refuses the case
+  block:
+    - name: Apply the compose_stacks role for the refusal case
+      ansible.builtin.include_role:
+        name: compose_stacks
+      vars:
+        compose_stacks_dir: "{{ compose_refusal_dir }}"
+        compose_stacks_appdata_root: "{{ compose_refusal_appdata }}"
+        compose_stacks_cache_dir: "{{ compose_refusal_cache }}"
+        compose_stacks_enabled:
+          - hello
+        compose_stacks_absent: []
+        compose_stacks_deploy: "{{ compose_refusal_case.deploy | default(false) }}"
+        compose_stacks_env:
+          hello: "{{ compose_refusal_case.env }}"
+        compose_stacks_secret_files: "{{ compose_refusal_case.secret_files | default({}) }}"
+
+    - name: Record that the compose_stacks role accepted the refusal case
+      ansible.builtin.set_fact:
+        compose_refusal_rejected: false
+        compose_refusal_error: ''
+  rescue:
+    - name: Record that the compose_stacks role rejected the refusal case
+      ansible.builtin.set_fact:
+        compose_refusal_rejected: true
+        compose_refusal_error: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: Stat the paths the refused run must not create
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ compose_refusal_dir }}"
+    - "{{ compose_refusal_dir }}/hello"
+    - "{{ compose_refusal_dir }}/hello/.env"
+    - "{{ compose_refusal_appdata }}"
+    - "{{ compose_refusal_cache }}"
+  register: compose_refusal_stats
+  loop_control:
+    label: "{{ item }}"
+
+- name: The compose_stacks role refuses the case before changing anything
+  ansible.builtin.assert:
+    that:
+      - compose_refusal_rejected | default(false) | bool
+      - "'was not found' not in (compose_refusal_error | default(''))"
+      - >-
+        compose_refusal_case.expect_patterns
+        | reject('in', compose_refusal_error | default('')) | list | length == 0
+      - >-
+        compose_refusal_case.forbidden_values | default([])
+        | select('in', compose_refusal_error | default('')) | list | length == 0
+      - compose_refusal_stats.results | selectattr('stat.exists') | list | length == 0
+    fail_msg: >-
+      the compose_stacks role must refuse the {{ compose_refusal_case.name }} case with a message naming
+      {{ compose_refusal_case.expect_patterns | join(', ') }} and never the value, and must not create
+      {{ compose_refusal_dir }} or {{ compose_refusal_appdata }}; rejected
+      {{ compose_refusal_rejected | default(false) }}, error
+      {{ compose_refusal_error | default('') }}, existing paths
+      {{ compose_refusal_stats.results | selectattr('stat.exists') | map(attribute='item') | list }}

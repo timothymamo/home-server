@@ -6,7 +6,9 @@
 # docker group membership (D15, no member by default).
 #
 # Two instances keep both group cases provable and the scenario idempotent: docker_default keeps the default
-# empty docker_users list so verify can assert the group has no member, while docker_member lists svcdemo. Both
+# empty docker_users list so verify can assert the group has no member, while docker_member lists svcdemo.
+# prepare.yml adds made-up stray members (strayuser and straymember) to the docker group before the role runs,
+# so verify can assert the group holds exactly docker_users. Both
 # are containers the project's own driver playbooks start and remove (molecule/driver/), through nerdctl in the
 # VM and docker in CI; molecule's driver is "default", which runs those playbooks and nothing else.
 #
@@ -41,14 +43,15 @@ provisioner:
 verifier:
   name: ansible
 
-# make test's steps (molecule test). Molecule's own list, with only the steps the scenario has: no prepare,
-# dependency, cleanup or side-effect playbook exists, so those steps have nothing to run. Idempotence stays in
-# the sequence: the second converge must report no change.
+# make test's steps (molecule test). Molecule's own list, with prepare after create for the stray docker group
+# members, and only the steps the scenario has: no dependency, cleanup or side-effect playbook exists, so those
+# steps have nothing to run. Idempotence stays in the sequence: the second converge must report no change.
 scenario:
   test_sequence:
     - destroy
     - syntax
     - create
+    - prepare
     - converge
     - idempotence
     - verify

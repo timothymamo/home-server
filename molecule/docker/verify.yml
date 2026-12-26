@@ -192,16 +192,18 @@
       changed_when: false
       failed_when: false
 
-    - name: With the default docker_users the docker group exists with no member
+    - name: With the default docker_users the docker group exists with no member after strayuser is removed
       ansible.builtin.assert:
         that:
           - verify_docker_default_group.rc == 0
           - (verify_docker_default_group.stdout_lines | default([])) | length == 1
           - (verify_docker_default_group.stdout | default('')).split(':') | length >= 4
           - (verify_docker_default_group.stdout | default('')).split(':')[3] == ''
+          - "'strayuser' not in (verify_docker_default_group.stdout | default('')).split(':')[3].split(',')"
         fail_msg: >-
-          with the default docker_users: [] the docker group must exist with no member (getent group docker
-          field 4 empty, D15); exit {{ verify_docker_default_group.rc }}, output
+          with the default docker_users: [] the docker group must exist with no member, removing the strayuser
+          prepare.yml added (getent group docker field 4 empty, D15); exit
+          {{ verify_docker_default_group.rc }}, output
           {{ verify_docker_default_group.stdout | default('') }}
 
 - name: Verify a listed docker_users user is in the docker group
@@ -218,13 +220,16 @@
       changed_when: false
       failed_when: false
 
-    - name: A user listed in docker_users is a member of the docker group
+    - name: Docker_users sets the docker group's members to exactly svcdemo, removing straymember
       ansible.builtin.assert:
         that:
           - verify_docker_member_group.rc == 0
           - (verify_docker_member_group.stdout | default('')).split(':') | length >= 4
-          - "'svcdemo' in (verify_docker_member_group.stdout | default('')).split(':')[3].split(',')"
+          - >-
+            (verify_docker_member_group.stdout | default('')).split(':')[3].split(',') | select | sort
+            == ['svcdemo']
         fail_msg: >-
-          with docker_users naming svcdemo the docker group must list svcdemo as a member (getent group docker
-          field 4); exit {{ verify_docker_member_group.rc }}, output
+          with docker_users naming only svcdemo the docker group must list exactly svcdemo as its members,
+          removing the straymember prepare.yml added (getent group docker field 4); exit
+          {{ verify_docker_member_group.rc }}, output
           {{ verify_docker_member_group.stdout | default('') }}

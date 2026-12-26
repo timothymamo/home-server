@@ -1,10 +1,12 @@
 ---
-# The compose_stacks scenario: the compose_stacks role applied to two containers, covering every acceptance
+# The compose_stacks scenario: the compose_stacks role applied to three containers, covering every acceptance
 # criterion of PRD #10 that a container can prove. The main instance deploys a test stack hello (with a secret
 # file and a file holding {{ env "..." }} syntax) and checks the stacks directory, the rendered .env, the
 # secret file, the appdata root, the allowlist's PLEX_TRANSCODE_DIR folder, verbatim copying, the untouched
 # other stack and the removed old stack. The symlink instance starts with PLEX_TRANSCODE_DIR a symlink and
-# checks that the role fails and changes nothing.
+# checks that the role fails and changes nothing. The refusals instance runs the role against each invalid case
+# (quoted backslash, reserved COMPOSE_/DOCKER_ keys, PUID, secret file mode and owner, deploy without the
+# media-net subnet) and checks that each fails before writing anything.
 #
 # Both instances are containers the project's own driver playbooks start and remove (molecule/driver/), through
 # nerdctl in the VM and docker in CI; molecule's driver is "default", which runs those playbooks and nothing
@@ -24,6 +26,9 @@ platforms:
   - name: "${MOLECULE_INSTANCE:-molecule-instance}-symlink"
     groups:
       - compose_symlink
+  - name: "${MOLECULE_INSTANCE:-molecule-instance}-refusals"
+    groups:
+      - compose_refusals
 
 provisioner:
   name: ansible
@@ -68,6 +73,7 @@ provisioner:
             DOMAIN: example.com
             SECRET_TOKEN: changeme-secret-marker-11
             PLEX_TRANSCODE_DIR: /var/cache/home-server/transcode
+            QUOTED_VALUE: "a b $HOME #x"
         compose_stacks_secret_files:
           hello:
             - name: hello_secret

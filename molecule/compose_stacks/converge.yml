@@ -53,3 +53,95 @@
           the compose_stacks role must fail with a message naming the symlink, PLEX_TRANSCODE_DIR or
           /var/cache/home-server/transcode when PLEX_TRANSCODE_DIR is a symlink; error:
           {{ compose_symlink_error | default('') }}
+
+# Each refusal case runs the role on its own instance with unique stacks, appdata and cache paths, so that a
+# refused run's failure message (naming the stack and key, never the value) and the paths it must not create
+# are both checkable. The cases are rescued on every converge so molecule's idempotence run covers them too and
+# reports no change once the role refuses them in validation.
+- name: Refuse invalid variables and secret files before changing anything
+  hosts: compose_refusals
+  gather_facts: false
+  vars:
+    compose_stacks_src: "{{ playbook_dir }}/stacks"
+    compose_refusal_cases:
+      - name: quoted-backslash
+        env:
+          QUOTED_VALUE: "abc\\"
+        expect_patterns:
+          - hello
+          - QUOTED_VALUE
+        forbidden_values:
+          - 'abc\'
+      - name: compose-prefix-key
+        env:
+          GREETING: hello-example
+          COMPOSE_FILE: changeme-compose-file-value-10
+        expect_patterns:
+          - hello
+          - COMPOSE_FILE
+        forbidden_values:
+          - changeme-compose-file-value-10
+      - name: docker-prefix-key
+        env:
+          GREETING: hello-example
+          DOCKER_HOST: changeme-docker-host-value-10
+        expect_patterns:
+          - hello
+          - DOCKER_HOST
+        forbidden_values:
+          - changeme-docker-host-value-10
+      - name: reserved-puid
+        env:
+          GREETING: hello-example
+          PUID: changeme-puid-value-10
+        expect_patterns:
+          - hello
+          - PUID
+        forbidden_values:
+          - changeme-puid-value-10
+      - name: secret-group-writable-mode
+        env:
+          GREETING: hello-example
+        secret_files:
+          hello:
+            - name: hello_secret
+              content: changeme-secret-mode-value-10
+              owner: root
+              group: svc-home
+              mode: "0660"
+        expect_patterns:
+          - hello
+          - hello_secret
+          - mode
+        forbidden_values:
+          - changeme-secret-mode-value-10
+      - name: secret-owner-not-root
+        env:
+          GREETING: hello-example
+        secret_files:
+          hello:
+            - name: hello_secret
+              content: changeme-secret-owner-value-10
+              owner: nobody
+              group: svc-home
+              mode: "0640"
+        expect_patterns:
+          - hello
+          - hello_secret
+          - owner
+        forbidden_values:
+          - changeme-secret-owner-value-10
+      - name: deploy-without-media-net-subnet
+        env:
+          GREETING: hello-example
+        deploy: true
+        expect_patterns:
+          - compose_stacks_media_net_subnet
+        forbidden_values: []
+  tasks:
+    - name: Run each compose_stacks refusal case
+      ansible.builtin.include_tasks: tasks/refuse_case.yml
+      loop: "{{ compose_refusal_cases }}"
+      loop_control:
+        loop_var: compose_refusal_case
+        label: "{{ compose_refusal_case.name }}"

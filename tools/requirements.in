@@ -1,7 +1,13 @@
-# The ansible pack's tools, by name and version: what make check runs. tools/requirements.txt is this file
-# resolved with every dependency and every file's SHA-256 (its header gives the command); the VM and CI install
-# from that file alone, with pip's --require-hashes.
+# The ansible pack's tools with every dependency, each pinned by version and by the SHA-256 of every file PyPI
+# has for it. Resolved from tools/requirements.in (uv, on the maintainer's machine, never in the VM):
+#   uv pip compile tools/requirements.in --universal --python-version 3.13 --generate-hashes --no-annotate \
+#     --no-header -o tools/requirements.txt
+# and then this comment put back. Installed with pip's --require-hashes and --only-binary :all:, so nothing
+# outside this file is installed and nothing is built from source. Renovate moves one package at a time, with its
+# hashes; when a new release needs a dependency this file lacks, the install fails, and the file is resolved
+# again with the command above.
 ansible-core==2.22.1
 ansible-lint==26.11.1
 molecule==26.12.0
+pip==25.1.1
 yamllint==1.38.0

@@ -18,8 +18,10 @@
 # The host's age identity, /etc/home-server/age.key (the secrets backend, #8): when it is there (the
 # maintainer's copy of a reinstall), it must be a regular file of root's, mode 0400, in /etc/home-server
 # (root's, mode 0700); the script refuses anything else, naming what to fix, and never changes or overwrites
-# it. When it is not (a new host), the first step generates it with age-keygen under umask 077, makes it mode
-# 0400 and prints its public key. The script never reads a key from the terminal, its standard input or its
+# it. When it is not (a new host), the first step generates it with age-keygen under umask 077 into a temporary
+# file beside it (removed when anything fails), makes that mode 0400, moves it into place without ever
+# overwriting a key, and prints its public key. A rerun prints the kept key's public
+# key derived with age-keygen -y, and stops when it cannot be derived. The script never reads a key from the terminal, its standard input or its
 # arguments, and never sends the key anywhere: the backup copy in the maintainer's 1Password is the
 # maintainer's step (the bootstrap guide says how, without the key passing through a terminal or a file).
 set -euo pipefail
@@ -282,7 +284,9 @@ check_sops_bin() {
 
 # Installs sops from its GitHub release, the version and SHA-256 pinned above for the host's architecture: the
 # download is checked with sha256sum -c before it is installed, and one that does not match is removed and
-# installs nothing. A sops already installed that matches the pin is kept.
+# installs nothing. A sops already installed is kept only when it matches the pin and is root's (root:root, mode
+# 0755); any other is reinstalled, since a binary another account owns or can write could have been replaced by
+# it at any moment, whatever its checksum when read.
 install_sops() {
   local machine arch sha tmp url
   machine="$(uname -m)"
@@ -299,6 +303,7 @@ install_sops() {
   esac
   check_sops_bin
   if [ -f "${sops_bin}" ] && [ ! -L "${sops_bin}" ] &&
+    [ "$(stat -c '%u %g %a' -- "${sops_bin}")" = "0 0 755" ] &&
     printf '%s  %s\n' "${sha}" "${sops_bin}" | sha256sum -c --strict --status - 2>/dev/null; then
     say "sops ${sops_version} is installed at ${sops_bin}"
     return 0
@@ -323,25 +328,54 @@ install_sops() {
 }
 
 # Generates the host's age identity when there is none (a new host): age-keygen writes it under the script's
-# umask 077, so it is never readable by anyone but root, and it is then made read-only. X25519: Debian 13's age
-# (1.2.1) has no post-quantum identities (prds/8-secrets-backend.md). Nothing is read from standard input.
+# umask 077, so it is never readable by anyone but root, to a temporary file in /etc/home-server, which is made
+# root's and read-only and only then put in place as age.key, so age.key is never a key half written. X25519:
+# Debian 13's age (1.2.1) has no post-quantum identities (prds/8-secrets-backend.md). Nothing is read from
+# standard input.
+#
+# The temporary file has a fixed name, age.key.tmp, and age-keygen creates it itself (it refuses an output file
+# that exists, so mktemp could not create it first). Only root can create a file there: /etc/home-server is
+# root's with mode 0700 (check_age_key, install -d), so the name needs no randomness, and a leftover of a run cut
+# short (the host lost power) is this script's own and is removed before age-keygen runs. It is in the same
+# folder as age.key, so putting it in place is a link on the same file system: ln, which fails when age.key
+# exists, so a key is never overwritten (mv -n would skip without failing on some coreutils), and then the
+# temporary name is removed. Whatever stops the script before that (age-keygen failed after writing part of a
+# key, chown, chmod, ln) removes the temporary file (the EXIT trap), so a failed run leaves nothing in the folder.
+readonly age_key_new="${config_dir}/age.key.tmp"
 new_identity=0
+age_key_tmp=""
+remove_age_key_tmp() {
+  if [ -n "${age_key_tmp}" ]; then
+    rm -f -- "${age_key_tmp}"
+  fi
+}
 generate_age_key() {
   if [ -e "${age_key}" ] || [ -L "${age_key}" ]; then
     say "${age_key} is there: checked (root, mode 0400) and left as it is"
     return 0
   fi
   say "no age identity at ${age_key}: generating the host's identity there"
-  age-keygen -o "${age_key}" </dev/null
-  chown root:root "${age_key}"
-  chmod 0400 "${age_key}"
+  age_key_tmp="${age_key_new}"
+  trap remove_age_key_tmp EXIT
+  remove_age_key_tmp
+  if ! age-keygen -o "${age_key_tmp}" </dev/null; then
+    die "age-keygen failed: what it wrote was removed and ${age_key} was not created; run this again"
+  fi
+  chown root:root "${age_key_tmp}"
+  chmod 0400 "${age_key_tmp}"
+  ln -- "${age_key_tmp}" "${age_key}" ||
+    die "cannot put the new identity in place as ${age_key} (it was removed); run this again"
+  remove_age_key_tmp
+  age_key_tmp=""
+  trap - EXIT
   new_identity=1
 }
 
 # The first step: the tools, the pinned ansible-core and collections, the age identity, and pull.env.
 prepare() {
-  check_pull_env
+  # The folder first: pull.env is in it, and a wrong folder is what to fix before anything read from there.
   check_age_key
+  check_pull_env
   check_sops_bin
 
   say "installing git, python3-venv, curl and age"
@@ -404,7 +438,7 @@ prepare() {
   say "wrote ${pull_env}; stopping before any ansible-pull run."
   if [ "${new_identity}" -eq 1 ]; then
     say "the host's new age identity is in ${age_key}; its public key:"
-    print_public_key ||
+    print_new_public_key ||
       die "cannot find the public key in ${age_key}'s comment; it is printed above (Public key: ...)"
     say "next (docs/guides/bootstrap-a-host.md, step 6): store a copy of it in your 1Password, streamed over" \
       "ssh, and check the copy; then register this public key in .sops.yaml, re-encrypt and merge;" \
@@ -414,7 +448,8 @@ prepare() {
     # and its public key and step 6 are repeated, since the first run's output may be gone.
     say "the host's age identity in ${age_key} is kept; its public key:"
     print_public_key ||
-      say "(${age_key} has no '# public key:' comment line; the key is left as it is)"
+      die "cannot derive the public key from ${age_key} (age-keygen -y): check it holds the host's age" \
+        "identity (a copy restored on a reinstall may be damaged); the key is left as it is"
     say "next: if this public key is not yet in .sops.yaml (a new host; docs/guides/bootstrap-a-host.md," \
       "step 6): store a copy of the identity in your 1Password, streamed over ssh, and check the copy; then" \
       "register the public key in .sops.yaml, re-encrypt and merge; then run: bash $0 --pull." \
@@ -422,14 +457,27 @@ prepare() {
   fi
 }
 
-# Prints the host's public key alone, from the comment line age-keygen writes above the key: the key line is
-# never printed or read into the shell. Fails when there is no such line.
-print_public_key() {
+# Prints the public key of the identity this run generated, from the comment line age-keygen just wrote above
+# the key: the key line is never printed or read into the shell. Fails when there is no such line.
+print_new_public_key() {
   LC_ALL=C grep -a -m 1 -E '^# public key: age1[0-9a-z]+$' "${age_key}" | cut -d' ' -f4
+}
+
+# Prints the public key of an identity that was there before this run, derived by age-keygen -y: a copy
+# restored on a reinstall may lack the comment line, and a key cut short is caught here. The key is never
+# printed or read into the shell, only age-keygen reads it. Fails when age-keygen does, or prints anything but
+# one age recipient.
+print_public_key() {
+  local public
+  public="$(age-keygen -y "${age_key}" </dev/null)" || return 1
+  [[ "${public}" =~ ^age1[0-9a-z]+$ ]] || return 1
+  printf '%s\n' "${public}"
 }
 
 # The second step: the first ansible-pull run, as a transient unit with the pull services' properties.
 first_pull() {
+  # The folder first, as in the first step: pull.env is in it.
+  check_age_key
   [ -f "${pull_env}" ] && [ -x "${venv}/bin/ansible-pull" ] ||
     die "run the first step first: bash $0 (without --pull)"
   check_pull_env

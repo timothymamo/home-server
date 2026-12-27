@@ -1,0 +1,115 @@
+---
+# One dotfiles UID_MAX boundary case: a dotfiles_user with a uid at or above Debian's UID_MAX (60000), e.g.
+# nobody (65534), must be refused at the user check with a message naming the bound; a uid of 59999 (below
+# 60000) follows the same path as the admin uid 1000, which the main play already accepted. The temporary
+# 59999 account is removed again on every converge, reporting no change, so molecule's idempotence run sees
+# none.
+- name: Check the dotfiles role refuses a dotfiles_user with a uid at or above 60000
+  block:
+    - name: Apply the dotfiles role for nobody (uid 65534)
+      ansible.builtin.include_role:
+        name: dotfiles
+      vars:
+        dotfiles_user: nobody
+        dotfiles_git_name: Example Nobody
+        dotfiles_git_email: nobody@example.com
+        dotfiles_vim_plugins: []
+        dotfiles_vim_plug_repo: https://example.com/example/vim-plug.git
+
+    - name: Record that the dotfiles role accepted a dotfiles_user with a uid at or above 60000
+      ansible.builtin.set_fact:
+        dotfiles_high_uid_refused: false
+        dotfiles_high_uid_failed_task: ''
+        dotfiles_high_uid_error: ''
+  rescue:
+    - name: Record that the dotfiles role rejected a dotfiles_user with a uid at or above 60000
+      ansible.builtin.set_fact:
+        dotfiles_high_uid_refused: true
+        dotfiles_high_uid_failed_task: "{{ ansible_failed_task.name }}"
+        dotfiles_high_uid_error: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: The dotfiles role rejects nobody's uid 65534 at the user check, naming 60000 as the bound
+  ansible.builtin.assert:
+    that:
+      - dotfiles_high_uid_refused | default(false) | bool
+      - >-
+        dotfiles_high_uid_failed_task | default('')
+        == 'Check the user is not root or a system account'
+      - "'dotfiles_user' in (dotfiles_high_uid_error | default(''))"
+      - "'60000' in (dotfiles_high_uid_error | default(''))"
+      - "'has no attribute' not in (dotfiles_high_uid_error | default(''))"
+    fail_msg: >-
+      the dotfiles role must refuse a dotfiles_user whose uid is at or above Debian's UID_MAX 60000 (nobody,
+      uid 65534) at the task "Check the user is not root or a system account" with a message naming
+      dotfiles_user and the 60000 bound; failed task: {{ dotfiles_high_uid_failed_task | default('') }},
+      error: {{ dotfiles_high_uid_error | default('') }}
+
+- name: Create the temporary high-uid user's group
+  ansible.builtin.group:
+    name: dothigh
+    gid: 59999
+  changed_when: false
+
+- name: Create a temporary user with a uid just below 60000
+  ansible.builtin.user:
+    name: dothigh
+    uid: 59999
+    group: dothigh
+    shell: /bin/sh
+    create_home: true
+    home: /home/dothigh
+  changed_when: false
+
+- name: Check the dotfiles role accepts a dotfiles_user with a uid just below 60000
+  block:
+    - name: Apply the dotfiles role for the temporary uid-59999 user
+      ansible.builtin.include_role:
+        name: dotfiles
+      vars:
+        dotfiles_user: dothigh
+        dotfiles_git_name: Example High Uid
+        dotfiles_git_email: high@example.com
+        dotfiles_vim_plugins: []
+        dotfiles_vim_plug_repo: https://example.com/example/vim-plug.git
+        # Fails after the uid check without changing the container; the check itself is what this case holds.
+        dotfiles_packages:
+          - home-server-uid-boundary-missing-package
+
+    - name: Record that the temporary uid-59999 user passed the user check
+      ansible.builtin.set_fact:
+        dotfiles_high_uid_accepted: true
+        dotfiles_high_uid_accept_failed_task: ''
+        dotfiles_high_uid_accept_error: ''
+  rescue:
+    - name: Record where the temporary uid-59999 user's role run stopped
+      ansible.builtin.set_fact:
+        dotfiles_high_uid_accepted: false
+        dotfiles_high_uid_accept_failed_task: "{{ ansible_failed_task.name }}"
+        dotfiles_high_uid_accept_error: "{{ ansible_failed_result.msg | default('') }}"
+  always:
+    - name: Remove the temporary high-uid account
+      ansible.builtin.user:
+        name: dothigh
+        state: absent
+        remove: true
+      changed_when: false
+
+    - name: Remove the temporary high-uid group
+      ansible.builtin.group:
+        name: dothigh
+        state: absent
+      changed_when: false
+
+- name: The dotfiles role accepts a dotfiles_user with uid 59999 (not refused by the uid bound)
+  ansible.builtin.assert:
+    that:
+      - >-
+        (dotfiles_high_uid_accepted | default(false) | bool)
+        or dotfiles_high_uid_accept_failed_task
+           == 'Install the shell, its plugins, starship, vim and git'
+      - "'60000' not in (dotfiles_high_uid_accept_error | default(''))"
+      - "'dotfiles_user' not in (dotfiles_high_uid_accept_error | default(''))"
+    fail_msg: >-
+      the dotfiles role must accept a dotfiles_user with uid 59999 (below Debian's UID_MAX 60000), just as it
+      accepts uid 1000; failed task: {{ dotfiles_high_uid_accept_failed_task | default('') }}, error:
+      {{ dotfiles_high_uid_accept_error | default('') }}

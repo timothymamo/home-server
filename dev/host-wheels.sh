@@ -12,10 +12,10 @@
 #
 # This download from PyPI is the one fetch the script makes, and it needs it: only PyPI's index says which
 # wheels a release has. What it fetches is exactly the files the requirements pin by SHA-256. pip runs with
-# PyPI's index named, --isolated (which ignores the PIP_* variables and the user's configuration file) and
-# PIP_CONFIG_FILE=/dev/null (with which pip loads no configuration file at all: not the global ones, such as
-# /etc/pip.conf, nor the virtual environment's), so no pip configuration file or PIP_* variable changes where it
-# fetches from or whether it checks TLS.
+# PyPI's index named, --isolated (which ignores the other PIP_* variables and the user's configuration file,
+# but still honours PIP_CONFIG_FILE) and PIP_CONFIG_FILE=/dev/null (set for that reason: with it pip loads no
+# configuration file at all, not the global ones, such as /etc/pip.conf, nor the virtual environment's), so no
+# pip configuration file or PIP_* variable changes where it fetches from or whether it checks TLS.
 #
 # Usage, from the repository root:
 #   dev/host-wheels.sh [requirements file]   (make check, through make host-wheels-check; the file defaults to

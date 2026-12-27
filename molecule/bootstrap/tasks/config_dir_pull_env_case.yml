@@ -1,0 +1,193 @@
+---
+# One wrong-/etc/home-server-with-pull.env case for bootstrap.sh: the folder has a wrong owner or mode while
+# /etc/home-server/pull.env holds a value the script would refuse, so reading pull.env first would report its
+# error instead of the folder's. The step case runs the first step; the pull case runs a good first step, then
+# breaks the folder and seeds pull.env, and runs --pull. Called in a loop from converge.yml with
+# bootstrap_config_dir_pull_env_case set.
+- name: Clean the configuration-directory pull.env case's home-server paths
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/home-server
+    - /var/lib/home-server
+    - /opt/home-server
+    - /run/home-server
+    - /usr/local/bin/sops
+  changed_when: false
+
+- name: Create the configuration directory for the configuration-directory pull.env case
+  ansible.builtin.file:
+    path: /etc/home-server
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  changed_when: false
+
+- name: Create the configuration-directory pull.env case's results directory
+  ansible.builtin.file:
+    path: "{{ bootstrap_results_dir }}/{{ bootstrap_config_dir_pull_env_case.name }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  changed_when: false
+
+- name: Seed a valid age key and run a good first step before the --pull configuration-directory case
+  when: bootstrap_config_dir_pull_env_case.run == 'pull'
+  block:
+    - name: Seed a valid age identity for the configuration-directory pull.env case
+      ansible.builtin.copy:
+        content: |
+          # created: 2000-01-01T00:00:00Z
+          # public key: age1examplepublickeyexample
+          AGE-SECRET-KEY-PLACEHOLDER
+        dest: /etc/home-server/age.key
+        owner: root
+        group: root
+        mode: "0400"
+      changed_when: false
+
+    - name: Run the good first step before the configuration-directory pull.env case
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      environment:
+        PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+      changed_when: false
+
+- name: Set the configuration directory to the case's wrong owner and mode
+  ansible.builtin.file:
+    path: /etc/home-server
+    state: directory
+    owner: "{{ bootstrap_config_dir_pull_env_case.dir_owner }}"
+    group: "{{ bootstrap_config_dir_pull_env_case.dir_owner }}"
+    mode: "{{ bootstrap_config_dir_pull_env_case.dir_mode }}"
+  changed_when: false
+
+- name: Seed a pull.env the script would refuse before the folder check
+  ansible.builtin.copy:
+    content: |
+      HOME_SERVER_REF=v1.2.3
+    dest: /etc/home-server/pull.env
+    owner: root
+    group: root
+    mode: "0644"
+  changed_when: false
+
+- name: Record the pull.env checksum before the configuration-directory run
+  ansible.builtin.stat:
+    path: /etc/home-server/pull.env
+    get_checksum: true
+  register: bootstrap_config_dir_pull_env_before
+  changed_when: false
+
+- name: Clear the stub's logs before the configuration-directory run
+  ansible.builtin.copy:
+    content: ""
+    dest: "{{ bootstrap_log_dir }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - cmd.log
+    - systemd-run.log
+    - systemd-run.marker
+    - ansible-pull.log
+  changed_when: false
+
+- name: Run the bootstrap script's first step for the step configuration-directory pull.env case
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ bootstrap_test_dir }}/bootstrap.sh"
+  environment:
+    PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+  when: bootstrap_config_dir_pull_env_case.run == 'step'
+  register: bootstrap_config_dir_step_run
+  changed_when: false
+  failed_when: false
+
+- name: Run the bootstrap script with --pull for the pull configuration-directory pull.env case
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ bootstrap_test_dir }}/bootstrap.sh"
+      - --pull
+  environment:
+    PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+  when: bootstrap_config_dir_pull_env_case.run == 'pull'
+  register: bootstrap_config_dir_pull_run
+  changed_when: false
+  failed_when: false
+
+- name: Record the step run's result for the configuration-directory pull.env case
+  ansible.builtin.set_fact:
+    bootstrap_config_dir_rc: "{{ bootstrap_config_dir_step_run.rc }}"
+    bootstrap_config_dir_out: >-
+      {{ (bootstrap_config_dir_step_run.stdout ~ bootstrap_config_dir_step_run.stderr) | trim }}
+  when: bootstrap_config_dir_pull_env_case.run == 'step'
+
+- name: Record the --pull run's result for the configuration-directory pull.env case
+  ansible.builtin.set_fact:
+    bootstrap_config_dir_rc: "{{ bootstrap_config_dir_pull_run.rc }}"
+    bootstrap_config_dir_out: >-
+      {{ (bootstrap_config_dir_pull_run.stdout ~ bootstrap_config_dir_pull_run.stderr) | trim }}
+  when: bootstrap_config_dir_pull_env_case.run == 'pull'
+
+- name: Save the configuration-directory run's exit code
+  ansible.builtin.copy:
+    content: "{{ bootstrap_config_dir_rc }}"
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_config_dir_pull_env_case.name }}/rc"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Save the configuration-directory run's output
+  ansible.builtin.copy:
+    content: "{{ bootstrap_config_dir_out }}"
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_config_dir_pull_env_case.name }}/out"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Record the pull.env checksum after the configuration-directory run
+  ansible.builtin.stat:
+    path: /etc/home-server/pull.env
+    get_checksum: true
+  register: bootstrap_config_dir_pull_env_after
+  changed_when: false
+
+- name: Save the configuration-directory pull.env checksums
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_config_dir_pull_env_case.name }}/{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - content: "{{ bootstrap_config_dir_pull_env_before.stat.checksum }}"
+      dest: pull-env.sha256.before
+    - content: "{{ bootstrap_config_dir_pull_env_after.stat.checksum }}"
+      dest: pull-env.sha256.after
+
+- name: Snapshot the configuration-directory run's stub logs
+  ansible.builtin.slurp:
+    src: "{{ bootstrap_log_dir }}/{{ item }}"
+  loop:
+    - cmd.log
+    - systemd-run.log
+    - ansible-pull.log
+  register: bootstrap_config_dir_log_snapshots
+  changed_when: false
+
+- name: Save the configuration-directory run's stub logs
+  ansible.builtin.copy:
+    content: "{{ item.content | b64decode }}"
+    dest: "{{ bootstrap_results_dir }}/{{ bootstrap_config_dir_pull_env_case.name }}/{{ item.item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ bootstrap_config_dir_log_snapshots.results }}"

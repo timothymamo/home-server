@@ -103,6 +103,24 @@
       enabled: false,
     },
     {
+      // requirements.yml pins each collection to a release tag's commit, which the custom manager below moves.
+      // Renovate's own ansible-galaxy manager would read the commit SHA as a version: off for this file.
+      description: 'requirements.yml: the custom manager pins the collections, not ansible-galaxy\'s',
+      matchManagers: ['ansible-galaxy'],
+      matchFileNames: ['requirements.yml'],
+      enabled: false,
+    },
+    {
+      // The host's collections: each bump is code the host runs as root on every ansible-pull run.
+      description: 'The host\'s Ansible collections: tag and commit together, in a PR of their own',
+      matchFileNames: ['requirements.yml'],
+      matchDatasources: ['github-tags'],
+      groupName: 'host collections',
+      prBodyNotes: [
+        '**Before merging:** the commit in `requirements.yml` must be the one the new tag names (`git ls-remote https://github.com/<owner>/<repo> refs/tags/<tag>^{}`), and its comment must name that tag. Read the collection\'s changelog for the release: it runs as root on the host on every `ansible-pull` run.',
+      ],
+    },
+    {
       // molecule/driver/Containerfile: the image of molecule's instances, tag and digest together.
       description: 'molecule: the instances\' image',
       matchManagers: ['dockerfile'],
@@ -112,11 +130,11 @@
     {
       // roles/*/defaults/main.yml pins vim-plug and the vim plugins to commits (datasource git-refs, the custom
       // manager below): each update is a bare commit on a branch, with no release, no changelog and no review
-      // upstream. They wait a week (a commit pushed by mistake or by a hijacked account is usually reverted by
-      // then), arrive once a month in one PR, and the maintainer reads each compare view before merging.
-      // git-refs may report no commit date. Renovate's default (timestamp-required) would then hold the bump
-      // back for good; timestamp-optional lets it through without the week's wait, so the monthly schedule is
-      // the delay that always applies, and the week's wait only when the date is known.
+      // upstream. They arrive once a month in one PR, and the maintainer reads each compare view before merging:
+      // those two are the real controls. git-refs most likely reports no commit date, so the week's wait
+      // (minimumReleaseAge) rarely applies: Renovate's default (timestamp-required) would then hold the bump back
+      // for good, and timestamp-optional lets it through without the wait. The wait is kept for the case where
+      // a date is known.
       description: 'Vim plugins and vim-plug: commit bumps, delayed, monthly, in one PR',
       matchDatasources: ['git-refs'],
       matchFileNames: ['roles/*/defaults/main.yml'],
@@ -172,6 +190,18 @@
       matchStrings: [
         '# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: versioning=(?<versioning>\\S+))?\\s+[A-Za-z_][A-Za-z0-9_]*="(?<currentValue>[^"\\s]+)"',
         '# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: versioning=(?<versioning>\\S+))?\\s+[A-Za-z_][A-Za-z0-9_-]*:\\s*(?:image=[^\\s:]+:)?"?(?<currentValue>[^"\\s@]+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?"?',
+      ],
+    },
+    {
+      // requirements.yml installs each collection from its git repository at the full commit SHA of a release
+      // tag: "# renovate: datasource=github-tags depName=<owner/repo> currentValue=<tag>" above the entry
+      // (- name: <git URL>, type: git, version: "<sha>"). Renovate moves the tag in the comment and the commit
+      // together, the commit being the new tag's.
+      description: 'Collections in requirements.yml pinned to the commit of a release tag',
+      customType: 'regex',
+      managerFilePatterns: ['/^requirements\\.yml$/'],
+      matchStrings: [
+        '# renovate: datasource=(?<datasource>github-tags) depName=(?<depName>\\S+) currentValue=(?<currentValue>\\S+)\\s+- name: \\S+\\s+type: git\\s+version: "(?<currentDigest>[a-f0-9]{40})"',
       ],
     },
     {

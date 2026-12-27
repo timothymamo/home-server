@@ -29,8 +29,8 @@ Variables follow the role that uses them (`mounts_smb_password`), or, for a stac
 `compose_stacks_env.<stack>` with the name the Compose file reads (`DUCKDNS_TOKEN`). The PR that introduces
 one adds a made-up value under the same name in `inventories/example/` so the tests pass, such as `changeme`
 or `admin@example.com`; the comments there say which variables are encrypted on the host. A variable whose
-name holds password, passwd, passphrase, secret, token, private_key, api_key, apikey or credential, or has
-pass as a whole part (`db_pass`), is set nowhere else but role defaults (without a real value),
+name holds password, passwd, passphrase, secret, token, private_key, api_key or apikey, or has pass as a
+whole part (`db_pass`), is set nowhere else but role defaults (without a real value),
 `inventories/example/`, `molecule/` and the encrypted files: `make lint-core` (`dev/secret-vars.sh`) refuses
 one in a role's `vars/`, a playbook or the other inventories (YAML or INI, a flow mapping or a `name=value`
 pair included), where it would override the decrypted value.

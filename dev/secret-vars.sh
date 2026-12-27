@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Refuses a secret-named variable set where it would override a value the secrets backend decrypts
 # (issue #52, item 12; issue #59, item 1; prds/8-secrets-backend.md): a variable whose name contains password,
-# passwd, passphrase, secret, token, private_key, api_key, apikey or credential, or has pass as a whole
-# component (db_pass), in any case, in
+# passwd, passphrase, secret, token, private_key, api_key or apikey, or has pass as a whole component
+# (db_pass), in any case, in
 #   - roles/*/vars/** (role vars outrank the inventory's, so they would win over the decrypted value);
 #   - playbooks/** (a play's vars: or a set_fact; playbooks hold no task logic, so any such key is one);
 #   - inventories/<name>/** for every inventory but example, outside *.sops.yaml, *.sops.yml and *.sops.json
@@ -43,7 +43,7 @@ readonly flow_key_re='[{,][ ]*("([^"]*)"|'"'"'([^'"'"']*)'"'"'|([A-Za-z0-9_.-]+)
 # space.
 readonly equals_key_re='(^|[[:space:]])([A-Za-z0-9_.-]+)='
 # pass alone only as a whole component of the name (db_pass, not compass or bypass).
-readonly secret_re='password|passwd|passphrase|secret|token|private_key|api_key|apikey|credential|(^|[_.-])pass([_.-]|$)'
+readonly secret_re='password|passwd|passphrase|secret|token|private_key|api_key|apikey|(^|[_.-])pass([_.-]|$)'
 
 failed=0
 

@@ -12,8 +12,9 @@ compose_stacks_enabled: []
 compose_stacks_absent: []
 
 # Each stack's .env variables, by stack: { <stack>: { NAME: value } }. May hold secrets and real data: on the host
-# they come from the secrets backend. The role adds PUID, PGID (the service account) and APPDATA
-# (compose_stacks_appdata_root) itself and refuses them here, as it refuses every COMPOSE_* and DOCKER_* name
+# they come from the secrets backend. The role adds PUID, PGID (the service account), APPDATA
+# (compose_stacks_appdata_root) and DOCKER_GID (the host's docker group, which a socket proxy runs as) itself and
+# refuses them here, as it refuses every COMPOSE_* and DOCKER_* name
 # (Compose's own settings) but DOCKER_SOCKET, the host-path allowlist's socket. A value is a string, number or
 # boolean on one line (no CR, LF, NUL, vertical tab, form feed, U+001C to U+001E, NEL, U+2028 or U+2029);
 # one with characters other than letters, digits and _ . / : @ % + , = - is written single-quoted, so Compose

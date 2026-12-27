@@ -153,6 +153,26 @@
   ansible.builtin.include_tasks: networks.yml
   when: compose_stacks_deploy
 
+# The docker group's gid, DOCKER_GID in each stack's .env: a socket proxy reads the Docker socket as that group
+# (D13(a)). Read from the host, where Docker's packages create the group; Docker needs it, so with
+# compose_stacks_deploy on the group must exist. Not a secret.
+- name: Read the docker group
+  ansible.builtin.getent:
+    database: group
+    key: docker
+    fail_key: false
+  register: compose_stacks_docker_group
+
+- name: Check the docker group
+  ansible.builtin.assert:
+    that:
+      - compose_stacks_docker_gid | length == 0 or compose_stacks_docker_gid is match('^[1-9][0-9]*\Z')
+      - compose_stacks_docker_gid | length > 0 or not compose_stacks_deploy
+    fail_msg: >-
+      compose_stacks: the host's docker group, whose gid each stack's .env carries as DOCKER_GID, is missing or
+      has no valid gid ({{ compose_stacks_docker_gid }}); Docker is installed before the stacks are deployed
+    quiet: true
+
 - name: Create the appdata root
   ansible.builtin.file:
     path: "{{ compose_stacks_appdata_root }}"

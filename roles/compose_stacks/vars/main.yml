@@ -13,12 +13,17 @@ compose_stacks_env_plain_pattern: '^[A-Za-z0-9_./:@%+,=-]*\Z'
 # vertical tab, the form feed, the file, group and record separators, NEL and the Unicode line and paragraph
 # separators).
 compose_stacks_env_line_break_pattern: '[\r\n\x00\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]'
-# Reserved names: the role's own (PUID, PGID, APPDATA), and every COMPOSE_ and DOCKER_ variable, which Compose
-# reads from the project's .env to choose its files, project, daemon or TLS settings, but DOCKER_SOCKET: the
-# host-path allowlist's socket variable (docs/design/compose-stacks.md#host-path-allowlist), which Compose
-# itself does not read.
-compose_stacks_env_reserved: [PUID, PGID, APPDATA]
+# Reserved names: the role's own (PUID, PGID, APPDATA, DOCKER_GID), and every COMPOSE_ and DOCKER_ variable,
+# which Compose reads from the project's .env to choose its files, project, daemon or TLS settings, but
+# DOCKER_SOCKET: the host-path allowlist's socket variable (docs/design/compose-stacks.md#host-path-allowlist),
+# which Compose itself does not read.
+compose_stacks_env_reserved: [PUID, PGID, APPDATA, DOCKER_GID]
 compose_stacks_env_reserved_pattern: '^(COMPOSE_|DOCKER_(?!SOCKET\Z))'
+# The host's docker group's gid, DOCKER_GID in each stack's .env (tasks/main.yml reads the group): empty when the
+# group does not exist, where no Docker runs and compose_stacks_deploy is off.
+compose_stacks_docker_gid: >-
+  {{ (((compose_stacks_docker_group.ansible_facts | default({})).getent_group | default({})).docker
+      | default([], true))[1] | default('') | string }}
 # A secret file's name in the stack's folder, and its mode: read (and for the owner write), never execute, and
 # nothing for others: 0400, 0440, 0600 or 0640. The checks on compose_stacks_secret_files are named
 # compose_stacks_credential_file_*: dev/secret-vars.sh refuses a secret-named key in a role's vars.
@@ -72,8 +77,8 @@ compose_stacks_variable_problems: >-
   the stack {{ compose_stacks_stack }} has a variable whose name is not letters, digits and _;{{ ' ' }}
   {%- elif compose_stacks_key in compose_stacks_env_reserved
         or compose_stacks_key is match(compose_stacks_env_reserved_pattern) -%}
-  the stack {{ compose_stacks_stack }} sets {{ compose_stacks_key }}, a reserved name (PUID, PGID and APPDATA
-  are the role's; COMPOSE_* and DOCKER_* (but DOCKER_SOCKET) are Compose's);{{ ' ' }}
+  the stack {{ compose_stacks_stack }} sets {{ compose_stacks_key }}, a reserved name (PUID, PGID, APPDATA and
+  DOCKER_GID are the role's; COMPOSE_* and DOCKER_* (but DOCKER_SOCKET) are Compose's);{{ ' ' }}
   {%- elif compose_stacks_value is none or compose_stacks_value is mapping
         or (compose_stacks_value is iterable and compose_stacks_value is not string) -%}
   the stack {{ compose_stacks_stack }}'s {{ compose_stacks_key }} is not a string, number or boolean;{{ ' ' }}

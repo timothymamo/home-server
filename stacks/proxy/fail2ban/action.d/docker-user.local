@@ -1,0 +1,30 @@
+# Bans for the ports Docker publishes (defect 14, docs/design/old-setup.md): the Traefik jails' banaction.
+# Docker translates a published port to its container, so the packets pass the forward hook and never input,
+# and a ban on INPUT blocks nothing. This action keeps a chain of its own, f2b-<name>, and jumps to it from
+# Docker's DOCKER-USER chain, which Docker evaluates first in FORWARD and leaves alone, for each of the jail's
+# ports, matched as the original destination port (conntrack's ctorigdstport, before Docker's translation).
+# fail2ban runs it on the host network with NET_ADMIN, so it changes the host's own rules.
+[Definition]
+actionstart = <iptables> -N f2b-<name>
+              <iptables> -A f2b-<name> -j RETURN
+              for port in $(echo '<port>' | tr ',' ' '); do <iptables> -I DOCKER-USER -p <protocol> -m conntrack --ctorigdstport "${port}" -j f2b-<name>; done
+
+actionstop = for port in $(echo '<port>' | tr ',' ' '); do <iptables> -D DOCKER-USER -p <protocol> -m conntrack --ctorigdstport "${port}" -j f2b-<name>; done
+             <iptables> -F f2b-<name>
+             <iptables> -X f2b-<name>
+
+actioncheck = <iptables> -n -L DOCKER-USER | grep -q 'f2b-<name>[ \t]'
+
+actionban = <iptables> -I f2b-<name> 1 -s <ip> -j <blocktype>
+
+actionunban = <iptables> -D f2b-<name> -s <ip> -j <blocktype>
+
+[Init]
+iptables = iptables -w
+blocktype = REJECT --reject-with icmp-port-unreachable
+protocol = tcp
+port = 80,443
+
+[Init?family=inet6]
+iptables = ip6tables -w
+blocktype = REJECT --reject-with icmp6-port-unreachable

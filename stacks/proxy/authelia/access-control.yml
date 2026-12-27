@@ -1,0 +1,21 @@
+---
+# Authelia's access policy (PRD #11, docs/design/security-model.md#exposure), mounted read-only on
+# /policy/access-control.yml and read after the restored /config/configuration.yml (X_AUTHELIA_CONFIG). It is the
+# only source of access_control and regulation: the restored file holds neither. It names no domain: Authelia's
+# template filter (X_AUTHELIA_CONFIG_FILTERS=template) replaces the quoted Go template action below with the
+# container's WG_UI_HOST, which the stack passes from .env. Quoted, so the file parses as YAML unrendered too.
+
+access_control:
+  # Deny every name but the one rule below.
+  default_policy: deny
+  rules:
+    # wg-easy's web UI, the one public service: a second factor (TOTP or WebAuthn) on top of the password, and
+    # wg-easy's own login behind it.
+    - domain: '{{ env "WG_UI_HOST" }}'
+      policy: two_factor
+
+# Lock an account out after repeated failed logins.
+regulation:
+  max_retries: 3
+  find_time: 10m
+  ban_time: 12h

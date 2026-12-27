@@ -100,6 +100,18 @@ expect_reject role-vars-pass roles/example/vars/main.yml \
 expect_reject role-vars-apikey roles/example/vars/main.yml \
   $'x_apikey: changeme\n' x_apikey
 
+# --- Spacing forms: a flow mapping with no space after the colon, and a name = value pair with spaces around
+# the equals sign, are refused too. ---
+expect_reject playbook-flow-mapping-no-space-quoted-password playbooks/example.yml \
+  $'- name: Example play\n  hosts: all\n  vars: {"x_password":"changeme"}\n  tasks: []\n' x_password
+expect_reject playbook-flow-mapping-no-space-plain-password playbooks/example.yml \
+  $'- name: Example play\n  hosts: all\n  vars: {x_password:changeme}\n  tasks: []\n' x_password
+expect_reject inventory-ini-spaced-equals-password inventories/staging/hosts.ini \
+  $'[all:vars]\nx_password = changeme\n' x_password
+expect_reject playbook-set-fact-spaced-equals-password playbooks/example.yml \
+  $'- name: Example play\n  hosts: all\n  tasks:\n    - name: Set a fact\n      ansible.builtin.set_fact: x_password = changeme\n' \
+  x_password
+
 # --- A failing path is printed with every byte outside [A-Za-z0-9._/-] shown as ?, like sops-encrypted-values.sh's
 # shown_name, so a control character or newline in a file name never reaches the log. ---
 sanitised_root="${work}/sanitised-path"
@@ -133,7 +145,7 @@ write_file "${allowed_root}" inventories/home/host_vars/homeserver/secrets.sops.
 write_file "${allowed_root}" inventories/home/host_vars/homeserver.yml \
   $'pull_repo_url: https://example.com/example/home-server.git\n'
 write_file "${allowed_root}" roles/example/vars/main.yml \
-  $'# a comment about password, passwd, secret, token, private_key and api_key\nnote: "a value with password and secret and token"\nx_message: changeme\n'
+  $'# a comment about password, passwd, secret, token, private_key and api_key\nnote: "a value with password and secret and token"\nx_message: changeme\nx_message = hello\n'
 write_file "${allowed_root}" playbooks/example.yml \
   $'# a comment naming password and api_key\n- name: Example play\n  hosts: all\n  vars:\n    example_note: "token secret password"\n  tasks: []\n'
 run_lint "${allowed_root}"

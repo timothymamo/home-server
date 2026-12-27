@@ -757,5 +757,34 @@ else
     "expected an accepted run naming ${head} (rc=${last_rc}): ${last_out}"
 fi
 
+# 22a. The same re-run after main moved, when the merge is not clean because landed's provider is not in the
+#      base tip's history: a merge authored/committed by the agent fails, and so does the maintainer's
+#      unverified merge; only the verified maintainer's own merge (case 22) passes.
+make_rerun_after_main_moved_case() {
+  local name="$1" merge_author="$2" merge_committer="$3" merge_verified="$4"
+  local base app_commit landed_commit
+  new_case "${name}"
+  base="$(write_commit "${repo}" secrets.sops.yaml $'value: v1\n' "base")"
+  base="$(write_commit "${repo}" app.yaml $'base\n' "base app")"
+  git -C "${repo}" checkout -q -b landed "${base}"
+  landed_commit="$(write_commit "${repo}" secrets.sops.yaml $'value: v2\n' "landed secret")"
+  git -C "${repo}" checkout -q -b pr "${base}"
+  app_commit="$(write_commit "${repo}" app.yaml $'branch\n' "branch app")"
+  git -C "${repo}" -c user.name="Fixture Author" -c user.email="fixture@example.com" \
+    merge -q --no-ff --no-edit landed
+  head="$(git -C "${repo}" rev-parse HEAD)"
+  set_head "${repo}" "${head}"
+  write_pr "${data}" "${maintainer}" "${head}" 2
+  write_files "${data}" "$(json_file app.yaml '' modified)" "$(json_file secrets.sops.yaml '' modified)"
+  write_commits "${data}" \
+    "$(json_commit "${app_commit}" "${agent}" "${agent}" false "${base}")" \
+    "$(json_commit "${head}" "${merge_author}" "${merge_committer}" "${merge_verified}" \
+      "${app_commit}" "${landed_commit}")"
+}
+make_rerun_after_main_moved_case rerun-after-main-moved-merge-by-agent "${agent}" "${agent}" false
+run_case "${repo}" "${data}" "${head}" reject rerun-after-main-moved-merge-by-agent "${head}"
+make_rerun_after_main_moved_case rerun-after-main-moved-merge-unverified "${maintainer}" "${maintainer}" false
+run_case "${repo}" "${data}" "${head}" reject rerun-after-main-moved-merge-unverified "${head}"
+
 printf 'sops-identity-test: %d passed, %d failed\n' "${passed}" "${failed}"
 [ "${failed}" -eq 0 ]

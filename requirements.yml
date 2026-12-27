@@ -15,3 +15,10 @@ collections:
   - name: https://github.com/ansible-collections/community.sops.git
     type: git
     version: "1fafe5529a53e5900db9995b5b5ef60fd944d9b7"
+  # The Compose deployer (#10, ADR 0011): the compose_stacks role's docker_compose_v2, which brings the stacks
+  # up and down through the docker CLI. From its git repository at the full commit of
+  # a release tag; the molecule scenarios do not load it (compose_stacks_deploy is off there).
+  # renovate: datasource=github-tags depName=ansible-collections/community.docker currentValue=5.4.2
+  - name: https://github.com/ansible-collections/community.docker.git
+    type: git
+    version: "ade613b433b4511d918141ad926b88b5c623a207"

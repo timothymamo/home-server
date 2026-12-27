@@ -103,6 +103,19 @@
       enabled: false,
     },
     {
+      // roles/docker/defaults/main.yml pins docker-ce (docker/cli's tags), docker-compose-plugin (docker/compose's
+      // releases) and containerd.io (containerd/containerd's releases) by upstream version. The role installs
+      // Docker's apt repository's build of each, which can lag an upstream release or skip it (containerd.io
+      // most of all): one PR moves the three, and the maintainer checks the repository serves each version.
+      description: 'Docker Engine, the Compose plugin and containerd: one PR, checked against Docker\'s apt repository',
+      matchFileNames: ['roles/docker/defaults/main.yml'],
+      matchDepNames: ['docker/cli', 'docker/compose', 'containerd/containerd'],
+      groupName: 'Docker Engine',
+      prBodyNotes: [
+        '**Before merging:** the role installs these versions from Docker\'s apt repository, not from the GitHub tags Renovate reads. Check that https://download.docker.com/linux/debian/dists/trixie/stable/binary-amd64/Packages lists `docker-ce` and `docker-ce-cli` at `5:<docker_version>-1~debian.13~trixie`, `docker-compose-plugin` at `<docker_compose_version>-1~debian.13~trixie` and `containerd.io` at `<docker_containerd_version>-1~debian.13~trixie` (or `-1`); lower a version the repository does not serve yet in this PR. Engine must stay 28.0 or later.',
+      ],
+    },
+    {
       // requirements.yml pins each collection to a release tag's commit, which the custom manager below moves.
       // Renovate's own ansible-galaxy manager would read the commit SHA as a version: off for this file.
       description: 'requirements.yml: the custom manager pins the collections, not ansible-galaxy\'s',
@@ -181,15 +194,16 @@
     },
     {
       // "# renovate: datasource=... depName=..." above a shell assignment (name="<version>") in dev/*.sh,
-      // or a YAML value (key: "<version>") in a workflow. A new file with an annotated pin joins this list.
-      // A docker image in a workflow may be written image=<name>:<tag>@sha256:<digest> (setup-buildx-action's
-      // driver-opts): the tag and the digest are updated together.
+      // or a YAML value (key: "<version>") in a workflow or a role's defaults. A new file with an annotated pin
+      // joins this list. A docker image in a workflow may be written image=<name>:<tag>@sha256:<digest>
+      // (setup-buildx-action's driver-opts): the tag and the digest are updated together. An optional
+      // extractVersion=<regex> takes the version out of a tag (^v(?<version>.+)$ for v1.2.3).
       description: 'Versions annotated with "# renovate: datasource=... depName=..." on the line above',
       customType: 'regex',
-      managerFilePatterns: ['/^dev/[^/]+\\.sh$/', '/^bootstrap/bootstrap\\.sh$/', '/^\\.github/workflows/[^/]+\\.ya?ml$/'],
+      managerFilePatterns: ['/^dev/[^/]+\\.sh$/', '/^bootstrap/bootstrap\\.sh$/', '/^\\.github/workflows/[^/]+\\.ya?ml$/', '/^roles/[^/]+/defaults/main\\.yml$/'],
       matchStrings: [
-        '# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: versioning=(?<versioning>\\S+))?\\s+[A-Za-z_][A-Za-z0-9_]*="(?<currentValue>[^"\\s]+)"',
-        '# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: versioning=(?<versioning>\\S+))?\\s+[A-Za-z_][A-Za-z0-9_-]*:\\s*(?:image=[^\\s:]+:)?"?(?<currentValue>[^"\\s@]+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?"?',
+        '# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: versioning=(?<versioning>\\S+))?(?: extractVersion=(?<extractVersion>\\S+))?\\s+[A-Za-z_][A-Za-z0-9_]*="(?<currentValue>[^"\\s]+)"',
+        '# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: versioning=(?<versioning>\\S+))?(?: extractVersion=(?<extractVersion>\\S+))?\\s+[A-Za-z_][A-Za-z0-9_-]*:\\s*(?:image=[^\\s:]+:)?"?(?<currentValue>[^"\\s@]+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?"?',
       ],
     },
     {

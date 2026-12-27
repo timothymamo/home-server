@@ -1,0 +1,6 @@
+# Managed by the home-server docker role (roles/docker): edits here are put back by the next run.
+# Docker starts only once these paths are mounted: the NAS's shares (docker_requires_mounts).
+[Unit]
+{% if docker_requires_mounts | length > 0 %}
+RequiresMountsFor={{ docker_requires_mounts | join(' ') }}
+{% endif %}

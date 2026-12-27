@@ -14,7 +14,7 @@ nothing watches whether the host's own `ansible-pull` runs succeed.
 `stacks/monitoring/compose.yaml` runs the four services as the `monitoring` project
 ([ADR 0011](../docs/adr/0011-deploy-one-compose-project-per-stack-with-ansible.md)), Telegraf reaches InfluxDB
 directly on `monitoring-net`, runs unprivileged as a dedicated non-root uid with narrow read-only host mounts, it
-reaches Docker through the stack's own filtering socket proxy (`DOCKER_HOST`, D13(a)) with no socket mounted
+reaches Docker through the stack's own filtering socket proxy (its `DOCKER_HOST`, from the `.env`'s `SOCKET_PROXY_HOST`, D13(a)) with no socket mounted
 and no Docker group ID, Telegraf reports the age of the full run's stamp
 `/var/lib/home-server/last-full-success` (#28) and an alert fires when it is older than about 26 hours, and
 Grafana's and InfluxDB's UIs are reached only at home or over WireGuard, through Traefik on plain HTTP with their own logins and no Authelia (D12(a)).
@@ -27,7 +27,7 @@ Grafana's and InfluxDB's UIs are reached only at home or over WireGuard, through
 | Files | `stacks/monitoring/telegraf/telegraf.conf` (the old one, output URL changed, `HOST_PROC`/`HOST_SYS` paths, one input for the full run's success stamp, `last-full-success`) | |
 | Mounts | `${APPDATA}/<path>` per the design's [appdata layout](../docs/design/compose-stacks.md#appdata-layout) (`influxdb2`, `influxdb2-config`, `grafana`, `speedtest`); host paths only from the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist): `HOST_PROC`, `HOST_SYS`, `HOST_OS_RELEASE`, `LAST_SUCCESS_FILE`, `HOST_ROOTFS` only if the disk input needs it (this PRD says why), and `DOCKER_SOCKET` (mounted by the socket proxy only) | Telegraf's `privileged` (dropped) |
 | Networks | `monitoring-net` and `proxy-net` (speedtest-tracker) as external; the stack's own `internal: true` network that only the socket proxy and Telegraf join | A network shared with the proxy stack's socket proxy (no cross-stack dependency, ADR 0011) |
-| Variables | `.env`: `TZ`, `APPDATA`, `PUID`, `PGID`, `TELEGRAF_UID` and `TELEGRAF_GID` (unless the image's own `telegraf` user is used), `HOME_DOMAIN`, `HOST_PROC`, `HOST_SYS`, `HOST_OS_RELEASE`, `HOST_ROOTFS` (if kept), `DOCKER_SOCKET`, `DOCKER_HOST` (the stack's socket proxy's `tcp://` address), `LAST_SUCCESS_FILE`, `INFLUXDB_USER`, `INFLUXDB_PASSWORD` (secret), `TELEGRAF_INFLUXDB_TOKEN` (secret), `TELEGRAF_INFLUXDB_ORG`, `TELEGRAF_INFLUXDB_BUCKET`, the `SPEEDTEST_MAIL_*` values (password secret), `SPEEDTEST_APP_KEY` (secret) | The unused `TELEGRAF_DB_PASSWORD` and `PIHOLE_PASSWORD` (the latter a dummy value in the old repository's history: nothing to rotate) |
+| Variables | `.env`: `TZ`, `APPDATA`, `PUID`, `PGID`, `TELEGRAF_UID` and `TELEGRAF_GID` (unless the image's own `telegraf` user is used), `HOME_DOMAIN`, `HOST_PROC`, `HOST_SYS`, `HOST_OS_RELEASE`, `HOST_ROOTFS` (if kept), `DOCKER_SOCKET`, `SOCKET_PROXY_HOST` (the stack's socket proxy's `tcp://` address, passed to Telegraf as its own `DOCKER_HOST`; the deployer refuses a `DOCKER_HOST` key in `.env`, PRD #10), `LAST_SUCCESS_FILE`, `INFLUXDB_USER`, `INFLUXDB_PASSWORD` (secret), `TELEGRAF_INFLUXDB_TOKEN` (secret), `TELEGRAF_INFLUXDB_ORG`, `TELEGRAF_INFLUXDB_BUCKET`, the `SPEEDTEST_MAIL_*` values (password secret), `SPEEDTEST_APP_KEY` (secret) | The unused `TELEGRAF_DB_PASSWORD` and `PIHOLE_PASSWORD` (the latter a dummy value in the old repository's history: nothing to rotate) |
 
 ## Acceptance criteria
 
@@ -74,7 +74,7 @@ Grafana's and InfluxDB's UIs are reached only at home or over WireGuard, through
   nothing else: through it, `GET /containers/{id}/archive?path=/` and `GET /containers/{id}/export` are
   refused, as are `logs`, `attach` (including `/attach/ws`), `top`, `changes` and anything that writes; it
   and Telegraf alone join the stack's `internal: true` network; Telegraf's
-  Docker endpoint is `${DOCKER_HOST}` and it mounts no socket.
+  Docker endpoint is `${SOCKET_PROXY_HOST}` (its `DOCKER_HOST`) and it mounts no socket.
 - [ ] Given the `compose_stacks` scenario with the stack enabled, then its `.env` holds exactly the variables
   above, mode `0600`.
 - [ ] The maintainer's apply: Grafana shows the host's metrics and the full run's success-stamp age, at home and over the

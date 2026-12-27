@@ -56,8 +56,11 @@ Several services keep the host access they have today; each is a decision, not a
     that only the socket proxy and Traefik join, never `proxy-net` or `monitoring-net`, where every routed
     or monitoring service would reach the API. Telegraf gets a second proxy instance in the monitoring stack,
     on that stack's own `internal: true` network, so no stack depends on another's service (ADR 0011).
-  - Each client finds its proxy through a `.env` variable, `DOCKER_HOST` (the proxy's `tcp://` address on
-    that network), and no longer mounts the socket.
+  - Each client finds its proxy through a `.env` variable, `SOCKET_PROXY_HOST` (the proxy's `tcp://` address
+    on that network), which the stack passes as the container's own `DOCKER_HOST`
+    (`DOCKER_HOST: ${SOCKET_PROXY_HOST}`), and no longer mounts the socket. The `.env` itself never sets
+    `DOCKER_HOST`: Compose may read that key from the project's `.env` to choose its daemon, so the deployer
+    refuses every `DOCKER_` and `COMPOSE_` key there but the allowlist's `DOCKER_SOCKET`.
   - The socket proxy is the control for Traefik. Telegraf's host exposure comes mostly from `privileged` and
     the host's root filesystem, which #12 removes (next item).
 - **Privileged containers, host networking and capabilities:** `homeassistant` (privileged, host network,

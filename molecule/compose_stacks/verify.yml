@@ -1,0 +1,563 @@
+---
+# Verifies the main instance: the deployed hello stack folder and its files are root-owned and not group/other
+# writable, compose.yaml is present and its .env is root-owned 0600 with every compose_stacks_env.hello variable
+# (a value needing quoting single-quoted so Compose reads it literally), APPDATA=/srv/appdata and PUID/PGID set
+# to the service account (differing from the admin user and the appdata gid), docker compose config passes and
+# resolves the quoted value literally, the {{ env "..." }} file arrived byte-identical, /srv/appdata is
+# root:appdata 0750, the secret
+# files are root:svc-home 0640 and root:root 0400 beside .env with their contents, PLEX_TRANSCODE_DIR created
+# /var/cache/home-server 0755 and its folder service-owned 0700, other/ is untouched and old/ is gone, and the
+# role's tasks that handle compose_stacks_env values or secret files set no_log: true.
+- name: Verify the main instance
+  hosts: compose_main
+  gather_facts: false
+  vars:
+    verify_compose_stacks_src: "{{ playbook_dir }}/stacks"
+    verify_users_admin_name: admin
+    verify_users_service_name: svc-home
+    verify_users_service_uid: 2000
+    verify_users_service_gid: 2000
+    verify_users_appdata_gid: 2001
+    verify_compose_env_hello:
+      GREETING: hello-example
+      DOMAIN: example.com
+      SECRET_TOKEN: changeme-secret-marker-11
+      PLEX_TRANSCODE_DIR: /var/cache/home-server/transcode
+      DOCKER_SOCKET: /var/run/docker.sock
+      SOCKET_PROXY_HOST: tcp://socket-proxy:2375
+    verify_env_quoted_line: "QUOTED_VALUE='a b $HOME #x'"
+    verify_env_quoted_value: 'a b $HOME #x'
+    verify_secret_files:
+      - path: /opt/home-server/stacks/hello/hello_secret
+        content: changeme-secret-marker-10
+        gid: 2000
+        mode: '0640'
+      - path: /opt/home-server/stacks/hello/hello_secret_uid
+        content: changeme-secret-marker-12
+        gid: 0
+        mode: '0400'
+    verify_plex_transcode_parent: /var/cache/home-server
+    verify_plex_transcode_dir: /var/cache/home-server/transcode
+    verify_other_marker_content: changeme-other-marker-10
+    verify_stack_paths:
+      - { path: /opt/home-server/stacks, kind: dir }
+      - { path: /opt/home-server/stacks/hello, kind: dir }
+      - { path: /opt/home-server/stacks/hello/compose.yaml, kind: file }
+      - { path: /opt/home-server/stacks/hello/.env, kind: file }
+      - { path: /opt/home-server/stacks/hello/template.conf, kind: file }
+      - { path: /opt/home-server/stacks/hello/hello_secret, kind: file }
+      - { path: /opt/home-server/stacks/hello/hello_secret_uid, kind: file }
+  tasks:
+    - name: Stat the stacks root, the hello folder and its files
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+      loop: "{{ verify_stack_paths }}"
+      loop_control:
+        label: "{{ item.path }}"
+      register: verify_stack_stats
+
+    - name: Map the stack stats by path
+      ansible.builtin.set_fact:
+        verify_stack_stat_map: >-
+          {{ verify_stack_stat_map | default({}) | combine({item.item.path: item.stat}) }}
+      loop: "{{ verify_stack_stats.results }}"
+      loop_control:
+        label: "{{ item.item.path }}"
+
+    - name: The stacks root, hello folder and files are root-owned and not group or other writable
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - (item.stat.isdir if item.item.kind == 'dir' else item.stat.isreg)
+          - item.stat.uid == 0
+          - item.stat.mode[-2:] is not search('[2367]')
+        fail_msg: >-
+          {{ item.item.path }} must exist as a {{ item.item.kind }} owned by root and not writable by group or
+          others (PRD #10 criterion 4); found {{ item.stat | default({}) }}
+      loop: "{{ verify_stack_stats.results }}"
+      loop_control:
+        label: "{{ item.item.path }}"
+
+    - name: Read the hello stack's .env
+      ansible.builtin.slurp:
+        src: /opt/home-server/stacks/hello/.env
+      register: verify_env_slurp
+      no_log: true
+
+    - name: Decode the hello stack's .env into its lines
+      ansible.builtin.set_fact:
+        verify_env_content: "{{ verify_env_slurp.content | b64decode }}"
+        verify_env_lines: "{{ (verify_env_slurp.content | b64decode).splitlines() }}"
+      no_log: true
+
+    - name: Map the hello stack's .env lines by variable name
+      ansible.builtin.set_fact:
+        verify_env_map: >-
+          {%- set mapping = {} -%}
+          {%- for line in verify_env_lines -%}
+          {%- if '=' in line and not line.startswith('#') -%}
+          {%- set _ = mapping.update({line.split('=', 1)[0]: line.split('=', 1)[1]}) -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ mapping }}
+      no_log: true
+
+    - name: The hello .env is a root-owned file with mode 0600
+      ansible.builtin.assert:
+        that:
+          - verify_stack_stat_map['/opt/home-server/stacks/hello/.env'].exists
+          - verify_stack_stat_map['/opt/home-server/stacks/hello/.env'].isreg
+          - verify_stack_stat_map['/opt/home-server/stacks/hello/.env'].uid == 0
+          - verify_stack_stat_map['/opt/home-server/stacks/hello/.env'].mode == '0600'
+        fail_msg: >-
+          the compose_stacks role must render /opt/home-server/stacks/hello/.env as a root-owned file with mode
+          0600; found {{ verify_stack_stat_map['/opt/home-server/stacks/hello/.env'] | default({}) }}
+
+    - name: The hello .env holds each compose_stacks_env.hello variable as a KEY=value line
+      ansible.builtin.assert:
+        that:
+          - (item.key ~ '=' ~ item.value) in verify_env_lines
+        fail_msg: >-
+          the compose_stacks role must write {{ item.key }}={{ item.value }} to /opt/home-server/stacks/hello/.env
+          from compose_stacks_env.hello; the KEY=value line is missing
+      loop: "{{ verify_compose_env_hello | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+
+    - name: The hello .env holds QUOTED_VALUE single-quoted so Compose reads it literally
+      ansible.builtin.assert:
+        that:
+          - verify_env_quoted_line in verify_env_lines
+        fail_msg: >-
+          the compose_stacks role must write {{ verify_env_quoted_line }} to
+          /opt/home-server/stacks/hello/.env for a value that needs quoting; the exact line is missing
+
+    - name: The hello .env holds APPDATA=/srv/appdata from the role's appdata root
+      ansible.builtin.assert:
+        that:
+          - "'APPDATA=/srv/appdata' in verify_env_lines"
+        fail_msg: >-
+          the compose_stacks role must set APPDATA=/srv/appdata in /opt/home-server/stacks/hello/.env;
+          APPDATA is {{ verify_env_map.APPDATA | default('<missing>') }}
+
+    - name: Read the admin and service accounts and the appdata group
+      ansible.builtin.command:
+        argv:
+          - getent
+          - "{{ item.database }}"
+          - "{{ item.key }}"
+      loop:
+        - { database: passwd, key: "{{ verify_users_admin_name }}" }
+        - { database: passwd, key: "{{ verify_users_service_name }}" }
+        - { database: group, key: "{{ verify_users_service_name }}" }
+        - { database: group, key: appdata }
+      register: verify_getent
+      changed_when: false
+      failed_when: false
+
+    - name: Read the admin user's numeric gids
+      ansible.builtin.command:
+        argv:
+          - id
+          - -G
+          - "{{ verify_users_admin_name }}"
+      register: verify_admin_gids
+      changed_when: false
+      failed_when: false
+
+    - name: Record the admin user's uid and gids and the service account's ids
+      ansible.builtin.set_fact:
+        verify_admin_uid: >-
+          {{ (verify_getent.results[0].stdout | default('')).split(':')[2] | default('0') | int }}
+        verify_service_uid_actual: >-
+          {{ (verify_getent.results[1].stdout | default('')).split(':')[2] | default('0') | int }}
+        verify_service_gid_actual: >-
+          {{ (verify_getent.results[1].stdout | default('')).split(':')[3] | default('0') | int }}
+        verify_appdata_gid_actual: >-
+          {{ (verify_getent.results[3].stdout | default('')).split(':')[2] | default('0') | int }}
+        verify_admin_gids_list: >-
+          {{ (verify_admin_gids.stdout | default('')).split() | map('int') | list }}
+
+    - name: The hello .env PUID/PGID are the service account and differ from the admin user and the appdata gid
+      ansible.builtin.assert:
+        that:
+          - verify_getent.results[0].rc == 0
+          - verify_getent.results[1].rc == 0
+          - verify_getent.results[2].rc == 0
+          - verify_getent.results[3].rc == 0
+          - verify_service_uid_actual == verify_users_service_uid
+          - verify_service_gid_actual == verify_users_service_gid
+          - verify_appdata_gid_actual == verify_users_appdata_gid
+          - (verify_env_map['PUID'] | default('') | int) == verify_service_uid_actual
+          - (verify_env_map['PGID'] | default('') | int) == verify_service_gid_actual
+          - verify_env_map['PUID'] | default('') == verify_users_service_uid | string
+          - verify_env_map['PGID'] | default('') == verify_users_service_gid | string
+          - verify_service_uid_actual != verify_admin_uid
+          - verify_service_uid_actual not in verify_admin_gids_list
+          - verify_service_gid_actual not in verify_admin_gids_list
+          - verify_service_uid_actual != verify_appdata_gid_actual
+          - verify_service_gid_actual != verify_appdata_gid_actual
+        fail_msg: >-
+          the hello .env PUID and PGID must be the service account's uid and gid ({{ verify_users_service_uid
+          }}:{{ verify_users_service_gid }}), which must differ from the admin user's uid ({{
+          verify_admin_uid }}), its gids ({{ verify_admin_gids_list }}) and the appdata gid ({{
+          verify_users_appdata_gid }}); PUID={{ verify_env_map.PUID | default('<missing>') }},
+          PGID={{ verify_env_map.PGID | default('<missing>') }}
+
+    - name: Stat the appdata root
+      ansible.builtin.stat:
+        path: /srv/appdata
+      register: verify_appdata_root_stat
+
+    - name: The appdata root is root:appdata 0750
+      ansible.builtin.assert:
+        that:
+          - verify_appdata_root_stat.stat.exists
+          - verify_appdata_root_stat.stat.isdir
+          - verify_appdata_root_stat.stat.uid == 0
+          - verify_appdata_root_stat.stat.gid == verify_users_appdata_gid
+          - verify_appdata_root_stat.stat.mode == '0750'
+        fail_msg: >-
+          the compose_stacks role must create /srv/appdata as root:{{ verify_users_appdata_gid }} with mode
+          0750; found {{ verify_appdata_root_stat.stat | default({}) }}
+
+    - name: Stat the hello secret files
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+      loop: "{{ verify_secret_files }}"
+      loop_control:
+        label: "{{ item.path }}"
+      register: verify_secret_stats
+
+    - name: Read the hello secret files
+      ansible.builtin.slurp:
+        src: "{{ item.path }}"
+      loop: "{{ verify_secret_files }}"
+      loop_control:
+        label: "{{ item.path }}"
+      register: verify_secret_slurps
+      no_log: true
+      failed_when: false
+
+    - name: The hello secret files are root-owned beside .env with the expected group, mode and made-up content
+      ansible.builtin.assert:
+        that:
+          - item.0.stat.exists
+          - item.0.stat.isreg
+          - item.0.stat.uid == 0
+          - item.0.stat.gid == item.1.gid | int
+          - item.0.stat.mode == item.1.mode
+          - ((item.2.content | default('')) | b64decode) == item.1.content
+        fail_msg: >-
+          the compose_stacks role must write {{ item.1.path }} as a root-owned regular file with group
+          {{ item.1.gid }} and mode {{ item.1.mode }}, holding the content of
+          compose_stacks_secret_files.hello; found stat {{ item.0.stat | default({}) }} and content length
+          {{ ((item.2.content | default('')) | b64decode) | length }} (expected {{ item.1.content | length }})
+      loop: "{{ verify_secret_stats.results | zip(verify_secret_files, verify_secret_slurps.results) | list }}"
+      loop_control:
+        label: "{{ item.1.path }}"
+
+    - name: Run docker compose config in the hello stack folder
+      ansible.builtin.command:
+        argv:
+          - docker
+          - compose
+          - config
+        chdir: /opt/home-server/stacks/hello
+      register: verify_compose_config
+      changed_when: false
+      failed_when: false
+
+    - name: Docker compose config exits 0 in the hello stack folder
+      ansible.builtin.assert:
+        that:
+          - verify_compose_config.rc == 0
+        fail_msg: >-
+          docker compose config must exit 0 in /opt/home-server/stacks/hello with the role's .env and Compose
+          plugin; exit {{ verify_compose_config.rc }}, stderr
+          {{ verify_compose_config.stderr | default('') }}
+
+    - name: Render docker compose config as JSON in the hello stack folder
+      ansible.builtin.command:
+        argv:
+          - docker
+          - compose
+          - config
+          - --format
+          - json
+        chdir: /opt/home-server/stacks/hello
+      register: verify_compose_config_json
+      changed_when: false
+      failed_when: false
+
+    - name: Parse docker compose config JSON
+      ansible.builtin.set_fact:
+        verify_compose_config_data: >-
+          {{ (verify_compose_config_json.stdout | from_json)
+             if (verify_compose_config_json.rc | default(1) == 0
+                 and (verify_compose_config_json.stdout | default('') | trim | length > 0))
+             else {} }}
+
+    - name: Extract the hello service's QUOTED_VALUE from the parsed config
+      ansible.builtin.set_fact:
+        verify_compose_config_quoted_value: >-
+          {{ ((((verify_compose_config_data | default({}))['services'] | default({}))['hello']
+               | default({}))['environment'] | default({}))['QUOTED_VALUE'] | default('') }}
+
+    - name: Docker compose config resolves the quoted .env value literally
+      ansible.builtin.assert:
+        that:
+          - verify_compose_config_json.rc == 0
+          - "verify_compose_config_quoted_value == (verify_env_quoted_value | replace('$', '$$'))"
+        fail_msg: >-
+          docker compose config must read {{ verify_env_quoted_line }} from .env as the literal value
+          {{ verify_env_quoted_value }} in the hello service's environment (Compose escapes each literal $
+          as $$ in its rendered output, so it must read {{ verify_env_quoted_value | replace('$', '$$') }},
+          not an expanded value); exit {{ verify_compose_config_json.rc }}, found
+          {{ verify_compose_config_quoted_value | default('<missing>') }}, stderr
+          {{ verify_compose_config_json.stderr | default('') }}
+
+    - name: Stat the source template file on the controller
+      ansible.builtin.stat:
+        path: "{{ verify_compose_stacks_src }}/hello/template.conf"
+        checksum_algorithm: sha256
+      delegate_to: localhost
+      register: verify_template_source_stat
+      vars:
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+
+    - name: Stat the copied template file on the instance
+      ansible.builtin.stat:
+        path: /opt/home-server/stacks/hello/template.conf
+        checksum_algorithm: sha256
+      register: verify_template_instance_stat
+
+    - name: The template file is copied verbatim with the source's checksum
+      ansible.builtin.assert:
+        that:
+          - verify_template_source_stat.stat.exists
+          - verify_template_instance_stat.stat.exists
+          - verify_template_source_stat.stat.checksum | default('') | length == 64
+          - verify_template_instance_stat.stat.checksum == verify_template_source_stat.stat.checksum
+        fail_msg: >-
+          the compose_stacks role must copy stacks/hello/template.conf verbatim (copy, never template), so the
+          {{ '{{ env "X" }}' }} file's checksum on the instance equals the source's; source
+          {{ verify_template_source_stat.stat.checksum | default('<missing>') }}, instance
+          {{ verify_template_instance_stat.stat.checksum | default('<missing>') }}
+
+    - name: Stat /var/cache/home-server and the PLEX_TRANSCODE_DIR folder
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ verify_plex_transcode_parent }}"
+        - "{{ verify_plex_transcode_dir }}"
+      register: verify_transcode_stats
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Map the transcode path stats by path
+      ansible.builtin.set_fact:
+        verify_transcode_stat_map: >-
+          {{ verify_transcode_stat_map | default({}) | combine({item.item: item.stat}) }}
+      loop: "{{ verify_transcode_stats.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: PLEX_TRANSCODE_DIR created /var/cache/home-server 0755 and the folder PUID:PGID 0700
+      ansible.builtin.assert:
+        that:
+          - verify_transcode_stat_map[verify_plex_transcode_parent].exists
+          - verify_transcode_stat_map[verify_plex_transcode_parent].isdir
+          - verify_transcode_stat_map[verify_plex_transcode_parent].uid == 0
+          - verify_transcode_stat_map[verify_plex_transcode_parent].gid == 0
+          - verify_transcode_stat_map[verify_plex_transcode_parent].mode == '0755'
+          - verify_transcode_stat_map[verify_plex_transcode_dir].exists
+          - verify_transcode_stat_map[verify_plex_transcode_dir].isdir
+          - verify_transcode_stat_map[verify_plex_transcode_dir].uid == verify_users_service_uid
+          - verify_transcode_stat_map[verify_plex_transcode_dir].gid == verify_users_service_gid
+          - verify_transcode_stat_map[verify_plex_transcode_dir].mode == '0700'
+        fail_msg: >-
+          with PLEX_TRANSCODE_DIR set the compose_stacks role must create {{ verify_plex_transcode_parent }}
+          as root:root 0755 and {{ verify_plex_transcode_dir }} as the service account
+          {{ verify_users_service_uid }}:{{ verify_users_service_gid }} with mode 0700; found
+          {{ verify_transcode_stat_map | default({}) }}
+
+    - name: Stat the untouched other stack folder's marker and compose file
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /opt/home-server/stacks/other/marker
+        - /opt/home-server/stacks/other/compose.yaml
+      register: verify_other_stats
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Read the untouched other stack folder's marker
+      ansible.builtin.slurp:
+        src: /opt/home-server/stacks/other/marker
+      register: verify_other_marker_slurp
+      failed_when: false
+
+    - name: A stack in neither compose_stacks_enabled nor compose_stacks_absent is left untouched
+      ansible.builtin.assert:
+        that:
+          - verify_other_stats.results[0].stat.exists
+          - verify_other_stats.results[0].stat.isreg
+          - verify_other_stats.results[0].stat.uid == 0
+          - >-
+            (verify_other_marker_slurp.content | default('')) | b64decode
+            == verify_other_marker_content
+          - not verify_other_stats.results[1].stat.exists
+        fail_msg: >-
+          the compose_stacks role must leave /opt/home-server/stacks/other untouched: its marker file must keep
+          its content and no compose.yaml may be copied into it; found marker content
+          {{ ((verify_other_marker_slurp.content | default('')) | b64decode) | default('<missing>') }}
+
+    - name: Stat the folder of the stack listed in compose_stacks_absent
+      ansible.builtin.stat:
+        path: /opt/home-server/stacks/old
+      register: verify_old_stat
+
+    - name: A stack listed in compose_stacks_absent has its folder removed
+      ansible.builtin.assert:
+        that:
+          - not verify_old_stat.stat.exists
+        fail_msg: >-
+          the compose_stacks role must remove /opt/home-server/stacks/old, the stack listed in
+          compose_stacks_absent; it still exists
+
+    - name: List the compose_stacks role's task files on the controller
+      ansible.builtin.set_fact:
+        verify_compose_role_task_files: >-
+          {{ query('ansible.builtin.fileglob', playbook_dir ~ '/../../roles/compose_stacks/tasks/*.yml')
+             + query('ansible.builtin.fileglob', playbook_dir ~ '/../../roles/compose_stacks/tasks/*.yaml')
+             + query('ansible.builtin.fileglob', playbook_dir ~ '/../../roles/compose_stacks/tasks/*/*.yml')
+             + query('ansible.builtin.fileglob', playbook_dir ~ '/../../roles/compose_stacks/tasks/*/*.yaml') }}
+
+    - name: Read the compose_stacks role's task files from the controller
+      ansible.builtin.set_fact:
+        verify_compose_role_tasks_raw: >-
+          {{ verify_compose_role_tasks_raw | default([])
+             + ((lookup('ansible.builtin.file', item) | from_yaml) | default([], true)) }}
+      loop: "{{ verify_compose_role_task_files }}"
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Flatten the role's tasks including block, rescue and always children
+      ansible.builtin.set_fact:
+        verify_compose_role_tasks: >-
+          {%- set flattened = [] -%}
+          {%- for task in verify_compose_role_tasks_raw | default([]) -%}
+          {%- if task is mapping -%}
+          {%- set _ = flattened.append(task) -%}
+          {%- for section in ['block', 'rescue', 'always'] -%}
+          {%- for child in (task[section] | default([])) -%}
+          {%- if child is mapping -%}
+          {%- set _ = flattened.append(child) -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {%- endfor -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ flattened }}
+
+    - name: Find the role's tasks that handle compose_stacks_env values or secret files
+      ansible.builtin.set_fact:
+        verify_compose_secret_tasks: >-
+          {{ verify_compose_secret_tasks | default([]) + [item] }}
+      loop: "{{ verify_compose_role_tasks | default([]) }}"
+      loop_control:
+        label: "{{ item.name | default('unnamed') if item is mapping else 'non-mapping' }}"
+      when: >-
+        item is mapping
+        and (
+          (item | to_json) is search('compose_stacks_env|compose_stacks_secret_files')
+          or (
+            (['ansible.builtin.copy', 'ansible.builtin.template', 'ansible.legacy.copy',
+              'ansible.legacy.template', 'copy', 'template']
+             | select('in', item.keys() | list) | list | length > 0)
+            and (
+              (item | to_json) is search('\\.env|secret|"content"')
+            )
+          )
+        )
+
+    - name: The compose_stacks role renders env and secret file values in tasks with no_log true
+      ansible.builtin.assert:
+        that:
+          - verify_compose_secret_tasks | default([]) | length > 0
+          - >-
+            verify_compose_secret_tasks | default([])
+            | map(attribute='no_log', default=false) | map('bool')
+            | select('equalto', false) | list | length == 0
+        fail_msg: >-
+          the compose_stacks role must handle compose_stacks_env values and compose_stacks_secret_files in
+          tasks that set no_log: true so no secret reaches the converge output; candidate tasks found:
+          {{ verify_compose_secret_tasks | default([]) | map(attribute='name', default='unnamed') | list }}
+
+# Verifies the symlink instance: the role failed before changing anything, so the symlink still points at the
+# unchanged target, /var/cache/home-server is unchanged, and neither the stack folder nor the appdata root was
+# created.
+- name: Verify the symlink instance
+  hosts: compose_symlink
+  gather_facts: false
+  vars:
+    verify_symlink_parent: /var/cache/home-server
+    verify_symlink_path: /var/cache/home-server/transcode
+    verify_symlink_target: /var/tmp/transcode-target
+    verify_symlink_marker_content: changeme-target-marker-10
+  tasks:
+    - name: Stat the symlink, its parent, its target and the paths the role must not create
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ verify_symlink_parent }}"
+        - "{{ verify_symlink_path }}"
+        - "{{ verify_symlink_target }}"
+        - "{{ verify_symlink_target }}/marker.txt"
+        - /opt/home-server/stacks/hello
+        - /srv/appdata
+      register: verify_symlink_stats
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Map the symlink path stats by path
+      ansible.builtin.set_fact:
+        verify_symlink_stat_map: >-
+          {{ verify_symlink_stat_map | default({}) | combine({item.item: item.stat}) }}
+      loop: "{{ verify_symlink_stats.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Read the marker file inside the symlink's target
+      ansible.builtin.slurp:
+        src: "{{ verify_symlink_target }}/marker.txt"
+      register: verify_symlink_marker_slurp
+      failed_when: false
+
+    - name: A symlinked PLEX_TRANSCODE_DIR fails before changing the symlink, its target or the stack paths
+      ansible.builtin.assert:
+        that:
+          - verify_symlink_stat_map[verify_symlink_parent].exists
+          - verify_symlink_stat_map[verify_symlink_parent].isdir
+          - verify_symlink_stat_map[verify_symlink_parent].uid == 0
+          - verify_symlink_stat_map[verify_symlink_parent].gid == 0
+          - verify_symlink_stat_map[verify_symlink_parent].mode == '0755'
+          - verify_symlink_stat_map[verify_symlink_path].exists
+          - verify_symlink_stat_map[verify_symlink_path].islnk
+          - verify_symlink_stat_map[verify_symlink_path].lnk_target == verify_symlink_target
+          - verify_symlink_stat_map[verify_symlink_target].exists
+          - verify_symlink_stat_map[verify_symlink_target].isdir
+          - verify_symlink_stat_map[verify_symlink_target].mode == '0755'
+          - verify_symlink_stat_map[verify_symlink_target ~ '/marker.txt'].exists
+          - >-
+            (verify_symlink_marker_slurp.content | default('')) | b64decode
+            == verify_symlink_marker_content
+          - not verify_symlink_stat_map['/opt/home-server/stacks/hello'].exists
+          - not verify_symlink_stat_map['/srv/appdata'].exists
+        fail_msg: >-
+          when PLEX_TRANSCODE_DIR is a symlink the compose_stacks role must fail and change nothing: the
+          symlink must still point at {{ verify_symlink_target }} with its marker intact, and neither
+          /opt/home-server/stacks/hello nor /srv/appdata may exist; found
+          {{ verify_symlink_stat_map | default({}) }}

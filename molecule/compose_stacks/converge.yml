@@ -1,0 +1,214 @@
+---
+# Applies the docker role (for the Compose plugin docker compose config needs) and then the compose_stacks role
+# on the main instance, pointing it at the scenario's test stacks with compose_stacks_src. compose_stacks_deploy
+# is false from molecule.yml: the container has no Docker daemon (ADR 0013), so the role skips the
+# docker_compose_v2 and shared-network tasks.
+- name: Converge the main instance
+  hosts: compose_main
+  gather_facts: false
+  vars:
+    compose_stacks_src: "{{ playbook_dir }}/stacks"
+  tasks:
+    - name: Apply the docker role
+      ansible.builtin.include_role:
+        name: docker
+
+    - name: Apply the compose_stacks role
+      ansible.builtin.include_role:
+        name: compose_stacks
+
+# The symlink instance starts with PLEX_TRANSCODE_DIR a symlink and a marker inside its target: the role must
+# fail and leave the symlink, its target and every path it would otherwise create unchanged. The failure is
+# rescued on each converge so molecule's idempotence run covers it too and reports no change.
+- name: Refuse a symlinked PLEX_TRANSCODE_DIR
+  hosts: compose_symlink
+  gather_facts: false
+  vars:
+    compose_stacks_src: "{{ playbook_dir }}/stacks"
+  tasks:
+    - name: Check the compose_stacks role refuses a symlinked PLEX_TRANSCODE_DIR
+      block:
+        - name: Apply the compose_stacks role with PLEX_TRANSCODE_DIR a pre-created symlink
+          ansible.builtin.include_role:
+            name: compose_stacks
+
+        - name: Record that the compose_stacks role accepted a symlinked PLEX_TRANSCODE_DIR
+          ansible.builtin.set_fact:
+            compose_symlink_rejected: false
+      rescue:
+        - name: Record that the compose_stacks role rejected a symlinked PLEX_TRANSCODE_DIR
+          ansible.builtin.set_fact:
+            compose_symlink_rejected: true
+            compose_symlink_error: "{{ ansible_failed_result.msg | default('') }}"
+
+    - name: The compose_stacks role rejects a symlinked PLEX_TRANSCODE_DIR with a message naming it
+      ansible.builtin.assert:
+        that:
+          - compose_symlink_rejected | default(false) | bool
+          - >-
+            (compose_symlink_error | default(''))
+            is search('symlink|PLEX_TRANSCODE_DIR|/var/cache/home-server/transcode')
+          - "'was not found' not in (compose_symlink_error | default(''))"
+        fail_msg: >-
+          the compose_stacks role must fail with a message naming the symlink, PLEX_TRANSCODE_DIR or
+          /var/cache/home-server/transcode when PLEX_TRANSCODE_DIR is a symlink; error:
+          {{ compose_symlink_error | default('') }}
+
+# Each refusal case runs the role on its own instance with unique stacks, appdata and cache paths, so that a
+# refused run's failure message (naming the stack and key, never the value) and the paths it must not create
+# are both checkable. The cases are rescued on every converge so molecule's idempotence run covers them too and
+# reports no change once the role refuses them in validation. The network cases set deploy true and a subnet so
+# the shared-network validation is reached without running Docker.
+- name: Refuse invalid variables and secret files before changing anything
+  hosts: compose_refusals
+  gather_facts: false
+  vars:
+    compose_stacks_src: "{{ playbook_dir }}/stacks"
+    compose_refusal_cases:
+      - name: quoted-backslash
+        env:
+          QUOTED_VALUE: "abc\\"
+        expect_patterns:
+          - hello
+          - QUOTED_VALUE
+        forbidden_values:
+          - 'abc\'
+      - name: compose-prefix-key
+        env:
+          GREETING: hello-example
+          COMPOSE_FILE: changeme-compose-file-value-10
+        expect_patterns:
+          - hello
+          - COMPOSE_FILE
+        forbidden_values:
+          - changeme-compose-file-value-10
+      - name: docker-prefix-key
+        env:
+          GREETING: hello-example
+          DOCKER_HOST: changeme-docker-host-value-10
+        expect_patterns:
+          - hello
+          - DOCKER_HOST
+        forbidden_values:
+          - changeme-docker-host-value-10
+      - name: apostrophe-in-quoted-value
+        env:
+          GREETING: hello-example
+          APOSTROPHE: "a'b c"
+        expect_patterns:
+          - hello
+          - APOSTROPHE
+        forbidden_values:
+          - "a'b c"
+      - name: unicode-line-separator
+        env:
+          GREETING: hello-example
+          SEPARATOR: "a\u2028b"
+        expect_patterns:
+          - hello
+          - SEPARATOR
+        forbidden_values:
+          - "a\u2028b"
+      - name: reserved-puid
+        env:
+          GREETING: hello-example
+          PUID: changeme-puid-value-10
+        expect_patterns:
+          - hello
+          - PUID
+        forbidden_values:
+          - changeme-puid-value-10
+      - name: secret-group-writable-mode
+        env:
+          GREETING: hello-example
+        secret_files:
+          hello:
+            - name: hello_secret
+              content: changeme-secret-mode-value-10
+              owner: root
+              group: svc-home
+              mode: "0660"
+        expect_patterns:
+          - hello
+          - hello_secret
+          - mode
+        forbidden_values:
+          - changeme-secret-mode-value-10
+      - name: secret-owner-not-root
+        env:
+          GREETING: hello-example
+        secret_files:
+          hello:
+            - name: hello_secret
+              content: changeme-secret-owner-value-10
+              owner: nobody
+              group: svc-home
+              mode: "0640"
+        expect_patterns:
+          - hello
+          - hello_secret
+          - owner
+        forbidden_values:
+          - changeme-secret-owner-value-10
+      - name: secret-group-not-allowed
+        env:
+          GREETING: hello-example
+        secret_files:
+          hello:
+            - name: hello_secret
+              content: changeme-secret-group-value-10
+              owner: root
+              group: users
+              mode: "0640"
+        expect_patterns:
+          - hello
+          - hello_secret
+          - group
+        forbidden_values:
+          - changeme-secret-group-value-10
+      - name: deploy-without-media-net-subnet
+        env:
+          GREETING: hello-example
+        deploy: true
+        expect_patterns:
+          - compose_stacks_media_net_subnet
+        forbidden_values: []
+      - name: duplicate-network-name
+        env:
+          GREETING: hello-example
+        deploy: true
+        media_net_subnet: "198.51.100.0/24"
+        networks:
+          - name: proxy-net
+          - name: proxy-net
+          - name: media-net
+            subnet: "198.51.100.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - compose_stacks_networks
+        forbidden_values: []
+      - name: invalid-network-subnet
+        env:
+          GREETING: hello-example
+        deploy: true
+        media_net_subnet: "999.0.0.0/8"
+        expect_patterns:
+          - subnet
+        forbidden_values:
+          - "999.0.0.0/8"
+      - name: non-canonical-network-subnet
+        env:
+          GREETING: hello-example
+        deploy: true
+        media_net_subnet: "198.51.100.1/24"
+        expect_patterns:
+          - subnet
+        forbidden_values:
+          - "198.51.100.1/24"
+  tasks:
+    - name: Run each compose_stacks refusal case
+      ansible.builtin.include_tasks: tasks/refuse_case.yml
+      loop: "{{ compose_refusal_cases }}"
+      loop_control:
+        loop_var: compose_refusal_case
+        label: "{{ compose_refusal_case.name }}"

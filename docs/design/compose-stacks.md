@@ -49,7 +49,8 @@ Rules that follow from splitting one Compose file into four projects:
 - **Secrets as files where the image allows.** A secret a service reads from `.env` is in its container's
   environment, which `docker inspect` (and so anything that can read the Docker API) shows. Where an image
   reads a secret from a file (Compose `secrets:`, or a `*_FILE` variable), the stack uses that, with the
-  file rendered by `compose_stacks` beside `.env`, readable only by root and the service's own uid; each
+  file rendered by `compose_stacks` beside `.env` (owner root, group root or the service account's), readable
+  only by root and the service's own uid; each
   stack's PRD lists which of its secrets can be files.
 
 `.env` per stack, rendered by the role with mode `0600` and owner root, holds the stack's variables; only the
@@ -129,13 +130,32 @@ plan now mounts so the backup holds it (a gap found with the
 
 `flaresolverr` and `telegraf` have no config data. `${APPDATA}` is `/srv/appdata` on the host.
 
-Deployment: for each enabled stack, in order, the role copies the folder verbatim (`copy`, never `template`),
-renders `.env`, and runs
-`community.docker.docker_compose_v2` with `state: present`, `remove_orphans: true` and `pull: missing`. It
+Deployment: the role checks every variable (with `compose_stacks_deploy` on, the shared networks and
+`compose_stacks_media_net_subnet` included, each pinned subnet a strict IPv4 CIDR naming its network's own
+address; each `.env` value on one line, no CR, LF, NUL, vertical tab, form feed, U+001C to U+001E, NEL, U+2028
+or U+2029; each
+secret file owned by root, its group root or the service account's), and that `PLEX_TRANSCODE_DIR` and its parent are no symlink, before
+it changes anything; so, with `compose_stacks_deploy` on, does the check that reads the shared networks from
+Docker and fails when an existing one is not the network asked for or not on its pinned subnet (the message
+names the network, never a subnet). It creates `${APPDATA}` (root, the appdata group, `0750`) and `/opt/home-server/stacks`
+(root, `0755`); for each enabled stack, in order, it copies the folder verbatim (`copy`, never `template`; files
+root `0644`, folders `0755`, so a script a service runs is started through its interpreter), renders `.env`
+(root, `0600`: `PUID`, `PGID` and `APPDATA` from the role, then `compose_stacks_env.<stack>`, a value that needs
+quoting single-quoted so Compose reads it literally; a key starting with `COMPOSE_` or `DOCKER_` is refused, as
+Compose may read such a variable from the project's `.env` to choose its files, project or daemon, with one
+exception, the allowlist's `DOCKER_SOCKET`; so a client's socket proxy address is `SOCKET_PROXY_HOST`, which the
+stack maps to its container's `DOCKER_HOST`) and the stack's secret files, all in `no_log` tasks; it
+creates the writable folder; then, with `compose_stacks_deploy` on, it creates the shared networks and runs
+`community.docker.docker_compose_v2` with `state: present`, `remove_orphans: true` and `pull: missing`
+(`recreate: always` when a copied or secret file of the stack changed, which Compose does not see). It
 reports a change only when a container was created or recreated, so the second molecule converge, and an
 `ansible-pull` run with nothing new, change nothing. A stack removed from `compose_stacks_enabled` is not
-stopped automatically: `compose_stacks_absent` lists stacks to take down, so removing one is a deliberate
-change.
+stopped automatically: `compose_stacks_absent` lists stacks to take down (Compose down, then its folder is
+removed), so removing one is a deliberate change; a stack in neither list is left alone, and a file removed
+from a stack's folder in the repository stays on the host until the stack is taken down.
+`compose_stacks_deploy` is off only where no Docker daemon runs (the molecule scenarios and the example
+inventory's site scenario, [testing](testing.md)): the role then writes the files alone and never loads
+`community.docker`.
 
 ## Later: GitOps for Compose
 

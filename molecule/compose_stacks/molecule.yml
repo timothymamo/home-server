@@ -1,0 +1,115 @@
+---
+# The compose_stacks scenario: the compose_stacks role applied to three containers, covering every acceptance
+# criterion of PRD #10 that a container can prove. The main instance deploys a test stack hello (with two secret
+# files and a file holding {{ env "..." }} syntax) and checks the stacks directory, the rendered .env, the
+# secret files, the appdata root, the allowlist's PLEX_TRANSCODE_DIR folder, verbatim copying, the untouched
+# other stack and the removed old stack. The symlink instance starts with PLEX_TRANSCODE_DIR a symlink and
+# checks that the role fails and changes nothing. The refusals instance runs the role against each invalid case
+# (quoted backslash or apostrophe, reserved COMPOSE_/DOCKER_ keys, PUID, secret file mode, owner and group,
+# Unicode line separator, deploy without the media-net subnet, duplicate network names, invalid or
+# non-canonical subnet) and checks that each fails before writing anything.
+#
+# The three instances are containers the project's own driver playbooks start and remove (molecule/driver/), through
+# nerdctl in the VM and docker in CI; molecule's driver is "default", which runs those playbooks and nothing
+# else. The Docker daemon cannot run in a container (ADR 0013), so the scenario sets compose_stacks_deploy:
+# false to skip the community.docker.docker_compose_v2 and shared-network tasks; the docker role is still
+# applied on the main instance so docker compose config runs against the Compose plugin it installs.
+#
+# The secret-file entry shape the scenario pins is a list per stack whose entries have:
+#   name (the file name beside .env), content, owner (root or 0), group (root, 0 or the service account's group)
+#   and mode (one of 0400, 0440, 0600 or 0640).
+driver:
+  name: default
+
+platforms:
+  - name: "${MOLECULE_INSTANCE:-molecule-instance}-main"
+    groups:
+      - compose_main
+  - name: "${MOLECULE_INSTANCE:-molecule-instance}-symlink"
+    groups:
+      - compose_symlink
+  - name: "${MOLECULE_INSTANCE:-molecule-instance}-refusals"
+    groups:
+      - compose_refusals
+
+provisioner:
+  name: ansible
+  playbooks:
+    create: ../driver/create.yml
+    destroy: ../driver/destroy.yml
+  env:
+    ANSIBLE_ROLES_PATH: "${MOLECULE_PROJECT_DIRECTORY}/roles"
+    ANSIBLE_CONNECTION_PLUGINS: "${MOLECULE_PROJECT_DIRECTORY}/molecule/driver/connection_plugins"
+  inventory:
+    group_vars:
+      all:
+        # Every task reaches the instances through the container CLI's exec, never over SSH.
+        ansible_connection: nerdctl
+        ansible_python_interpreter: /usr/local/bin/python3
+        # The users role's fixed accounts and groups (the users scenario covers creating them; prepare.yml here
+        # creates the same numbers so the compose_stacks role can chown to them).
+        users_admin_name: admin
+        users_service_name: svc-home
+        users_service_uid: 2000
+        users_service_gid: 2000
+        users_appdata_group: appdata
+        users_appdata_gid: 2001
+        # The same values under the compose_stacks role's own variable names, so the role reads no other role's
+        # variables (docs/design/ownership.md#accounts-and-groups).
+        compose_stacks_service_name: "{{ users_service_name }}"
+        compose_stacks_service_uid: "{{ users_service_uid }}"
+        compose_stacks_service_gid: "{{ users_service_gid }}"
+        compose_stacks_appdata_group: "{{ users_appdata_group }}"
+        compose_stacks_appdata_gid: "{{ users_appdata_gid }}"
+        # compose_stacks_dir and compose_stacks_appdata_root keep the role's defaults (/opt/home-server/stacks
+        # and /srv/appdata) so verify pins those defaults. The test stack hello is the enabled one; old is
+        # absent and other is in neither list.
+        compose_stacks_enabled:
+          - hello
+        compose_stacks_absent:
+          - old
+        compose_stacks_deploy: false
+        compose_stacks_env:
+          hello:
+            GREETING: hello-example
+            DOMAIN: example.com
+            SECRET_TOKEN: changeme-secret-marker-11
+            PLEX_TRANSCODE_DIR: /var/cache/home-server/transcode
+            # DOCKER_SOCKET is the design's host-path allowlist variable, allowed despite the DOCKER_ prefix;
+            # the socket proxy's client address is SOCKET_PROXY_HOST, outside the reserved prefixes.
+            DOCKER_SOCKET: /var/run/docker.sock
+            SOCKET_PROXY_HOST: "tcp://socket-proxy:2375"
+            # A doubled dollar sign is molecule's escape for a literal one: molecule interpolates molecule.yml
+            # with string.Template before Ansible reads it, so the role must receive a b, a dollar sign, HOME
+            # and #x, and quote them for Compose.
+            QUOTED_VALUE: "a b $$HOME #x"
+        compose_stacks_secret_files:
+          hello:
+            - name: hello_secret
+              content: changeme-secret-marker-10
+              owner: root
+              group: svc-home
+              mode: "0640"
+            - name: hello_secret_uid
+              content: changeme-secret-marker-12
+              owner: 0
+              group: root
+              mode: "0400"
+
+verifier:
+  name: ansible
+
+# make test's steps (molecule test). Molecule's own list, with prepare after create for the accounts, the
+# pre-created stack folders and the symlink starting state, and only the steps the scenario has: no dependency,
+# cleanup or side-effect playbook exists. Idempotence stays in the sequence: the second converge must report no
+# change.
+scenario:
+  test_sequence:
+    - destroy
+    - syntax
+    - create
+    - prepare
+    - converge
+    - idempotence
+    - verify
+    - destroy

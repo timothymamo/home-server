@@ -1,0 +1,40 @@
+---
+# The docker role's variables (docs/design/roles-and-playbooks.md, PRD #10, decisions D6 and D15).
+
+# Docker Engine (docker-ce and docker-ce-cli), from Docker's own apt repository (D6), at this upstream version:
+# the role installs the repository's build of it for the host's release (5:<version>-1~debian.13~trixie). 28.0 or
+# later, which the role asserts: before 28.0 a port published on 127.0.0.1 is reachable from the LAN segment,
+# and the design's loopback-only rule depends on it (docs/design/security-model.md).
+# renovate: datasource=github-tags depName=docker/cli extractVersion=^v(?<version>.+)$
+docker_version: "29.10.2"
+
+# The Compose plugin (docker-compose-plugin), from the same repository.
+# renovate: datasource=github-releases depName=docker/compose extractVersion=^v(?<version>.+)$
+docker_compose_version: "5.8.1"
+
+# containerd (containerd.io), which docker-ce depends on, from the same repository.
+# renovate: datasource=github-releases depName=containerd/containerd extractVersion=^v(?<version>.+)$
+docker_containerd_version: "2.4.3"
+
+# Docker's apt repository and the release it serves the packages for: Debian 13, trixie.
+docker_apt_repo_url: https://download.docker.com/linux/debian
+docker_apt_codename: trixie
+
+# Docker's apt signing key (fingerprint 9DC8 5822 9FC7 DD38 854A E2D8 8D81 803C 0EBF CD88), fetched once and
+# checked against this SHA-256 of the file: a key that differs is refused, never trusted.
+docker_apt_gpg_url: https://download.docker.com/linux/debian/gpg
+docker_apt_gpg_sha256: 1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570
+
+# /etc/docker/daemon.json, as JSON. The journald log driver at the warn level, as the old host (A14): journald
+# rotates the logs itself. Docker's data stays in its default root, /var/lib/docker.
+docker_daemon_options:
+  log-driver: journald
+  log-level: warn
+
+# Users in the docker group, which is root without a password (D15): none by default, so the maintainer uses
+# sudo docker. The role sets the group's members to exactly this list, removing anyone else.
+docker_users: []
+
+# The mount points Docker needs before it starts (RequiresMountsFor= in the drop-in): the NAS's shares, which
+# playbooks/services.yml passes from mounts_shares. Absolute paths of letters, digits and / . _ - only.
+docker_requires_mounts: []

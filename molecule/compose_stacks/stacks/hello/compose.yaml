@@ -1,0 +1,20 @@
+---
+services:
+  hello:
+    image: python:3.15.3-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
+    environment:
+      GREETING: ${GREETING}
+      DOMAIN: ${DOMAIN}
+      SECRET_TOKEN: ${SECRET_TOKEN}
+      PUID: ${PUID}
+      PGID: ${PGID}
+      QUOTED_VALUE: ${QUOTED_VALUE}
+    volumes:
+      - ${PLEX_TRANSCODE_DIR}:/transcode
+    secrets:
+      - source: hello_secret
+        target: /run/secrets/hello_secret
+
+secrets:
+  hello_secret:
+    file: ./hello_secret

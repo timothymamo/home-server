@@ -135,3 +135,34 @@
     - name: Apply the docker role with svcdemo listed in docker_users
       ansible.builtin.include_role:
         name: docker
+
+- name: Refuse a user whose primary gid is the docker group's gid
+  hosts: docker_primary
+  gather_facts: false
+  tasks:
+    - name: Check the docker role refuses a user whose primary gid is the docker group's gid
+      block:
+        - name: Apply the docker role with a user whose primary gid is docker
+          ansible.builtin.include_role:
+            name: docker
+          vars:
+            docker_users: []
+
+        - name: Record that the docker role accepted a user whose primary gid is docker
+          ansible.builtin.set_fact:
+            docker_primary_gid_rejected: false
+      rescue:
+        - name: Record that the docker role rejected a user whose primary gid is docker
+          ansible.builtin.set_fact:
+            docker_primary_gid_rejected: true
+            docker_primary_gid_error: "{{ ansible_failed_result.msg | default('') }}"
+
+    - name: The docker role rejects a user whose primary gid is the docker group's gid naming the user
+      ansible.builtin.assert:
+        that:
+          - docker_primary_gid_rejected | default(false) | bool
+          - "'primarydocker' in (docker_primary_gid_error | default(''))"
+          - "'was not found' not in (docker_primary_gid_error | default(''))"
+        fail_msg: >-
+          the docker role must fail when a passwd entry has the docker group's gid as its primary gid,
+          naming the user primarydocker; error: {{ docker_primary_gid_error | default('') }}

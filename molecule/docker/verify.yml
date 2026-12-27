@@ -1,6 +1,6 @@
 ---
 - name: Verify
-  hosts: all
+  hosts: docker_default:docker_member
   gather_facts: false
   vars:
     verify_docker_daemon_json_path: /etc/docker/daemon.json
@@ -127,7 +127,7 @@
              if ((verify_docker_daemon_json_stat.stat.exists | default(false))
                  and (verify_docker_daemon_json_slurp.content | default(''))) else {} }}
 
-    - name: /etc/docker/daemon.json parses as JSON equal to docker_daemon_options with journald and warn
+    - name: /etc/docker/daemon.json parses as JSON equal to docker_daemon_options with its safe defaults
       ansible.builtin.assert:
         that:
           - verify_docker_daemon_json_stat.stat.exists
@@ -136,9 +136,12 @@
           - verify_docker_daemon_json == (docker_role_defaults.docker_daemon_options | default({}))
           - verify_docker_daemon_json['log-driver'] | default('') == 'journald'
           - verify_docker_daemon_json['log-level'] | default('') == 'warn'
+          - (verify_docker_daemon_json['no-new-privileges'] | default(false)) is sameas true
+          - (verify_docker_daemon_json['live-restore'] | default(false)) is sameas true
         fail_msg: >-
-          /etc/docker/daemon.json must parse as JSON equal to docker_daemon_options with log-driver journald
-          and log-level warn (A14); found {{ verify_docker_daemon_json_content | default('<missing>') }}
+          /etc/docker/daemon.json must parse as JSON equal to docker_daemon_options with log-driver journald,
+          log-level warn (A14), no-new-privileges: true and live-restore: true; found
+          {{ verify_docker_daemon_json_content | default('<missing>') }}
 
     - name: Stat the Docker systemd drop-in
       ansible.builtin.stat:
@@ -206,6 +209,29 @@
           {{ verify_docker_default_group.rc }}, output
           {{ verify_docker_default_group.stdout | default('') }}
 
+    - name: Read the docker group entry in /etc/gshadow on the default container
+      ansible.builtin.command:
+        argv:
+          - getent
+          - gshadow
+          - docker
+      register: verify_docker_default_gshadow
+      changed_when: false
+      failed_when: false
+
+    - name: The docker group's gshadow administrators field is empty on the default container
+      ansible.builtin.assert:
+        that:
+          - verify_docker_default_gshadow.rc == 0
+          - (verify_docker_default_gshadow.stdout | default('')).split(':') | length >= 4
+          - (verify_docker_default_gshadow.stdout | default('')).split(':')[2] == ''
+          - "'strayuser' not in (verify_docker_default_gshadow.stdout | default('')).split(':')[2]"
+        fail_msg: >-
+          the docker role must clear the docker group's administrators field in /etc/gshadow (the strayuser
+          administrator prepare.yml set; gshadow field 3 empty); exit
+          {{ verify_docker_default_gshadow.rc }}, output
+          {{ verify_docker_default_gshadow.stdout | default('') }}
+
 - name: Verify a listed docker_users user is in the docker group
   hosts: docker_member
   gather_facts: false
@@ -233,3 +259,26 @@
           removing the straymember prepare.yml added (getent group docker field 4); exit
           {{ verify_docker_member_group.rc }}, output
           {{ verify_docker_member_group.stdout | default('') }}
+
+    - name: Read the docker group entry in /etc/gshadow on the member container
+      ansible.builtin.command:
+        argv:
+          - getent
+          - gshadow
+          - docker
+      register: verify_docker_member_gshadow
+      changed_when: false
+      failed_when: false
+
+    - name: The docker group's gshadow administrators field is empty on the member container
+      ansible.builtin.assert:
+        that:
+          - verify_docker_member_gshadow.rc == 0
+          - (verify_docker_member_gshadow.stdout | default('')).split(':') | length >= 4
+          - (verify_docker_member_gshadow.stdout | default('')).split(':')[2] == ''
+          - "'straymember' not in (verify_docker_member_gshadow.stdout | default('')).split(':')[2]"
+        fail_msg: >-
+          the docker role must clear the docker group's administrators field in /etc/gshadow (the straymember
+          administrator prepare.yml set; gshadow field 3 empty); exit
+          {{ verify_docker_member_gshadow.rc }}, output
+          {{ verify_docker_member_gshadow.stdout | default('') }}

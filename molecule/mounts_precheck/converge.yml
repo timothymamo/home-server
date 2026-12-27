@@ -57,9 +57,18 @@
             mounts_precheck_failed_task: "{{ ansible_failed_task.name }}"
             mounts_precheck_error: "{{ ansible_failed_result.msg | default('') }}"
 
-    - name: Gather the installed package facts after the refused mounts run
-      ansible.builtin.package_facts:
-        manager: auto
+    # dpkg-query rather than package_facts: the image's Python has no python-apt, which the role's apt task
+    # installed in a successful run; a refused run leaves it uninstalled.
+    - name: Query dpkg for cifs-utils after the refused mounts run
+      ansible.builtin.command:
+        argv:
+          - dpkg-query
+          - -W
+          - -f=${Status}
+          - cifs-utils
+      register: mounts_precheck_cifs_query
+      changed_when: false
+      failed_when: false
 
     - name: Stat the SMB credentials file after the refused mounts run
       ansible.builtin.stat:
@@ -73,12 +82,14 @@
           - mounts_precheck_rejected | default(false) | bool
           - mounts_precheck_failed_task | default('') == "Check that no mount point is anything but a folder"
           - "'must be a folder' in (mounts_precheck_error | default(''))"
-          - "'cifs-utils' not in ansible_facts.packages"
+          - >-
+            (mounts_precheck_cifs_query.rc | default(1)) != 0
+            or 'install ok installed' not in (mounts_precheck_cifs_query.stdout | default(''))
           - not mounts_precheck_credentials_stat.stat.exists
         fail_msg: >-
           the mounts role must check every share's mount point before it installs cifs-utils or writes
           {{ mounts_precheck_credentials_path }}, so a refused mount point leaves cifs-utils uninstalled and no
           credentials file behind; failed task: {{ mounts_precheck_failed_task | default('') }}, error:
-          {{ mounts_precheck_error | default('') }}, cifs-utils installed:
-          {{ 'cifs-utils' in ansible_facts.packages }}, credentials exists:
+          {{ mounts_precheck_error | default('') }}, cifs-utils dpkg status:
+          {{ mounts_precheck_cifs_query.stdout | default('') }}, credentials exists:
           {{ mounts_precheck_credentials_stat.stat.exists }}

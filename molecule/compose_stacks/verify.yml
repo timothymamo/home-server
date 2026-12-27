@@ -692,8 +692,20 @@
           {%- endfor -%}
           {%- endfor -%}
           {{ values | reject('equalto', '') | unique | list }}
+      no_log: true
 
-    - name: Stat and read the converge log on the controller
+    - name: Build the token-boundary PCRE patterns for the converge-log secret scan
+      ansible.builtin.set_fact:
+        verify_converge_log_patterns: >-
+          {%- set patterns = [] -%}
+          {%- for value in verify_converge_log_secret_values | default([]) -%}
+          {%- set _ = patterns.append('(?<![A-Za-z0-9_-])' ~ (value | regex_escape)
+                ~ '(?![A-Za-z0-9_-])') -%}
+          {%- endfor -%}
+          {{ patterns | join('\n') }}
+      no_log: true
+
+    - name: Stat the converge log on the controller
       ansible.builtin.stat:
         path: "{{ molecule_ephemeral_directory }}/ansible.log"
       delegate_to: localhost
@@ -702,20 +714,66 @@
         ansible_python_interpreter: "{{ ansible_playbook_python }}"
       register: verify_converge_log_stat
 
-    - name: Slurp the converge log from the controller
-      ansible.builtin.slurp:
-        src: "{{ molecule_ephemeral_directory }}/ansible.log"
+    - name: Scan the converge log for made-up secret values on the controller
+      ansible.builtin.command:
+        argv:
+          - grep
+          - -c
+          - -P
+          - -f
+          - '-'
+          - "{{ molecule_ephemeral_directory }}/ansible.log"
+        stdin: "{{ verify_converge_log_patterns }}"
       delegate_to: localhost
       vars:
         ansible_connection: local
         ansible_python_interpreter: "{{ ansible_playbook_python }}"
-      register: verify_converge_log_slurp
+      register: verify_converge_log_grep
+      changed_when: false
       failed_when: false
+      no_log: true
 
-    - name: Decode the converge log from the controller
-      ansible.builtin.set_fact:
-        verify_converge_log_text: >-
-          {{ (verify_converge_log_slurp.content | default('')) | b64decode }}
+    - name: Write a synthetic controller file holding one collected secret value
+      ansible.builtin.copy:
+        content: "{{ verify_converge_log_secret_values | first }}\n"
+        dest: "{{ molecule_ephemeral_directory }}/secret-scan-probe.log"
+        mode: "0600"
+      delegate_to: localhost
+      vars:
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      no_log: true
+
+    - name: Scan the synthetic probe file for the secret value on the controller
+      ansible.builtin.command:
+        argv:
+          - grep
+          - -c
+          - -P
+          - -f
+          - '-'
+          - "{{ molecule_ephemeral_directory }}/secret-scan-probe.log"
+        stdin: "{{ verify_converge_log_patterns }}"
+      delegate_to: localhost
+      vars:
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      register: verify_converge_log_probe_grep
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: The secret scan finds one collected secret value in the synthetic probe file
+      ansible.builtin.assert:
+        that:
+          - verify_converge_log_secret_values | length > 0
+          - verify_converge_log_probe_grep.rc | default(-1) == 0
+          - (verify_converge_log_probe_grep.stdout | default('0') | trim | int) == 1
+        fail_msg: >-
+          the converge-log secret scan must find the one collected made-up secret value written to the synthetic
+          probe file on the controller with the same grep -c -P -f - command it runs on the converge log;
+          grep exited {{ verify_converge_log_probe_grep.rc | default(-1) }} and found
+          {{ verify_converge_log_probe_grep.stdout | default('') | trim }} matching lines
 
     - name: No made-up secret value appears in the compose_stacks converge log
       ansible.builtin.assert:
@@ -723,25 +781,16 @@
           - verify_converge_log_stat.stat.exists | default(false)
           - verify_converge_log_stat.stat.isreg | default(false)
           - (verify_converge_log_stat.stat.size | default(0)) > 0
-          - verify_converge_log_text | length > 0
           - verify_converge_log_secret_values | length > 0
-          - verify_converge_log_leaked_count | int == 0
+          - verify_converge_log_grep.rc | default(-1) != 2
+          - verify_converge_log_grep.rc | default(-1) == 1
+          - (verify_converge_log_grep.stdout | default('0') | trim | int) == 0
         fail_msg: >-
           the compose_stacks converge log ({{ molecule_ephemeral_directory }}/ansible.log) must be non-empty
           and must not contain any made-up secret value of compose_stacks_env or compose_stacks_secret_files
-          (the proxy's DuckDNS secret included); found {{ verify_converge_log_leaked_count | default(-1) }}
-          leaked secret values
-      vars:
-        verify_converge_log_leaked_count: >-
-          {%- set count = namespace(value=0) -%}
-          {%- for value in verify_converge_log_secret_values | default([]) -%}
-          {%- set pattern = '(?<![A-Za-z0-9_-])' ~ (value | regex_escape)
-                ~ '(?![A-Za-z0-9_-])' -%}
-          {%- if verify_converge_log_text is search(pattern) -%}
-          {%- set count.value = count.value + 1 -%}
-          {%- endif -%}
-          {%- endfor -%}
-          {{ count.value }}
+          (the proxy's DuckDNS secret included); grep -c -P -f - exited
+          {{ verify_converge_log_grep.rc | default(-1) }} and found
+          {{ verify_converge_log_grep.stdout | default('') | trim }} matching lines
 
 # Verifies the proxy instance (PRD #11): the repository's proxy stack deployed with inventories/example's
 # values, its .env and secret files, docker compose config with TRAEFIK_DASHBOARD false and true, the static

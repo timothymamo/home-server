@@ -50,6 +50,12 @@ make build    # build the project
   is `dev/gitleaks.toml`, passed with `--config`: it adds a rule to gitleaks' defaults for age private
   keys, post-quantum keys in any case and lower-case legacy keys (upper-case legacy keys stay with gitleaks'
   default rule), and allows nothing.
+- **secret-vars** (`dev/secret-vars.sh`) refuses a secret-named variable (password, passphrase, token,
+  api_key and the like) set in `roles/*/vars/`, `playbooks/` or an inventory other than
+  `inventories/example/`, outside the encrypted files, where it would override a decrypted value: as a YAML
+  key, a flow mapping's key or a `name=value` pair (`set_fact: x=...`, an INI inventory). Such a name belongs
+  in role defaults, `inventories/example/` (a made-up value) and the encrypted files
+  (`docs/guides/add-a-secret.md`).
 - **Without shellcheck** both shellcheck steps fail: report it to the maintainer (CLAUDE.md, rule 11),
   who adds it to the VM.
 - **Disable directives:** fix a finding rather than silence it. When a check cannot be satisfied,

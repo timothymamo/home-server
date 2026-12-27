@@ -1,0 +1,45 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars:
+    verify_mounts_precheck_share_path: /mnt/nas/bad-mount-point
+    verify_mounts_precheck_credentials_path: /etc/home-server/smb-credentials
+  tasks:
+    # dpkg-query rather than package_facts: the image's Python has no python-apt, which the role's apt task
+    # installed in a successful run; a refused run leaves it uninstalled.
+    - name: Query dpkg for cifs-utils after the refused mounts run
+      ansible.builtin.command:
+        argv:
+          - dpkg-query
+          - -W
+          - -f=${Status}
+          - cifs-utils
+      register: verify_mounts_precheck_cifs_query
+      changed_when: false
+      failed_when: false
+
+    - name: Stat the bad mount point and the SMB credentials file
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ verify_mounts_precheck_share_path }}"
+        - "{{ verify_mounts_precheck_credentials_path }}"
+      register: verify_mounts_precheck_stats
+      changed_when: false
+
+    - name: The refused mounts run installed no cifs-utils and wrote no credentials file
+      ansible.builtin.assert:
+        that:
+          - verify_mounts_precheck_stats.results[0].stat.exists
+          - verify_mounts_precheck_stats.results[0].stat.isreg
+          - >-
+            (verify_mounts_precheck_cifs_query.rc | default(1)) != 0
+            or 'install ok installed' not in (verify_mounts_precheck_cifs_query.stdout | default(''))
+          - not verify_mounts_precheck_stats.results[1].stat.exists
+        fail_msg: >-
+          the mounts role's mount-point refusal must come before installing cifs-utils and writing
+          {{ verify_mounts_precheck_credentials_path }}, leaving the bad mount point as seeded and no package or
+          credentials file behind; cifs-utils dpkg status:
+          {{ verify_mounts_precheck_cifs_query.stdout | default('') }}, credentials
+          exists: {{ verify_mounts_precheck_stats.results[1].stat.exists }}

@@ -61,6 +61,7 @@ seed_file() {
 
 expect_case() {
   local name="$1" expected="$2" file="$3" content="$4"
+  shift 4
   local repo="${work}/${name}"
   seed_file "${repo}" "${file}" "${content}"
   run_script "${repo}"
@@ -71,7 +72,15 @@ expect_case() {
       record "${name}" 0 "expected accept, rc=${run_rc}: ${run_out}"
     fi
   elif [ "${run_rc}" -ne 0 ]; then
-    record "${name}" 1
+    local token missing=''
+    for token in "$@"; do
+      [[ "${run_out}" == *"${token}"* ]] || missing="${missing:+${missing}, }${token}"
+    done
+    if [ -n "${missing}" ]; then
+      record "${name}" 0 "refused, but the output lacks: ${missing}: ${run_out}"
+    else
+      record "${name}" 1
+    fi
   else
     record "${name}" 0 "expected reject, accepted: ${run_out}"
   fi
@@ -176,6 +185,10 @@ expect_case sops-without-mac reject secrets.sops.yaml \
 # --- A file whose last value is an age armour block never closed by END at end of file is refused. ---
 expect_case unclosed-age-armour reject secrets.sops.yaml \
   $'value: '"${enc}"$'\nsops:\n    lastmodified: "2020-01-01T00:00:00Z"\n    mac: '"${enc}"$'\n    version: 3.9.1\n    unencrypted_suffix: _unencrypted\n    age:\n        - recipient: '"${age_recipient}"$'\n          enc: |\n            -----BEGIN AGE ENCRYPTED FILE-----\n            YWJj\n'
+# The same armour left open where the sops: block ends, before the end of the file: the next line is a
+# top-level key with an encrypted value, which is fine on its own, so only the unclosed armour refuses it.
+expect_case unclosed-age-armour-before-block-end reject secrets.sops.yaml \
+  $'value: '"${enc}"$'\nsops:\n    lastmodified: "2020-01-01T00:00:00Z"\n    mac: '"${enc}"$'\n    version: 3.9.1\n    unencrypted_suffix: _unencrypted\n    age:\n        - recipient: '"${age_recipient}"$'\n          enc: |\n            -----BEGIN AGE ENCRYPTED FILE-----\n            YWJj\nafter_block: '"${enc}"$'\n'
 
 # --- An age recipient is age1 followed by exactly 58 letters and digits, no fewer and no more. ---
 metadata_with_recipient() {
@@ -193,6 +206,13 @@ expect_case recipient-59 reject secrets.sops.yaml \
   $'value: '"${enc}"$'\n'"$(metadata_with_recipient "${age_recipient_59}")"$'\n'
 expect_case recipient-long reject secrets.sops.yaml \
   $'value: '"${enc}"$'\n'"$(metadata_with_recipient "${age_recipient_long}")"$'\n'
+# A post-quantum age recipient (age 1.4+ writes age1pq1... recipients by default, about 1,960 characters) is
+# refused, and the message names the cause and the age-keygen flag that avoids it.
+age_recipient_pq="age1pq1$(printf 'a%.0s' {1..1950})"
+readonly age_recipient_pq
+expect_case recipient-post-quantum reject secrets.sops.yaml \
+  $'value: '"${enc}"$'\n'"$(metadata_with_recipient "${age_recipient_pq}")"$'\n' \
+  post-quantum -pq=false
 
 # --- The age list item as sops v3.13.3 writes it: enc: | opens the item, recipient: follows the armour. ---
 readonly sops_v3_13_3=$'sops:\n    age:\n        - enc: |\n            -----BEGIN AGE ENCRYPTED FILE-----\n            YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXphYmNkZWZnaGlqa2xtbm9wcXJzdHV2\n            d3h5ejAxMjM0NTY3ODk=\n            -----END AGE ENCRYPTED FILE-----\n          recipient: '"${age_recipient}"$'\n    lastmodified: "2026-01-01T00:00:00Z"\n    mac: '"${enc}"$'\n    unencrypted_suffix: _unencrypted\n    version: 3.13.3\n'

@@ -105,6 +105,18 @@
       the backup script must stop each BACKUP_QUIESCE service with docker compose -p <stack> stop <service>
       and start it after the copy; rc={{ backup_quiesce_ok_run.rc }}, record={{ backup_quiesce_ok_lines }}
 
+- name: The backup rsync refuses device nodes and specials
+  ansible.builtin.assert:
+    that:
+      - backup_quiesce_ok_rsync | length >= 1
+      - >-
+        backup_quiesce_ok_rsync[0].split() | select('equalto', '--no-devices') | list | length == 1
+      - >-
+        backup_quiesce_ok_rsync[0].split() | select('equalto', '--no-specials') | list | length == 1
+    fail_msg: >-
+      the backup script's rsync must run with --no-devices and --no-specials so no device node, socket or
+      FIFO in the source reaches the destination; rsync was {{ backup_quiesce_ok_rsync | default([]) }}
+
 - name: Every quiesce stop comes before rsync and every start after it
   ansible.builtin.assert:
     that:

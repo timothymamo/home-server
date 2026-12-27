@@ -33,6 +33,11 @@ case "${name}" in
     ;;
 esac
 
+# ln: logged above, then the real ln, so the scenario can pin the link that puts a new age key in place.
+if [ "${name}" = "ln" ]; then
+  exec /usr/bin/ln "$@"
+fi
+
 # systemd-run: record the argv, and whether the restore-pending marker and pull.env exist at this moment.
 if [ "${name}" = "systemd-run" ]; then
   {
@@ -72,7 +77,7 @@ if [ "${name}" = "python3" ] || [ "${name}" = "python" ]; then
     done
     mkdir -p "${target}/bin"
     for tool in pip pip3 ansible ansible-pull ansible-galaxy python python3; do
-      ln -sf "${stub_dir}/stub" "${target}/bin/${tool}"
+      /usr/bin/ln -sf "${stub_dir}/stub" "${target}/bin/${tool}"
     done
   fi
   exit 0
@@ -211,6 +216,10 @@ if [ "${name}" = "age-keygen" ]; then
     esac
   done
   if [ "${derive}" -eq 1 ]; then
+    if [ "${BOOTSTRAP_TEST_FAIL_AGE_KEYGEN_Y:-0}" = "1" ]; then
+      printf '%s\n' 'age-keygen: simulated failure to read the identity' >&2
+      exit 1
+    fi
     printf '%s\n' 'age1examplepublickeyexample'
     exit 0
   fi

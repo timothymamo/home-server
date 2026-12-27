@@ -1,0 +1,106 @@
+---
+# Case 22: the destination check runs again after the ansible-pull lock is taken and right before rsync. The
+# flock stub creates the flag when the lock is taken and the findmnt stub then fails, so the destination no
+# longer passes the file-system check: the run must exit non-zero and must not call rsync.
+- name: Reset the destination re-check workspace and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/recheck
+    - /mnt/testshare/work/recheck
+  changed_when: false
+
+- name: Create the destination re-check source, log and destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/recheck/source
+    - /var/tmp/backup-test/backup/recheck/logs
+    - /mnt/testshare/work/recheck
+  changed_when: false
+
+- name: Create the destination re-check source file and an empty rsync record
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - dest: /var/tmp/backup-test/backup/recheck/source/file.txt
+      content: "appdata\n"
+    - dest: /var/tmp/backup-test/backup/recheck/record
+      content: ""
+  changed_when: false
+
+- name: Snapshot the destination before the re-check run
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /mnt/testshare/work/recheck
+
+- name: Record the destination manifest before the re-check run
+  ansible.builtin.set_fact:
+    backup_recheck_before: "{{ tree_snapshot_manifest }}"
+
+- name: Run the backup script with the destination leaving the mount once the pull lock is taken
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/recheck/source
+    BACKUP_DESTINATION: /mnt/testshare/work/recheck
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/recheck/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/recheck/marker-absent
+    BACKUP_QUIESCE: ""
+    STUB_RECORD: /var/tmp/backup-test/backup/recheck/record
+    STUB_FINDMNT_FAIL_FLAG: /var/tmp/backup-test/backup/recheck/after-lock
+    STUB_FLOCK_TOUCH: /var/tmp/backup-test/backup/recheck/after-lock
+  register: backup_recheck_run
+  changed_when: false
+  failed_when: false
+
+- name: Read the rsync record of the re-check run
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/backup/recheck/record
+  register: backup_recheck_record
+  changed_when: false
+
+- name: Stat the after-lock flag of the re-check run
+  ansible.builtin.stat:
+    path: /var/tmp/backup-test/backup/recheck/after-lock
+  register: backup_recheck_flag
+  changed_when: false
+
+- name: Snapshot the destination after the re-check run
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /mnt/testshare/work/recheck
+
+- name: Record the destination manifest after the re-check run
+  ansible.builtin.set_fact:
+    backup_recheck_after: "{{ tree_snapshot_manifest }}"
+
+- name: The destination is re-checked after the pull lock and before rsync
+  ansible.builtin.assert:
+    that:
+      - backup_recheck_run.rc != 0
+      - backup_recheck_flag.stat.exists
+      - >-
+        (backup_recheck_record.content | b64decode).splitlines()
+        | select('match', '^rsync ') | list | length == 0
+      - backup_recheck_before == backup_recheck_after
+    fail_msg: >-
+      the backup script must repeat the destination check after taking the ansible-pull lock and right before
+      rsync, so a destination that leaves the mount then makes the run fail without calling rsync; rc={{
+      backup_recheck_run.rc }}, flag exists={{ backup_recheck_flag.stat.exists }}, record={{
+      backup_recheck_record.content | b64decode }}, before={{ backup_recheck_before }}, after={{
+      backup_recheck_after }}

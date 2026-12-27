@@ -32,6 +32,8 @@ dev/host-wheels.sh            Checks bootstrap/requirements-host.txt has a hash-
                               on the host's Python, downloading them from PyPI without installing (make check)
 dev/actionlint.sh             The pinned actionlint, on .github/workflows (make lint-core)
 dev/gitleaks.sh               The pinned gitleaks, on the git history (make lint-core)
+dev/secret-vars.sh            Refuses a secret-named variable outside role defaults, inventories/example/ and
+                              the encrypted files (make lint-core)
 dev/gitleaks.toml             gitleaks' configuration, the default rules plus post-quantum and lower-case
                               legacy age keys (every scan of the repository passes it with --config)
 .cache/                       The pinned tools' downloads (git-ignored)

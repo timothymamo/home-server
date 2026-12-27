@@ -110,7 +110,8 @@ options, since a CIFS share without Unix extensions shows every file with the mo
 Each entry of `mounts_shares` carries `uid`, `gid`, `file_mode` and `dir_mode`, set in the inventory from the
 `users` values; the role writes them into the unit's `Options=` beside `credentials=`, with `forceuid` and
 `forcegid`, as the old mounts have: if the NAS ever offers Unix extensions, the client still shows these
-owners instead of the server's. The SMB dialect stays an option of the share (`vers=3.0` today).
+owners instead of the server's. It adds `nosuid` and `nodev`, so no setuid program or device node on the NAS
+takes effect on the host. The SMB dialect stays an option of the share (`vers=3.0` today).
 
 What the inventory shows of the shares' contents, and what follows:
 
@@ -130,7 +131,8 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
 `/usr/local/sbin/home-server-restore <source>`, so the cut-over and a reinstall run the same tested steps:
 
 1. Refuse unless `/etc/home-server/restore-pending` exists (no stack runs and no backup runs meanwhile).
-   Refuse a source or target that resolves to `/`, or either inside the other. Then, before anything is
+   Refuse a source or target that resolves to `/`, or either inside the other, before a missing target is
+   created (on the path it will have), and again once it is. Then, before anything is
    copied, set `/srv/appdata` itself to `root:<backup_restore_group>` `0750` and check every exception's path
    in the source with step 5's path rules (no symlink on the way, it exists, its `realpath` below the source),
    so a bad list stops the restore with nothing copied.
@@ -155,7 +157,8 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
    other write from every file and folder. Owners stay as copied, and folders may stay readable by others
    until a restore completes; a second `HUP`, `INT` or `TERM` during that cleanup is ignored. A restore
    killed outright (`SIGKILL`, a power loss) runs no cleanup at all, so it must be run again, to its end,
-   before the marker is removed. Then `find -P /srv/appdata/<path> -exec chown -h <owner>:<group> {} +` and, where the entry gives a mode,
+   before the marker is removed. Then `find -P /srv/appdata/<path> -exec chown -h <owner>:<group> {} +`
+   and, where the entry gives a mode,
    `find -P /srv/appdata/<path> \( -type d -o -type f \) -exec chmod <mode> {} +`. Never `chown -R` or
    `chmod -R`, which would follow a symlinked path given on the command line. The same mode reaches folders
    and files alike, so it must be symbolic and use `X` for the execute bit (`u=rwX,go=`), never octal (which
@@ -168,8 +171,9 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
      already refused by the clause pattern).
    A symbolic mode leaves a folder's setgid bit as step 4 set it (GNU `chmod`), so an exception folder with
    `u=rwX,g=rX,o=` ends `2750` and one with `u=rwX,go=` ends `2700`.
-6. Clear setuid and setgid on every regular file (`find /srv/appdata -type f -perm /6000 -exec chmod ug-s {} +`),
-   so no file from the NAS copy runs with another user's rights. Folders keep their setgid bit.
+6. Clear setuid and setgid on every regular file
+   (`find /srv/appdata -type f -perm /6000 -exec chmod ug-s {} +`), so no file from the NAS copy runs with
+   another user's rights. Folders keep their setgid bit.
 
 `backup_restore_owner` and `backup_restore_group` default to nothing and are set in the inventory to the
 service account's uid and the appdata gid; the restore script refuses to run until both are set. It reads them

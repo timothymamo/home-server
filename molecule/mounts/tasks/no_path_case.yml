@@ -1,0 +1,45 @@
+---
+# One mounts refusal case for a share without its required path: the refusal names the share by its index in
+# mounts_shares and never echoes its remote value (real data on the host).
+- name: Check the mounts role refuses a share missing its path without naming its remote
+  block:
+    - name: Apply the mounts role with a share missing its path
+      ansible.builtin.include_role:
+        name: mounts
+      vars:
+        mounts_shares:
+          - remote: //192.0.2.10/no-path-share
+            uid: 2000
+            gid: 2001
+            file_mode: "0664"
+            dir_mode: "0775"
+            options:
+              - vers=3.0
+        mounts_smb_username: example
+        mounts_smb_password: changeme
+
+    - name: Record that the mounts role accepted a share missing its path
+      ansible.builtin.set_fact:
+        mounts_no_path_rejected: false
+        mounts_no_path_failed_task: ""
+        mounts_no_path_error: ""
+  rescue:
+    - name: Record that the mounts role rejected a share missing its path
+      ansible.builtin.set_fact:
+        mounts_no_path_rejected: true
+        mounts_no_path_failed_task: "{{ ansible_failed_task.name }}"
+        mounts_no_path_error: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: The mounts role's missing-path message names the share by index and never its remote
+  ansible.builtin.assert:
+    that:
+      - mounts_no_path_rejected | default(false) | bool
+      - mounts_no_path_failed_task | default('') == "Check that every share has its required keys"
+      - "'mounts_shares[0]' in (mounts_no_path_error | default(''))"
+      - "'has no path' in (mounts_no_path_error | default(''))"
+      - "'//192.0.2.10/no-path-share' not in (mounts_no_path_error | default(''))"
+      - "'no-path-share' not in (mounts_no_path_error | default(''))"
+    fail_msg: >-
+      the mounts role must label a share missing path by its index (mounts_shares[0]) and never show its remote
+      value; failed task: {{ mounts_no_path_failed_task | default('') }}, error:
+      {{ mounts_no_path_error | default('') }}

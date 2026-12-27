@@ -57,8 +57,13 @@ with a root-only credentials file, and the units are what the `docker` role (#10
   or chmodded, since once its automount is active a change on the path would reach the share.
 - Built: the role refuses, besides a missing ownership key, a malformed `remote`, `path`, `uid`, `gid` or mode
   (modes are quoted four-digit strings), two shares on one path, and an option it writes itself or one that
-  would put a credential in the world-readable unit (`username=`, `password=`). A share removed from
+  would put a credential in the world-readable unit: any key that starts with `pass`, `cred` or `user`, in
+  any case (`username=`, `password2=`), showing only the key, never its value. A share without a path is
+  named by its index (`mounts_shares[0]`), never by its `remote`, which is real data. A share removed from
   `mounts_shares` keeps its unit files: removing them is the maintainer's.
+- Built (issue #58): every share's `Options=` also holds `nosuid` and `nodev` (defence in depth; `suid` and
+  `dev` are refused as options), and the mount-point check runs with the other checks, before `cifs-utils` is
+  installed or the credentials file written. With `mounts_shares` empty the role manages nothing.
 - Built: the maintainer encrypts `mounts_shares` (its `remote` values are real data, so the whole list),
   `mounts_smb_username` and `mounts_smb_password` in `inventories/home/host_vars/homeserver/secrets.sops.yaml`;
   the example inventory holds made-up values.

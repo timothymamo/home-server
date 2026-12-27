@@ -337,7 +337,8 @@ install_sops() {
 # The temporary file has a fixed name, age.key.tmp, and age-keygen creates it itself (it refuses an output file
 # that exists, so mktemp could not create it first). Only root can create a file there: /etc/home-server is
 # root's with mode 0700 (check_age_key, install -d), so the name needs no randomness, and a leftover of a run cut
-# short (the host lost power) is this script's own and is removed before age-keygen runs. It is in the same
+# short (the host lost power) is this script's own and is removed before age-keygen runs, or, when the power went
+# between ln and its removal (age.key is there), by the next run's first step. It is in the same
 # folder as age.key, so putting it in place is a link on the same file system: ln, which fails when age.key
 # exists, so a key is never overwritten (mv -n would skip without failing on some coreutils), and then the
 # temporary name is removed. Whatever stops the script before that (age-keygen failed after writing part of a
@@ -352,6 +353,9 @@ remove_age_key_tmp() {
 }
 generate_age_key() {
   if [ -e "${age_key}" ] || [ -L "${age_key}" ]; then
+    # A power loss between ln and rm leaves age.key.tmp as a second name for the key: removed here, in the
+    # root-only folder, so no extra copy of the identity stays behind.
+    rm -f -- "${age_key_new}"
     say "${age_key} is there: checked (root, mode 0400) and left as it is"
     return 0
   fi
@@ -359,6 +363,7 @@ generate_age_key() {
   age_key_tmp="${age_key_new}"
   trap remove_age_key_tmp EXIT
   remove_age_key_tmp
+  # age 1.4 or later would make a post-quantum key here, which the values check refuses: then add -pq=false.
   if ! age-keygen -o "${age_key_tmp}" </dev/null; then
     die "age-keygen failed: what it wrote was removed and ${age_key} was not created; run this again"
   fi

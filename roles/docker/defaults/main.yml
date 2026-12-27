@@ -14,7 +14,7 @@ docker_compose_version: "5.8.1"
 
 # containerd (containerd.io), which docker-ce depends on, from the same repository.
 # renovate: datasource=github-releases depName=containerd/containerd extractVersion=^v(?<version>.+)$
-docker_containerd_version: "2.4.3"
+docker_containerd_version: "2.4.4"
 
 # Docker's apt repository and the release it serves the packages for: Debian 13, trixie.
 docker_apt_repo_url: https://download.docker.com/linux/debian

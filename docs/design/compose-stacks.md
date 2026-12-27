@@ -131,11 +131,16 @@ plan now mounts so the backup holds it (a gap found with the
 
 Deployment: the role checks every variable (with `compose_stacks_deploy` on, the shared networks and
 `compose_stacks_media_net_subnet` included), and that `PLEX_TRANSCODE_DIR` and its parent are no symlink, before
-it changes anything; only the check that an existing pinned network has its subnet waits for Docker. It creates `${APPDATA}` (root, the appdata group, `0750`) and `/opt/home-server/stacks`
+it changes anything; so, with `compose_stacks_deploy` on, does the check that reads the shared networks from
+Docker and fails when an existing one is not the network asked for or not on its pinned subnet (the message
+names the network, never a subnet). It creates `${APPDATA}` (root, the appdata group, `0750`) and `/opt/home-server/stacks`
 (root, `0755`); for each enabled stack, in order, it copies the folder verbatim (`copy`, never `template`; files
 root `0644`, folders `0755`, so a script a service runs is started through its interpreter), renders `.env`
 (root, `0600`: `PUID`, `PGID` and `APPDATA` from the role, then `compose_stacks_env.<stack>`, a value that needs
-quoting single-quoted so Compose reads it literally) and the stack's secret files, all in `no_log` tasks; it
+quoting single-quoted so Compose reads it literally; a key starting with `COMPOSE_` or `DOCKER_` is refused, as
+Compose may read such a variable from the project's `.env` to choose its files, project or daemon, with one
+exception, the allowlist's `DOCKER_SOCKET`; so a client's socket proxy address is `SOCKET_PROXY_HOST`, which the
+stack maps to its container's `DOCKER_HOST`) and the stack's secret files, all in `no_log` tasks; it
 creates the writable folder; then, with `compose_stacks_deploy` on, it creates the shared networks and runs
 `community.docker.docker_compose_v2` with `state: present`, `remove_orphans: true` and `pull: missing`
 (`recreate: always` when a copied or secret file of the stack changed, which Compose does not see). It

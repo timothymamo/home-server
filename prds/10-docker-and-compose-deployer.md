@@ -88,12 +88,23 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
   Python library the host's venv (`bootstrap/requirements-host.txt`) lacks (PyYAML only with `definition`,
   which the role does not use). The shared networks are made with `docker network inspect` and
   `docker network create` (`ansible.builtin.command`), not `docker_network`, which needs Python's `requests`.
-  A pinned network (`media-net`) that already exists with another subnet fails the run with a message naming
-  both: Docker cannot change a subnet in place, so the maintainer removes the network by hand.
+  The networks are read (`roles/compose_stacks/tasks/networks.yml`) right after the variable checks, before
+  anything changes; `deploy.yml` creates the missing ones once the files are written. A pinned network
+  (`media-net`) that already exists with another subnet, or a network `docker network inspect` found by its id
+  under another name, fails the run with a message naming the network but no subnet (the pinned one is real
+  data; the create task is `no_log` for the same reason): Docker cannot change a subnet in place, so the
+  maintainer removes the network by hand.
+- `.env` keys starting with `COMPOSE_` or `DOCKER_` are reserved: the role refuses them, with one exception,
+  `DOCKER_SOCKET`, the [host-path allowlist](../docs/design/compose-stacks.md#host-path-allowlist)'s variable,
+  which is no Docker CLI variable. Why: Compose reads its own `COMPOSE_*` settings from the project's `.env`, and
+  may read Docker client variables such as `DOCKER_HOST` or `DOCKER_TLS_VERIFY` from it when it picks its
+  daemon, so such a key could point the host's Compose at another daemon; refusing them is the safe side. A
+  socket proxy's client therefore finds the proxy through `SOCKET_PROXY_HOST` in `.env`, which the stack maps
+  to the variable its container reads (`environment: DOCKER_HOST: ${SOCKET_PROXY_HOST}`; #11, #12).
 - Renovate moves the `docker` role's three pins through the "annotated versions" custom manager of
   `.github/renovate.json5`, which reads `roles/*/defaults/main.yml` with an optional `extractVersion=`.
-  Its datasources are upstream's tags (`docker/cli` for `docker-ce`, `docker/compose` for
-  `docker-compose-plugin`, `containerd/containerd` for `containerd.io`), while the role installs Docker's apt
+  Its datasources are upstream's (`docker/cli`'s tags for `docker-ce`, `docker/compose`'s releases for
+  `docker-compose-plugin`, `containerd/containerd`'s releases for `containerd.io`), while the role installs Docker's apt
   repository's build: a bump can name a version the repository does not serve yet (containerd.io lags or skips
   upstream releases most). The three move in one PR ("Docker Engine") whose note asks the maintainer to check
   the repository's `Packages` index first. Follow-up if that proves noisy: a datasource reading the apt

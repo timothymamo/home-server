@@ -23,6 +23,8 @@
       - /opt/bootstrap-test/results/key-rerun/rc
       - /opt/bootstrap-test/results/key-rerun/out
       - /opt/bootstrap-test/results/key-rerun/age.key
+      - /opt/bootstrap-test/results/key-rerun/age-key-tmp.exists
+      - /opt/bootstrap-test/results/key-rerun/etc-home-server.entries
       - /opt/bootstrap-test/results/key-rerun/systemd-run.log
       - /opt/bootstrap-test/results/key-rerun/ansible-pull.log
       - /opt/bootstrap-test/results/key-rerun-no-comment/rc
@@ -328,13 +330,22 @@
           - verify_bootstrap_files['/opt/bootstrap-test/results/key-rerun/systemd-run.log'] | trim == ''
           - verify_bootstrap_files['/opt/bootstrap-test/results/key-rerun/ansible-pull.log'] | trim == ''
           - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/key-rerun/age-key-tmp.exists']
+            | trim == 'False'
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/key-rerun/etc-home-server.entries']
+            | trim).splitlines()[-1] == 'end'
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/key-rerun/etc-home-server.entries']
+            | trim).splitlines()[:-1] == ['/etc/home-server/age.key', '/etc/home-server/pull.env']
+          - >-
             verify_bootstrap_files['/opt/bootstrap-test/results/key-rerun/age.key']
             == "# created: 2000-01-01T00:00:00Z\n# public key: age1examplepublickeyexample\n"
                ~ "AGE-SECRET-KEY-PLACEHOLDER\n"
         fail_msg: >-
-          a second first-step run with an existing valid age identity must print the key's public key and the
-          step-6 reminder (back up to 1Password, register it in .sops.yaml, then run --pull), never the
-          private key, and keep the key's content as it was seeded
+          a second first-step run with an existing valid age identity must remove any leftover age.key.tmp,
+          print the key's public key and the step-6 reminder (back up to 1Password, register it in
+          .sops.yaml, then run --pull), never the private key, and keep the key's content as it was seeded
 
     - name: >-
         The generated age key was written by age-keygen to a temporary file under /etc/home-server

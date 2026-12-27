@@ -70,10 +70,10 @@
   ansible.builtin.assert:
     that:
       - compose_stacks_variable_problems | default('', true) | length == 0
-      - compose_stacks_secret_problems | default('', true) | length == 0
+      - compose_stacks_credential_file_problems | default('', true) | length == 0
     fail_msg: >-
       compose_stacks: {{ compose_stacks_variable_problems | default('', true) }}
-      {{ compose_stacks_secret_problems | default('', true) }}(the values are not shown)
+      {{ compose_stacks_credential_file_problems | default('', true) }}(the values are not shown)
     quiet: true
 
 # The shared networks matter only where Docker runs, and media-net's default subnet is

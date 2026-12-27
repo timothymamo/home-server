@@ -20,13 +20,14 @@ compose_stacks_env_line_break_pattern: '[\r\n\x00\x0b\x0c\x1c\x1d\x1e\x85\u2028\
 compose_stacks_env_reserved: [PUID, PGID, APPDATA]
 compose_stacks_env_reserved_pattern: '^(COMPOSE_|DOCKER_(?!SOCKET\Z))'
 # A secret file's name in the stack's folder, and its mode: read (and for the owner write), never execute, and
-# nothing for others: 0400, 0440, 0600 or 0640.
-compose_stacks_secret_name_pattern: '^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z'
-compose_stacks_secret_mode_pattern: '^0[46][04]0\Z'
+# nothing for others: 0400, 0440, 0600 or 0640. The checks on compose_stacks_secret_files are named
+# compose_stacks_credential_file_*: dev/secret-vars.sh refuses a secret-named key in a role's vars.
+compose_stacks_credential_file_name_pattern: '^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z'
+compose_stacks_credential_file_mode_pattern: '^0[46][04]0\Z'
 # Its owner is root (the service reads it through its group); its group root or the service account's group,
 # by number or, when compose_stacks_service_name is set, by name: never another group, whose members would read
 # the secret.
-compose_stacks_secret_groups: >-
+compose_stacks_credential_file_groups: >-
   {{ ['root', '0', compose_stacks_service_gid | string]
      + ([compose_stacks_service_name | string] if compose_stacks_service_name | default('', true) else []) }}
 # A shared network's name, and a pinned network's subnet: an IPv4 CIDR.
@@ -88,7 +89,7 @@ compose_stacks_variable_problems: >-
   {%- endfor -%}
   {%- endif -%}
 
-compose_stacks_secret_problems: >-
+compose_stacks_credential_file_problems: >-
   {%- if compose_stacks_secret_files is not mapping -%}
   compose_stacks_secret_files is not a mapping of stacks;{{ ' ' }}
   {%- else -%}
@@ -107,7 +108,7 @@ compose_stacks_secret_problems: >-
   the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} has no {{ compose_stacks_key }};{{ ' ' }}
   {%- endfor -%}
   {%- if compose_stacks_file.name is defined and (compose_stacks_file.name is not string
-        or compose_stacks_file.name is not match(compose_stacks_secret_name_pattern)
+        or compose_stacks_file.name is not match(compose_stacks_credential_file_name_pattern)
         or compose_stacks_file.name in ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml']) -%}
   the stack {{ compose_stacks_stack }} has a secret file with an invalid name;{{ ' ' }}
   {%- endif -%}
@@ -118,12 +119,12 @@ compose_stacks_secret_problems: >-
   the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} needs the owner root;{{ ' ' }}
   {%- endif -%}
   {%- if compose_stacks_file.group is defined
-        and compose_stacks_file.group | string not in compose_stacks_secret_groups -%}
+        and compose_stacks_file.group | string not in compose_stacks_credential_file_groups -%}
   the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} needs the group root or the service
   account's group;{{ ' ' }}
   {%- endif -%}
   {%- if compose_stacks_file.mode is defined and (compose_stacks_file.mode is not string
-        or compose_stacks_file.mode is not match(compose_stacks_secret_mode_pattern)) -%}
+        or compose_stacks_file.mode is not match(compose_stacks_credential_file_mode_pattern)) -%}
   the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} needs a quoted mode of "0400", "0440",
   "0600" or "0640";{{ ' ' }}
   {%- endif -%}

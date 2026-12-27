@@ -131,6 +131,7 @@
       groupName: 'host collections',
       prBodyNotes: [
         '**Before merging:** the commit in `requirements.yml` must be the one the new tag names (`git ls-remote https://github.com/<owner>/<repo> refs/tags/<tag>^{}`), and its comment must name that tag. Read the collection\'s changelog for the release: it runs as root on the host on every `ansible-pull` run.',
+        '**Refuse a commit-only change.** If this PR changes the commit in `requirements.yml` but not the tag in its `# renovate:` comment, upstream moved an existing tag to another commit: close the PR without merging and find out from the upstream project why the tag moved.',
       ],
     },
     {

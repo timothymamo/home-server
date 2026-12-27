@@ -99,8 +99,9 @@ services:
       - no-new-privileges:true
     command:
       - -loglevel=info
-      # Every address of the container, on docker-api alone; allowfrom admits Traefik only.
-      - -listenip=::
+      # Every IPv4 address of the container, on docker-api alone (an IPv4-only network); allowfrom admits
+      # Traefik only.
+      - -listenip=0.0.0.0
       - -proxyport=2375
       - -allowfrom=web
       - '-allowGET=(/v1\.[0-9]+)?/(_ping|version|info|events|networks|networks/[a-zA-Z0-9][a-zA-Z0-9_.-]*|containers/json|containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/json)'
@@ -191,7 +192,7 @@ services:
     environment:
       TZ: ${TZ}
       # fail2ban, on the host network, calls back to the UI through the loopback port published below.
-      CALLBACK_URL: http://[::1]:8095
+      CALLBACK_URL: http://127.0.0.1:8095
     volumes:
       - ${APPDATA}/fail2ban-ui:/config
       # fail2ban's live configuration, so the UI manages its jails and its callback action.
@@ -200,10 +201,10 @@ services:
       # The same logs as fail2ban, for the UI's log path tests.
       - ${APPDATA}/traefik-logs:/var/log/traefik:ro
       - ${AUTH_LOG}:/var/log/auth.log:ro
-    # Loopback only: the host's IPv6 loopback address, written so the file holds no IPv4 address literal.
+    # Loopback only (D6): the host's IPv4 loopback, where fail2ban's callback reaches it.
     ports:
       - target: 8080
-        host_ip: "::1"
+        host_ip: 127.0.0.1
         published: "8095"
         protocol: tcp
     networks:

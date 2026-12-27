@@ -127,6 +127,11 @@
     - name: Check the dotfiles role refuses a dotfiles_user with a uid below 1000
       ansible.builtin.include_tasks: tasks/low_uid_user_case.yml
 
+    # --- #53 item 4: a uid at or above Debian's UID_MAX (60000), e.g. nobody (65534), is refused and named;
+    # a uid just below it (59999) is accepted (uid 1000 is accepted by the main play above). ---
+    - name: Check the dotfiles role's uid range upper bound
+      ansible.builtin.include_tasks: tasks/high_uid_user_case.yml
+
     # --- Item 10: malformed plugin and alias entries fail at the validation check with its own fail_msg naming
     # the variable, never an undefined-attribute error. ---
     - name: Check the dotfiles role refuses malformed dotfiles_vim_plugins entries
@@ -222,7 +227,7 @@
 
 # The second victim's .config and .vim are real folders and .vim/vim-plug is absent, so the role reaches the
 # vim-plug checkout and then its copy task that writes ~/.vim/autoload/plug.vim, a symlink to a root-owned canary
-# file. The copy must replace or refuse that link without following it into the canary; an empty plugin list keeps
+# file. The copy must replace that link without following it into the canary; an empty plugin list keeps
 # the run short. The outcome is recorded here, so the idempotence step still sees no change, and verify.yml checks
 # the root-owned canary file and the plug.vim path directly.
 - name: Attempt to write through a symlinked plug.vim planted in the second victim's home
@@ -259,20 +264,18 @@
         follow: false
       register: dotfiles_victim_file_stat
 
-    - name: The dotfiles role reaches the plug.vim copy task and refuses or replaces the planted symlink
+    # Only the replacement: a copy that followed the link and hit the canary's permissions would also fail at
+    # the copy task, so a failure there proves nothing about the link.
+    - name: The dotfiles role replaces the planted plug.vim symlink with a regular file
       ansible.builtin.assert:
         that:
-          - >-
-            (dotfiles_victim_file_rejected | bool
-             and dotfiles_victim_file_failed_task
-                 == "Install vim-plug's plug.vim from its checkout")
-            or (not (dotfiles_victim_file_rejected | bool)
-                and dotfiles_victim_file_stat.stat.exists
-                and dotfiles_victim_file_stat.stat.isreg
-                and not dotfiles_victim_file_stat.stat.islnk)
+          - not (dotfiles_victim_file_rejected | bool)
+          - dotfiles_victim_file_stat.stat.exists
+          - dotfiles_victim_file_stat.stat.isreg
+          - not dotfiles_victim_file_stat.stat.islnk
         fail_msg: >-
-          the dotfiles role must reach "Install vim-plug's plug.vim from its checkout" and either refuse the
-          planted symlink there or replace it with a regular file owned by the user, not fail at the vim-plug
-          git checkout; failed task: {{ dotfiles_victim_file_failed_task | default('') }}, error:
+          the dotfiles role must replace the planted plug.vim symlink with a regular file at "Install vim-plug's
+          plug.vim from its checkout", never follow it or fail; failed task:
+          {{ dotfiles_victim_file_failed_task | default('') }}, error:
           {{ dotfiles_victim_file_error | default('') }}, stat:
           {{ dotfiles_victim_file_stat.stat | default({}) }}

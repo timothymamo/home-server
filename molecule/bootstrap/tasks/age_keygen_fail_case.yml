@@ -1,0 +1,220 @@
+---
+# One age-keygen failure case for bootstrap.sh's first step: a stub age-keygen writes part of a key to -o and
+# exits non-zero, so the script must leave no /etc/home-server/age.key behind; a following run with the normal
+# stub (a full key) must generate the complete identity.
+- name: Clean the age-keygen failure case's home-server paths
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/home-server
+    - /var/lib/home-server
+    - /opt/home-server
+    - /run/home-server
+    - /usr/local/bin/sops
+  changed_when: false
+
+- name: Create the age-keygen failure case's results directory
+  ansible.builtin.file:
+    path: "{{ bootstrap_results_dir }}/age-keygen-failure"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  changed_when: false
+
+- name: Clear the stub's logs before the failing age-keygen run
+  ansible.builtin.copy:
+    content: ""
+    dest: "{{ bootstrap_log_dir }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - cmd.log
+    - systemd-run.log
+    - systemd-run.marker
+    - ansible-pull.log
+  changed_when: false
+
+- name: Run the bootstrap script's first step with a failing age-keygen
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ bootstrap_test_dir }}/bootstrap.sh"
+  environment:
+    PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+    BOOTSTRAP_TEST_FAIL_AGE_KEYGEN: "1"
+  register: bootstrap_age_keygen_fail_run
+  changed_when: false
+  failed_when: false
+
+- name: Stat the age key after the failing age-keygen run
+  ansible.builtin.stat:
+    path: /etc/home-server/age.key
+  register: bootstrap_age_keygen_fail_after
+
+- name: List the entries directly under /etc/home-server after the failing age-keygen run
+  ansible.builtin.find:
+    paths: /etc/home-server
+    recurse: false
+    file_type: any
+    hidden: true
+    patterns:
+      - "*"
+  register: bootstrap_age_keygen_fail_entries
+
+- name: Save the entries directly under /etc/home-server after the failing age-keygen run
+  ansible.builtin.copy:
+    content: |
+      {% for path in bootstrap_age_keygen_fail_entries.files | map(attribute='path')
+         | reject('equalto', '/etc/home-server') | sort %}{{ path }}
+      {% endfor %}end
+    dest: "{{ bootstrap_results_dir }}/age-keygen-failure/etc-home-server.entries"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Save the failing age-keygen run's exit code
+  ansible.builtin.copy:
+    content: "{{ bootstrap_age_keygen_fail_run.rc }}"
+    dest: "{{ bootstrap_results_dir }}/age-keygen-failure/rc"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Save the failing age-keygen run's output
+  ansible.builtin.copy:
+    content: "{{ (bootstrap_age_keygen_fail_run.stdout ~ bootstrap_age_keygen_fail_run.stderr) | trim }}"
+    dest: "{{ bootstrap_results_dir }}/age-keygen-failure/out"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Save whether the failing age-keygen run left an age key
+  ansible.builtin.copy:
+    content: "{{ bootstrap_age_keygen_fail_after.stat.exists }}"
+    dest: "{{ bootstrap_results_dir }}/age-keygen-failure/age-key.exists"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Snapshot the failing age-keygen run's stub logs
+  ansible.builtin.slurp:
+    src: "{{ bootstrap_log_dir }}/{{ item }}"
+  loop:
+    - cmd.log
+    - systemd-run.log
+    - ansible-pull.log
+  register: bootstrap_age_keygen_fail_log_snapshots
+  changed_when: false
+
+- name: Save the failing age-keygen run's stub logs
+  ansible.builtin.copy:
+    content: "{{ item.content | b64decode }}"
+    dest: "{{ bootstrap_results_dir }}/age-keygen-failure/{{ item.item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ bootstrap_age_keygen_fail_log_snapshots.results }}"
+
+- name: Create the configuration directory for the age-keygen failure case's next run
+  ansible.builtin.file:
+    path: /etc/home-server
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  changed_when: false
+
+- name: Clear the stub's logs before the next age-keygen run
+  ansible.builtin.copy:
+    content: ""
+    dest: "{{ bootstrap_log_dir }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - cmd.log
+    - systemd-run.log
+    - systemd-run.marker
+    - ansible-pull.log
+  changed_when: false
+
+- name: Run the bootstrap script's first step again after the failed age-keygen
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ bootstrap_test_dir }}/bootstrap.sh"
+  environment:
+    PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+  register: bootstrap_age_keygen_next_run
+  changed_when: false
+  failed_when: false
+
+- name: Stat the age key after the next age-keygen run
+  ansible.builtin.stat:
+    path: /etc/home-server/age.key
+  register: bootstrap_age_keygen_next_stat
+
+- name: Save the next age-keygen run's exit code
+  ansible.builtin.copy:
+    content: "{{ bootstrap_age_keygen_next_run.rc }}"
+    dest: "{{ bootstrap_results_dir }}/age-keygen-failure/next-rc"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Save the next age-keygen run's output
+  ansible.builtin.copy:
+    content: "{{ (bootstrap_age_keygen_next_run.stdout ~ bootstrap_age_keygen_next_run.stderr) | trim }}"
+    dest: "{{ bootstrap_results_dir }}/age-keygen-failure/next-out"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Save the next age-keygen run's age key stat
+  ansible.builtin.copy:
+    content: >-
+      {{ bootstrap_age_keygen_next_stat.stat.exists }}
+      {{ bootstrap_age_keygen_next_stat.stat.isreg | default(false) }}
+      {{ bootstrap_age_keygen_next_stat.stat.uid | default(-1) }}
+      {{ bootstrap_age_keygen_next_stat.stat.gid | default(-1) }}
+      {{ bootstrap_age_keygen_next_stat.stat.mode | default('') }}
+    dest: "{{ bootstrap_results_dir }}/age-keygen-failure/next-age-key.stat"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Slurp the next age-keygen run's age key
+  ansible.builtin.slurp:
+    src: /etc/home-server/age.key
+  register: bootstrap_age_keygen_next_key
+  changed_when: false
+
+- name: Save the next age-keygen run's age key
+  ansible.builtin.copy:
+    content: "{{ bootstrap_age_keygen_next_key.content | b64decode }}"
+    dest: "{{ bootstrap_results_dir }}/age-keygen-failure/next-age.key"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Snapshot the next age-keygen run's stub logs
+  ansible.builtin.slurp:
+    src: "{{ bootstrap_log_dir }}/{{ item }}"
+  loop:
+    - cmd.log
+    - systemd-run.log
+    - ansible-pull.log
+  register: bootstrap_age_keygen_next_log_snapshots
+  changed_when: false
+
+- name: Save the next age-keygen run's stub logs
+  ansible.builtin.copy:
+    content: "{{ item.content | b64decode }}"
+    dest: "{{ bootstrap_results_dir }}/age-keygen-failure/next-{{ item.item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ bootstrap_age_keygen_next_log_snapshots.results }}"

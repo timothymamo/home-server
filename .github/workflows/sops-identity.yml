@@ -2,10 +2,12 @@ name: Encrypted files author
 
 # The secrets backend's second check (prds/8-secrets-backend.md, CI acceptance criteria): a pull request that
 # changes .sops.yaml or an encrypted file (a rename and a deletion count) fails unless the maintainer opened it
-# and signed every commit of it that touches one, with one narrow exception for a merge GitHub made for the
-# maintainer that brings a parent's version in unchanged. A pull request that touches none passes.
-# .github/scripts/sops-identity.sh holds the rules. The job "Encrypted files author (base)" is a required status
-# check on main.
+# and signed every commit of it that introduces encrypted content of its own, and every other commit of it that
+# changes an encrypted file is the maintainer's and signed too, but for a clean merge (the base tip's version,
+# a forward merge of main, or one side's version taken unchanged over a side that left the file as every merge
+# base had it): so neither a rollback nor a replay of a superseded value gets through. A pull request that
+# changes none passes. .github/scripts/sops-identity.sh holds the rules, and its header the full statement and
+# the reasons. The job "Encrypted files author (base)" is a required status check on main.
 #
 # pull_request_target, never pull_request: GitHub reads this workflow from the base branch, never from the pull
 # request, so for every pull request into main the job's steps and the script that runs come from main. A pull
@@ -65,4 +67,6 @@ jobs:
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # The base branch's name: the checkout made its local branch, the base tip the script compares with.
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: .github/scripts/sops-identity.sh

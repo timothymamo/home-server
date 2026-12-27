@@ -21,13 +21,16 @@ help: ## Show this help
 # shellcheck --norc on every shell script git tracks (dev/shellcheck.sh), actionlint on .github/workflows with the
 # path of that shellcheck for their run: scripts (dev/actionlint.sh), and gitleaks on the git history
 # (dev/gitleaks.sh). actionlint and gitleaks are pinned releases the scripts fetch and check by SHA-256 on first
-# use. It attempts every one and fails at the end if any of them failed.
+# use. dev/secret-vars.sh refuses a secret-named variable set outside role defaults, inventories/example/ and the
+# encrypted files, where it could override a decrypted value. It attempts every one and fails at the end if any
+# of them failed.
 .PHONY: lint-core
-lint-core: ## shellcheck, actionlint and gitleaks, whatever the language
+lint-core: ## shellcheck, actionlint, gitleaks and the secret-named variables lint
 	@failed=""; \
 	dev/shellcheck.sh || failed="$$failed shellcheck"; \
 	dev/actionlint.sh || failed="$$failed actionlint"; \
 	dev/gitleaks.sh || failed="$$failed gitleaks"; \
+	dev/secret-vars.sh || failed="$$failed secret-vars"; \
 	if [ -n "$$failed" ]; then echo "lint-core: failed for:$$failed" >&2; exit 1; fi
 
 # Empty unless the pack adds prerequisites to it (check-extra: <target> ..., no recipe): the checks a language

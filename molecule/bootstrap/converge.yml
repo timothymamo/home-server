@@ -126,6 +126,30 @@
       - name: sops-directory
         kind: directory
         bad_checksum: false
+      - name: sops-symlink
+        kind: symlink
+        bad_checksum: false
+      - name: sops-existing-owner
+        kind: file
+        owner: "65534"
+        group: "65534"
+        mode: "0755"
+        bad_checksum: false
+      - name: sops-existing-mode
+        kind: file
+        owner: root
+        group: root
+        mode: "0644"
+        bad_checksum: false
+    bootstrap_config_dir_pull_env_cases:
+      - name: config-dir-mode-with-pull-env
+        run: step
+        dir_owner: root
+        dir_mode: "0755"
+      - name: config-dir-owner-with-pull-env
+        run: pull
+        dir_owner: "65534"
+        dir_mode: "0700"
     bootstrap_invalid_key_cases:
       - name: key-mode
         kind: file
@@ -686,6 +710,27 @@
           {{ (bootstrap_nokey_age_content.content | b64decode)
              if (bootstrap_nokey_age_content.content is defined) else '' }}
         dest: "{{ bootstrap_results_dir }}/no-key/age.key"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: List the entries directly under /etc/home-server after the no-key run
+      ansible.builtin.find:
+        paths: /etc/home-server
+        recurse: false
+        file_type: any
+        hidden: true
+        patterns:
+          - "*"
+      register: bootstrap_nokey_entries
+
+    - name: Save the entries directly under /etc/home-server after the no-key run
+      ansible.builtin.copy:
+        content: |
+          {% for path in bootstrap_nokey_entries.files | map(attribute='path')
+             | reject('equalto', '/etc/home-server') | sort %}{{ path }}
+          {% endfor %}end
+        dest: "{{ bootstrap_results_dir }}/no-key/etc-home-server.entries"
         owner: root
         group: root
         mode: "0644"
@@ -1675,6 +1720,25 @@
       loop_control:
         loop_var: bootstrap_invalid_key_case
         label: "{{ bootstrap_invalid_key_case.name }}"
+
+    # --- A wrong /etc/home-server with a pull.env present: the folder's message comes before reading pull.env,
+    # in the first step and in --pull. ---
+    - name: Run each configuration-directory pull.env case
+      ansible.builtin.include_tasks: tasks/config_dir_pull_env_case.yml
+      loop: "{{ bootstrap_config_dir_pull_env_cases }}"
+      loop_control:
+        loop_var: bootstrap_config_dir_pull_env_case
+        label: "{{ bootstrap_config_dir_pull_env_case.name }}"
+
+    # --- A repeated first step with a valid key lacking the # public key: comment derives the public key with
+    # age-keygen -y. ---
+    - name: Check a repeated first step derives a public key absent its comment line
+      ansible.builtin.include_tasks: tasks/key_rerun_no_comment_case.yml
+
+    # --- An age-keygen that fails after writing part of a key leaves no age.key, and the next run generates a
+    # full identity. ---
+    - name: Check a failed age-keygen leaves no partial age key behind
+      ansible.builtin.include_tasks: tasks/age_keygen_fail_case.yml
 
     - name: Leave /usr/local/bin/sops absent so the next converge starts as a fresh container
       ansible.builtin.file:

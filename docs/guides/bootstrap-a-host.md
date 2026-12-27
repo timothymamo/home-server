@@ -112,15 +112,20 @@ came with [#5](../../prds/5-bootstrap-and-ansible-pull.md), and its key step (st
      overwrites the key.
    - If `/usr/local/bin/sops` is there, it must be a regular file, not a folder or a symlink (a symlink is
      refused whatever it points at): move it out of the way. A regular file that does not match the pinned
-     SHA-256 is replaced by the pinned release (step 3).
+     SHA-256, or is not owned by root with mode `0755`, is reinstalled from the pinned release (step 3).
 
    Then:
-   - If there is no `/etc/home-server/age.key` (a new host), it generates the host's age identity there with
-     `age-keygen -o /etc/home-server/age.key` under `umask 077`, makes it root's with mode `0400`, and prints
-     its **public** key (`age1...`), which you need in step 6. It is an X25519 identity: Debian 13's `age`
+   - If there is no `/etc/home-server/age.key` (a new host), it generates the host's age identity with
+     `age-keygen` under `umask 077` into a temporary file beside it, `/etc/home-server/age.key.tmp` (a
+     leftover of a run cut short is removed first), makes that root's with mode `0400`, and only then moves
+     it into place with `ln`, which fails rather than overwrite a key at `age.key`, and removes the temporary
+     name. When any of that fails, it removes the temporary file and stops, so `age.key` is never a partial
+     key and nothing is left behind. It then prints the key's
+     **public** key (`age1...`), which you need in step 6. It is an X25519 identity: Debian 13's `age`
      cannot generate a post-quantum one ([PRD #8](../../prds/8-secrets-backend.md#decisions-and-open-questions)).
-   - If the key is there and valid, it keeps it and prints its public key again, from the key file's
-     `# public key:` comment line (never the key itself), with a reminder of step 6: a run that stopped part
+   - If the key is there and valid, it keeps it and prints its public key again, derived with
+     `age-keygen -y` (never the key itself; a copy restored on a reinstall may lack the `# public key:`
+     comment line), with a reminder of step 6: a run that stopped part
      way, after it generated the key, can lose the first run's output, and the key it keeps is the one to back
      up and register. A reinstall whose key is already a recipient skips step 6.
 5. It writes `/etc/home-server/pull.env` (`HOME_SERVER_REPO`, and `HOME_SERVER_REF=main` and

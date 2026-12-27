@@ -214,6 +214,16 @@ if [ "${name}" = "age-keygen" ]; then
     printf '%s\n' 'age1examplepublickeyexample'
     exit 0
   fi
+  if [ "${BOOTSTRAP_TEST_FAIL_AGE_KEYGEN:-0}" = "1" ]; then
+    if [ -n "${out}" ]; then
+      {
+        printf '%s\n' '# created: 2000-01-01T00:00:00Z'
+        printf '%s\n' 'AGE-SECRET-KEY-PARTIAL'
+      } > "${out}"
+    fi
+    printf '%s\n' 'age-keygen: simulated failure after writing part of the key' >&2
+    exit 1
+  fi
   if [ -n "${out}" ]; then
     {
       printf '%s\n' '# created: 2000-01-01T00:00:00Z'

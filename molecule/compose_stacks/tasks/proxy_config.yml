@@ -85,11 +85,11 @@
         {{ (verify_proxy_compose_json_base.stdout | from_json)
            if (verify_proxy_compose_json_base.rc | default(1) == 0
                and (verify_proxy_compose_json_base.stdout | default('') | trim | length > 0)) else {} }}
-      false: >-
+      'false': >-
         {{ (verify_proxy_compose_json_false.stdout | from_json)
            if (verify_proxy_compose_json_false.rc | default(1) == 0
                and (verify_proxy_compose_json_false.stdout | default('') | trim | length > 0)) else {} }}
-      true: >-
+      'true': >-
         {{ (verify_proxy_compose_json_true.stdout | from_json)
            if (verify_proxy_compose_json_true.rc | default(1) == 0
                and (verify_proxy_compose_json_true.stdout | default('') | trim | length > 0)) else {} }}
@@ -948,7 +948,7 @@
       - verify_proxy_dashboard_router.router.hosts | length > 0
       - >-
         verify_proxy_dashboard_router.router.hosts
-        | reject('match', '\\.' ~ (verify_proxy_env_map.HOME_DOMAIN | regex_escape) ~ '$')
+        | reject('search', '\\.' ~ (verify_proxy_env_map.HOME_DOMAIN | regex_escape) ~ '$')
         | list | length == 0
       - verify_proxy_dashboard_router.router.has_home_only | bool
       - not (verify_proxy_dashboard_router.router.has_authelia | bool)

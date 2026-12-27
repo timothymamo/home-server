@@ -14,8 +14,8 @@
   ansible.builtin.set_fact:
     verify_proxy_authelia_raw: >-
       {{ (verify_proxy_authelia_slurp.content | default('') | b64decode)
-         | regex_replace('\\{\\{', '@@TPL_OPEN@@')
-         | regex_replace('\\}\\}', '@@TPL_CLOSE@@') }}
+         | regex_replace('\{\{', '@@TPL_OPEN@@')
+         | regex_replace('\}\}', '@@TPL_CLOSE@@') }}
 
 - name: Parse the unrendered Authelia access policy as YAML
   ansible.builtin.set_fact:
@@ -151,7 +151,8 @@
       {%- for path, content in verify_proxy_fail2ban_files.items() -%}
       {%- set _ = parts.append(content) -%}
       {%- endfor -%}
-      {{ parts | join('\n') }}
+      {%- set combined = parts | join('\n') -%}
+      {{ combined }}
     verify_proxy_fail2ban_sections: >-
       {%- set sections = [] -%}
       {%- set ignored = ['Definition', 'INCLUDES', 'Init', 'DEFAULT', 'Description'] -%}
@@ -194,6 +195,6 @@
       chain, defect 14); found files {{ verify_proxy_fail2ban_files.keys() | list }}, sections
       {{ verify_proxy_fail2ban_sections }}, shebang
       {{ verify_proxy_fail2ban_files.values() | select('search', '(?m)^#!') | list | length }}, failregex
-      {{ verify_proxy_fail2ban_files.values() | select('search', '(?im)^\\s*failregex\\s*=') | list | length }},
+      {{ verify_proxy_fail2ban_files.values() | select('search', '(?im)^\s*failregex\s*=') | list | length }},
       DOCKER-USER/forward {{ verify_proxy_fail2ban_combined is search('(?i)DOCKER-USER|forward') }}, input
-      {{ verify_proxy_fail2ban_combined is search('(?i)\\binput\\b') }}
+      {{ verify_proxy_fail2ban_combined is search('(?i)\binput\b') }}

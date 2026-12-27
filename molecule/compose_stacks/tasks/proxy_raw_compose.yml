@@ -37,7 +37,7 @@
   ansible.builtin.set_fact:
     verify_all_stack_router_entrypoints: >-
       {%- set bad = [] -%}
-      {%- set router_count = {'value': 0} -%}
+      {%- set router_count = namespace(value=0) -%}
       {%- for path, content in verify_proxy_all_compose_raw.items() -%}
       {%- set parsed = content | from_yaml -%}
       {%- set services = parsed.get('services', {}) if parsed is mapping else {} -%}
@@ -82,7 +82,7 @@
       {%- endfor -%}
       {{ {'violations': bad, 'router_labels': router_count.value,
           'proxy_file_found': verify_proxy_all_compose_paths
-          | select('search', '/stacks/proxy/compose\\.yaml$') | list | length > 0} }}
+          | select('search', '/stacks/proxy/compose\.yaml$') | list | length > 0} }}
 
 - name: Every stack's routers name exactly one entrypoint, web or websecure
   ansible.builtin.assert:

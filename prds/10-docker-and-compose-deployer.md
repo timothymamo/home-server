@@ -88,11 +88,12 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
   Python library the host's venv (`bootstrap/requirements-host.txt`) lacks (PyYAML only with `definition`,
   which the role does not use). The shared networks are made with `docker network inspect` and
   `docker network create` (`ansible.builtin.command`), not `docker_network`, which needs Python's `requests`.
-  The networks are read (`roles/compose_stacks/tasks/networks.yml`) right after the variable checks, before
-  anything changes; `deploy.yml` creates the missing ones once the files are written. A pinned network
+  The networks are read (`roles/compose_stacks/tasks/networks.yml`) after the variable and symlink checks,
+  before anything changes; `deploy.yml` creates the missing ones once the files are written. A pinned network
   (`media-net`) that already exists with another subnet, or a network `docker network inspect` found by its id
   under another name, fails the run with a message naming the network but no subnet (the pinned one is real
-  data; the create task is `no_log` for the same reason): Docker cannot change a subnet in place, so the
+  data; the read and create tasks are `no_log` for the same reason, and the checks loop over network names
+  only, since `loop_control.label` does not keep a failed item's value out of the output): Docker cannot change a subnet in place, so the
   maintainer removes the network by hand.
 - `.env` keys starting with `COMPOSE_` or `DOCKER_` are reserved: the role refuses them, with one exception,
   `DOCKER_SOCKET`, the [host-path allowlist](../docs/design/compose-stacks.md#host-path-allowlist)'s variable,
@@ -116,7 +117,8 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
   service account's group (`compose_stacks_service_gid`, or by name `compose_stacks_service_name`, which
   `playbooks/services.yml` passes from `users_service_name`): another group's members would read the secret.
 - A `.env` value must be on one line: the role refuses one holding CR, LF, NUL, a vertical tab, a form feed,
-  NEL (U+0085) or the Unicode line and paragraph separators (U+2028, U+2029), which a reader may take for the
+  the file, group or record separator (U+001C to U+001E), NEL (U+0085) or the Unicode line and paragraph
+  separators (U+2028, U+2029), which a reader may take for the
   end of a line; a value that needs quoting may not hold a single quote or a backslash.
 - A pinned subnet (`compose_stacks_media_net_subnet`, a `subnet` of `compose_stacks_networks`) is a strict IPv4
   CIDR: octets 0 to 255, prefix 0 to 32, and its network's own address with no host bit set (`198.51.100.1/24`

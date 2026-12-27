@@ -132,7 +132,8 @@ plan now mounts so the backup holds it (a gap found with the
 
 Deployment: the role checks every variable (with `compose_stacks_deploy` on, the shared networks and
 `compose_stacks_media_net_subnet` included, each pinned subnet a strict IPv4 CIDR naming its network's own
-address; each `.env` value on one line, no CR, LF, NUL, vertical tab, form feed, NEL, U+2028 or U+2029; each
+address; each `.env` value on one line, no CR, LF, NUL, vertical tab, form feed, U+001C to U+001E, NEL, U+2028
+or U+2029; each
 secret file owned by root, its group root or the service account's), and that `PLEX_TRANSCODE_DIR` and its parent are no symlink, before
 it changes anything; so, with `compose_stacks_deploy` on, does the check that reads the shared networks from
 Docker and fails when an existing one is not the network asked for or not on its pinned subnet (the message

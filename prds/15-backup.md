@@ -88,8 +88,8 @@ that passed the checks by mistake cannot empty the share.
 - [x] Given a non-empty source and the restore marker present, then the script exits non-zero, logs that a
   restore is pending, and the destination is unchanged.
 - [x] Given `backup_quiesce` with services, then the script stops each listed service before `rsync` and
-  restarts it after, also when `rsync` fails, and never calls `start` (issue #70) (checked with a stub `docker` command on the `PATH` in the
-  container that records its calls).
+  restarts it after, also when `rsync` fails, and never calls `start` (issue #70) (checked with a stub
+  `docker` command on the `PATH` in the container that records its calls).
 - [x] Given the restore script run inside the container with the marker present, a source folder holding a
   file, a nested folder and a symlink to a file outside the destination, `backup_restore_owner` and
   `backup_restore_group` set to a test uid and gid, and one exception (`path: traefik`, owner `0`, group `0`),

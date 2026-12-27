@@ -55,9 +55,15 @@ die() {
 }
 
 # Reads backup.env: KEY=value lines (the value is the rest of the line, unquoted), empty lines and # comments.
-# Only the keys above are read, and a key already in the environment keeps the environment's value.
+# Only the keys above are read, and a key already in the environment keeps the environment's value: each such key
+# is logged by its name, never its value.
 load_config() {
   local line key value known
+  for key in "${config_keys[@]}"; do
+    if [ -n "${!key+set}" ]; then
+      log "${key} comes from the environment, not ${config_file}"
+    fi
+  done
   if [ ! -f "${config_file}" ]; then
     return 0
   fi
@@ -171,29 +177,39 @@ while IFS= read -r line || [ -n "${line}" ]; do
   exception_modes+=("${fields[3]}")
 done <"${BACKUP_RESTORE_EXCEPTIONS_FILE}"
 
-# The source and the target: folders, neither inside the other. The target is created when missing (on a
-# reinstall /srv/appdata does not exist yet), but never through a symlink.
+# The source and the target: folders, neither / and neither inside the other. The target is created when missing
+# (on a reinstall /srv/appdata does not exist yet), but never through a symlink, and only once these refusals
+# have passed on the path it will have (realpath -m), so a refused restore creates nothing. They run again on the
+# created target.
+check_source_and_target() {
+  if [ "${src}" = / ]; then
+    die "the source ${source_arg} is /"
+  fi
+  if [ "${target}" = / ]; then
+    die "the target is /"
+  fi
+  # Each side with its one trailing / (none doubled, so / itself would be inside everything).
+  case "${src%/}/" in "${target%/}/"*) die "the source ${src} is inside the target ${target}" ;; esac
+  case "${target%/}/" in "${src%/}/"*) die "the target ${target} is inside the source ${src}" ;; esac
+}
+
 if ! src="$(realpath -e -- "${source_arg}")" || [ ! -d "${src}" ]; then
   die "the source ${source_arg} is not a folder"
 fi
 if [ -L "${BACKUP_RESTORE_TARGET}" ]; then
   die "the target ${BACKUP_RESTORE_TARGET} is a symlink"
 fi
+if ! target="$(realpath -m -- "${BACKUP_RESTORE_TARGET}")"; then
+  die "the target ${BACKUP_RESTORE_TARGET} does not resolve"
+fi
+check_source_and_target
 if [ ! -e "${BACKUP_RESTORE_TARGET}" ]; then
   mkdir -m 0750 -- "${BACKUP_RESTORE_TARGET}"
 fi
 if ! target="$(realpath -e -- "${BACKUP_RESTORE_TARGET}")" || [ ! -d "${target}" ]; then
   die "the target ${BACKUP_RESTORE_TARGET} is not a folder"
 fi
-if [ "${src}" = / ]; then
-  die "the source ${source_arg} is /"
-fi
-if [ "${target}" = / ]; then
-  die "the target is /"
-fi
-# Each side with its one trailing / (none doubled, so / itself would be inside everything).
-case "${src%/}/" in "${target%/}/"*) die "the source ${src} is inside the target ${target}" ;; esac
-case "${target%/}/" in "${src%/}/"*) die "the target ${target} is inside the source ${src}" ;; esac
+check_source_and_target
 
 # Each exception's path in a tree (the source before the copy, the target after it): no symlink on the way, it
 # exists, and it resolves below the tree.
@@ -222,10 +238,12 @@ check_exception_paths() {
 }
 
 # The target itself, closed before anything is copied into it (rsync then gives it the source's mode, which
-# the steps below and on_exit set back).
+# the steps below and on_exit set back). Each command returns on its failure: on_exit calls it with errexit
+# suppressed (lock_target || status=1), where a failed chown followed by a chmod that succeeds would otherwise
+# go unnoticed and leave the target with the snapshot's owner.
 lock_target() {
-  chown -h -- "0:${BACKUP_RESTORE_GROUP}" "${target}"
-  chmod -- 0750 "${target}"
+  chown -h -- "0:${BACKUP_RESTORE_GROUP}" "${target}" || return 1
+  chmod -- 0750 "${target}" || return 1
 }
 
 # A restore that stops once the copy has started (an error, a failed check, a signal) leaves the target itself
@@ -235,6 +253,9 @@ lock_target() {
 # run again before the marker is removed.
 copy_started=""
 on_exit() {
+  # A second signal that lands before the next line still runs its own trap (exit 129, 130 or 143) and may cut
+  # this cleanup short, as a SIGKILL would: the window is a few instructions wide and is not tested (issue #58,
+  # item 19). From the next line on, a second signal is ignored.
   trap '' HUP INT TERM
   trap - EXIT
   local status=$1

@@ -9,8 +9,8 @@
 #                                                       ExecStart=/usr/local/sbin/home-server-backup,
 #                                                       TimeoutStopSec=10min, KillMode=mixed
 #   /etc/systemd/system/home-server-backup.timer        OnCalendar=<backup_schedule>
-#   /etc/home-server/backup.env                         root-owned, not world-writable, shell KEY=value lines
-#   /etc/home-server/restore-exceptions                 root-owned, not world-writable
+#   /etc/home-server/backup.env                         root:root, 0600, shell KEY=value lines
+#   /etc/home-server/restore-exceptions                 root:root, 0600
 #
 # /etc/home-server/backup.env keys:
 #   BACKUP_SOURCE, BACKUP_DESTINATION, BACKUP_DESTINATION_MOUNT, BACKUP_LOG_DIR,
@@ -216,19 +216,62 @@
         - "{{ verify_restore_exceptions_file }}"
       register: verify_config_stats
 
-    - name: The backup.env and restore-exceptions files are root-owned regular files and not world-writable
+    - name: The backup.env and restore-exceptions files are root-owned regular files of mode 0600
       ansible.builtin.assert:
         that:
           - item.stat.exists
           - item.stat.isreg
           - item.stat.uid == 0
-          - item.stat.mode[-1] not in ['2', '3', '6', '7']
+          - item.stat.gid == 0
+          - item.stat.mode == "0600"
         fail_msg: >-
-          {{ item.item }} must exist as a root-owned regular file that is not world-writable; found
-          {{ item.stat | default({}) }}
+          {{ item.item }} must exist as a regular file owned by root:root with mode 0600 (it names this host's
+          folder on the NAS); found {{ item.stat | default({}) }}
       loop: "{{ verify_config_stats.results }}"
       loop_control:
         label: "{{ item.item }}"
+
+    # Every restore case overrides these files' values in its environment, so the rendered contents are
+    # asserted here, from the scenario's group_vars: every line but the comments, in order.
+    - name: Read backup.env and the restore-exceptions file
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - "{{ verify_backup_env_file }}"
+        - "{{ verify_restore_exceptions_file }}"
+      register: verify_config_contents
+
+    - name: The rendered backup.env and restore-exceptions hold the scenario's values
+      ansible.builtin.assert:
+        that:
+          - verify_backup_env_lines == verify_backup_env_expected
+          - verify_restore_exceptions_lines == verify_restore_exceptions_expected
+        fail_msg: >-
+          backup.env must hold {{ verify_backup_env_expected }} and restore-exceptions
+          {{ verify_restore_exceptions_expected }} (comments aside); found {{ verify_backup_env_lines }} and
+          {{ verify_restore_exceptions_lines }}
+      vars:
+        verify_backup_env_lines: >-
+          {{ (verify_config_contents.results[0].content | b64decode).splitlines()
+             | reject('match', '^#') | reject('equalto', '') | list }}
+        verify_restore_exceptions_lines: >-
+          {{ (verify_config_contents.results[1].content | b64decode).splitlines()
+             | reject('match', '^#') | reject('equalto', '') | list }}
+        verify_backup_env_expected:
+          - BACKUP_SOURCE=/var/tmp/backup-test/backup-happy/source
+          - BACKUP_DESTINATION=/mnt/testshare/work/backup-happy/destination
+          - BACKUP_DESTINATION_MOUNT=/mnt/testshare
+          - BACKUP_LOG_DIR=/mnt/testshare/logs
+          - BACKUP_LOG_RETENTION_DAYS=14
+          - BACKUP_MAX_DELETE=1000
+          - BACKUP_RESTORE_MARKER=/etc/home-server/restore-pending
+          - BACKUP_QUIESCE=
+          - BACKUP_RESTORE_TARGET=/var/tmp/backup-test/restore-happy/target
+          - BACKUP_RESTORE_OWNER=3000
+          - BACKUP_RESTORE_GROUP=3001
+          - BACKUP_RESTORE_EXCEPTIONS_FILE=/etc/home-server/restore-exceptions
+        verify_restore_exceptions_expected:
+          - traefik 0 0 u=rwX,go=
 
     # --- Backup script cases (PRD #15 acceptance criteria). ---
     - name: The backup script succeeds on the happy path and writes and prunes its dated logs

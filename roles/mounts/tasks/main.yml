@@ -4,7 +4,8 @@
 # unit and its .automount, named after the mount point as systemd-escape --path names it, with the share's owner,
 # group and modes as CIFS options (docs/design/ownership.md, NAS mounts). /etc/fstab is never touched.
 #
-# Every check runs before anything changes. An instance without systemd (a molecule container) gets the files and
+# Every check, the mount points' included, runs before anything changes; with mounts_shares empty (the default)
+# nothing is installed, written or started. An instance without systemd (a molecule container) gets the files and
 # nothing more: mounting cannot run there (ADR 0013).
 #
 # A share removed from mounts_shares keeps its unit files: the role writes only the shares it is given.
@@ -27,7 +28,8 @@
     mounts_shares_missing: >-
       {%- if mounts_shares is sequence and mounts_shares is not string and mounts_shares is not mapping -%}
       {%- for mounts_share in mounts_shares if mounts_share is mapping -%}
-      {%- set mounts_label = mounts_share.get('path') or mounts_share.get('remote') or ('share ' ~ loop.index) -%}
+      {#- A share without a path is named by its index, never its remote: the NAS's address is real data. -#}
+      {%- set mounts_label = mounts_share.get('path') or ('mounts_shares[' ~ loop.index0 ~ ']') -%}
       {%- for mounts_key in ['remote', 'path', 'uid', 'gid', 'file_mode', 'dir_mode']
             if mounts_key not in mounts_share or mounts_share[mounts_key] is none -%}
       the share {{ mounts_label }} has no {{ mounts_key }};{{ ' ' }}
@@ -44,9 +46,10 @@
       mounts: each share needs remote as //<server>/<share>[/<folder>] (letters, digits and . _ -), path an
       absolute mount point whose components are letters, digits and . _ - (never starting with a dot or -),
       used by no other share, uid and gid numbers, file_mode and dir_mode quoted four-digit octal strings
-      ("0664"), and options a list of single CIFS options (letters, digits and . _ : = -), none of
-      credentials, username, password, uid, gid, file_mode, dir_mode, forceuid, forcegid or _netdev, which the
-      role writes itself (a password in a unit file would be world-readable);
+      ("0664"), and options a list of single CIFS options (letters, digits and . _ : = -), none of uid, gid,
+      file_mode, dir_mode, forceuid, forcegid, nosuid, nodev, suid, dev or _netdev, which the role writes or
+      keeps itself, and none whose key starts with pass, cred or user, in any case (an account or a password in
+      a unit file would be world-readable); only an option's key is shown;
       {{ mounts_shares_invalid | default('', true) }} paths: {{ mounts_shares | map(attribute='path') | list }}
     quiet: true
   vars:
@@ -57,9 +60,12 @@
     mounts_id_pattern: '^[0-9]+\Z'
     mounts_mode_pattern: '^[0-7]{4}\Z'
     mounts_option_pattern: '^[A-Za-z0-9_.:=-]+\Z'
+    # The options the role writes itself, and those that would undo nosuid and nodev.
     mounts_option_reserved:
-      [credentials, cred, user, username, pass, password, uid, gid, file_mode, dir_mode, forceuid, forcegid,
-       _netdev]
+      [uid, gid, file_mode, dir_mode, forceuid, forcegid, nosuid, nodev, suid, dev, _netdev]
+    # Any key that starts with pass, cred or user, in any case (password2=, Cred=, user2=): an account's name
+    # or its password in a world-readable unit file.
+    mounts_option_account_pattern: '^(pass|cred|user)'
     mounts_shares_invalid: >-
       {%- for mounts_share in mounts_shares -%}
       {%- set mounts_options = mounts_share.options | default([]) -%}
@@ -82,13 +88,15 @@
       {%- if mounts_options is string or mounts_options is mapping or mounts_options is not sequence -%}
       the share {{ mounts_share.path }} has options that are not a list;{{ ' ' }}
       {%- else -%}
+      {#- Only an option's key is ever shown, never its value: username=, password= and the like carry real
+          data and secrets. -#}
       {%- for mounts_option in mounts_options
             if mounts_option is not string
             or mounts_option is not match(mounts_option_pattern)
-            or mounts_option.split('=')[0] | lower in mounts_option_reserved -%}
+            or mounts_option.split('=')[0] | lower in mounts_option_reserved
+            or mounts_option.split('=')[0] | lower is match(mounts_option_account_pattern) -%}
       the share {{ mounts_share.path }} has an option that is invalid or the role's own
-      ({{ mounts_option if mounts_option is string and mounts_option is match(mounts_option_pattern)
-          and mounts_option.split('=')[0] | lower not in ['pass', 'password', 'cred', 'credentials']
+      ({{ mounts_option.split('=')[0] if mounts_option is string and mounts_option is match(mounts_option_pattern)
           else 'not shown' }});{{ ' ' }}
       {%- endfor -%}
       {%- endif -%}
@@ -113,6 +121,30 @@
     quiet: true
   no_log: true
   when: mounts_shares | length > 0
+
+# The last check, still before anything changes: each mount point that exists must be a folder.
+- name: Check each share's mount point
+  ansible.builtin.stat:
+    path: "{{ mounts_share.path }}"
+    follow: false
+    get_checksum: false
+  loop: "{{ mounts_shares }}"
+  loop_control:
+    loop_var: mounts_share
+    label: "{{ mounts_share.path }}"
+  register: mounts_mount_points
+
+- name: Check that no mount point is anything but a folder
+  ansible.builtin.assert:
+    that:
+      - mounts_mount_points_bad | length == 0
+    fail_msg: >-
+      mounts: a share's mount point must be a folder (not a file or a symlink): {{ mounts_mount_points_bad }}
+    quiet: true
+  vars:
+    mounts_mount_points_bad: >-
+      {{ mounts_mount_points.results | selectattr('stat.exists') | rejectattr('stat.isdir')
+         | map(attribute='mounts_share.path') | list }}
 
 - name: Install cifs-utils
   ansible.builtin.apt:
@@ -146,29 +178,6 @@
 
 # A mount point is created only when it is missing, and never chowned or chmodded: once its automount is active,
 # a change on the path would reach the share (stat, which follows no automount since Linux 4.11, does not).
-- name: Check each share's mount point
-  ansible.builtin.stat:
-    path: "{{ mounts_share.path }}"
-    follow: false
-    get_checksum: false
-  loop: "{{ mounts_shares }}"
-  loop_control:
-    loop_var: mounts_share
-    label: "{{ mounts_share.path }}"
-  register: mounts_mount_points
-
-- name: Check that no mount point is anything but a folder
-  ansible.builtin.assert:
-    that:
-      - mounts_mount_points_bad | length == 0
-    fail_msg: >-
-      mounts: a share's mount point must be a folder (not a file or a symlink): {{ mounts_mount_points_bad }}
-    quiet: true
-  vars:
-    mounts_mount_points_bad: >-
-      {{ mounts_mount_points.results | selectattr('stat.exists') | rejectattr('stat.isdir')
-         | map(attribute='mounts_share.path') | list }}
-
 - name: Create each missing mount point
   ansible.builtin.file:
     path: "{{ mounts_mount_point.mounts_share.path }}"
@@ -199,10 +208,8 @@
   register: mounts_units
   vars:
     mounts_share: "{{ mounts_unit }}"
-    # systemd-escape --path for the paths the checks allow: the leading / dropped, each - written \x2d, each /
-    # then a -. The \x2d comes from a variable, a YAML single-quoted string that keeps its one backslash: a
-    # backslash in a Jinja string literal came out doubled in the unit's name.
-    mounts_unit_dash: '\x2d'
+    # systemd-escape --path for the paths the checks allow: the leading / dropped, each - written \x2d
+    # (mounts_unit_dash, vars/main.yml), each / then a -.
     mounts_unit_name: >-
       {{ mounts_unit.path[1:] | replace('-', mounts_unit_dash) | replace('/', '-') }}
     mounts_managed_options:
@@ -213,6 +220,9 @@
       - "dir_mode={{ mounts_unit.dir_mode }}"
       - forceuid
       - forcegid
+      # No setuid program and no device node on the share takes effect on the host (defence in depth).
+      - nosuid
+      - nodev
       - _netdev
 
 # An instance without systemd (a molecule container) gets the files and nothing more.
@@ -236,6 +246,4 @@
   loop_control:
     loop_var: mounts_share
     label: "{{ mounts_share.path }}"
-  vars:
-    mounts_unit_dash: '\x2d'
   when: mounts_systemd.stat.exists and mounts_systemd.stat.isdir

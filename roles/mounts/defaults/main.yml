@@ -13,8 +13,10 @@
 #   file_mode, dir_mode: the modes every file and folder shows, quoted four-digit octal strings ("0664"): an
 #              unquoted 0664 is read by YAML as the number 436 and refused.
 #   options:   optional, the share's other CIFS options (vers=3.0), one option per item, no comma. The role
-#              writes credentials=, uid=, gid=, file_mode=, dir_mode=, forceuid, forcegid and _netdev itself and
-#              refuses them here, and refuses username= and password= too: the unit files are world-readable.
+#              writes credentials=, uid=, gid=, file_mode=, dir_mode=, forceuid, forcegid, nosuid, nodev and
+#              _netdev itself and refuses them here (and suid and dev, which would undo nosuid and nodev), and
+#              refuses every option whose key starts with pass, cred or user in any case (username=,
+#              password2=): the unit files are world-readable. A refusal shows an option's key, never its value.
 # A share without uid, gid, file_mode or dir_mode is refused: a CIFS mount without them shows every file as
 # root's and the services cannot write to it.
 mounts_shares: []

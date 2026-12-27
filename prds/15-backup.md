@@ -15,14 +15,15 @@ The `backup` role ([ADR 0009](../docs/adr/0009-configure-the-host-with-ansible-r
 `/srv/appdata` to the NAS's backup share every night with `rsync`, after stopping the services that write a
 database (D16) and starting them again after, keeps a dated log there for `backup_log_retention_days`, refuses
 to copy into an unmounted destination or from an empty source, or while a restore is pending
-(`/etc/home-server/restore-pending`), and notifies the maintainer when it fails. The
-stacks it quiesces are the Compose projects of [ADR 0011](../docs/adr/0011-deploy-one-compose-project-per-stack-with-ansible.md).
+(`/etc/home-server/restore-pending`), and notifies the maintainer when it fails. The stacks it quiesces are
+the Compose projects of
+[ADR 0011](../docs/adr/0011-deploy-one-compose-project-per-stack-with-ansible.md).
 
 ## Scope
 
 | | In scope | Out of scope |
 |---|---|---|
-| Copy | `rsync --archive --delete` of `backup_source` to `backup_destination`, a folder inside the backup share (in this host's own folder, a new one beside the old `<host folder>/config`, [below](#decisions-and-open-questions)), never the share's top; refusing to run when `backup_destination_mount` (the share's mount point, `/mnt/nas/backup`) is not a mount point (`mountpoint -q`), when the destination is missing or not strictly below that mount point (the [destination check](#destination-check) below; the role does not create the destination, the maintainer does once, on the mounted share, [#16](16-cut-over-and-decommission.md#acceptance-criteria)), when the source is empty, or while `/etc/home-server/restore-pending` exists (`backup_restore_marker`) | Snapshots and versioning (restic, D10: a later PRD) |
+| Copy | `rsync --archive --delete --no-devices --no-specials` of `backup_source` to `backup_destination`, a folder inside the backup share (in this host's own folder, a new one beside the old `<host folder>/config`, [below](#decisions-and-open-questions)), never the share's top; refusing to run when `backup_destination_mount` (the share's mount point, `/mnt/nas/backup`) is not a mount point (`mountpoint -q`), when the destination is missing or not strictly below that mount point (the [destination check](#destination-check) below; the role does not create the destination, the maintainer does once, on the mounted share, [#16](16-cut-over-and-decommission.md#acceptance-criteria)), when the source is empty, or while `/etc/home-server/restore-pending` exists (`backup_restore_marker`) | Snapshots and versioning (restic, D10: a later PRD) |
 | Consistency | `backup_quiesce`: the services that write a database (by default InfluxDB, Grafana, the \*arr services, SABnzbd, Plex, Tautulli, Audiobookshelf, speedtest-tracker, Home Assistant and ESPHome), stopped with `docker compose -p <stack> stop <service>` before the copy and started after, also when the copy fails (D16 option a) | Every service's own export; `sqlite3 .backup` (D16 option c) |
 | Scheduling | A systemd service and timer, `OnFailure=` the same notification as the pull | cron |
 | Restore | `/usr/local/sbin/home-server-restore <source>`: refuses unless the restore marker exists, copies the source into `/srv/appdata` with `rsync --archive --no-devices --no-specials`, resets `/srv/appdata` itself to root, `backup_restore_group`, `0750` (rsync gives it the source top folder's owner and mode), sets the owners below it with `find /srv/appdata -mindepth 1 -exec chown -h ... {} +` (never following a symlink) to `backup_restore_owner`:`backup_restore_group`, sets every folder to `2750` and takes group and other write from every file, applies `backup_restore_ownership_exceptions` (checking `mode` against an allow-list and refusing any other: comma-separated clauses each matching `^[ugo]+=[rwX]*$`, none giving `o` write, so no octal, `a`, `+`, `-`, `s` or `t` ([restore](../docs/design/ownership.md#restore), step 5); refusing an exception path that is or passes through a symlink, or whose `realpath` is not under `/srv/appdata`; `find -P` with `chown -h` and `chmod`, never `chown -R` or `chmod -R`), then clears setuid and setgid on every regular file ([ownership plan](../docs/design/ownership.md#restore)) | Removing the marker or starting the stacks (the maintainer, [bootstrap guide](../docs/guides/bootstrap-a-host.md)); the real exception list (the maintainer, #16) |
@@ -42,8 +43,13 @@ exits non-zero, deleting and copying nothing, at the first that fails:
    `rsync` is given the resolved `"$dest/"`, never the variable as written.
 3. `dest` is strictly below `mount`: it starts with `"$mount/"` and differs from `mount` (a plain string
    prefix test on the resolved paths, so `<mount>X` and `<mount>/<folder>/..` both fail).
-4. `dest` is on the share itself: `findmnt -n -f -d backward -o TARGET -T "$dest"` (the last file system
-   mounted there, the top of the stack) equals `mount`, and its `FSTYPE` is not `autofs` (Decisions).
+4. `dest` is on the share itself: `findmnt -n -f -d backward -P -o TARGET,FSTYPE -T "$dest"` (the last file
+   system mounted there, the top of the stack, in one call) gives a `TARGET` equal to `mount`, and an
+   `FSTYPE` that is not `autofs` (Decisions).
+
+The script runs the same check again right before `rsync`, after the wait of up to two hours for the
+ansible-pull lock (Decisions), and refuses when the destination no longer passes it or now resolves elsewhere
+(issue #58).
 
 As a second layer, `rsync` runs with `--max-delete` set to `backup_max_delete` (default `1000`, the host's
 value too, A17; a run that
@@ -53,7 +59,9 @@ that passed the checks by mistake cannot empty the share.
 ## Acceptance criteria
 
 - [x] Given the `backup` scenario, then `/usr/local/sbin/home-server-backup` and its service and timer exist,
-  the timer runs at `backup_schedule`, and the service has `RequiresMountsFor=` the destination.
+  the timer runs at `backup_schedule`, and the service has `RequiresMountsFor=` the share's mount point
+  (`backup_destination_mount`, never the destination: the unit is world-readable), `TimeoutStopSec=10min`
+  and `KillMode=mixed`.
 - [x] Given the script run inside the container with a source folder and a destination folder below
   `backup_destination_mount`, a mount point (a tmpfs the container already has, such as `/dev/shm`, or a
   tmpfs the driver adds), then the destination matches the source, a dated log is
@@ -72,8 +80,8 @@ that passed the checks by mistake cannot empty the share.
   a file the source does not), then the script exits non-zero, and that file is still in `<mount>X` and
   nothing under `backup_destination_mount` has changed.
 - [x] Given a destination below the mount point whose resolved path lies on another file system than the
-  mount (`findmnt -n -f -d backward -o TARGET -T <dest>` is not the resolved mount, such as a second tmpfs mounted below
-  it), then the script exits non-zero and copies nothing.
+  mount (`findmnt -n -f -d backward -P -o TARGET,FSTYPE -T <dest>` does not give the resolved mount, such
+  as a second tmpfs mounted below it), then the script exits non-zero and copies nothing.
 - [x] Given `backup_max_delete: 2` and a destination holding five files the source does not, then the script
   exits non-zero, logs the failure, and at most two of those files are deleted.
 - [x] Given an empty source, then the script exits non-zero and the destination is unchanged.
@@ -126,12 +134,13 @@ that passed the checks by mistake cannot empty the share.
   like every other appdata folder, written while InfluxDB is stopped (it is in `backup_quiesce`). Nothing in
   this role names it.
 - The destination keeps the old layout, and `/srv/appdata` keeps the old relative paths
-  ([appdata layout](../docs/design/compose-stacks.md#appdata-layout)), so the copy the old setup made is the one the cut-over
-  restores.
+  ([appdata layout](../docs/design/compose-stacks.md#appdata-layout)), so the copy the old setup made is
+  the one the cut-over restores.
 - During a reinstall the restore marker, not the empty-source refusal, protects the NAS's copy: once the
   restore has started `/srv/appdata` is no longer empty, and an `rsync --delete` then would remove from the
   NAS every file not yet restored. `bootstrap.sh --host-only` creates the marker and the maintainer removes it
-  only after the restore ([design: bootstrap](../docs/design/ansible-pull-flow.md#bootstrap-once-per-install-by-the-maintainer)).
+  only after the restore
+  ([design: bootstrap](../docs/design/ansible-pull-flow.md#bootstrap-once-per-install-by-the-maintainer)).
 - The old setup's appdata, and so the NAS's copy, belongs to uid 1000 (DietPi's default user, the admin user
   on the new host), `root` or the maintainer's own user. A restore, and the cut-over's first one (#16), sets
   its owners with the restore script before the stacks start, or the services cannot write to it after the
@@ -143,7 +152,8 @@ that passed the checks by mistake cannot empty the share.
 - The backup share is shared with other machines (the maintainer's inventory): its top holds this host's
   folder, another machine's backup and the NAS's recycle bin. Hence `backup_destination_mount` beside
   `backup_destination`, and the refusal of a destination at or outside the share's top. `RequiresMountsFor=`
-  names the destination, which systemd resolves to the share's mount.
+  names `backup_destination_mount`, the share's mount: the destination's own name, this host's folder on the
+  NAS, is real data, and the unit file is world-readable while `backup.env` is root's alone (issue #58).
 - The old backup is `/etc/cron.daily/rsync-nas`, the only job the old host schedules besides DietPi's and
   Debian's own; the cut-over removes it with the reinstall. The copy it made keeps the old layout, which is
   what the cut-over restores from.
@@ -169,7 +179,19 @@ that passed the checks by mistake cannot empty the share.
     the services already stopped are started again on the way out, and the run fails and notifies. A service
     that fails to start again also fails the run.
   - **`backup_run_timeout`** (default `6h`) is the service's `TimeoutStartSec=`: a hung copy is stopped and
-    its services started again, rather than holding the lock and the stopped services for ever.
+    its services started again, rather than holding the lock and the stopped services for ever. The stop
+    has `TimeoutStopSec=10min` and `KillMode=mixed` (issue #58): the stop signal reaches the script alone,
+    and starting up to 17 services again takes longer than systemd's default 90 s.
+  - **A key taken from the environment is logged** by its name, never its value, by both scripts (issue
+    #58), so a run whose settings did not come from `backup.env` says so in the journal.
+  - **No device node, socket or FIFO is copied** (`--no-devices --no-specials`, as in the restore, issue
+    #58): one a compromised container planted in its appdata never reaches the share.
+  - **Accepted risk: the source changes while it is copied.** Only the services of `backup_quiesce` are
+    stopped; any other service, or a container that was compromised, may still write to `/srv/appdata`
+    during the copy, swapping a file for a symlink or a folder between rsync's listing and its read. rsync
+    copies a symlink as a symlink (it never follows one out of the source) and writes only below the
+    resolved destination, so the risk is an inconsistent copy of that service's data, not a write outside
+    the destination; restic snapshots (D10) are the later answer (issue #58).
   - **Defaults:** `backup_source` and `backup_restore_target` `/srv/appdata`, `backup_destination_mount`
     `/mnt/nas/backup`, `backup_log_dir` a `logs` folder beside the destination (never created: missing, or on
     an unmounted share, the run logs to the journal alone), `backup_log_retention_days` `30`,

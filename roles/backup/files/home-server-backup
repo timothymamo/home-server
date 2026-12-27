@@ -6,7 +6,8 @@
 # Usage: home-server-backup   (as root, no arguments; started by home-server-backup.timer)
 #
 # Its settings come from /etc/home-server/backup.env (KEY=value lines, which the role writes), and a variable of
-# the same name in the call's environment wins over the file's line (the role's molecule scenario runs it so).
+# the same name in the call's environment wins over the file's line (the role's molecule scenario runs it so),
+# which the run logs by the key's name, never its value.
 #
 # It refuses, exiting non-zero before it stops any service and having deleted and copied nothing:
 #   - while a restore is pending (BACKUP_RESTORE_MARKER exists): an rsync --delete into the NAS's copy from a
@@ -16,8 +17,9 @@
 #     the mount's own file system (findmnt -T). The backup share holds other machines' backups, which an
 #     rsync --delete at its top, or into an unmounted folder, would remove. The destination is never created;
 #   - when the source is missing or empty.
-# rsync then gets the resolved "$dest/", never the variable as written, and --max-delete=BACKUP_MAX_DELETE, so a
-# destination that passed the checks by mistake cannot be emptied.
+# The destination check runs again right before the copy, after the wait for the pull lock. rsync then gets the
+# resolved "$dest/", never the variable as written, --no-devices --no-specials, and
+# --max-delete=BACKUP_MAX_DELETE, so a destination that passed the checks by mistake cannot be emptied.
 #
 # The services of BACKUP_QUIESCE (<stack>:<service> pairs) are stopped with docker compose -p <stack> stop
 # <service> before the copy and started again after it on every way out once the first is stopped: success,
@@ -67,9 +69,15 @@ log_stream() {
 }
 
 # Reads backup.env: KEY=value lines (the value is the rest of the line, unquoted), empty lines and # comments.
-# Only the keys above are read, and a key already in the environment keeps the environment's value.
+# Only the keys above are read, and a key already in the environment keeps the environment's value: each such key
+# is logged by its name, never its value.
 load_config() {
   local line key value known
+  for key in "${config_keys[@]}"; do
+    if [ -n "${!key+set}" ]; then
+      log "${key} comes from the environment, not ${config_file}"
+    fi
+  done
   if [ ! -f "${config_file}" ]; then
     return 0
   fi
@@ -181,40 +189,53 @@ if [ -e "${BACKUP_RESTORE_MARKER}" ] || [ -L "${BACKUP_RESTORE_MARKER}" ]; then
   die "a restore is pending (${BACKUP_RESTORE_MARKER} exists): no backup runs until the maintainer removes it after the restore"
 fi
 
-# The destination check (PRD #15), in its order.
-if ! mountpoint -q -- "${BACKUP_DESTINATION_MOUNT}"; then
-  die "${BACKUP_DESTINATION_MOUNT} is not a mount point: the backup share is not mounted"
-fi
-if ! mount="$(realpath -e -- "${BACKUP_DESTINATION_MOUNT}")"; then
-  die "${BACKUP_DESTINATION_MOUNT} does not resolve"
-fi
-if ! dest="$(realpath -e -- "${BACKUP_DESTINATION}")"; then
-  die "the destination ${BACKUP_DESTINATION} does not exist (or is a dangling symlink): the maintainer creates it once on the mounted share"
-fi
-case "${dest}" in
-  "${mount}"/*) ;;
-  *) die "the destination ${BACKUP_DESTINATION} (${dest}) is not strictly below the share's mount point ${mount}" ;;
-esac
-if [ "${dest}" = "${mount}" ]; then
-  die "the destination ${BACKUP_DESTINATION} is the share's mount point ${mount} itself"
-fi
-# On the host the share's mount point is a systemd automount: an autofs file system with the cifs mount stacked
-# on it once accessed. mountpoint -q above is true for the autofs alone, so the real guard is realpath -e (which
-# triggers the mount) and this check. findmnt -T prints every file system mounted at the path's mount point, in
-# mount order (util-linux 2.41: the autofs, then the cifs), so a plain -T gives two lines; -f -d backward gives
-# the last mounted one, the top of the stack, whose type must not be autofs. A tmpfs in the molecule scenario
-# cannot stack an autofs, so the maintainer checks findmnt -T /mnt/nas/backup/<folder> once on the host at the
-# cut-over (PRD #15, Decisions).
-if ! dest_fs="$(findmnt -n -f -d backward -o TARGET -T "${dest}")" || [ "${dest_fs}" != "${mount}" ]; then
-  die "the destination ${dest} is on ${dest_fs:-an unknown file system}, not on the share mounted at ${mount}"
-fi
-if ! dest_fstype="$(findmnt -n -f -d backward -o FSTYPE -T "${dest}")" || [ -z "${dest_fstype}" ] ||
-  [ "${dest_fstype}" = autofs ]; then
-  die "the share at ${mount} is not mounted (${dest_fstype:-no file system}): only its automount is"
-fi
-if [ ! -d "${dest}" ]; then
-  die "the destination ${dest} is not a folder"
-fi
+# The destination check (PRD #15), in its order. It sets mount and dest, the resolved paths. It runs twice: here,
+# before any service is stopped, and again right before rsync, after the wait of up to two hours for the
+# ansible-pull lock, in which the share may have been unmounted.
+check_destination() {
+  local fs fs_target fs_type
+  if ! mountpoint -q -- "${BACKUP_DESTINATION_MOUNT}"; then
+    die "${BACKUP_DESTINATION_MOUNT} is not a mount point: the backup share is not mounted"
+  fi
+  if ! mount="$(realpath -e -- "${BACKUP_DESTINATION_MOUNT}")"; then
+    die "${BACKUP_DESTINATION_MOUNT} does not resolve"
+  fi
+  if ! dest="$(realpath -e -- "${BACKUP_DESTINATION}")"; then
+    die "the destination ${BACKUP_DESTINATION} does not exist (or is a dangling symlink): the maintainer creates it once on the mounted share"
+  fi
+  # Strictly below: "${mount}"/* never matches the mount point itself.
+  case "${dest}" in
+    "${mount}"/*) ;;
+    *) die "the destination ${BACKUP_DESTINATION} (${dest}) is not strictly below the share's mount point ${mount}" ;;
+  esac
+  # On the host the share's mount point is a systemd automount: an autofs file system with the cifs mount
+  # stacked on it once accessed. mountpoint -q above is true for the autofs alone, so the real guard is
+  # realpath -e (which triggers the mount) and this check. findmnt -T prints every file system mounted at the
+  # path's mount point, in mount order (util-linux 2.41: the autofs, then the cifs), so a plain -T gives two
+  # lines; -f -d backward gives the last mounted one, the top of the stack, whose type must not be autofs. -P
+  # prints its target and type as TARGET="..." FSTYPE="..." on one line, any unusual byte escaped as \xHH (so
+  # such a target never equals the mount). A tmpfs in the molecule scenario cannot stack an autofs, so the
+  # maintainer checks findmnt -T /mnt/nas/backup/<folder> once on the host at the cut-over (PRD #15, Decisions).
+  fs=""
+  fs_target=""
+  fs_type=""
+  if fs="$(findmnt -n -f -d backward -P -o TARGET,FSTYPE -T "${dest}")" &&
+    [[ "${fs}" =~ ^TARGET=\"([^\"]*)\"\ FSTYPE=\"([^\"]*)\"$ ]]; then
+    fs_target="${BASH_REMATCH[1]}"
+    fs_type="${BASH_REMATCH[2]}"
+  fi
+  if [ -z "${fs_target}" ] || [ "${fs_target}" != "${mount}" ]; then
+    die "the destination ${dest} is on ${fs_target:-an unknown file system}, not on the share mounted at ${mount}"
+  fi
+  if [ -z "${fs_type}" ] || [ "${fs_type}" = autofs ]; then
+    die "the share at ${mount} is not mounted (${fs_type:-no file system}): only its automount is"
+  fi
+  if [ ! -d "${dest}" ]; then
+    die "the destination ${dest} is not a folder"
+  fi
+}
+
+check_destination
 
 # The source: a folder that holds something.
 if ! src="$(realpath -e -- "${BACKUP_SOURCE}")" || [ ! -d "${src}" ]; then
@@ -265,9 +286,20 @@ if [ -n "${BACKUP_QUIESCE// /}" ]; then
   done
 fi
 
-log "rsync --archive --delete --max-delete=${BACKUP_MAX_DELETE} ${src}/ ${dest}/"
+# The destination check again, right before the copy: the share may have gone while the run waited for the lock
+# (issue #58, item 4). The destination must still resolve to the folder the source was checked against.
+checked_dest="${dest}"
+check_destination
+if [ "${dest}" != "${checked_dest}" ]; then
+  die "the destination ${BACKUP_DESTINATION} now resolves to ${dest}, not ${checked_dest}"
+fi
+
+# --no-devices --no-specials, as in the restore: a device node, socket or FIFO a container planted in its
+# appdata is never created on the share, where it could break the nightly copy.
+log "rsync --archive --delete --no-devices --no-specials --max-delete=${BACKUP_MAX_DELETE} ${src}/ ${dest}/"
 set +e
-rsync --archive --delete --numeric-ids --max-delete="${BACKUP_MAX_DELETE}" -- "${src}/" "${dest}/" 2>&1 | log_stream
+rsync --archive --delete --numeric-ids --no-devices --no-specials --max-delete="${BACKUP_MAX_DELETE}" \
+  -- "${src}/" "${dest}/" 2>&1 | log_stream
 rsync_status=${PIPESTATUS[0]}
 set -e
 if [ "${rsync_status}" -ne 0 ]; then

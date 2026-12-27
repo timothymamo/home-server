@@ -78,8 +78,8 @@ run_decision() {
   if [ "${expected}" = error ]; then
     if [ "${rc}" -eq 0 ]; then
       record "${name}" 0 "expected non-zero exit, got 0 (stdout: ${out})"
-    elif [[ "${out}" == *skip* ]]; then
-      record "${name}" 0 "expected no skip on stdout, got: ${out}"
+    elif [ -n "${out}" ]; then
+      record "${name}" 0 "expected empty stdout, got: ${out}"
     else
       record "${name}" 1
     fi
@@ -131,6 +131,7 @@ skip_single_change allow-file-codeowners .github/CODEOWNERS
 skip_single_change allow-file-coauthor-addresses .github/co-author-addresses.txt
 skip_single_change allow-file-renovate-json5 .github/renovate.json5
 skip_single_change allow-sops-yaml-root x.sops.yaml
+skip_single_change allow-sops-yaml-home inventories/home/x.sops.yaml
 skip_single_change allow-sops-yaml-nested inventories/home/host_vars/homeserver/secrets.sops.yaml
 
 # 2. Several allowlisted paths changed together skip.
@@ -251,6 +252,26 @@ run_decision error-unknown-base-revision error no-such-revision main
 repo="${work}/not-a-git-repository"
 mkdir -p "${repo}"
 run_decision error-not-a-git-repository error main pr
+
+# 17. A real merge from main into the PR branch (git merge --no-ff): main's own commit after the fork, here
+# roles/x.yml, does not count, so a PR of only docs/a.md still skips.
+new_case merge-main-into-branch
+git -C "${repo}" checkout -q main
+write_file roles/x.yml $'x\n'
+commit_pr "base changes roles/x.yml"
+git -C "${repo}" checkout -q pr
+write_file docs/a.md $'changed\n'
+commit_pr "pr changes docs/a.md"
+git -C "${repo}" -c user.name="Fixture Author" -c user.email="fixture@example.com" merge -q --no-ff -m "merge main into pr" main
+run_decision merge-main-into-branch skip main pr
+
+# 18. A head with no common history with the base (an orphan branch) fails with non-zero exit and empty stdout.
+new_case no-merge-base
+git -C "${repo}" checkout -q --orphan orphan
+git -C "${repo}" rm -q -rf .
+write_file docs/a.md $'orphan\n'
+commit_pr "orphan commit"
+run_decision no-merge-base error main orphan
 
 printf 'ci-skip-decision-test: %d passed, %d failed\n' "${passed}" "${failed}"
 [ "${failed}" -eq 0 ]

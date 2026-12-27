@@ -1,63 +1,23 @@
 ---
-# One pull.env grammar case: seed the file, check its bytes, apply the pull role, record the refusal and restore
-# the good pull.env. Called in a loop from converge.yml with pull_env_case, pull_env_good and
-# pull_env_fixture_dir set. A text case has content; a byte case has content_b64, decoded from a base64 fixture
-# written in the instance so a raw byte (0xe9, NUL) is written as the intended byte, not UTF-8.
-- name: Seed the case pull.env
-  ansible.builtin.copy:
-    content: "{{ pull_env_case.content }}"
-    dest: /etc/home-server/pull.env
-    owner: root
-    group: root
-    mode: "0644"
-  when: pull_env_case.content is defined
-  changed_when: false
-
-- name: Write the case's base64 fixture
-  ansible.builtin.copy:
-    content: "{{ pull_env_case.content_b64 }}"
-    dest: "{{ pull_env_fixture_dir }}/{{ pull_env_case.name }}.b64"
-    owner: root
-    group: root
-    mode: "0644"
-  when: pull_env_case.content_b64 is defined
-  changed_when: false
-
-- name: Decode the case's base64 fixture into a binary fixture
+# One pull.env grammar case: seed the file and read it back (one command in the instance), check its bytes, apply
+# the pull role, record the refusal and restore the good pull.env (one command). Called in a loop from
+# converge.yml with pull_env_case and pull_env_good set. A text case has content; a byte case has content_b64,
+# whose bytes are written as they are (0xe9, NUL), not as UTF-8.
+- name: Seed the case pull.env and read it back
   ansible.builtin.command:
     argv:
       - /usr/local/bin/python3
       - -c
-      - >-
-        import base64, pathlib, sys;
-        pathlib.Path(sys.argv[2]).write_bytes(
-        base64.b64decode(pathlib.Path(sys.argv[1]).read_bytes()))
-      - "{{ pull_env_fixture_dir }}/{{ pull_env_case.name }}.b64"
-      - "{{ pull_env_fixture_dir }}/{{ pull_env_case.name }}.bin"
-  when: pull_env_case.content_b64 is defined
-  changed_when: false
-
-- name: Copy the decoded binary fixture to pull.env
-  ansible.builtin.copy:
-    src: "{{ pull_env_fixture_dir }}/{{ pull_env_case.name }}.bin"
-    dest: /etc/home-server/pull.env
-    remote_src: true
-    owner: root
-    group: root
-    mode: "0644"
-  when: pull_env_case.content_b64 is defined
-  changed_when: false
-
-- name: Read the seeded pull.env
-  ansible.builtin.slurp:
-    src: /etc/home-server/pull.env
-  register: pull_env_case_seed_bytes
+      - "{{ pull_write_file_code }}"
+      - /etc/home-server/pull.env
+      - "{{ pull_env_case.content_b64 if pull_env_case.content_b64 is defined else pull_env_case.content | b64encode }}"
+  register: pull_env_case_seed
   changed_when: false
 
 - name: The seeded text pull.env holds the intended bytes
   ansible.builtin.assert:
     that:
-      - (pull_env_case_seed_bytes.content | b64decode) == pull_env_case.content
+      - (pull_env_case_seed.stdout | b64decode) == pull_env_case.content
     fail_msg: "the seeded text pull.env did not hold the intended bytes"
     quiet: true
   when: pull_env_case.content is defined
@@ -66,7 +26,7 @@
   ansible.builtin.assert:
     that:
       - >-
-        (pull_env_case_seed_bytes.content | regex_replace('\s+', ''))
+        (pull_env_case_seed.stdout | regex_replace('\s+', ''))
         == pull_env_case.content_b64
     fail_msg: "the seeded byte pull.env did not hold the intended bytes"
     quiet: true
@@ -89,12 +49,13 @@
         pull_env_case_error: "{{ ansible_failed_result.msg | default('') }}"
   always:
     - name: Restore the good pull.env after the seeded pull.env check
-      ansible.builtin.copy:
-        content: "{{ pull_env_good.content | b64decode }}"
-        dest: /etc/home-server/pull.env
-        owner: root
-        group: root
-        mode: "0644"
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/python3
+          - -c
+          - "{{ pull_write_file_code }}"
+          - /etc/home-server/pull.env
+          - "{{ pull_env_good.content }}"
       changed_when: false
 
 - name: Record the seeded pull.env refusal result

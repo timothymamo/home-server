@@ -66,6 +66,7 @@ make check             # lint-core + lint + test + vuln + check-extra: must pass
 make lint-core         # shellcheck, actionlint, gitleaks and dev/secret-vars.sh, whatever the language
 make lint              # yamllint, then ansible-lint, on roles/, playbooks/, collections/, inventories/, molecule/
 make test              # molecule test on every scenario, in containers of this checkout's own
+make test SCENARIO=pull   # molecule test on that one scenario alone (CI runs each in a job of its own)
 make vuln              # nothing to do: Renovate moves the pinned tools
 make fmt               # nothing to do: no formatter, make lint reports the layout
 make build             # nothing to build

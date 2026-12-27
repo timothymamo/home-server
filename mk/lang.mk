@@ -53,15 +53,37 @@ lint: ## yamllint and ansible-lint on roles/, playbooks/, collections/, inventor
 	if [ -n "$$failed" ]; then echo "lint: failed for:$$failed" >&2; exit 1; fi
 
 # Every molecule scenario, each in containers of its own: created, converged twice (the second run must change
-# nothing), verified and destroyed. Without a scenario the target says so and passes.
+# nothing), verified and destroyed, one scenario after another. Without a scenario the target says so and passes.
+# With SCENARIO=<name> it runs that scenario alone (CI runs each in a job of its own), and refuses a name that is
+# not a scenario: a folder molecule/<name>/ that holds a molecule.yml. The name reaches the recipe through the
+# environment, never spliced into its shell text, and is checked before it is used.
+SCENARIO ?=
+export SCENARIO
+
 .PHONY: test
-test: ## molecule test on every scenario, in containers (nerdctl in the VM, docker in CI); never a real host
-	@if [ -z "$$(find molecule -mindepth 2 -maxdepth 2 -name molecule.yml 2>/dev/null | head -n 1)" ]; then \
-		echo "test: no molecule scenarios yet (molecule/<scenario>/molecule.yml)"; exit 0; \
+test: ## molecule test on every scenario (or SCENARIO=<name> alone), in containers (nerdctl in the VM, docker in CI); never a real host
+	@scenario="$${SCENARIO-}"; \
+	if [ -n "$$scenario" ]; then \
+		case "$$scenario" in \
+			*[!A-Za-z0-9_-]*) echo "test: SCENARIO=$$scenario is not a scenario name (letters, digits, _ and - only)" >&2; exit 2 ;; \
+		esac; \
+		[ -f "molecule/$$scenario/molecule.yml" ] || { echo "test: SCENARIO=$$scenario is not a scenario: no molecule/$$scenario/molecule.yml" >&2; exit 2; }; \
+		target="-s $$scenario"; \
+	else \
+		if [ -z "$$(find molecule -mindepth 2 -maxdepth 2 -name molecule.yml 2>/dev/null | head -n 1)" ]; then \
+			echo "test: no molecule scenarios yet (molecule/<scenario>/molecule.yml)"; exit 0; \
+		fi; \
+		target="--all"; \
 	fi; \
 	command -v "$(CONTAINER_CLI)" >/dev/null || { echo "test: $(CONTAINER_CLI) is not installed: molecule's instances are its containers" >&2; exit 1; }; \
-	echo "MOLECULE_CONTAINER_CLI=$(CONTAINER_CLI) MOLECULE_INSTANCE=$(MOLECULE_INSTANCE) molecule test --all"; \
-	MOLECULE_CONTAINER_CLI="$(CONTAINER_CLI)" MOLECULE_INSTANCE="$(MOLECULE_INSTANCE)" molecule test --all
+	echo "MOLECULE_CONTAINER_CLI=$(CONTAINER_CLI) MOLECULE_INSTANCE=$(MOLECULE_INSTANCE) molecule test $$target"; \
+	MOLECULE_CONTAINER_CLI="$(CONTAINER_CLI)" MOLECULE_INSTANCE="$(MOLECULE_INSTANCE)" molecule test $$target
+
+# The scenarios make test runs, one name per line: the folders under molecule/ that hold a molecule.yml (so not
+# molecule/driver/). CI builds its matrix from this list, so a new scenario joins it by itself.
+.PHONY: test-scenarios
+test-scenarios: ## List the molecule scenarios, one per line
+	@find molecule -mindepth 2 -maxdepth 2 -name molecule.yml 2>/dev/null | cut -d/ -f2 | LC_ALL=C sort
 
 .PHONY: vuln
 vuln: ## The vulnerability scan of the dependencies (ansible pack: nothing to scan; Renovate moves the tools)

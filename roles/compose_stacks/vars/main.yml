@@ -10,8 +10,9 @@ compose_stacks_name_pattern: '^[a-z0-9][a-z0-9_-]*\Z'
 compose_stacks_env_key_pattern: '^[A-Za-z_][A-Za-z0-9_]*\Z'
 compose_stacks_env_plain_pattern: '^[A-Za-z0-9_./:@%+,=-]*\Z'
 # What a value may not hold: NUL, and every character a reader may take for the end of a line (CR, LF, the
-# vertical tab, the form feed, NEL and the Unicode line and paragraph separators).
-compose_stacks_env_line_break_pattern: '[\r\n\x00\x0b\x0c\x85\u2028\u2029]'
+# vertical tab, the form feed, the file, group and record separators, NEL and the Unicode line and paragraph
+# separators).
+compose_stacks_env_line_break_pattern: '[\r\n\x00\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]'
 # Reserved names: the role's own (PUID, PGID, APPDATA), and every COMPOSE_ and DOCKER_ variable, which Compose
 # reads from the project's .env to choose its files, project, daemon or TLS settings, but DOCKER_SOCKET: the
 # host-path allowlist's socket variable (docs/design/compose-stacks.md#host-path-allowlist), which Compose
@@ -71,7 +72,7 @@ compose_stacks_variable_problems: >-
   {%- elif compose_stacks_key in compose_stacks_env_reserved
         or compose_stacks_key is match(compose_stacks_env_reserved_pattern) -%}
   the stack {{ compose_stacks_stack }} sets {{ compose_stacks_key }}, a reserved name (PUID, PGID and APPDATA
-  are the role's, COMPOSE_* and DOCKER_* but DOCKER_SOCKET Compose's);{{ ' ' }}
+  are the role's; COMPOSE_* and DOCKER_* (but DOCKER_SOCKET) are Compose's);{{ ' ' }}
   {%- elif compose_stacks_value is none or compose_stacks_value is mapping
         or (compose_stacks_value is iterable and compose_stacks_value is not string) -%}
   the stack {{ compose_stacks_stack }}'s {{ compose_stacks_key }} is not a string, number or boolean;{{ ' ' }}

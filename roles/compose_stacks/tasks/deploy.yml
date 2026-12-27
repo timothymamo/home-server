@@ -11,13 +11,15 @@
   ansible.builtin.command:
     argv: >-
       {{ ['docker', 'network', 'create', '--driver', 'bridge']
-         + (['--subnet', compose_stacks_network_found.compose_stacks_network.subnet]
-            if compose_stacks_network_found.compose_stacks_network.subnet is defined else [])
-         + ['--', compose_stacks_network_found.compose_stacks_network.name] }}
-  loop: "{{ compose_stacks_networks_found.results | rejectattr('rc', 'equalto', 0) | list }}"
+         + (['--subnet', compose_stacks_network_missing.subnet]
+            if compose_stacks_network_missing.subnet is defined else [])
+         + ['--', compose_stacks_network_missing.name] }}
+  loop: >-
+    {{ compose_stacks_networks | selectattr('name', 'in', compose_stacks_networks_found.results
+       | rejectattr('rc', 'equalto', 0) | map(attribute='compose_stacks_network_name') | list) | list }}
   loop_control:
-    loop_var: compose_stacks_network_found
-    label: "{{ compose_stacks_network_found.compose_stacks_network.name }}"
+    loop_var: compose_stacks_network_missing
+    label: "{{ compose_stacks_network_missing.name }}"
   changed_when: true
   no_log: true
 

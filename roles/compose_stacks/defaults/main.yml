@@ -15,11 +15,11 @@ compose_stacks_absent: []
 # they come from the secrets backend. The role adds PUID, PGID (the service account) and APPDATA
 # (compose_stacks_appdata_root) itself and refuses them here, as it refuses every COMPOSE_* and DOCKER_* name
 # (Compose's own settings) but DOCKER_SOCKET, the host-path allowlist's socket. A value is a string, number or
-# boolean on one line (no CR, LF, NUL, vertical tab, form feed, NEL, U+2028 or U+2029); one with characters other than
-# letters, digits and _ . / : @ % + , = - is written single-quoted, so Compose reads it literally, and may not
-# hold a single quote or a backslash. PLEX_TRANSCODE_DIR, when an enabled stack sets it, is the
-# allowlist's writable folder (docs/design/compose-stacks.md#host-path-allowlist): the role creates it, a folder
-# directly under compose_stacks_cache_dir, and fails if it is a symlink.
+# boolean on one line (no CR, LF, NUL, vertical tab, form feed, U+001C to U+001E, NEL, U+2028 or U+2029);
+# one with characters other than letters, digits and _ . / : @ % + , = - is written single-quoted, so Compose
+# reads it literally, and may not hold a single quote or a backslash. PLEX_TRANSCODE_DIR, when an enabled stack
+# sets it, is the allowlist's writable folder (docs/design/compose-stacks.md#host-path-allowlist): the role
+# creates it, a folder directly under compose_stacks_cache_dir, and fails if it is a symlink.
 compose_stacks_env: {}
 
 # Secrets rendered as files beside a stack's .env, for a service that reads a secret from a file (Compose

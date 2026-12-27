@@ -73,7 +73,9 @@ host-wheels-check:
 
 # The tests of the secrets backend's CI scripts (.github/scripts/tests/*-test.sh): plain bash on scratch git
 # repositories in a mktemp -d directory, with a fake gh that applies the scripts' own --jq with jq. No network,
-# no key and no sops. Each test runs, even after one fails; the target fails at the end if any failed.
+# no key and no sops. lint-sops-test.sh runs yamllint and ansible-lint on scratch trees, to check that make lint
+# leaves the encrypted files (*.sops.yaml) to the encrypted-values check. Each test runs, even after one fails;
+# the target fails at the end if any failed.
 .PHONY: scripts-test
 scripts-test: ## The tests of the CI scripts under .github/scripts/tests
 	@command -v jq >/dev/null || { echo "scripts-test: jq is not installed: report it to the maintainer (CLAUDE.md, rule 11)" >&2; exit 1; }; \

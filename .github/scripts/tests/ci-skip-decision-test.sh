@@ -188,15 +188,16 @@ run_decision mixed-allowlisted-and-unlisted run main pr
 run_unlisted_single unlisted-path roles/users/tasks/main.yml
 run_unlisted_single new-top-level-file newthing.txt
 
-# 9. A rename between an unlisted and an allowlisted path runs in either direction.
+# 9. A rename between an unlisted and an allowlisted path runs in either direction (the destination is a new
+# path, so the diff holds both the deletion and the addition).
 new_case rename-unlisted-to-allowlisted
-git -C "${repo}" mv -f roles/a.yml docs/a.yml
-commit_pr "rename roles/a.yml to docs/a.yml"
+git -C "${repo}" mv roles/a.yml docs/new.yml
+commit_pr "rename roles/a.yml to docs/new.yml"
 run_decision rename-unlisted-to-allowlisted run main pr
 
 new_case rename-allowlisted-to-unlisted
-git -C "${repo}" mv -f docs/a.yml roles/a.yml
-commit_pr "rename docs/a.yml to roles/a.yml"
+git -C "${repo}" mv docs/a.md roles/new.md
+commit_pr "rename docs/a.md to roles/new.md"
 run_decision rename-allowlisted-to-unlisted run main pr
 
 # 10. A deletion of an unlisted file runs.
@@ -211,6 +212,12 @@ run_unlisted_single lookalike-sub-docs sub/docs/a.md
 run_unlisted_single lookalike-readme-bak README.md.bak
 run_unlisted_single lookalike-roles-readme roles/README.md
 run_unlisted_single lookalike-sops-yaml-j2 x.sops.yaml.j2
+run_unlisted_single lookalike-sops-yaml-role-defaults roles/users/defaults/main/x.sops.yaml
+run_unlisted_single lookalike-sops-yaml-example-host-vars inventories/example/host_vars/homeserver/x.sops.yaml
+run_unlisted_single lookalike-sops-yaml-playbook-group-vars playbooks/group_vars/all.sops.yaml
+run_unlisted_single lookalike-sops-yaml-molecule molecule/site/x.sops.yaml
+run_unlisted_single lookalike-sops-yaml-ci-fixture .github/scripts/tests/fixtures/x.sops.yaml
+run_unlisted_single lookalike-sops-yaml-home-old inventories/home-old/x.sops.yaml
 run_unlisted_single lookalike-workflow .github/workflows/ci.yml
 run_unlisted_single lookalike-decision-script .github/scripts/ci-skip-decision.sh
 run_unlisted_single lookalike-makefile Makefile

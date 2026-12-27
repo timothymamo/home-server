@@ -198,6 +198,6 @@
       chain, defect 14); found files {{ verify_proxy_fail2ban_files.keys() | list }}, sections
       {{ verify_proxy_fail2ban_sections }}, shebang
       {{ verify_proxy_fail2ban_files.values() | select('search', '(?m)^#!') | list | length }}, failregex
-      {{ verify_proxy_fail2ban_files.values() | select('search', '(?im)^\s*failregex\s*=') | list | length }},
+      {{ verify_proxy_fail2ban_files.values() | select('search', '(?im)^\\s*failregex\\s*=') | list | length }},
       DOCKER-USER/forward {{ verify_proxy_fail2ban_combined is search('(?i)DOCKER-USER|forward') }}, input
-      {{ verify_proxy_fail2ban_combined is search('(?i)\binput\b') }}
+      {{ verify_proxy_fail2ban_combined is search('(?i)\\binput\\b') }}

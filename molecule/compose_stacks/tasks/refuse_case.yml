@@ -19,7 +19,6 @@
         compose_stacks_dir: "{{ compose_refusal_dir }}"
         compose_stacks_appdata_root: "{{ compose_refusal_appdata }}"
         compose_stacks_cache_dir: "{{ compose_refusal_cache }}"
-        compose_stacks_src: "{{ compose_refusal_case.src | default(compose_stacks_src) }}"
         compose_stacks_enabled:
           - "{{ compose_refusal_stack }}"
         compose_stacks_absent: []

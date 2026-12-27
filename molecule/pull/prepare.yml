@@ -44,8 +44,10 @@
           #!/bin/sh
           {
             printf 'args='
+            sep=''
             for arg in "$@"; do
-              printf '|%s' "$arg"
+              printf '%s%s' "$sep" "$arg"
+              sep='|'
             done
             printf ' LC_ALL=%s\n' "${LC_ALL-}"
           } >> /var/tmp/pull-ansible-galaxy.log

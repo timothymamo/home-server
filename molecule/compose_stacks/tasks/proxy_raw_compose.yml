@@ -1,12 +1,26 @@
 ---
 # Static checks over the repository's Compose files (PRD #11): every stack's routers name exactly one
-# entrypoint (web or websecure); the proxy stack's raw compose.yaml holds no literal host path, domain, IP or
-# time zone; every image is pinned by tag and digest; the external, wg and internal networks, wg-easy's static
-# addresses, volumes, the relative authelia policy mount and fail2ban files are as the PRD says.
+# entrypoint (web or websecure); the proxy stack's raw compose.yaml holds no literal host path, domain, IP
+# (but the loopback 127.0.0.1 and the unspecified 0.0.0.0) or time zone; every image is pinned by tag and
+# digest; the external, wg and internal networks, wg-easy's static addresses, volumes, the relative authelia
+# policy mount and fail2ban files are as the PRD says.
+- name: Find every stack's compose file on the controller
+  ansible.builtin.find:
+    paths: "{{ verify_proxy_repo_root }}/stacks"
+    patterns: compose.yaml
+    recurse: true
+    depth: 2
+    file_type: file
+  delegate_to: localhost
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  register: verify_proxy_all_compose_found
+
 - name: List every stack's compose file in the repository
   ansible.builtin.set_fact:
     verify_proxy_all_compose_paths: >-
-      {{ query('ansible.builtin.fileglob', verify_proxy_repo_root ~ '/stacks/*/compose.yaml') | sort }}
+      {{ verify_proxy_all_compose_found.files | default([]) | map(attribute='path') | sort }}
 
 - name: Read every stack's compose file from the controller
   ansible.builtin.set_fact:
@@ -338,9 +352,13 @@
   ansible.builtin.set_fact:
     verify_proxy_raw_literal_violations: >-
       {%- set bad = [] -%}
-      {%- if verify_proxy_raw_text is search('\\b[0-9]{1,3}(\\.[0-9]{1,3}){3}\\b') -%}
-      {%- set _ = bad.append('an IPv4 address literal') -%}
+      {%- set allowed_ipv4 = ['127.0.0.1', '0.0.0.0'] -%}
+      {%- for address in verify_proxy_raw_text
+            | regex_findall('\\b[0-9]{1,3}(?:\\.[0-9]{1,3}){3}\\b') -%}
+      {%- if address not in allowed_ipv4 -%}
+      {%- set _ = bad.append('an IPv4 address literal ' ~ address) -%}
       {%- endif -%}
+      {%- endfor -%}
       {%- if verify_proxy_raw_text is search('(^|[^0-9a-fA-F:])([0-9a-fA-F]{1,4}:){2,}[0-9a-fA-F:]*') -%}
       {%- set _ = bad.append('an IPv6 address literal') -%}
       {%- endif -%}
@@ -372,7 +390,8 @@
       - verify_proxy_raw_literal_violations | length == 0
     fail_msg: >-
       the proxy compose.yaml must hold no literal host path, domain, IP address or time zone (every per-host
-      value is a ${VARIABLE} from .env); found: {{ verify_proxy_raw_literal_violations }}
+      value is a ${VARIABLE} from .env), except the loopback 127.0.0.1 and the unspecified 0.0.0.0; found:
+      {{ verify_proxy_raw_literal_violations }}
 
 - name: Check the proxy stack's relative file mounts and secret file references in its raw compose.yaml
   ansible.builtin.set_fact:

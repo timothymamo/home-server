@@ -427,13 +427,26 @@
           the compose_stacks role must remove /opt/home-server/stacks/old, the stack listed in
           compose_stacks_absent; it still exists
 
+    - name: Find the compose_stacks role's task files on the controller
+      ansible.builtin.find:
+        paths: "{{ playbook_dir }}/../../roles/compose_stacks/tasks"
+        patterns:
+          - "*.yml"
+          - "*.yaml"
+        recurse: true
+        depth: 2
+        file_type: file
+      delegate_to: localhost
+      vars:
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      register: verify_compose_role_task_found
+
     - name: List the compose_stacks role's task files on the controller
       ansible.builtin.set_fact:
         verify_compose_role_task_files: >-
-          {{ query('ansible.builtin.fileglob', playbook_dir ~ '/../../roles/compose_stacks/tasks/*.yml')
-             + query('ansible.builtin.fileglob', playbook_dir ~ '/../../roles/compose_stacks/tasks/*.yaml')
-             + query('ansible.builtin.fileglob', playbook_dir ~ '/../../roles/compose_stacks/tasks/*/*.yml')
-             + query('ansible.builtin.fileglob', playbook_dir ~ '/../../roles/compose_stacks/tasks/*/*.yaml') }}
+          {{ verify_compose_role_task_found.files | default([])
+             | map(attribute='path') | sort }}
 
     - name: Read the compose_stacks role's task files from the controller
       ansible.builtin.set_fact:

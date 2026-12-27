@@ -615,7 +615,7 @@
       {%- set ports = [] -%}
       {%- for port in svc.ports -%}
       {%- set host_ip = port.host_ip | default('') -%}
-      {%- set loopback = host_ip in ['127.0.0.1', '::1', 'localhost'] -%}
+      {%- set loopback = host_ip == '127.0.0.1' -%}
       {%- if not loopback -%}
       {%- set description = name ~ ' ' ~ port.published ~ '/' ~ port.protocol -%}
       {%- set _ = ports.append(description) -%}
@@ -645,9 +645,41 @@
     fail_msg: >-
       only web (Traefik) on 80/tcp and 443/tcp and wg-easy on WG_PORT/udp
       ({{ verify_proxy_env_map.WG_PORT | default('51820') }}/udp) may publish on a non-loopback address;
-      every other published port must bind 127.0.0.1 (D6). Found non-loopback ports
-      {{ verify_proxy_port_violations.nonloop }}, violations
+      every other published port must bind 127.0.0.1 (D6), never ::1 or all addresses. Found
+      non-loopback ports {{ verify_proxy_port_violations.nonloop }}, violations
       {{ verify_proxy_port_violations.violations }}
+
+- name: Check fail2ban-ui and wg-easy's UI publish only on the IPv4 loopback 127.0.0.1
+  ansible.builtin.set_fact:
+    verify_proxy_ui_port_violations: >-
+      {%- set bad = [] -%}
+      {%- set wg_port = verify_proxy_env_map.WG_PORT | default('51820') -%}
+      {%- for port in verify_proxy_norm_configs.base.services.get('fail2ban-ui', {}).get('ports', []) -%}
+      {%- set host_ip = port.host_ip | default('') -%}
+      {%- if host_ip != '127.0.0.1' -%}
+      {%- set _ = bad.append('fail2ban-ui ' ~ port.published ~ '/' ~ port.protocol ~ ' binds '
+            ~ (host_ip | default('<all addresses>', true)) ~ ', not 127.0.0.1') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- for port in verify_proxy_norm_configs.base.services.get('wg-easy', {}).get('ports', []) -%}
+      {%- set host_ip = port.host_ip | default('') -%}
+      {%- set is_wireguard = (port.protocol == 'udp' and port.published == wg_port) -%}
+      {%- if not is_wireguard and host_ip != '127.0.0.1' -%}
+      {%- set _ = bad.append('wg-easy UI ' ~ port.published ~ '/' ~ port.protocol ~ ' binds '
+            ~ (host_ip | default('<all addresses>', true)) ~ ', not 127.0.0.1') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: The fail2ban-ui and wg-easy UI, if published, bind only the IPv4 loopback 127.0.0.1
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_ui_port_violations | length == 0
+    fail_msg: >-
+      fail2ban (host network) calls back to fail2ban-ui on 127.0.0.1, so fail2ban-ui's published port (if any)
+      must bind 127.0.0.1 only, never ::1 or all addresses; wg-easy's UI port, if published, must bind
+      127.0.0.1 only too (its WireGuard WG_PORT/udp on every address is the exception). Problems:
+      {{ verify_proxy_ui_port_violations }}
 
 - name: Check home-only middleware source range and router classification in each compose config mode
   ansible.builtin.set_fact:

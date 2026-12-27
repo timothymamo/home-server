@@ -51,7 +51,7 @@ make build    # build the project
   keys, post-quantum keys in any case and lower-case legacy keys (upper-case legacy keys stay with gitleaks'
   default rule), and allows nothing.
 - **secret-vars** (`dev/secret-vars.sh`) refuses a secret-named variable (password, passphrase, token,
-  credential, api_key and the like) set in `roles/*/vars/`, `playbooks/` or an inventory other than
+  api_key and the like) set in `roles/*/vars/`, `playbooks/` or an inventory other than
   `inventories/example/`, outside the encrypted files, where it would override a decrypted value: as a YAML
   key, a flow mapping's key or a `name=value` pair (`set_fact: x=...`, an INI inventory). Such a name belongs
   in role defaults, `inventories/example/` (a made-up value) and the encrypted files

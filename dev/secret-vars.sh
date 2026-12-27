@@ -31,17 +31,18 @@ root="${1:-.}"
 }
 cd "${root}"
 
-# A key at the start of a line, after any indentation and list dashes, plain or quoted, followed by a colon and
-# a space or the end of the line.
+# A key at the start of a line, after any indentation and list dashes: a quoted key followed by a colon, with or
+# without a space after it ("x_password":"changeme", as JSON writes it), or a plain key followed by a colon and a
+# space or the end of the line.
 # A plain key starts with no indicator (#, quote, brace, bracket, comma, colon, dash, space) and holds no colon.
 readonly plain_key='[^]#"'"'"'{}[,: -][^:]*'
-readonly key_re='^[ ]*(-[ ]+)*("([^"]*)"|'"'"'([^'"'"']*)'"'"'|('"${plain_key}"')):([ ]|$)'
-# A key of a flow mapping: after its opening brace or a comma, plain or quoted, followed by a colon and a space
-# or the end of the line.
-readonly flow_key_re='[{,][ ]*("([^"]*)"|'"'"'([^'"'"']*)'"'"'|([A-Za-z0-9_.-]+)):([ ]|$)'
+readonly key_re='^[ ]*(-[ ]+)*("([^"]*)"[ ]*:|'"'"'([^'"'"']*)'"'"'[ ]*:|('"${plain_key}"'):([ ]|$))'
+# A key of a flow mapping: after its opening brace or a comma, plain or quoted, followed by a colon, with or
+# without a space after it ({x_password:changeme}, {"x_password":"changeme"}).
+readonly flow_key_re='[{,][ ]*("([^"]*)"[ ]*|'"'"'([^'"'"']*)'"'"'[ ]*|([A-Za-z0-9_.-]+)):'
 # The name of a name=value pair (set_fact: x=..., an INI inventory's lines), at the start of the line or after a
-# space.
-readonly equals_key_re='(^|[[:space:]])([A-Za-z0-9_.-]+)='
+# space, with or without spaces around the = (x_password = changeme); never a comparison (x == y).
+readonly equals_key_re='(^|[[:space:]])([A-Za-z0-9_.-]+)[ ]*=([^=]|$)'
 # pass alone only as a whole component of the name (db_pass, not compass or bypass).
 readonly secret_re='password|passwd|passphrase|secret|token|private_key|api_key|apikey|(^|[_.-])pass([_.-]|$)'
 

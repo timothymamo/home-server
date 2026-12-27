@@ -27,13 +27,17 @@
   vars:
     mounts_shares_missing: >-
       {%- if mounts_shares is sequence and mounts_shares is not string and mounts_shares is not mapping -%}
-      {%- for mounts_share in mounts_shares if mounts_share is mapping -%}
+      {#- Every entry is looped over, the mapping guard inside, so loop.index0 is the entry's real index in
+          mounts_shares even after a non-mapping entry. -#}
+      {%- for mounts_share in mounts_shares -%}
+      {%- if mounts_share is mapping -%}
       {#- A share without a path is named by its index, never its remote: the NAS's address is real data. -#}
       {%- set mounts_label = mounts_share.get('path') or ('mounts_shares[' ~ loop.index0 ~ ']') -%}
       {%- for mounts_key in ['remote', 'path', 'uid', 'gid', 'file_mode', 'dir_mode']
             if mounts_key not in mounts_share or mounts_share[mounts_key] is none -%}
       the share {{ mounts_label }} has no {{ mounts_key }};{{ ' ' }}
       {%- endfor -%}
+      {%- endif -%}
       {%- endfor -%}
       {%- endif -%}
 
@@ -89,15 +93,20 @@
       the share {{ mounts_share.path }} has options that are not a list;{{ ' ' }}
       {%- else -%}
       {#- Only an option's key is ever shown, never its value: username=, password= and the like carry real
-          data and secrets. -#}
-      {%- for mounts_option in mounts_options
-            if mounts_option is not string
-            or mounts_option is not match(mounts_option_pattern)
-            or mounts_option.split('=')[0] | lower in mounts_option_reserved
-            or mounts_option.split('=')[0] | lower is match(mounts_option_account_pattern) -%}
+          data and secrets. The key is the option's leading name, up to its first = or :, taken once: every
+          refusal test reads it lower-cased (so uid:0 and SUID are reserved too), and the message shows it as the
+          option wrote it. -#}
+      {%- for mounts_option in mounts_options -%}
+      {%- if mounts_option is not string or mounts_option is not match(mounts_option_pattern) -%}
+      the share {{ mounts_share.path }} has an option that is invalid or the role's own (not shown);{{ ' ' }}
+      {%- else -%}
+      {%- set mounts_option_name = mounts_option | regex_search('^[A-Za-z0-9_.-]*') -%}
+      {%- if mounts_option_name | lower in mounts_option_reserved
+            or mounts_option_name | lower is match(mounts_option_account_pattern) -%}
       the share {{ mounts_share.path }} has an option that is invalid or the role's own
-      ({{ mounts_option | regex_search('^[A-Za-z0-9_.-]*') if mounts_option is string
-          and mounts_option is match(mounts_option_pattern) else 'not shown' }});{{ ' ' }}
+      ({{ mounts_option_name }});{{ ' ' }}
+      {%- endif -%}
+      {%- endif -%}
       {%- endfor -%}
       {%- endif -%}
       {%- endfor -%}

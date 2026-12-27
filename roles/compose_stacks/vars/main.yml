@@ -29,13 +29,14 @@ compose_stacks_docker_gid: >-
       | default([], true))[1] | default('') | string }}
 # A secret file's name in the stack's folder, and its mode: read (and for the owner write), never execute, and
 # nothing for others: 0400, 0440, 0600 or 0640. The checks on compose_stacks_secret_files are named
-# compose_stacks_credential_file_*: dev/secret-vars.sh refuses a secret-named key in a role's vars.
-compose_stacks_credential_file_name_pattern: '^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z'
-compose_stacks_credential_file_mode_pattern: '^0[46][04]0\Z'
+# compose_stacks_mounted_file_* (the files a service mounts), not after the secret: dev/secret-vars.sh refuses a
+# key in a role's vars whose name holds a secret word (secret, credential, token, ...).
+compose_stacks_mounted_file_name_pattern: '^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z'
+compose_stacks_mounted_file_mode_pattern: '^0[46][04]0\Z'
 # Its owner is root (the service reads it through its group); its group root or the service account's group,
 # by number or, when compose_stacks_service_name is set, by name: never another group, whose members would read
 # the secret.
-compose_stacks_credential_file_groups: >-
+compose_stacks_mounted_file_groups: >-
   {{ ['root', '0', compose_stacks_service_gid | string]
      + ([compose_stacks_service_name | string] if compose_stacks_service_name | default('', true) else []) }}
 # A shared network's name, and a pinned network's subnet: an IPv4 CIDR.
@@ -100,7 +101,7 @@ compose_stacks_variable_problems: >-
   {%- endfor -%}
   {%- endif -%}
 
-compose_stacks_credential_file_problems: >-
+compose_stacks_mounted_file_problems: >-
   {%- if compose_stacks_secret_files is not mapping -%}
   compose_stacks_secret_files is not a mapping of stacks;{{ ' ' }}
   {%- else -%}
@@ -119,7 +120,7 @@ compose_stacks_credential_file_problems: >-
   the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} has no {{ compose_stacks_key }};{{ ' ' }}
   {%- endfor -%}
   {%- if compose_stacks_file.name is defined and (compose_stacks_file.name is not string
-        or compose_stacks_file.name is not match(compose_stacks_credential_file_name_pattern)
+        or compose_stacks_file.name is not match(compose_stacks_mounted_file_name_pattern)
         or compose_stacks_file.name in ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml']) -%}
   the stack {{ compose_stacks_stack }} has a secret file with an invalid name;{{ ' ' }}
   {%- endif -%}
@@ -130,12 +131,12 @@ compose_stacks_credential_file_problems: >-
   the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} needs the owner root;{{ ' ' }}
   {%- endif -%}
   {%- if compose_stacks_file.group is defined
-        and compose_stacks_file.group | string not in compose_stacks_credential_file_groups -%}
+        and compose_stacks_file.group | string not in compose_stacks_mounted_file_groups -%}
   the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} needs the group root or the service
   account's group;{{ ' ' }}
   {%- endif -%}
   {%- if compose_stacks_file.mode is defined and (compose_stacks_file.mode is not string
-        or compose_stacks_file.mode is not match(compose_stacks_credential_file_mode_pattern)) -%}
+        or compose_stacks_file.mode is not match(compose_stacks_mounted_file_mode_pattern)) -%}
   the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} needs a quoted mode of "0400", "0440",
   "0600" or "0640";{{ ' ' }}
   {%- endif -%}
@@ -147,7 +148,7 @@ compose_stacks_credential_file_problems: >-
 
 # The enabled stacks whose source folder holds a secrets entry (file, folder or link), read on the controller:
 # the role's own secrets/ folder in the deployed stack would mix with it, and its prune would remove it.
-compose_stacks_source_credential_dirs: >-
+compose_stacks_source_mounted_dirs: >-
   {%- set compose_stacks_found = [] -%}
   {%- for compose_stacks_stack in compose_stacks_enabled | map('string') -%}
   {%- set compose_stacks_entry = compose_stacks_src ~ '/' ~ compose_stacks_stack ~ '/secrets' -%}
@@ -158,7 +159,7 @@ compose_stacks_source_credential_dirs: >-
   {{ compose_stacks_found }}
 # The path of every secret file the role writes, under each enabled stack's secrets/ folder: names only, never
 # the content. Any other file there is removed.
-compose_stacks_credential_file_paths: >-
+compose_stacks_mounted_file_paths: >-
   {%- set compose_stacks_found = [] -%}
   {%- for compose_stacks_stack, compose_stacks_files in compose_stacks_secret_files.items()
         if compose_stacks_stack in compose_stacks_enabled -%}

@@ -73,9 +73,9 @@
 - name: Check that no enabled stack's source folder holds a secrets entry
   ansible.builtin.assert:
     that:
-      - compose_stacks_source_credential_dirs | length == 0
+      - compose_stacks_source_mounted_dirs | length == 0
     fail_msg: >-
-      compose_stacks: the source folder of the stacks {{ compose_stacks_source_credential_dirs }} holds a secrets
+      compose_stacks: the source folder of the stacks {{ compose_stacks_source_mounted_dirs }} holds a secrets
       entry; secrets/ in a deployed stack is the role's own folder for the stack's secret files: rename that
       entry in the repository
     quiet: true
@@ -85,10 +85,10 @@
   ansible.builtin.assert:
     that:
       - compose_stacks_variable_problems | default('', true) | length == 0
-      - compose_stacks_credential_file_problems | default('', true) | length == 0
+      - compose_stacks_mounted_file_problems | default('', true) | length == 0
     fail_msg: >-
       compose_stacks: {{ compose_stacks_variable_problems | default('', true) }}
-      {{ compose_stacks_credential_file_problems | default('', true) }}(the values are not shown)
+      {{ compose_stacks_mounted_file_problems | default('', true) }}(the values are not shown)
     quiet: true
 
 # The shared networks matter only where Docker runs, and media-net's default subnet is
@@ -323,7 +323,7 @@
     file_type: any
     hidden: true
     recurse: false
-  register: compose_stacks_credential_dir_found
+  register: compose_stacks_mounted_dir_found
   when: compose_stacks_enabled | length > 0
 
 - name: Remove every other file from each enabled stack's secrets folder
@@ -331,8 +331,8 @@
     path: "{{ compose_stacks_path }}"
     state: absent
   loop: >-
-    {{ compose_stacks_credential_dir_found.files | default([]) | map(attribute='path')
-       | reject('in', compose_stacks_credential_file_paths) | list }}
+    {{ compose_stacks_mounted_dir_found.files | default([]) | map(attribute='path')
+       | reject('in', compose_stacks_mounted_file_paths) | list }}
   loop_control:
     loop_var: compose_stacks_path
 

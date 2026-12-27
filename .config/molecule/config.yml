@@ -6,3 +6,13 @@
 # ansible.builtin alone, and no scenario decrypts (the site scenario runs with the example inventory's plain
 # made-up values and no backend). So make test fetches nothing but the pinned image (CLAUDE.md, Commands).
 prerun: false
+
+# Ansible pipelining for every scenario's runs (#64): a module is sent on the standard input of one
+# `<cli> exec -i` instead of being copied into the instance, made executable, run and removed in exec calls of
+# its own. The project's connection plugin (molecule/driver/connection_plugins/nerdctl.py) supports it
+# (has_pipelining, and exec_command passes in_data on standard input). Molecule writes these options into the
+# ansible.cfg it gives each scenario's runs; a scenario's own provisioner.config_options would merge over them.
+provisioner:
+  config_options:
+    connection:
+      pipelining: true

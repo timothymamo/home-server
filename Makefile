@@ -41,15 +41,29 @@ check-extra:
 
 # Every step runs, even after one fails, as its own make; their output streams whole, and the failed steps are
 # repeated at the end, since in a long run they scroll away. make check exits 1 when any step failed.
+# check-lint is make check without the molecule scenarios (make test), which CI runs in jobs of their own, one
+# per scenario (make test SCENARIO=<name>); make check itself still runs every step, the scenarios one after
+# another. Each step's make gets SCENARIO= on its command line, which beats a SCENARIO from the environment or
+# from make check's own command line (passed down in MAKEFLAGS): make check always runs every scenario.
 CHECK_STEPS := lint-core lint test vuln check-extra
+CHECK_LINT_STEPS := lint-core lint vuln check-extra
 .PHONY: check
 check: ## Everything CI gates on: lint-core, lint, test, vuln and check-extra; run before every commit
 	@failed=""; \
 	for step in $(CHECK_STEPS); do \
 		echo "check: make $$step"; \
-		$(MAKE) --no-print-directory $$step || failed="$$failed $$step"; \
+		$(MAKE) --no-print-directory $$step SCENARIO= || failed="$$failed $$step"; \
 	done; \
 	if [ -n "$$failed" ]; then echo "make check: failed steps:$$failed" >&2; exit 1; fi
+
+.PHONY: check-lint
+check-lint: ## make check without the molecule scenarios: lint-core, lint, vuln and check-extra (CI's lint job)
+	@failed=""; \
+	for step in $(CHECK_LINT_STEPS); do \
+		echo "check-lint: make $$step"; \
+		$(MAKE) --no-print-directory $$step || failed="$$failed $$step"; \
+	done; \
+	if [ -n "$$failed" ]; then echo "make check-lint: failed steps:$$failed" >&2; exit 1; fi
 
 ##@ Project
 

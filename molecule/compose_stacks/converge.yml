@@ -29,6 +29,7 @@
     - name: Load the example inventory's host values
       ansible.builtin.include_vars:
         file: "{{ playbook_dir }}/../../inventories/example/host_vars/homeserver.yml"
+      no_log: true
 
     - name: Apply the docker role
       ansible.builtin.include_role:

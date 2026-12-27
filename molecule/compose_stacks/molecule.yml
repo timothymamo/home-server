@@ -108,6 +108,10 @@ provisioner:
 
 verifier:
   name: ansible
+  # The verifier merges provisioner.env, so point its log elsewhere: only the prepare, converge and idempotence
+  # runs belong in the converge log verify reads.
+  env:
+    ANSIBLE_LOG_PATH: "${MOLECULE_EPHEMERAL_DIRECTORY}/verify.log"
 
 # make test's steps (molecule test). Molecule's own list, with prepare after create for the accounts, the
 # pre-created stack folders and the symlink starting state, and only the steps the scenario has: no dependency,

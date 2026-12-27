@@ -666,6 +666,7 @@
       ansible.builtin.include_vars:
         file: "{{ playbook_dir }}/../../inventories/example/host_vars/homeserver.yml"
         name: verify_compose_example_host
+      no_log: true
 
     - name: Collect every made-up secret value the compose_stacks scenario handles
       ansible.builtin.set_fact:
@@ -816,6 +817,7 @@
     - name: Load the example inventory's host values
       ansible.builtin.include_vars:
         file: "{{ playbook_dir }}/../../inventories/example/host_vars/homeserver.yml"
+      no_log: true
 
     - name: Check the deployed proxy .env and secret files
       ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/proxy_env.yml"

@@ -1,10 +1,13 @@
 name: CI
 
-# One Linux job runs make check, the same gate the agents and the maintainer run before every commit:
-# lint-core (shellcheck, actionlint, gitleaks and dev/secret-vars.sh, whatever the language), then the language
-# pack's lint, test, vulnerability scan and extra checks (Makefile, mk/lang.mk). Linux runners only: macOS minutes cost
-# ten times as much. The pack's setup steps (a toolchain, its cache settings) go before make check, and a pack may add steps after it
-# and jobs of its own.
+# make check, the same gate the agents and the maintainer run before every commit, split into jobs that run at
+# once (#64): a lint job runs everything of make check but the molecule scenarios (make check-lint: lint-core,
+# that is shellcheck, actionlint, gitleaks and dev/secret-vars.sh, then the language pack's lint, vulnerability
+# scan and extra checks, Makefile and mk/lang.mk); a job lists the scenarios (make test-scenarios: every
+# molecule/<name>/ that holds a molecule.yml), and a matrix runs each in a job of its own (make test
+# SCENARIO=<name>), so a new scenario joins by itself. The final job, named make check, is the one the ruleset
+# requires: it needs all the others and fails unless every one succeeded (a failed, cancelled or skipped job
+# fails it too). Linux runners only: macOS minutes cost ten times as much.
 #
 # shellcheck is the release pinned below, the VM's (agents-host's lima/base.yaml), downloaded and checked by
 # SHA-256, so CI reports what the VM's make check does; actionlint and gitleaks are the releases
@@ -25,11 +28,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
-    name: make check
+  lint:
+    name: lint
     runs-on: ubuntu-latest
-    # molecule's scenarios alone ran past 30 minutes on the runner (each packages converge about 9 minutes).
-    timeout-minutes: 90
+    timeout-minutes: 20
     env:
       # renovate: datasource=github-releases depName=koalaman/shellcheck
       SHELLCHECK_VERSION: "v0.12.0"
@@ -66,8 +68,7 @@ jobs:
       # The Python the tools run on (tools/.python-version), then ansible-core, ansible-lint, yamllint and
       # molecule in a virtual environment of their own, first on the PATH: exactly the files
       # tools/requirements.txt pins by SHA-256, wheels only, so nothing is built from source and nothing
-      # outside the list is installed. The VM installs from the same list. Molecule's containers are docker's
-      # here (the runner has no nerdctl).
+      # outside the list is installed. The VM installs from the same list. The molecule job installs the same.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version-file: tools/.python-version
@@ -83,5 +84,84 @@ jobs:
           "${venv}/bin/ansible-lint" --version
           "${venv}/bin/molecule" --version
           "${venv}/bin/yamllint" --version
-      - name: make check
-        run: make check
+      - name: make check-lint
+        run: make check-lint
+
+  scenarios:
+    name: list the molecule scenarios
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      scenarios: ${{ steps.list.outputs.scenarios }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A JSON array of the scenario names, for the matrix below; an empty list fails here rather than leave the
+      # matrix with nothing to run.
+      - name: List the scenarios
+        id: list
+        run: |
+          set -euo pipefail
+          scenarios="$(make --no-print-directory test-scenarios | jq -R . | jq -cs .)"
+          if [ "${scenarios}" = "[]" ]; then
+            echo "::error file=.github/workflows/ci.yml::no molecule scenario found (molecule/<name>/molecule.yml)"
+            exit 1
+          fi
+          echo "scenarios=${scenarios}" >> "${GITHUB_OUTPUT}"
+          echo "${scenarios}"
+
+  molecule:
+    name: molecule (${{ matrix.scenario }})
+    needs: scenarios
+    runs-on: ubuntu-latest
+    # The longest scenario runs in about 10 minutes here (packages installs from Debian's mirrors).
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: ${{ fromJSON(needs.scenarios.outputs.scenarios) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The same Python and pinned tools as the lint job. Molecule's containers are docker's here (the runner has
+      # no nerdctl).
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: tools/.python-version
+      - name: Install the pinned Ansible tools
+        run: |
+          set -euo pipefail
+          venv="${RUNNER_TEMP}/ansible-venv"
+          python3 -m venv "${venv}"
+          "${venv}/bin/python" -m pip install --disable-pip-version-check --no-input \
+            --require-hashes --only-binary :all: -r tools/requirements.txt
+          echo "${venv}/bin" >> "${GITHUB_PATH}"
+          "${venv}/bin/ansible" --version
+          "${venv}/bin/molecule" --version
+      # The scenario's name reaches make through the environment; make test refuses any name that is not a
+      # folder of molecule/ holding a molecule.yml.
+      - name: make test SCENARIO=${{ matrix.scenario }}
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+        run: make test
+
+  check:
+    # The required check: its name is the one the ruleset names, so it must stay "make check".
+    name: make check
+    needs: [lint, scenarios, molecule]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job of make check succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          echo "${NEEDS}" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          if ! echo "${NEEDS}" | jq -e 'length > 0 and all(.[]; .result == "success")' > /dev/null; then
+            echo "::error file=.github/workflows/ci.yml::make check failed: every job above must succeed"
+            exit 1
+          fi

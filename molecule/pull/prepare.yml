@@ -32,3 +32,37 @@
         owner: root
         group: root
         mode: "0644"
+
+    - name: Remove any stale fake ansible-galaxy log
+      ansible.builtin.file:
+        path: /var/tmp/pull-ansible-galaxy.log
+        state: absent
+
+    - name: Write the fake ansible-galaxy script
+      ansible.builtin.copy:
+        content: |
+          #!/bin/sh
+          {
+            printf 'args='
+            for arg in "$@"; do
+              printf '|%s' "$arg"
+            done
+            printf ' LC_ALL=%s\n' "${LC_ALL-}"
+          } >> /var/tmp/pull-ansible-galaxy.log
+        dest: /var/tmp/pull-fake-ansible-galaxy
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Write the fixture requirements file
+      ansible.builtin.copy:
+        content: |
+          ---
+          collections:
+            - name: https://github.com/ansible-collections/community.sops.git
+              type: git
+              version: "1111111111111111111111111111111111111111"
+        dest: /var/tmp/pull-requirements.yml
+        owner: root
+        group: root
+        mode: "0644"

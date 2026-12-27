@@ -37,6 +37,10 @@ provisioner:
         pull_run_timeout: 3h
         pull_full_run_time: "03:15:00"
         pull_notify_command: "/usr/local/bin/home-server-notify --to admin@example.com"
+        # The fake ansible-galaxy and fixture requirements file the collections-install checks use: prepare.yml
+        # writes both. pull_collections_dir and pull_requirements_stamp keep the role's defaults.
+        pull_ansible_galaxy: /var/tmp/pull-fake-ansible-galaxy
+        pull_requirements_file: /var/tmp/pull-requirements.yml
 
 verifier:
   name: ansible

@@ -1,0 +1,21 @@
+---
+# One requirements.yml change case: replace the fixture's content and re-apply the pull role, which must run the
+# fake ansible-galaxy once more and update the stamp. The change is idempotent, so the scenario's second converge
+# leaves the fixture, stamp and log untouched.
+- name: Change the requirements fixture content
+  ansible.builtin.copy:
+    content: "{{ pull_requirements_changed }}"
+    dest: "{{ pull_requirements_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Re-apply the pull role after the requirements fixture changed
+  ansible.builtin.include_role:
+    name: pull
+
+- name: Read the fake ansible-galaxy log after the requirements fixture changed
+  ansible.builtin.slurp:
+    src: /var/tmp/pull-ansible-galaxy.log
+  register: pull_collections_change_log
+  changed_when: false

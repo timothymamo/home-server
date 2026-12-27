@@ -22,6 +22,12 @@
           - hello
         compose_stacks_absent: []
         compose_stacks_deploy: "{{ compose_refusal_case.deploy | default(false) }}"
+        compose_stacks_networks: >-
+          {{ compose_refusal_case.networks | default([
+               {'name': 'proxy-net'},
+               {'name': 'media-net', 'subnet': compose_refusal_case.media_net_subnet | default('')},
+               {'name': 'monitoring-net'}]) }}
+        compose_stacks_media_net_subnet: "{{ compose_refusal_case.media_net_subnet | default('') }}"
         compose_stacks_env:
           hello: "{{ compose_refusal_case.env }}"
         compose_stacks_secret_files: "{{ compose_refusal_case.secret_files | default({}) }}"

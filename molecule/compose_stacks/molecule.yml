@@ -1,21 +1,23 @@
 ---
 # The compose_stacks scenario: the compose_stacks role applied to three containers, covering every acceptance
-# criterion of PRD #10 that a container can prove. The main instance deploys a test stack hello (with a secret
-# file and a file holding {{ env "..." }} syntax) and checks the stacks directory, the rendered .env, the
-# secret file, the appdata root, the allowlist's PLEX_TRANSCODE_DIR folder, verbatim copying, the untouched
+# criterion of PRD #10 that a container can prove. The main instance deploys a test stack hello (with two secret
+# files and a file holding {{ env "..." }} syntax) and checks the stacks directory, the rendered .env, the
+# secret files, the appdata root, the allowlist's PLEX_TRANSCODE_DIR folder, verbatim copying, the untouched
 # other stack and the removed old stack. The symlink instance starts with PLEX_TRANSCODE_DIR a symlink and
 # checks that the role fails and changes nothing. The refusals instance runs the role against each invalid case
-# (quoted backslash, reserved COMPOSE_/DOCKER_ keys, PUID, secret file mode and owner, deploy without the
-# media-net subnet) and checks that each fails before writing anything.
+# (quoted backslash or apostrophe, reserved COMPOSE_/DOCKER_ keys, PUID, secret file mode, owner and group,
+# Unicode line separator, deploy without the media-net subnet, duplicate network names, invalid or
+# non-canonical subnet) and checks that each fails before writing anything.
 #
-# Both instances are containers the project's own driver playbooks start and remove (molecule/driver/), through
+# The three instances are containers the project's own driver playbooks start and remove (molecule/driver/), through
 # nerdctl in the VM and docker in CI; molecule's driver is "default", which runs those playbooks and nothing
 # else. The Docker daemon cannot run in a container (ADR 0013), so the scenario sets compose_stacks_deploy:
 # false to skip the community.docker.docker_compose_v2 and shared-network tasks; the docker role is still
 # applied on the main instance so docker compose config runs against the Compose plugin it installs.
 #
 # The secret-file entry shape the scenario pins is a list per stack whose entries have:
-#   name (the file name beside .env), content, owner (user or uid), group (group or gid) and mode.
+#   name (the file name beside .env), content, owner (root or 0), group (root, 0 or the service account's group)
+#   and mode (one of 0400, 0440, 0600 or 0640).
 driver:
   name: default
 
@@ -73,6 +75,10 @@ provisioner:
             DOMAIN: example.com
             SECRET_TOKEN: changeme-secret-marker-11
             PLEX_TRANSCODE_DIR: /var/cache/home-server/transcode
+            # DOCKER_SOCKET is the design's host-path allowlist variable, allowed despite the DOCKER_ prefix;
+            # the socket proxy's client address is SOCKET_PROXY_HOST, outside the reserved prefixes.
+            DOCKER_SOCKET: /var/run/docker.sock
+            SOCKET_PROXY_HOST: "tcp://socket-proxy:2375"
             # A doubled dollar sign is molecule's escape for a literal one: molecule interpolates molecule.yml
             # with string.Template before Ansible reads it, so the role must receive a b, a dollar sign, HOME
             # and #x, and quote them for Compose.
@@ -84,6 +90,11 @@ provisioner:
               owner: root
               group: svc-home
               mode: "0640"
+            - name: hello_secret_uid
+              content: changeme-secret-marker-12
+              owner: 0
+              group: root
+              mode: "0400"
 
 verifier:
   name: ansible

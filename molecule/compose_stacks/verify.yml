@@ -5,9 +5,9 @@
 # to the service account (differing from the admin user and the appdata gid), docker compose config passes and
 # resolves the quoted value literally, the {{ env "..." }} file arrived byte-identical, /srv/appdata is
 # root:appdata 0750, the secret
-# file is root:svc-home 0640 beside .env with its content, PLEX_TRANSCODE_DIR created /var/cache/home-server
-# 0755 and its folder service-owned 0700, other/ is untouched and old/ is gone, and the role's tasks that handle
-# compose_stacks_env values or secret files set no_log: true.
+# files are root:svc-home 0640 and root:root 0400 beside .env with their contents, PLEX_TRANSCODE_DIR created
+# /var/cache/home-server 0755 and its folder service-owned 0700, other/ is untouched and old/ is gone, and the
+# role's tasks that handle compose_stacks_env values or secret files set no_log: true.
 - name: Verify the main instance
   hosts: compose_main
   gather_facts: false
@@ -23,10 +23,19 @@
       DOMAIN: example.com
       SECRET_TOKEN: changeme-secret-marker-11
       PLEX_TRANSCODE_DIR: /var/cache/home-server/transcode
+      DOCKER_SOCKET: /var/run/docker.sock
+      SOCKET_PROXY_HOST: tcp://socket-proxy:2375
     verify_env_quoted_line: "QUOTED_VALUE='a b $HOME #x'"
     verify_env_quoted_value: 'a b $HOME #x'
-    verify_secret_path: /opt/home-server/stacks/hello/hello_secret
-    verify_secret_content: changeme-secret-marker-10
+    verify_secret_files:
+      - path: /opt/home-server/stacks/hello/hello_secret
+        content: changeme-secret-marker-10
+        gid: 2000
+        mode: '0640'
+      - path: /opt/home-server/stacks/hello/hello_secret_uid
+        content: changeme-secret-marker-12
+        gid: 0
+        mode: '0400'
     verify_plex_transcode_parent: /var/cache/home-server
     verify_plex_transcode_dir: /var/cache/home-server/transcode
     verify_other_marker_content: changeme-other-marker-10
@@ -37,6 +46,7 @@
       - { path: /opt/home-server/stacks/hello/.env, kind: file }
       - { path: /opt/home-server/stacks/hello/template.conf, kind: file }
       - { path: /opt/home-server/stacks/hello/hello_secret, kind: file }
+      - { path: /opt/home-server/stacks/hello/hello_secret_uid, kind: file }
   tasks:
     - name: Stat the stacks root, the hello folder and its files
       ansible.builtin.stat:
@@ -211,38 +221,41 @@
           the compose_stacks role must create /srv/appdata as root:{{ verify_users_appdata_gid }} with mode
           0750; found {{ verify_appdata_root_stat.stat | default({}) }}
 
-    - name: Stat the hello secret file
+    - name: Stat the hello secret files
       ansible.builtin.stat:
-        path: "{{ verify_secret_path }}"
-      register: verify_secret_stat
+        path: "{{ item.path }}"
+      loop: "{{ verify_secret_files }}"
+      loop_control:
+        label: "{{ item.path }}"
+      register: verify_secret_stats
 
-    - name: Read the hello secret file
+    - name: Read the hello secret files
       ansible.builtin.slurp:
-        src: "{{ verify_secret_path }}"
-      register: verify_secret_slurp
+        src: "{{ item.path }}"
+      loop: "{{ verify_secret_files }}"
+      loop_control:
+        label: "{{ item.path }}"
+      register: verify_secret_slurps
       no_log: true
       failed_when: false
 
-    - name: Decode the hello secret file
-      ansible.builtin.set_fact:
-        verify_secret_content_actual: >-
-          {{ (verify_secret_slurp.content | default('')) | b64decode }}
-      no_log: true
-
-    - name: The hello secret file is root:svc-home 0640 beside .env with the made-up content
+    - name: The hello secret files are root-owned beside .env with the expected group, mode and made-up content
       ansible.builtin.assert:
         that:
-          - verify_secret_stat.stat.exists
-          - verify_secret_stat.stat.isreg
-          - verify_secret_stat.stat.uid == 0
-          - verify_secret_stat.stat.gid == verify_users_service_gid
-          - verify_secret_stat.stat.mode == '0640'
-          - verify_secret_content_actual == verify_secret_content
+          - item.0.stat.exists
+          - item.0.stat.isreg
+          - item.0.stat.uid == 0
+          - item.0.stat.gid == item.1.gid | int
+          - item.0.stat.mode == item.1.mode
+          - ((item.2.content | default('')) | b64decode) == item.1.content
         fail_msg: >-
-          {{ verify_secret_path }} must be a root-owned regular file with group {{ verify_users_service_gid }}
-          and mode 0640, holding the content of compose_stacks_secret_files.hello; found stat
-          {{ verify_secret_stat.stat | default({}) }} and content length
-          {{ verify_secret_content_actual | default('') | length }} (expected {{ verify_secret_content | length }})
+          the compose_stacks role must write {{ item.1.path }} as a root-owned regular file with group
+          {{ item.1.gid }} and mode {{ item.1.mode }}, holding the content of
+          compose_stacks_secret_files.hello; found stat {{ item.0.stat | default({}) }} and content length
+          {{ ((item.2.content | default('')) | b64decode) | length }} (expected {{ item.1.content | length }})
+      loop: "{{ verify_secret_stats.results | zip(verify_secret_files, verify_secret_slurps.results) | list }}"
+      loop_control:
+        label: "{{ item.1.path }}"
 
     - name: Run docker compose config in the hello stack folder
       ansible.builtin.command:

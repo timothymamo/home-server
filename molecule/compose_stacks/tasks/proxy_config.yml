@@ -420,6 +420,9 @@
       {%- endfor -%}
       {{ subs }}
     verify_proxy_config_internal_network: "{{ verify_proxy_raw_internal_network_name }}"
+
+- name: Check the services joining the internal socket-proxy network
+  ansible.builtin.set_fact:
     verify_proxy_config_internal_joiners: >-
       {%- set joiners = [] -%}
       {%- for name, svc in verify_proxy_norm_configs.base.services.items() -%}
@@ -526,10 +529,13 @@
       AUTH_LOG, HOST_MODULES_DIR, DOCKER_SOCKET mounted read-only; problems
       {{ verify_proxy_config_volume_violations }}
 
-- name: Check Authelia's user, environment, policy mount and fail2ban's PGID in the proxy config
+- name: Read Authelia's service in the proxy config
   ansible.builtin.set_fact:
     verify_proxy_authelia_service: >-
       {{ verify_proxy_norm_configs.base.services.get('authelia', {}) }}
+
+- name: Check Authelia's user, environment, policy mount and fail2ban's PGID in the proxy config
+  ansible.builtin.set_fact:
     verify_proxy_authelia_environment: >-
       {{ verify_proxy_authelia_service.get('environment', {}) }}
     verify_proxy_fail2ban_environment: >-

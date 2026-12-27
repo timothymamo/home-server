@@ -146,6 +146,9 @@
       {%- set _ = files.update({found.path: lookup('ansible.builtin.file', found.path)}) -%}
       {%- endfor -%}
       {{ files }}
+
+- name: Combine the fail2ban files and list their sections
+  ansible.builtin.set_fact:
     verify_proxy_fail2ban_combined: >-
       {%- set parts = [] -%}
       {%- for path, content in verify_proxy_fail2ban_files.items() -%}

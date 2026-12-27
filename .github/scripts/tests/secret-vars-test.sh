@@ -122,6 +122,15 @@ expect_reject inventory-ini-tab-equals-password inventories/staging/hosts.ini \
 expect_reject playbook-flow-mapping-tab-quoted-password playbooks/example.yml \
   $'- name: Example play\n  hosts: all\n  vars: {"x_password"\t: changeme}\n  tasks: []\n' x_password
 
+# --- A space or tab before the colon of a plain flow key is whitespace to YAML, and a spaced == in an INI
+# inventory splits on the first =, setting x_password to = changeme; all are refused too. ---
+expect_reject playbook-flow-mapping-space-plain-password playbooks/example.yml \
+  $'- name: Example play\n  hosts: all\n  vars: {x_password : changeme}\n  tasks: []\n' x_password
+expect_reject playbook-flow-mapping-tab-plain-password playbooks/example.yml \
+  $'- name: Example play\n  hosts: all\n  vars: {x_password\t: changeme}\n  tasks: []\n' x_password
+expect_reject inventory-ini-spaced-double-equals-password inventories/staging/hosts.ini \
+  $'[all:vars]\nx_password == changeme\n' x_password
+
 # --- A failing path is printed with every byte outside [A-Za-z0-9._/-] shown as ?, like sops-encrypted-values.sh's
 # shown_name, so a control character or newline in a file name never reaches the log. ---
 sanitised_root="${work}/sanitised-path"

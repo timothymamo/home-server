@@ -22,9 +22,9 @@
 # --max-delete=BACKUP_MAX_DELETE, so a destination that passed the checks by mistake cannot be emptied.
 #
 # The services of BACKUP_QUIESCE (<stack>:<service> pairs) are stopped with docker compose -p <stack> stop
-# <service> before the copy and started again after it on every way out once the first is stopped: success,
-# a failed copy, an error or a signal (D16). It holds the ansible-pull runs' lock meanwhile, so no pull run starts
-# a stopped service in the middle of the copy.
+# <service> before the copy and restarted (docker compose -p <stack> restart <service>) after it on every way out
+# once the first is stopped: success, a failed copy, an error or a signal (D16). It holds the ansible-pull runs'
+# lock meanwhile, so no pull run starts a stopped service in the middle of the copy.
 #
 # Each run's messages and rsync's output go to standard error (the journal) and to
 # BACKUP_LOG_DIR/backup-YYYYMMDD-HHMMSS.log (UTC), whose logs older than BACKUP_LOG_RETENTION_DAYS days it
@@ -103,15 +103,17 @@ load_config() {
   done <"${config_file}"
 }
 
-# Starts every service this run stopped (or tried to stop), on every way out. A service that does not start makes
-# the run fail, so the failure is notified.
+# Restarts every service this run stopped (or tried to stop), on every way out. restart, not start: a stop of the
+# unit that lands during docker compose stop kills the CLI, not the container's stop, so the container may still
+# be stopping when this runs; start would find it running and leave it to stop, while restart waits for the stop
+# and starts it again. A service that does not restart makes the run fail, so the failure is notified.
 on_exit() {
   local status=$1 pair
   trap - EXIT
   for pair in "${stopped[@]+"${stopped[@]}"}"; do
-    log "starting ${pair#*:} of stack ${pair%%:*}"
-    if ! docker compose -p "${pair%%:*}" start "${pair#*:}" 2>&1 | log_stream; then
-      log "error: could not start ${pair#*:} of stack ${pair%%:*}: start it by hand"
+    log "restarting ${pair#*:} of stack ${pair%%:*}"
+    if ! docker compose -p "${pair%%:*}" restart "${pair#*:}" 2>&1 | log_stream; then
+      log "error: could not restart ${pair#*:} of stack ${pair%%:*}: start it by hand"
       status=1
     fi
   done

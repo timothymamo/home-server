@@ -24,7 +24,7 @@ the Compose projects of
 | | In scope | Out of scope |
 |---|---|---|
 | Copy | `rsync --archive --delete --no-devices --no-specials` of `backup_source` to `backup_destination`, a folder inside the backup share (in this host's own folder, a new one beside the old `<host folder>/config`, [below](#decisions-and-open-questions)), never the share's top; refusing to run when `backup_destination_mount` (the share's mount point, `/mnt/nas/backup`) is not a mount point (`mountpoint -q`), when the destination is missing or not strictly below that mount point (the [destination check](#destination-check) below; the role does not create the destination, the maintainer does once, on the mounted share, [#16](16-cut-over-and-decommission.md#acceptance-criteria)), when the source is empty, or while `/etc/home-server/restore-pending` exists (`backup_restore_marker`) | Snapshots and versioning (restic, D10: a later PRD) |
-| Consistency | `backup_quiesce`: the services that write a database (by default InfluxDB, Grafana, the \*arr services, SABnzbd, Plex, Tautulli, Audiobookshelf, speedtest-tracker, Home Assistant and ESPHome), stopped with `docker compose -p <stack> stop <service>` before the copy and started after, also when the copy fails (D16 option a) | Every service's own export; `sqlite3 .backup` (D16 option c) |
+| Consistency | `backup_quiesce`: the services that write a database (by default InfluxDB, Grafana, the \*arr services, SABnzbd, Plex, Tautulli, Audiobookshelf, speedtest-tracker, Home Assistant and ESPHome), stopped with `docker compose -p <stack> stop <service>` before the copy and restarted after (`docker compose -p <stack> restart <service>`), also when the copy fails (D16 option a) | Every service's own export; `sqlite3 .backup` (D16 option c) |
 | Scheduling | A systemd service and timer, `OnFailure=` the same notification as the pull | cron |
 | Restore | `/usr/local/sbin/home-server-restore <source>`: refuses unless the restore marker exists, copies the source into `/srv/appdata` with `rsync --archive --no-devices --no-specials`, resets `/srv/appdata` itself to root, `backup_restore_group`, `0750` (rsync gives it the source top folder's owner and mode), sets the owners below it with `find /srv/appdata -mindepth 1 -exec chown -h ... {} +` (never following a symlink) to `backup_restore_owner`:`backup_restore_group`, sets every folder to `2750` and takes group and other write from every file, applies `backup_restore_ownership_exceptions` (checking `mode` against an allow-list and refusing any other: comma-separated clauses each matching `^[ugo]+=[rwX]*$`, none giving `o` write, so no octal, `a`, `+`, `-`, `s` or `t` ([restore](../docs/design/ownership.md#restore), step 5); refusing an exception path that is or passes through a symlink, or whose `realpath` is not under `/srv/appdata`; `find -P` with `chown -h` and `chmod`, never `chown -R` or `chmod -R`), then clears setuid and setgid on every regular file ([ownership plan](../docs/design/ownership.md#restore)) | Removing the marker or starting the stacks (the maintainer, [bootstrap guide](../docs/guides/bootstrap-a-host.md)); the real exception list (the maintainer, #16) |
 
@@ -87,8 +87,8 @@ that passed the checks by mistake cannot empty the share.
 - [x] Given an empty source, then the script exits non-zero and the destination is unchanged.
 - [x] Given a non-empty source and the restore marker present, then the script exits non-zero, logs that a
   restore is pending, and the destination is unchanged.
-- [x] Given `backup_quiesce` with services, then the script stops each listed service before `rsync` and starts
-  it after, and starts it again when `rsync` fails (checked with a stub `docker` command on the `PATH` in the
+- [x] Given `backup_quiesce` with services, then the script stops each listed service before `rsync` and
+  restarts it after, also when `rsync` fails, and never calls `start` (issue #70) (checked with a stub `docker` command on the `PATH` in the
   container that records its calls).
 - [x] Given the restore script run inside the container with the marker present, a source folder holding a
   file, a nested folder and a symlink to a file outside the destination, `backup_restore_owner` and
@@ -184,6 +184,10 @@ that passed the checks by mistake cannot empty the share.
     default 90 s. `KillMode=` stays the default `control-group`, so the stop signal reaches rsync as well as
     the script and the script's trap runs at once; with `mixed` the script would wait for rsync before its
     trap, and the final SIGKILL could land before the services were started again.
+  - **The exit handler restarts, never starts** (issue #70): a stop of the unit that lands during
+    `docker compose stop` kills the CLI, not the container's stop, so a container may still be stopping when
+    the trap runs. `docker compose start` would find it still running, do nothing, and the container would
+    then stop and stay down; `docker compose -p <stack> restart <service>` waits for the stop and starts it.
   - **A key taken from the environment is logged** by its name, never its value, by both scripts (issue
     #58), so a run whose settings did not come from `backup.env` says so in the journal.
   - **No device node, socket or FIFO is copied** (`--no-devices --no-specials`, as in the restore, issue

@@ -674,19 +674,20 @@
           {%- set values = [] -%}
           {%- for secret_group in [compose_stacks_secret_files | default({}),
                 verify_compose_example_host.compose_stacks_secret_files | default({})] -%}
-          {%- for stack, files in secret_group.items() -%}
-          {%- for file in files -%}
-          {%- set _ = values.append((file.content | default('')) | string) -%}
+          {%- for stack in secret_group.keys() -%}
+          {%- for file in secret_group[stack] -%}
+          {%- for file_key in file.keys() | select('equalto', 'content') | list -%}
+          {%- set _ = values.append((file[file_key] | default('')) | string) -%}
+          {%- endfor -%}
           {%- endfor -%}
           {%- endfor -%}
           {%- endfor -%}
           {%- for env_group in [compose_stacks_env | default({}),
                 verify_compose_example_host.compose_stacks_env | default({})] -%}
-          {%- for stack, env_vars in env_group.items() -%}
-          {%- for key, value in env_vars.items() -%}
-          {%- if key is search('(?i)(token|password|secret|key|pass)') -%}
-          {%- set _ = values.append(value | string) -%}
-          {%- endif -%}
+          {%- for stack in env_group.keys() -%}
+          {%- for key in env_group[stack].keys()
+                | select('search', '(?i)(token|password|secret|key|pass)') | list -%}
+          {%- set _ = values.append((env_group[stack][key] | default('')) | string) -%}
           {%- endfor -%}
           {%- endfor -%}
           {%- endfor -%}

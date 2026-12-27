@@ -1,0 +1,124 @@
+---
+# Builds the starting state the compose_stacks role must take over: the fixed accounts and groups (the admin
+# user at uid 1000 in the appdata group, the service account 2000:2000, the appdata group 2001), the stacks
+# folder with the untouched other/ marker and the old/ folder for compose_stacks_absent, and on the symlink
+# instance /var/cache/home-server/transcode as a symlink to a target holding a marker file.
+- name: Prepare the accounts and groups
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Create the admin user's primary group
+      ansible.builtin.group:
+        name: admin
+        gid: 1000
+
+    - name: Create the appdata group
+      ansible.builtin.group:
+        name: appdata
+        gid: 2001
+
+    - name: Create the service account's group
+      ansible.builtin.group:
+        name: svc-home
+        gid: 2000
+
+    - name: Create the service account
+      ansible.builtin.user:
+        name: svc-home
+        uid: 2000
+        group: svc-home
+        groups: []
+        shell: /usr/sbin/nologin
+        home: /nonexistent
+        create_home: false
+        password_lock: true
+
+    - name: Create the admin user in the appdata group
+      ansible.builtin.user:
+        name: admin
+        uid: 1000
+        group: admin
+        groups:
+          - appdata
+        append: false
+        shell: /bin/bash
+        home: /home/admin
+        create_home: false
+
+- name: Prepare the pre-existing stack folders
+  hosts: compose_main
+  gather_facts: false
+  tasks:
+    - name: Create the stacks root
+      ansible.builtin.file:
+        path: /opt/home-server/stacks
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Create the folder of the stack in neither list
+      ansible.builtin.file:
+        path: /opt/home-server/stacks/other
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Create the marker file of the stack in neither list
+      ansible.builtin.copy:
+        content: changeme-other-marker-10
+        dest: /opt/home-server/stacks/other/marker
+        owner: root
+        group: root
+        mode: "0640"
+
+    - name: Create the folder of the stack listed as absent
+      ansible.builtin.file:
+        path: /opt/home-server/stacks/old
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Create a marker file inside the absent stack's folder
+      ansible.builtin.copy:
+        content: changeme-old-marker-10
+        dest: /opt/home-server/stacks/old/marker
+        owner: root
+        group: root
+        mode: "0640"
+
+- name: Prepare the symlinked transcode path
+  hosts: compose_symlink
+  gather_facts: false
+  tasks:
+    - name: Create /var/cache/home-server
+      ansible.builtin.file:
+        path: /var/cache/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Create the symlink's target folder
+      ansible.builtin.file:
+        path: /var/tmp/transcode-target
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Create the marker file inside the symlink's target
+      ansible.builtin.copy:
+        content: changeme-target-marker-10
+        dest: /var/tmp/transcode-target/marker.txt
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Create PLEX_TRANSCODE_DIR as a symlink to the target folder
+      ansible.builtin.file:
+        src: /var/tmp/transcode-target
+        dest: /var/cache/home-server/transcode
+        state: link

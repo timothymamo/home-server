@@ -111,3 +111,17 @@ backup_restore_ownership_exceptions:
     owner: 472
     group: "{{ users_appdata_gid }}"
     mode: u=rwX,g=rX,o=
+
+# docker (#10). None is real data: not encrypted. The versions, daemon.json and docker_users: [] (D15) keep the
+# role's defaults; docker_requires_mounts comes from mounts_shares in playbooks/services.yml.
+
+# compose_stacks (#10). Encrypted: compose_stacks_media_net_subnet, the home network's pinned media-net subnet
+# (real data); the example's is a documentation range other than the home network's (192.0.2.0/24) and the
+# example WireGuard subnet's (203.0.113.0/24). The stack PRDs (#11 to #14) add each stack's compose_stacks_env and
+# compose_stacks_secret_files, whose secrets and real data are encrypted. The role's ids come from the users
+# values above (playbooks/services.yml). compose_stacks_deploy is off here only because the site scenario's
+# container runs no Docker daemon (ADR 0013), as packages_uplink_interface above is set for its container: the
+# host keeps the role's default, on. No stack exists yet, so none is enabled.
+compose_stacks_media_net_subnet: 198.51.100.0/24
+compose_stacks_enabled: []
+compose_stacks_deploy: false

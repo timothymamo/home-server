@@ -1,0 +1,137 @@
+---
+# Applies the docker role to both containers, after checking the version guard on the default container: a
+# docker_version below 28.0 must be refused before anything is installed or written. The guard runs on every
+# converge so molecule's idempotence run covers the rescued failure too, which must report no change; its
+# "nothing installed" assertion runs only while docker-ce is absent, so it holds on the first converge and the
+# second converge skips only the absence check.
+- name: Refuse an Engine older than 28.0
+  hosts: docker_default
+  gather_facts: false
+  tasks:
+    # dpkg-query reads the dpkg database itself; ansible.builtin.package_facts with apt needs python3-apt,
+    # which the instance's Python lacks until the role's own apt tasks have installed it.
+    - name: Read the dpkg status of docker-ce before the version guard
+      ansible.builtin.command:
+        argv:
+          - dpkg-query
+          - -W
+          - -f=${Status}
+          - docker-ce
+      register: docker_guard_docker_ce_before
+      changed_when: false
+      failed_when: false
+
+    - name: Record whether docker-ce was installed before the version guard
+      ansible.builtin.set_fact:
+        docker_guard_packages_preexisting: >-
+          {{ (docker_guard_docker_ce_before.stdout | default('') | trim) == 'install ok installed' }}
+
+    - name: Check the docker role refuses docker_version below 28.0
+      block:
+        - name: Apply the docker role with docker_version below 28.0
+          ansible.builtin.include_role:
+            name: docker
+          vars:
+            docker_version: "27.5.1"
+
+        - name: Record that the docker role accepted docker_version below 28.0
+          ansible.builtin.set_fact:
+            docker_low_version_rejected: false
+      rescue:
+        - name: Record that the docker role rejected docker_version below 28.0
+          ansible.builtin.set_fact:
+            docker_low_version_rejected: true
+            docker_low_version_error: "{{ ansible_failed_result.msg | default('') }}"
+
+    - name: The docker role rejects docker_version below 28.0 naming the version guard
+      ansible.builtin.assert:
+        that:
+          - docker_low_version_rejected | default(false) | bool
+          - >-
+            (docker_low_version_error | default(''))
+            is search('docker_version|\\b28(\\.0)?\\b')
+          - "'was not found' not in (docker_low_version_error | default(''))"
+        fail_msg: >-
+          the docker role must reject docker_version 27.5.1 with an assert message naming docker_version or
+          28.0 or later; error: {{ docker_low_version_error | default('') }}
+
+    - name: Read the dpkg status of docker-ce and docker-compose-plugin after the refused run
+      ansible.builtin.command:
+        argv:
+          - dpkg-query
+          - -W
+          - -f=${Status}
+          - "{{ item }}"
+      loop:
+        - docker-ce
+        - docker-compose-plugin
+      register: docker_guard_dpkg_status
+      changed_when: false
+      failed_when: false
+      when: not (docker_guard_packages_preexisting | bool)
+
+    - name: Stat the files the docker role must not write before refusing
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /etc/docker/daemon.json
+        - /etc/systemd/system/docker.service.d/10-home-server.conf
+      register: docker_guard_file_stats
+      when: not (docker_guard_packages_preexisting | bool)
+
+    - name: The docker role refuses docker_version below 28.0 before installing or writing anything
+      ansible.builtin.assert:
+        that:
+          - >-
+            (docker_guard_dpkg_status.results | default([]))
+            | map(attribute='stdout', default='') | map('trim')
+            | select('equalto', 'install ok installed') | list | length == 0
+          - >-
+            (docker_guard_file_stats.results | default([]))
+            | selectattr('stat.exists') | list | length == 0
+        fail_msg: >-
+          the docker role must refuse docker_version 27.5.1 before installing docker-ce or
+          docker-compose-plugin and before writing /etc/docker/daemon.json or the systemd drop-in;
+          dpkg statuses found:
+          {{ docker_guard_dpkg_status.results | default([]) | map(attribute='stdout') | map('trim') | list }}
+      when: not (docker_guard_packages_preexisting | bool)
+
+- name: Converge with the default docker_users
+  hosts: docker_default
+  gather_facts: false
+  vars:
+    docker_requires_mounts:
+      - /mnt/nas-a
+      - /mnt/nas-b
+  tasks:
+    - name: Apply the docker role with the default docker_users
+      ansible.builtin.include_role:
+        name: docker
+
+- name: Converge with a listed docker_users user
+  hosts: docker_member
+  gather_facts: false
+  vars:
+    docker_requires_mounts:
+      - /mnt/nas-a
+      - /mnt/nas-b
+    docker_users:
+      - svcdemo
+  tasks:
+    - name: Create the made-up group for the docker_users user
+      ansible.builtin.group:
+        name: svcdemo
+        state: present
+
+    - name: Create the made-up docker_users user svcdemo
+      ansible.builtin.user:
+        name: svcdemo
+        group: svcdemo
+        shell: /usr/sbin/nologin
+        create_home: false
+        system: true
+        state: present
+
+    - name: Apply the docker role with svcdemo listed in docker_users
+      ansible.builtin.include_role:
+        name: docker

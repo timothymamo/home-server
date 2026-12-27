@@ -1,0 +1,235 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars:
+    verify_docker_daemon_json_path: /etc/docker/daemon.json
+    verify_docker_dropin_path: /etc/systemd/system/docker.service.d/10-home-server.conf
+    verify_docker_requires_mounts:
+      - /mnt/nas-a
+      - /mnt/nas-b
+  tasks:
+    - name: Read the docker role's defaults
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../roles/docker/defaults/main.yml"
+        name: docker_role_defaults
+
+    - name: Gather the installed package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Docker Engine and the Compose plugin are installed at the role's pinned versions
+      ansible.builtin.assert:
+        that:
+          - item.name in (ansible_facts.packages | default({}))
+          - >-
+            verify_docker_installed_version == verify_docker_expected_version
+            or verify_docker_installed_version is match(
+                 '^' ~ (verify_docker_expected_version | regex_escape) ~ '($|[^0-9A-Za-z])')
+            or verify_docker_installed_version is match(
+                 '^[0-9]+:' ~ (verify_docker_expected_version | regex_escape) ~ '($|[^0-9A-Za-z])')
+        fail_msg: >-
+          docker-ce and docker-compose-plugin must be installed from Docker's apt repository at the versions in
+          docker_version and docker_compose_version; {{ item.name }} expected
+          {{ verify_docker_expected_version }}, found {{ verify_docker_installed_version | default('<missing>') }}
+      loop:
+        - name: docker-ce
+          expected: "{{ docker_role_defaults.docker_version }}"
+        - name: docker-compose-plugin
+          expected: "{{ docker_role_defaults.docker_compose_version }}"
+      loop_control:
+        label: "{{ item.name }}"
+      vars:
+        verify_docker_expected_version: "{{ item.expected | string }}"
+        verify_docker_installed_version: >-
+          {{ (((ansible_facts.packages[item.name] | default([]) | first) | default({})).version | default(''))
+             if item.name in (ansible_facts.packages | default({})) else '' }}
+
+    - name: Run docker compose version
+      ansible.builtin.command:
+        argv:
+          - docker
+          - compose
+          - version
+      register: verify_docker_compose_version
+      changed_when: false
+      failed_when: false
+
+    - name: The Compose plugin runs and reports its version
+      ansible.builtin.assert:
+        that:
+          - verify_docker_compose_version.rc == 0
+        fail_msg: >-
+          docker compose version must exit 0 with the Compose plugin installed by the docker role; exit
+          {{ verify_docker_compose_version.rc }}, stderr
+          {{ verify_docker_compose_version.stderr | default('') }}
+
+    - name: Stat /etc/apt/sources.list.d
+      ansible.builtin.stat:
+        path: /etc/apt/sources.list.d
+      register: verify_docker_apt_sources_dir
+
+    - name: List the apt source files
+      ansible.builtin.find:
+        paths: /etc/apt/sources.list.d
+        file_type: file
+        hidden: true
+      register: verify_docker_apt_source_files
+      when: verify_docker_apt_sources_dir.stat.exists and verify_docker_apt_sources_dir.stat.isdir
+
+    - name: Read the apt source files
+      ansible.builtin.slurp:
+        src: "{{ item.path }}"
+      loop: "{{ verify_docker_apt_source_files.files | default([]) }}"
+      register: verify_docker_apt_source_slurps
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Record the apt source contents by path
+      ansible.builtin.set_fact:
+        verify_docker_apt_source_contents: >-
+          {{ verify_docker_apt_source_contents | default({})
+             | combine({item.item.path: (item.content | b64decode)}) }}
+      loop: "{{ verify_docker_apt_source_slurps.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.path }}"
+
+    - name: The apt source files include a Docker repository naming download.docker.com
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_docker_apt_source_contents | default({}) | dict2items
+            | selectattr('value', 'search', 'download\\.docker\\.com')
+            | list | length > 0
+        fail_msg: >-
+          the docker role must add Docker's own apt repository (D6) to a sources.list.d file naming
+          download.docker.com; found files:
+          {{ verify_docker_apt_source_contents | default({}) | dict2items | map(attribute='key') | list }}
+
+    - name: Stat /etc/docker/daemon.json
+      ansible.builtin.stat:
+        path: "{{ verify_docker_daemon_json_path }}"
+      register: verify_docker_daemon_json_stat
+
+    - name: Read /etc/docker/daemon.json where it exists
+      ansible.builtin.slurp:
+        src: "{{ verify_docker_daemon_json_path }}"
+      register: verify_docker_daemon_json_slurp
+      failed_when: false
+
+    - name: Parse /etc/docker/daemon.json as JSON
+      ansible.builtin.set_fact:
+        verify_docker_daemon_json_content: >-
+          {{ ((verify_docker_daemon_json_slurp.content | default('')) | b64decode)
+             if (verify_docker_daemon_json_slurp.content | default('')) else '' }}
+        verify_docker_daemon_json: >-
+          {{ (((verify_docker_daemon_json_slurp.content | default('')) | b64decode) | from_json)
+             if ((verify_docker_daemon_json_stat.stat.exists | default(false))
+                 and (verify_docker_daemon_json_slurp.content | default(''))) else {} }}
+
+    - name: /etc/docker/daemon.json parses as JSON equal to docker_daemon_options with journald and warn
+      ansible.builtin.assert:
+        that:
+          - verify_docker_daemon_json_stat.stat.exists
+          - verify_docker_daemon_json_stat.stat.isreg
+          - verify_docker_daemon_json_content | trim | length > 0
+          - verify_docker_daemon_json == (docker_role_defaults.docker_daemon_options | default({}))
+          - verify_docker_daemon_json['log-driver'] | default('') == 'journald'
+          - verify_docker_daemon_json['log-level'] | default('') == 'warn'
+        fail_msg: >-
+          /etc/docker/daemon.json must parse as JSON equal to docker_daemon_options with log-driver journald
+          and log-level warn (A14); found {{ verify_docker_daemon_json_content | default('<missing>') }}
+
+    - name: Stat the Docker systemd drop-in
+      ansible.builtin.stat:
+        path: "{{ verify_docker_dropin_path }}"
+      register: verify_docker_dropin_stat
+
+    - name: Read the Docker systemd drop-in where it exists
+      ansible.builtin.slurp:
+        src: "{{ verify_docker_dropin_path }}"
+      register: verify_docker_dropin_slurp
+      failed_when: false
+
+    - name: Parse the drop-in's RequiresMountsFor= paths
+      ansible.builtin.set_fact:
+        verify_docker_dropin_requires_mounts: >-
+          {{ (verify_docker_dropin_slurp.content | default('') | b64decode)
+             | regex_findall('(?m)^RequiresMountsFor=(.*)$')
+             | join(' ')
+             | split() }}
+
+    - name: The Docker drop-in is root-owned 0644 and requires each docker_requires_mounts path mounted
+      ansible.builtin.assert:
+        that:
+          - verify_docker_dropin_stat.stat.exists
+          - verify_docker_dropin_stat.stat.isreg
+          - verify_docker_dropin_stat.stat.uid == 0
+          - verify_docker_dropin_stat.stat.gid == 0
+          - verify_docker_dropin_stat.stat.mode == '0644'
+          - >-
+            verify_docker_requires_mounts
+            | reject('in', verify_docker_dropin_requires_mounts)
+            | list | length == 0
+        fail_msg: >-
+          {{ verify_docker_dropin_path }} must be a root-owned regular file with mode 0644 and a
+          RequiresMountsFor= line holding each path of docker_requires_mounts
+          ({{ verify_docker_requires_mounts | join(', ') }}); found stat
+          {{ verify_docker_dropin_stat.stat | default({}) }} and mounts
+          {{ verify_docker_dropin_requires_mounts | default([]) }}
+
+- name: Verify the default docker_users leaves the docker group empty
+  hosts: docker_default
+  gather_facts: false
+  tasks:
+    - name: Read the docker group entry on the default container
+      ansible.builtin.command:
+        argv:
+          - getent
+          - group
+          - docker
+      register: verify_docker_default_group
+      changed_when: false
+      failed_when: false
+
+    - name: With the default docker_users the docker group exists with no member after strayuser is removed
+      ansible.builtin.assert:
+        that:
+          - verify_docker_default_group.rc == 0
+          - (verify_docker_default_group.stdout_lines | default([])) | length == 1
+          - (verify_docker_default_group.stdout | default('')).split(':') | length >= 4
+          - (verify_docker_default_group.stdout | default('')).split(':')[3] == ''
+          - "'strayuser' not in (verify_docker_default_group.stdout | default('')).split(':')[3].split(',')"
+        fail_msg: >-
+          with the default docker_users: [] the docker group must exist with no member, removing the strayuser
+          prepare.yml added (getent group docker field 4 empty, D15); exit
+          {{ verify_docker_default_group.rc }}, output
+          {{ verify_docker_default_group.stdout | default('') }}
+
+- name: Verify a listed docker_users user is in the docker group
+  hosts: docker_member
+  gather_facts: false
+  tasks:
+    - name: Read the docker group entry on the member container
+      ansible.builtin.command:
+        argv:
+          - getent
+          - group
+          - docker
+      register: verify_docker_member_group
+      changed_when: false
+      failed_when: false
+
+    - name: Docker_users sets the docker group's members to exactly svcdemo, removing straymember
+      ansible.builtin.assert:
+        that:
+          - verify_docker_member_group.rc == 0
+          - (verify_docker_member_group.stdout | default('')).split(':') | length >= 4
+          - >-
+            (verify_docker_member_group.stdout | default('')).split(':')[3].split(',') | select | sort
+            == ['svcdemo']
+        fail_msg: >-
+          with docker_users naming only svcdemo the docker group must list exactly svcdemo as its members,
+          removing the straymember prepare.yml added (getent group docker field 4); exit
+          {{ verify_docker_member_group.rc }}, output
+          {{ verify_docker_member_group.stdout | default('') }}

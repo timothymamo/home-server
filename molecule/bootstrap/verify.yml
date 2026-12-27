@@ -207,19 +207,104 @@
       - name: config-dir-mode-no-key
         path_token: /etc/home-server
         token_pattern: '\b0?700\b'
+    # Each case group's snapshots, as <case>/<file> under /opt/bootstrap-test/results.
+    verify_results_dir: /opt/bootstrap-test/results
+    verify_grammar_keys: >-
+      {{ verify_grammar_cases | map(attribute='name') | list
+         | product(['rc', 'out', 'cmd.log', 'systemd-run.log',
+                    'pull-env.sha256.before', 'pull-env.sha256.after']) | map('join', '/') | list }}
+    verify_byte_keys: >-
+      {{ verify_byte_cases | map(attribute='name') | list
+         | product(['rc', 'out', 'cmd.log', 'systemd-run.log',
+                    'pull-env.sha256.before', 'pull-env.sha256.after']) | map('join', '/') | list }}
+    verify_size_keys: >-
+      {{ verify_size_cases | map(attribute='name') | list
+         | product(['rc', 'out', 'cmd.log', 'systemd-run.log',
+                    'pull-env.sha256.before', 'pull-env.sha256.after']) | map('join', '/') | list }}
+    verify_missing_env_keys: >-
+      {{ verify_missing_env_cases | map(attribute='name') | list
+         | product(['rc', 'out', 'cmd.log', 'systemd-run.log',
+                    'pull-env.sha256.before', 'pull-env.sha256.after']) | map('join', '/') | list }}
+    verify_pull_key_keys: >-
+      {{ verify_pull_key_cases | map(attribute='name') | list
+         | product(['rc', 'out', 'systemd-run.log', 'ansible-pull.log']) | map('join', '/') | list }}
+    verify_invalid_key_keys: >-
+      {{ verify_invalid_key_cases | map(attribute='name') | list
+         | product(['rc', 'out', 'age-key.before', 'age-key.after',
+                    'etc-home-server.before', 'etc-home-server.after',
+                    'cmd.log', 'systemd-run.log', 'ansible-pull.log']) | map('join', '/') | list }}
+    verify_sops_keys: >-
+      {{ verify_sops_cases | map(attribute='name') | list
+         | product(['rc', 'out', 'cmd.log', 'systemd-run.log', 'ansible-pull.log',
+                    'sops.exists', 'sops.stat', 'sops.sha256.before', 'sops.sha256.after',
+                    'sops.islnk']) | map('join', '/') | list }}
+    verify_config_dir_pull_env_keys: >-
+      {{ verify_config_dir_pull_env_cases | map(attribute='name') | list
+         | product(['rc', 'out', 'pull-env.sha256.before', 'pull-env.sha256.after',
+                    'cmd.log', 'systemd-run.log', 'ansible-pull.log']) | map('join', '/') | list }}
+    verify_case_keys: >-
+      {{ verify_grammar_keys + verify_byte_keys + verify_size_keys + verify_missing_env_keys
+         + verify_pull_key_keys + verify_invalid_key_keys + verify_sops_keys + verify_config_dir_pull_env_keys }}
+    # Every snapshot path read, and their contents from the one read below.
+    verify_all_snapshot_paths: >-
+      {{ verify_snapshot_paths
+         + verify_case_keys | map('regex_replace', '^', verify_results_dir ~ '/') | list }}
+    verify_snapshots: "{{ verify_snapshot_dump.stdout | from_json }}"
   tasks:
+    # One command reads every snapshot (#64: a slurp each took minutes), each file's bytes as base64, as slurp
+    # gave them; a missing snapshot fails it, naming the path, as its slurp did.
     - name: Read the bootstrap scenario's snapshots
-      ansible.builtin.slurp:
-        src: "{{ item }}"
-      loop: "{{ verify_snapshot_paths }}"
-      register: verify_snapshot_slurps
+      ansible.builtin.command:
+        argv: >-
+          {{ ['/usr/local/bin/python3', '-c', verify_read_snapshots_code] + verify_all_snapshot_paths }}
+      vars:
+        verify_read_snapshots_code: |
+          import base64, json, sys
+          files = {}
+          for path in sys.argv[1:]:
+              with open(path, "rb") as handle:
+                  files[path] = base64.b64encode(handle.read()).decode("ascii")
+          json.dump(files, sys.stdout)
+      register: verify_snapshot_dump
+      changed_when: false
 
-    - name: Build the map of snapshot contents
+    - name: Build the maps of snapshot contents
       ansible.builtin.set_fact:
         verify_bootstrap_files: >-
-          {{ verify_bootstrap_files | default({})
-             | combine({item.item: item.content | b64decode}) }}
-      loop: "{{ verify_snapshot_slurps.results }}"
+          {{ dict(verify_snapshot_paths
+                  | zip(verify_snapshot_paths | map('extract', verify_snapshots) | map('b64decode'))) }}
+        verify_grammar_files: >-
+          {{ dict(verify_grammar_keys
+                  | zip(verify_grammar_keys | map('regex_replace', '^', verify_results_dir ~ '/')
+                        | map('extract', verify_snapshots) | map('b64decode'))) }}
+        verify_byte_files: >-
+          {{ dict(verify_byte_keys
+                  | zip(verify_byte_keys | map('regex_replace', '^', verify_results_dir ~ '/')
+                        | map('extract', verify_snapshots) | map('b64decode'))) }}
+        verify_size_files: >-
+          {{ dict(verify_size_keys
+                  | zip(verify_size_keys | map('regex_replace', '^', verify_results_dir ~ '/')
+                        | map('extract', verify_snapshots) | map('b64decode'))) }}
+        verify_missing_env_files: >-
+          {{ dict(verify_missing_env_keys
+                  | zip(verify_missing_env_keys | map('regex_replace', '^', verify_results_dir ~ '/')
+                        | map('extract', verify_snapshots) | map('b64decode'))) }}
+        verify_pull_key_files: >-
+          {{ dict(verify_pull_key_keys
+                  | zip(verify_pull_key_keys | map('regex_replace', '^', verify_results_dir ~ '/')
+                        | map('extract', verify_snapshots) | map('b64decode'))) }}
+        verify_invalid_key_files: >-
+          {{ dict(verify_invalid_key_keys
+                  | zip(verify_invalid_key_keys | map('regex_replace', '^', verify_results_dir ~ '/')
+                        | map('extract', verify_snapshots) | map('b64decode'))) }}
+        verify_sops_files: >-
+          {{ dict(verify_sops_keys
+                  | zip(verify_sops_keys | map('regex_replace', '^', verify_results_dir ~ '/')
+                        | map('extract', verify_snapshots) | map('b64decode'))) }}
+        verify_config_dir_pull_env_files: >-
+          {{ dict(verify_config_dir_pull_env_keys
+                  | zip(verify_config_dir_pull_env_keys | map('regex_replace', '^', verify_results_dir ~ '/')
+                        | map('extract', verify_snapshots) | map('b64decode'))) }}
 
     - name: Decode the requirements host file's logical lines
       ansible.builtin.set_fact:
@@ -613,22 +698,6 @@
             verify_bootstrap_files['/opt/bootstrap-test/results/comment-blank/systemd-run.log']
             | trim == ''
 
-    - name: Read the whole-file pull.env grammar case snapshots
-      ansible.builtin.slurp:
-        src: "/opt/bootstrap-test/results/{{ item.0 }}/{{ item.1 }}"
-      loop: >-
-        {{ verify_grammar_cases | map(attribute='name') | list
-           | product(['rc', 'out', 'cmd.log', 'systemd-run.log',
-                      'pull-env.sha256.before', 'pull-env.sha256.after']) | list }}
-      register: verify_grammar_slurps
-
-    - name: Build the map of whole-file pull.env grammar case contents
-      ansible.builtin.set_fact:
-        verify_grammar_files: >-
-          {{ verify_grammar_files | default({})
-             | combine({item.item.0 ~ '/' ~ item.item.1: item.content | b64decode}) }}
-      loop: "{{ verify_grammar_slurps.results }}"
-
     - name: Every non-canonical whole-file pull.env form is refused before any command runs
       ansible.builtin.assert:
         that:
@@ -645,22 +714,6 @@
       loop: "{{ verify_grammar_cases }}"
       loop_control:
         label: "{{ item.name }}"
-
-    - name: Read the byte allowlist case snapshots
-      ansible.builtin.slurp:
-        src: "/opt/bootstrap-test/results/{{ item.0 }}/{{ item.1 }}"
-      loop: >-
-        {{ verify_byte_cases | map(attribute='name') | list
-           | product(['rc', 'out', 'cmd.log', 'systemd-run.log',
-                      'pull-env.sha256.before', 'pull-env.sha256.after']) | list }}
-      register: verify_byte_slurps
-
-    - name: Build the map of byte allowlist case contents
-      ansible.builtin.set_fact:
-        verify_byte_files: >-
-          {{ verify_byte_files | default({})
-             | combine({item.item.0 ~ '/' ~ item.item.1: item.content | b64decode}) }}
-      loop: "{{ verify_byte_slurps.results }}"
 
     - name: Every pull.env with a byte outside the allowlist is refused and left byte-identical
       ansible.builtin.assert:
@@ -681,22 +734,6 @@
       loop: "{{ verify_byte_cases }}"
       loop_control:
         label: "{{ item.name }}"
-
-    - name: Read the pull.env size case snapshots
-      ansible.builtin.slurp:
-        src: "/opt/bootstrap-test/results/{{ item.0 }}/{{ item.1 }}"
-      loop: >-
-        {{ verify_size_cases | map(attribute='name') | list
-           | product(['rc', 'out', 'cmd.log', 'systemd-run.log',
-                      'pull-env.sha256.before', 'pull-env.sha256.after']) | list }}
-      register: verify_size_slurps
-
-    - name: Build the map of pull.env size case contents
-      ansible.builtin.set_fact:
-        verify_size_files: >-
-          {{ verify_size_files | default({})
-             | combine({item.item.0 ~ '/' ~ item.item.1: item.content | b64decode}) }}
-      loop: "{{ verify_size_slurps.results }}"
 
     - name: A pull.env padded past 64 KiB is refused before any command runs, naming its size
       ansible.builtin.assert:
@@ -721,22 +758,6 @@
         fail_msg: >-
           bootstrap.sh must accept a pull.env of exactly 65536 bytes
 
-    - name: Read the missing required pull.env line case snapshots
-      ansible.builtin.slurp:
-        src: "/opt/bootstrap-test/results/{{ item.0 }}/{{ item.1 }}"
-      loop: >-
-        {{ verify_missing_env_cases | map(attribute='name') | list
-           | product(['rc', 'out', 'cmd.log', 'systemd-run.log',
-                      'pull-env.sha256.before', 'pull-env.sha256.after']) | list }}
-      register: verify_missing_env_slurps
-
-    - name: Build the map of missing required pull.env line case contents
-      ansible.builtin.set_fact:
-        verify_missing_env_files: >-
-          {{ verify_missing_env_files | default({})
-             | combine({item.item.0 ~ '/' ~ item.item.1: item.content | b64decode}) }}
-      loop: "{{ verify_missing_env_slurps.results }}"
-
     - name: --pull refuses a missing required pull.env line before any command runs
       ansible.builtin.assert:
         that:
@@ -753,21 +774,6 @@
       loop: "{{ verify_missing_env_cases }}"
       loop_control:
         label: "{{ item.name }}"
-
-    - name: Read the --pull age key case snapshots
-      ansible.builtin.slurp:
-        src: "/opt/bootstrap-test/results/{{ item.0 }}/{{ item.1 }}"
-      loop: >-
-        {{ verify_pull_key_cases | map(attribute='name') | list
-           | product(['rc', 'out', 'systemd-run.log', 'ansible-pull.log']) | list }}
-      register: verify_pull_key_slurps
-
-    - name: Build the map of --pull age key case contents
-      ansible.builtin.set_fact:
-        verify_pull_key_files: >-
-          {{ verify_pull_key_files | default({})
-             | combine({item.item.0 ~ '/' ~ item.item.1: item.content | b64decode}) }}
-      loop: "{{ verify_pull_key_slurps.results }}"
 
     - name: --pull refuses a missing or wrongly permissioned age key before systemd-run, naming what to fix
       ansible.builtin.assert:
@@ -877,23 +883,6 @@
           args: >-
             {{ verify_bootstrap_files['/opt/bootstrap-test/results/host-only/systemd-run.log'].splitlines() }}
 
-    - name: Read each invalid key case's snapshots
-      ansible.builtin.slurp:
-        src: "/opt/bootstrap-test/results/{{ item.0 }}/{{ item.1 }}"
-      loop: >-
-        {{ verify_invalid_key_cases | map(attribute='name') | list
-           | product(['rc', 'out', 'age-key.before', 'age-key.after',
-                      'etc-home-server.before', 'etc-home-server.after',
-                      'cmd.log', 'systemd-run.log', 'ansible-pull.log']) | list }}
-      register: verify_invalid_key_slurps
-
-    - name: Build the map of invalid key case contents
-      ansible.builtin.set_fact:
-        verify_invalid_key_files: >-
-          {{ verify_invalid_key_files | default({})
-             | combine({item.item.0 ~ '/' ~ item.item.1: item.content | b64decode}) }}
-      loop: "{{ verify_invalid_key_slurps.results }}"
-
     - name: Every invalid age key or configuration directory is refused, named, unchanged and runs no pull
       ansible.builtin.assert:
         that:
@@ -916,23 +905,6 @@
       loop: "{{ verify_invalid_key_cases }}"
       loop_control:
         label: "{{ item.name }}"
-
-    - name: Read each sops install case's snapshots
-      ansible.builtin.slurp:
-        src: "/opt/bootstrap-test/results/{{ item.0 }}/{{ item.1 }}"
-      loop: >-
-        {{ verify_sops_cases | map(attribute='name') | list
-           | product(['rc', 'out', 'cmd.log', 'systemd-run.log', 'ansible-pull.log',
-                      'sops.exists', 'sops.stat', 'sops.sha256.before', 'sops.sha256.after',
-                      'sops.islnk']) | list }}
-      register: verify_sops_slurps
-
-    - name: Build the map of sops install case contents
-      ansible.builtin.set_fact:
-        verify_sops_files: >-
-          {{ verify_sops_files | default({})
-             | combine({item.item.0 ~ '/' ~ item.item.1: item.content | b64decode}) }}
-      loop: "{{ verify_sops_slurps.results }}"
 
     - name: The first step installs age and a checksum-verified sops binary at /usr/local/bin/sops
       ansible.builtin.assert:
@@ -1020,22 +992,6 @@
       loop:
         - sops-existing-owner
         - sops-existing-mode
-
-    - name: Read each configuration-directory pull.env case's snapshots
-      ansible.builtin.slurp:
-        src: "/opt/bootstrap-test/results/{{ item.0 }}/{{ item.1 }}"
-      loop: >-
-        {{ verify_config_dir_pull_env_cases | map(attribute='name') | list
-           | product(['rc', 'out', 'pull-env.sha256.before', 'pull-env.sha256.after',
-                      'cmd.log', 'systemd-run.log', 'ansible-pull.log']) | list }}
-      register: verify_config_dir_pull_env_slurps
-
-    - name: Build the map of configuration-directory pull.env case contents
-      ansible.builtin.set_fact:
-        verify_config_dir_pull_env_files: >-
-          {{ verify_config_dir_pull_env_files | default({})
-             | combine({item.item.0 ~ '/' ~ item.item.1: item.content | b64decode}) }}
-      loop: "{{ verify_config_dir_pull_env_slurps.results }}"
 
     - name: A wrong /etc/home-server is refused with its own message before pull.env is read
       ansible.builtin.assert:

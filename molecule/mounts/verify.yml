@@ -17,6 +17,8 @@
           - dir_mode=0775
           - forceuid
           - forcegid
+          - nosuid
+          - nodev
           - _netdev
           - vers=3.0
       - mount_unit: /etc/systemd/system/mnt-nas-backup.mount
@@ -31,6 +33,8 @@
           - dir_mode=0700
           - forceuid
           - forcegid
+          - nosuid
+          - nodev
           - _netdev
           - vers=3.0
       - mount_unit: '/etc/systemd/system/mnt-nas\x2dshare-media\x2ddata.mount'
@@ -45,6 +49,8 @@
           - dir_mode=0775
           - forceuid
           - forcegid
+          - nosuid
+          - nodev
           - _netdev
           - vers=3.0
     verify_mount_unit_paths:

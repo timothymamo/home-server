@@ -4,9 +4,10 @@
 # Files:
 #   /usr/local/sbin/home-server-backup                  root, 0755, no arguments
 #   /usr/local/sbin/home-server-restore <source>        root, 0755
-#   /etc/systemd/system/home-server-backup.service      RequiresMountsFor=<backup_destination>,
+#   /etc/systemd/system/home-server-backup.service      RequiresMountsFor=<backup_destination_mount>,
 #                                                       OnFailure=home-server-pull-failure.service,
-#                                                       ExecStart=/usr/local/sbin/home-server-backup
+#                                                       ExecStart=/usr/local/sbin/home-server-backup,
+#                                                       TimeoutStopSec=10min, KillMode=mixed
 #   /etc/systemd/system/home-server-backup.timer        OnCalendar=<backup_schedule>
 #   /etc/home-server/backup.env                         root-owned, not world-writable, shell KEY=value lines
 #   /etc/home-server/restore-exceptions                 root-owned, not world-writable
@@ -46,6 +47,21 @@
     verify_test_mount: /mnt/testshare
     verify_nested_mount: /mnt/testshare/other
     verify_not_mounted: /mnt/notmounted
+    verify_restore_before_target_cases:
+      - name: root-source-missing-target
+        source: /
+        workspace: /var/tmp/backup-test/restore/before-target/root-source-missing-target
+        target: /var/tmp/backup-test/restore/before-target/root-source-missing-target/target
+        error_token: "the source / is /"
+        create_source: false
+      - name: target-inside-source-missing-target
+        source: >-
+          /var/tmp/backup-test/restore/before-target/target-inside-source-missing-target/source
+        workspace: /var/tmp/backup-test/restore/before-target/target-inside-source-missing-target
+        target: >-
+          /var/tmp/backup-test/restore/before-target/target-inside-source-missing-target/source/missing-target
+        error_token: "is inside the source"
+        create_source: true
   tasks:
     # --- Sanity check of the container's mount setup: the driver added both tmpfs mounts, and the second is a
     # separate file system below the first. ---
@@ -169,14 +185,18 @@
     - name: The backup service needs the destination mounted, fails to the pull notification unit and runs the script
       ansible.builtin.assert:
         that:
-          - backup_destination in verify_backup_service_requires_mounts_for
+          - backup_destination_mount in verify_backup_service_requires_mounts_for
+          - backup_destination not in verify_backup_service_requires_mounts_for
           - "'home-server-pull-failure.service' in verify_backup_service_on_failure"
           - >-
             verify_backup_service_content
             is search('(?m)^ExecStart=/usr/local/sbin/home-server-backup(?:\\s|$)')
+          - verify_backup_service_content is search('(?m)^TimeoutStopSec=10min[ \\t]*$')
+          - verify_backup_service_content is search('(?m)^KillMode=mixed[ \\t]*$')
         fail_msg: >-
-          {{ verify_backup_service }} must set RequiresMountsFor={{ backup_destination }}, set
-          OnFailure=home-server-pull-failure.service and run /usr/local/sbin/home-server-backup; found
+          {{ verify_backup_service }} must set RequiresMountsFor={{ backup_destination_mount }} (never the
+          backup_destination when it differs), set OnFailure=home-server-pull-failure.service, run
+          /usr/local/sbin/home-server-backup, set TimeoutStopSec=10min and set KillMode=mixed; found
           RequiresMountsFor={{ verify_backup_service_requires_mounts_for }},
           OnFailure={{ verify_backup_service_on_failure }}
 
@@ -250,6 +270,12 @@
     - name: The backup script refuses BACKUP_SOURCE=/ and writes nothing under the destination
       ansible.builtin.include_tasks: tasks/backup_root_source_case.yml
 
+    - name: The backup script re-checks the destination after the pull lock and before rsync
+      ansible.builtin.include_tasks: tasks/backup_destination_recheck_case.yml
+
+    - name: The backup script logs a config key that came from the environment without its value
+      ansible.builtin.include_tasks: tasks/backup_env_override_case.yml
+
     # --- Restore script cases (PRD #15 acceptance criteria). ---
     - name: The restore script restores owners, setgid folders, dotfiles, symlinks and exceptions
       ansible.builtin.include_tasks: tasks/restore_happy_case.yml
@@ -280,3 +306,10 @@
 
     - name: The restore script refuses / as the source and leaves the target empty
       ansible.builtin.include_tasks: tasks/restore_root_source_case.yml
+
+    - name: The restore script's / and containment refusals happen before a missing target is created
+      ansible.builtin.include_tasks: tasks/restore_refusal_before_target_case.yml
+      loop: "{{ verify_restore_before_target_cases }}"
+      loop_control:
+        loop_var: restore_before_target_case
+        label: "{{ restore_before_target_case.name }}"

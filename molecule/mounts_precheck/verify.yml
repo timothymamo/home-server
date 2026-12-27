@@ -1,0 +1,33 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars:
+    verify_mounts_precheck_share_path: /mnt/nas/bad-mount-point
+    verify_mounts_precheck_credentials_path: /etc/home-server/smb-credentials
+  tasks:
+    - name: Gather the installed package facts after the refused mounts run
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Stat the bad mount point and the SMB credentials file
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ verify_mounts_precheck_share_path }}"
+        - "{{ verify_mounts_precheck_credentials_path }}"
+      register: verify_mounts_precheck_stats
+      changed_when: false
+
+    - name: The refused mounts run installed no cifs-utils and wrote no credentials file
+      ansible.builtin.assert:
+        that:
+          - verify_mounts_precheck_stats.results[0].stat.exists
+          - verify_mounts_precheck_stats.results[0].stat.isreg
+          - "'cifs-utils' not in ansible_facts.packages"
+          - not verify_mounts_precheck_stats.results[1].stat.exists
+        fail_msg: >-
+          the mounts role's mount-point refusal must come before installing cifs-utils and writing
+          {{ verify_mounts_precheck_credentials_path }}, leaving the bad mount point as seeded and no package or
+          credentials file behind; cifs installed: {{ 'cifs-utils' in ansible_facts.packages }}, credentials
+          exists: {{ verify_mounts_precheck_stats.results[1].stat.exists }}

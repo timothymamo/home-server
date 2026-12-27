@@ -1,8 +1,10 @@
 ---
 # Applies the mounts role to the container, then checks the failure cases: for each of uid, gid, file_mode and
 # dir_mode, a share without that key must make the role fail with an assert message naming the share and the
-# missing key. The container has no systemd, so the role writes the unit files and the credentials file and
-# installs cifs-utils; mounting itself is not tested (ADR 0013).
+# missing key; a share without path is named by its index, never its remote; and an option whose key starts
+# with pass, cred or user (case-insensitively) is refused, naming the key but never the value. The container
+# has no systemd, so the role writes the unit files and the credentials file and installs cifs-utils; mounting
+# itself is not tested (ADR 0013).
 - name: Converge
   hosts: all
   gather_facts: false
@@ -44,6 +46,23 @@
           file_mode: "0664"
           options:
             - vers=3.0
+    mounts_bad_option_cases:
+      - name: password2
+        option: password2=changeme
+      - name: pass-upper
+        option: PASS=changeme
+      - name: credentials2
+        option: credentials2=changeme
+      - name: cred
+        option: Cred=changeme
+      - name: user2
+        option: user2=changeme
+      - name: username-upper
+        option: USERNAME=changeme
+      - name: username-value
+        option: username=changeme-option-secret-value
+        option_key: username
+        value_token: changeme-option-secret-value
   tasks:
     - name: Apply the mounts role
       ansible.builtin.include_role:
@@ -69,3 +88,13 @@
         fail_msg: >-
           every share missing uid, gid, file_mode or dir_mode must record a refusal result, never a silent
           empty loop
+
+    - name: Check the mounts role refuses a share missing its path without naming its remote
+      ansible.builtin.include_tasks: tasks/no_path_case.yml
+
+    - name: Check the mounts role refuses each option carrying a pass, cred or user key
+      ansible.builtin.include_tasks: tasks/option_case.yml
+      loop: "{{ mounts_bad_option_cases }}"
+      loop_control:
+        loop_var: mounts_option_case
+        label: "{{ mounts_option_case.name }}"

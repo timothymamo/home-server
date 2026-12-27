@@ -1,0 +1,67 @@
+---
+# Case 23: a config key set in the environment instead of backup.env is logged by its key name, never its value.
+# BACKUP_RESTORE_EXCEPTIONS_FILE carries a distinctive made-up value token that must not appear in the output.
+- name: Reset the environment-override workspace and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/env-override
+    - /mnt/testshare/work/env-override
+  changed_when: false
+
+- name: Create the environment-override source, log and destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/env-override/source
+    - /var/tmp/backup-test/backup/env-override/logs
+    - /mnt/testshare/work/env-override
+  changed_when: false
+
+- name: Create the environment-override source file
+  ansible.builtin.copy:
+    content: "appdata\n"
+    dest: /var/tmp/backup-test/backup/env-override/source/file.txt
+    owner: root
+    group: root
+    mode: "0644"
+  changed_when: false
+
+- name: Run the backup script with BACKUP_RESTORE_EXCEPTIONS_FILE set in the environment
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/env-override/source
+    BACKUP_DESTINATION: /mnt/testshare/work/env-override
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/env-override/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/env-override/marker-absent
+    BACKUP_QUIESCE: ""
+    BACKUP_RESTORE_EXCEPTIONS_FILE: >-
+      /var/tmp/backup-test/backup/env-override/env-override-value-token/exceptions
+  register: backup_env_override_run
+  changed_when: false
+  failed_when: false
+
+- name: The backup logs a key that came from the environment and never its value
+  ansible.builtin.assert:
+    that:
+      - backup_env_override_run.rc == 0
+      - >-
+        (backup_env_override_run.stdout ~ backup_env_override_run.stderr)
+        is search('(?m)^[^\\n]*BACKUP_RESTORE_EXCEPTIONS_FILE[^\\n]*$')
+      - >-
+        'env-override-value-token' not in
+        (backup_env_override_run.stdout ~ backup_env_override_run.stderr)
+    fail_msg: >-
+      the backup script must log a line naming BACKUP_RESTORE_EXCEPTIONS_FILE when it comes from the
+      environment instead of backup.env, and never print its value; rc={{ backup_env_override_run.rc }},
+      stdout={{ backup_env_override_run.stdout }}, stderr={{ backup_env_override_run.stderr }}

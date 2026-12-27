@@ -19,8 +19,8 @@
 # applied on the main instance so docker compose config runs against the Compose plugin it installs.
 #
 # The secret-file entry shape the scenario pins is a list per stack whose entries have:
-#   name (the file name beside .env), content, owner (root or 0), group (root, 0 or the service account's group)
-#   and mode (one of 0400, 0440, 0600 or 0640).
+#   name (the file name under secrets/, the stack folder's root-only folder), content, owner (root or 0), group
+#   (root, 0 or the service account's group) and mode (one of 0400, 0440, 0600 or 0640).
 driver:
   name: default
 
@@ -46,6 +46,10 @@ provisioner:
   env:
     ANSIBLE_ROLES_PATH: "${MOLECULE_PROJECT_DIRECTORY}/roles"
     ANSIBLE_CONNECTION_PLUGINS: "${MOLECULE_PROJECT_DIRECTORY}/molecule/driver/connection_plugins"
+    # The converge log verify reads to prove no made-up secret value reaches Ansible's output (#62 item 7).
+    ANSIBLE_LOG_PATH: "${MOLECULE_EPHEMERAL_DIRECTORY}/ansible.log"
+  options:
+    vv: true
   inventory:
     group_vars:
       all:

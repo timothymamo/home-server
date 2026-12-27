@@ -176,17 +176,34 @@
     verify_proxy_duckdns_secret_files: >-
       {{ verify_proxy_example_secret_files | selectattr('name', 'search', '(?i)duckdns') | list }}
 
-- name: Stat the declared proxy secret files beside .env
+- name: Stat the proxy stack's secrets folder
   ansible.builtin.stat:
-    path: "{{ verify_proxy_deploy_dir }}/{{ item.name }}"
+    path: "{{ verify_proxy_deploy_dir }}/secrets"
+  register: verify_proxy_secrets_dir_stat
+
+- name: The proxy stack's secrets folder is root-owned with mode 0700
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_secrets_dir_stat.stat.exists
+      - verify_proxy_secrets_dir_stat.stat.isdir
+      - verify_proxy_secrets_dir_stat.stat.uid == 0
+      - verify_proxy_secrets_dir_stat.stat.gid == 0
+      - verify_proxy_secrets_dir_stat.stat.mode == '0700'
+    fail_msg: >-
+      the compose_stacks role must create the proxy stack's secrets folder as root:root 0700; found
+      {{ verify_proxy_secrets_dir_stat.stat | default({}) }}
+
+- name: Stat the declared proxy secret files under secrets/
+  ansible.builtin.stat:
+    path: "{{ verify_proxy_deploy_dir }}/secrets/{{ item.name }}"
   loop: "{{ verify_proxy_example_secret_files }}"
   loop_control:
     label: "{{ item.name }}"
   register: verify_proxy_secret_file_stats
 
-- name: Read the declared proxy secret files beside .env
+- name: Read the declared proxy secret files under secrets/
   ansible.builtin.slurp:
-    src: "{{ verify_proxy_deploy_dir }}/{{ item.name }}"
+    src: "{{ verify_proxy_deploy_dir }}/secrets/{{ item.name }}"
   loop: "{{ verify_proxy_example_secret_files }}"
   loop_control:
     label: "{{ item.name }}"
@@ -213,9 +230,9 @@
       - item.1.content is defined
       - (item.1.content | default('')) | b64decode == item.2.content
     fail_msg: >-
-      every secret in compose_stacks_secret_files.proxy must be rendered beside the proxy .env as a root-owned
-      regular file with the mode its inventory entry declares and its declared content (PRD #11: secrets
-      passed as files are files, not .env variables); {{ item.2.name }} has stat
+      every secret in compose_stacks_secret_files.proxy must be rendered under the proxy stack's secrets/
+      folder as a root-owned regular file with the mode its inventory entry declares and its declared content
+      (PRD #11: secrets passed as files are files, not .env variables); {{ item.2.name }} has stat
       {{ item.0.stat | default({}) }} (expected mode {{ item.2.mode }}) and
       {{ (item.1.content | default('')) | b64decode | length }} bytes (expected
       {{ item.2.content | length }})

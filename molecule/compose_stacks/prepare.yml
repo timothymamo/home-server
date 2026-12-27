@@ -57,6 +57,22 @@
         group: root
         mode: "0755"
 
+    - name: Create the deployed hello stack's secrets folder for the undeclared-file prune check
+      ansible.builtin.file:
+        path: /opt/home-server/stacks/hello/secrets
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Seed an undeclared stale secret file the role must remove
+      ansible.builtin.copy:
+        content: "changeme-stale-token-13"
+        dest: /opt/home-server/stacks/hello/secrets/stale_token
+        owner: root
+        group: root
+        mode: "0600"
+
     - name: Create the folder of the stack in neither list
       ansible.builtin.file:
         path: /opt/home-server/stacks/other

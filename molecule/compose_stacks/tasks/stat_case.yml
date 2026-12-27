@@ -1,0 +1,233 @@
+---
+# One compose_stacks pre-existing-path stat case: seed the paths, apply the role and assert it refuses before
+# changing any of them, with a message naming the offending path or variable. Called in a loop from
+# converge.yml with compose_stat_case set.
+- name: Set the stat case's unique paths and marker
+  ansible.builtin.set_fact:
+    compose_stat_base: "/opt/home-server/stat-{{ compose_stat_case.name }}"
+    compose_stat_stacks_dir: "/opt/home-server/stat-{{ compose_stat_case.name }}/stacks"
+    compose_stat_appdata: "/opt/home-server/stat-{{ compose_stat_case.name }}/appdata"
+    compose_stat_cache: "/var/cache/home-server-stat-{{ compose_stat_case.name }}"
+    compose_stat_target: "/var/tmp/stat-target-{{ compose_stat_case.name }}"
+    compose_stat_marker: "changeme-stat-marker-{{ compose_stat_case.name }}"
+
+- name: Set the stat case's hello variables
+  ansible.builtin.set_fact:
+    compose_stat_env_hello: >-
+      {{ {'GREETING': 'hello-example'}
+         | combine({'PLEX_TRANSCODE_DIR': compose_stat_cache ~ '/transcode'}
+                   if compose_stat_case.kind in ['cache_owner', 'cache_mode'] else {}) }}
+
+- name: Create the stat case's base folder
+  ansible.builtin.file:
+    path: "{{ compose_stat_base }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create the non-root-owned cache folder for the owner check
+  ansible.builtin.file:
+    path: "{{ compose_stat_cache }}"
+    state: directory
+    owner: 1000
+    group: 1000
+    mode: "0755"
+  when: compose_stat_case.kind == 'cache_owner'
+
+- name: Create the world-writable cache folder for the mode check
+  ansible.builtin.file:
+    path: "{{ compose_stat_cache }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0777"
+  when: compose_stat_case.kind == 'cache_mode'
+
+- name: Create the stacks folder for the stack-folder symlink check
+  ansible.builtin.file:
+    path: "{{ compose_stat_stacks_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: compose_stat_case.kind == 'stack_symlink'
+
+- name: Create the symlink target folder for the symlink checks
+  ansible.builtin.file:
+    path: "{{ compose_stat_target }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: compose_stat_case.kind in ['stack_symlink', 'stacks_symlink']
+
+- name: Create the marker file inside the symlink target
+  ansible.builtin.copy:
+    content: "{{ compose_stat_marker }}\n"
+    dest: "{{ compose_stat_target }}/marker"
+    owner: root
+    group: root
+    mode: "0600"
+  when: compose_stat_case.kind in ['stack_symlink', 'stacks_symlink']
+
+- name: Create the hello stack folder as a symlink to the target
+  ansible.builtin.file:
+    src: "{{ compose_stat_target }}"
+    dest: "{{ compose_stat_stacks_dir }}/hello"
+    state: link
+    force: true
+  when: compose_stat_case.kind == 'stack_symlink'
+
+- name: Create the stacks folder itself as a symlink to the target
+  ansible.builtin.file:
+    src: "{{ compose_stat_target }}"
+    dest: "{{ compose_stat_stacks_dir }}"
+    state: link
+    force: true
+  when: compose_stat_case.kind == 'stacks_symlink'
+
+- name: Check the compose_stacks role refuses the stat case
+  block:
+    - name: Apply the compose_stacks role for the stat case
+      ansible.builtin.include_role:
+        name: compose_stacks
+      vars:
+        compose_stacks_src: "{{ playbook_dir }}/stacks"
+        compose_stacks_dir: "{{ compose_stat_stacks_dir }}"
+        compose_stacks_appdata_root: "{{ compose_stat_appdata }}"
+        compose_stacks_cache_dir: "{{ compose_stat_cache }}"
+        compose_stacks_enabled:
+          - hello
+        compose_stacks_absent: []
+        compose_stacks_deploy: false
+        compose_stacks_env:
+          hello: "{{ compose_stat_env_hello }}"
+        compose_stacks_secret_files: {}
+
+    - name: Record that the compose_stacks role accepted the stat case
+      ansible.builtin.set_fact:
+        compose_stat_rejected: false
+        compose_stat_error: ''
+  rescue:
+    - name: Record that the compose_stacks role rejected the stat case
+      ansible.builtin.set_fact:
+        compose_stat_rejected: true
+        compose_stat_error: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: Stat the stat case's paths after the refused run
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+    get_checksum: false
+  loop:
+    - "{{ compose_stat_stacks_dir }}"
+    - "{{ compose_stat_stacks_dir }}/hello"
+    - "{{ compose_stat_appdata }}"
+    - "{{ compose_stat_cache }}"
+    - "{{ compose_stat_cache }}/transcode"
+    - "{{ compose_stat_target }}"
+    - "{{ compose_stat_target }}/marker"
+  register: compose_stat_stats
+  loop_control:
+    label: "{{ item }}"
+
+- name: Map the stat case's stats by path
+  ansible.builtin.set_fact:
+    compose_stat_stat_map: >-
+      {{ compose_stat_stat_map | default({}) | combine({item.item: item.stat}) }}
+  loop: "{{ compose_stat_stats.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Slurp the stat case's target marker
+  ansible.builtin.slurp:
+    src: "{{ compose_stat_target }}/marker"
+  register: compose_stat_marker_slurp
+  when: compose_stat_case.kind in ['stack_symlink', 'stacks_symlink']
+
+- name: The compose_stacks role refuses the stat case naming the offending path or variable
+  ansible.builtin.assert:
+    that:
+      - compose_stat_rejected | default(false) | bool
+      - "'was not found' not in (compose_stat_error | default(''))"
+      - >-
+        compose_stat_error is search(
+          ('compose_stacks_cache_dir|' ~ (compose_stat_cache | regex_escape))
+          if compose_stat_case.kind in ['cache_owner', 'cache_mode']
+          else ('symlink|' ~ (compose_stat_stacks_dir | regex_escape)))
+    fail_msg: >-
+      the compose_stacks role must refuse the {{ compose_stat_case.name }} case with a message naming the
+      offending path or variable; rejected {{ compose_stat_rejected | default(false) }}, error
+      {{ compose_stat_error | default('') }}
+
+- name: The pre-existing non-root-owned cache folder is left unchanged and no paths were created
+  ansible.builtin.assert:
+    that:
+      - compose_stat_stat_map[compose_stat_cache].exists
+      - compose_stat_stat_map[compose_stat_cache].isdir
+      - compose_stat_stat_map[compose_stat_cache].uid == 1000
+      - compose_stat_stat_map[compose_stat_cache].mode == '0755'
+      - not compose_stat_stat_map[compose_stat_stacks_dir].exists
+      - not compose_stat_stat_map[compose_stat_appdata].exists
+      - not compose_stat_stat_map[compose_stat_cache ~ '/transcode'].exists
+    fail_msg: >-
+      the compose_stacks role must refuse a non-root-owned compose_stacks_cache_dir before changing it or
+      creating any stack, appdata or transcode path; found {{ compose_stat_stat_map | default({}) }}
+  when: compose_stat_case.kind == 'cache_owner'
+
+- name: The pre-existing world-writable cache folder is left unchanged and no paths were created
+  ansible.builtin.assert:
+    that:
+      - compose_stat_stat_map[compose_stat_cache].exists
+      - compose_stat_stat_map[compose_stat_cache].isdir
+      - compose_stat_stat_map[compose_stat_cache].uid == 0
+      - compose_stat_stat_map[compose_stat_cache].mode == '0777'
+      - not compose_stat_stat_map[compose_stat_stacks_dir].exists
+      - not compose_stat_stat_map[compose_stat_appdata].exists
+      - not compose_stat_stat_map[compose_stat_cache ~ '/transcode'].exists
+    fail_msg: >-
+      the compose_stacks role must refuse a world-writable compose_stacks_cache_dir before changing it or
+      creating any stack, appdata or transcode path; found {{ compose_stat_stat_map | default({}) }}
+  when: compose_stat_case.kind == 'cache_mode'
+
+- name: A symlinked stack folder is left unchanged and no paths were created
+  ansible.builtin.assert:
+    that:
+      - compose_stat_stat_map[compose_stat_stacks_dir].exists
+      - compose_stat_stat_map[compose_stat_stacks_dir].isdir
+      - compose_stat_stat_map[compose_stat_stacks_dir].uid == 0
+      - compose_stat_stat_map[compose_stat_stacks_dir ~ '/hello'].exists
+      - compose_stat_stat_map[compose_stat_stacks_dir ~ '/hello'].islnk
+      - >-
+        compose_stat_stat_map[compose_stat_stacks_dir ~ '/hello'].lnk_target
+        == compose_stat_target
+      - compose_stat_stat_map[compose_stat_target].exists
+      - compose_stat_stat_map[compose_stat_target].isdir
+      - >-
+        (compose_stat_marker_slurp.content | default('')) | b64decode
+        == compose_stat_marker ~ "\n"
+      - not compose_stat_stat_map[compose_stat_appdata].exists
+      - not compose_stat_stat_map[compose_stat_cache].exists
+    fail_msg: >-
+      the compose_stacks role must refuse a stack folder that is a symlink before changing the symlink, its
+      target or creating any appdata or cache path; found {{ compose_stat_stat_map | default({}) }}
+  when: compose_stat_case.kind == 'stack_symlink'
+
+- name: A symlinked stacks folder is left unchanged and no paths were created
+  ansible.builtin.assert:
+    that:
+      - compose_stat_stat_map[compose_stat_stacks_dir].exists
+      - compose_stat_stat_map[compose_stat_stacks_dir].islnk
+      - compose_stat_stat_map[compose_stat_stacks_dir].lnk_target == compose_stat_target
+      - compose_stat_stat_map[compose_stat_target].exists
+      - compose_stat_stat_map[compose_stat_target].isdir
+      - >-
+        (compose_stat_marker_slurp.content | default('')) | b64decode
+        == compose_stat_marker ~ "\n"
+      - not compose_stat_stat_map[compose_stat_appdata].exists
+      - not compose_stat_stat_map[compose_stat_cache].exists
+    fail_msg: >-
+      the compose_stacks role must refuse a compose_stacks_dir that is a symlink before changing the symlink,
+      its target or creating any appdata or cache path; found {{ compose_stat_stat_map | default({}) }}
+  when: compose_stat_case.kind == 'stacks_symlink'

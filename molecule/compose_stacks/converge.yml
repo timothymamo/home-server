@@ -94,6 +94,15 @@
   gather_facts: false
   vars:
     compose_stacks_src: "{{ playbook_dir }}/stacks"
+    compose_stat_cases:
+      - name: cache-not-root-owned
+        kind: cache_owner
+      - name: cache-world-writable
+        kind: cache_mode
+      - name: stack-folder-symlink
+        kind: stack_symlink
+      - name: stacks-dir-symlink
+        kind: stacks_symlink
     compose_refusal_cases:
       - name: quoted-backslash
         env:
@@ -148,6 +157,22 @@
           - PUID
         forbidden_values:
           - changeme-puid-value-10
+      - name: docker-socket-not-allowlisted
+        env:
+          GREETING: hello-example
+          DOCKER_SOCKET: /var/run/not-docker.sock
+        expect_patterns:
+          - hello
+          - DOCKER_SOCKET
+        forbidden_values:
+          - /var/run/not-docker.sock
+      - name: source-holds-secrets-entry
+        stack: with_secrets
+        env: {}
+        expect_patterns:
+          - with_secrets
+          - secrets
+        forbidden_values: []
       - name: secret-group-writable-mode
         env:
           GREETING: hello-example
@@ -242,3 +267,10 @@
       loop_control:
         loop_var: compose_refusal_case
         label: "{{ compose_refusal_case.name }}"
+
+    - name: Run each compose_stacks pre-existing-path stat case
+      ansible.builtin.include_tasks: tasks/stat_case.yml
+      loop: "{{ compose_stat_cases }}"
+      loop_control:
+        loop_var: compose_stat_case
+        label: "{{ compose_stat_case.name }}"

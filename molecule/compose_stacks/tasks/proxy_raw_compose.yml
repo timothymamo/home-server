@@ -97,6 +97,54 @@
       {{ verify_all_stack_router_entrypoints.violations }} (files:
       {{ verify_proxy_all_compose_paths }})
 
+- name: Check no stack's Compose command or label references a secret-named variable
+  ansible.builtin.set_fact:
+    verify_all_stack_secret_reference_violations: >-
+      {%- set bad = [] -%}
+      {%- set secret_pattern = '(?i)\$\{[^}]*(TOKEN|PASSWORD|SECRET|KEY|PASS)[^}]*\}' -%}
+      {%- for path, content in verify_proxy_all_compose_raw.items() -%}
+      {%- set parsed = content | from_yaml -%}
+      {%- set services = parsed.get('services', {}) if parsed is mapping else {} -%}
+      {%- for svc_name, svc in services.items() if svc is mapping -%}
+      {%- set command = svc.get('command', []) -%}
+      {%- set command_items = command if (command is sequence and command is not string) else [command] -%}
+      {%- for item in command_items if item is not none -%}
+      {%- for match in (item | string) | regex_findall(secret_pattern) -%}
+      {%- set _ = bad.append(path ~ ' (' ~ svc_name ~ ') command references ' ~ match) -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- set raw_labels = svc.get('labels', {}) -%}
+      {%- set label_values = [] -%}
+      {%- if raw_labels is mapping -%}
+      {%- for k, v in raw_labels.items() -%}
+      {%- set _ = label_values.append('' if v is none else v | string) -%}
+      {%- endfor -%}
+      {%- elif raw_labels is sequence and raw_labels is not string -%}
+      {%- for line in raw_labels -%}
+      {%- if line is string -%}
+      {%- set _ = label_values.append(line.split('=', 1)[1] if '=' in line else '') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- for value in label_values -%}
+      {%- for match in value | regex_findall(secret_pattern) -%}
+      {%- set _ = bad.append(path ~ ' (' ~ svc_name ~ ') label value references ' ~ match) -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: No stack's Compose command or label references a secret-named variable
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_all_compose_paths | length > 0
+      - verify_all_stack_secret_reference_violations | length == 0
+    fail_msg: >-
+      no stacks/*/compose.yaml command: item or label value may reference a variable whose name matches TOKEN,
+      PASSWORD, SECRET, KEY or PASS (a secret belongs in a secret file, not in the command line or a label
+      docker inspect shows); found {{ verify_all_stack_secret_reference_violations }}
+
 - name: Read and parse the proxy stack's raw compose.yaml
   ansible.builtin.set_fact:
     verify_proxy_raw_text: >-
@@ -412,7 +460,7 @@
     verify_proxy_raw_secret_file_references: >-
       {%- set missing = [] -%}
       {%- for secret in verify_proxy_example_secret_files -%}
-      {%- if ('./' ~ secret.name) not in verify_proxy_raw_text -%}
+      {%- if ('./secrets/' ~ secret.name) not in verify_proxy_raw_text -%}
       {%- set _ = missing.append(secret.name) -%}
       {%- endif -%}
       {%- endfor -%}
@@ -432,7 +480,7 @@
     fail_msg: >-
       the proxy compose.yaml must mount ./authelia/access-control.yml read-only on
       /policy/access-control.yml (never from ${APPDATA}), mount its fail2ban files by a ./fail2ban relative
-      path and reference each declared secret file by ./<name>; authelia policy mounts
+      path and reference each declared secret file by ./secrets/<name>; authelia policy mounts
       {{ verify_proxy_raw_file_mounts.authelia_policy }}, fail2ban mounts
       {{ verify_proxy_raw_file_mounts.fail2ban }}, missing secret references
       {{ verify_proxy_raw_secret_file_references }}

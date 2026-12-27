@@ -3,5 +3,12 @@
 # (min, basic, moderate, safety, shared, production).
 profile: moderate
 
+# The encrypted files, in any folder, as .yamllint ignores them: sops writes a shape the yaml rule refuses, and
+# .github/scripts/sops-encrypted-values.sh (the "Encrypted values" check and the pre-commit hook) checks them
+# instead. The test is .github/scripts/tests/lint-sops-test.sh.
+exclude_paths:
+  - "**/*.sops.yaml"
+  - "**/*.sops.yml"
+
 # No network: the project's collections and roles are in the repository or in the VM's install.
 offline: true

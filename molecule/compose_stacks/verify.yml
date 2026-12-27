@@ -498,8 +498,8 @@
 
 # Verifies the proxy instance (PRD #11): the repository's proxy stack deployed with inventories/example's
 # values, its .env and secret files, docker compose config with TRAEFIK_DASHBOARD false and true, the static
-# checks over the source Compose files, the Authelia policy, fail2ban files, socket proxy allowlist and the
-# HOME_SUBNETS overlap check including its negative case.
+# checks over the source Compose files, the Authelia policy, fail2ban files, the socket proxy's command flags
+# and the HOME_SUBNETS overlap check including its negative case.
 - name: Verify the proxy instance and the proxy stack's static files
   hosts: compose_proxy
   gather_facts: false
@@ -537,12 +537,8 @@
       - WG_UI_HOST
       - AUTHELIA_HOST
       - ACME_EMAIL
-      - DUCKDNS_TOKEN
       - TRAEFIK_DASHBOARD
-      - WG_HOST
       - WG_PORT
-      - WG_ALLOWED_IPS
-      - WG_DEFAULT_DNS
       - WG_SUBNET_V4
       - WG_SUBNET_V6
       - WG_ADDRESS_V4
@@ -550,13 +546,16 @@
       - AUTH_LOG
       - HOST_MODULES_DIR
       - DOCKER_SOCKET
+      - DOCKER_GID
       - SOCKET_PROXY_HOST
-    verify_proxy_optional_env_keys:
-      - DUCKDNS_TOKEN
-      - WG_ALLOWED_IPS
-      - WG_DEFAULT_DNS
+    verify_proxy_optional_env_keys: []
     verify_proxy_required_env_keys: >-
       {{ verify_proxy_fixed_env_keys | reject('in', verify_proxy_optional_env_keys) | list }}
+    verify_proxy_absent_env_keys:
+      - WG_HOST
+      - WG_ALLOWED_IPS
+      - WG_DEFAULT_DNS
+      - DUCKDNS_TOKEN
     verify_proxy_allowed_extra_env_keys:
       - F2B_PUID
       - FAIL2BAN_PUID
@@ -567,8 +566,7 @@
          | reject('in', verify_proxy_allowed_extra_env_keys) | list }}
     verify_proxy_secret_named_env_keys: >-
       {{ verify_proxy_env_map.keys()
-         | select('search', '(?i)(password|passwd|hash|secret|token)')
-         | reject('equalto', 'DUCKDNS_TOKEN') | list }}
+         | select('search', '(?i)(password|passwd|hash|secret|token)') | list }}
   tasks:
     - name: Load the example inventory's host values
       ansible.builtin.include_vars:
@@ -622,7 +620,7 @@
           {{ verify_home_subnets_negative_rejected | default(false) }} with
           {{ verify_home_subnets_negative_error | default('<no error>') }}
 
-    - name: Check the Authelia policy, fail2ban files and socket proxy allowlist
+    - name: Check the Authelia policy and fail2ban files
       ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/proxy_files.yml"
 
     - name: Check the proxy stack's docker compose config output

@@ -1,8 +1,8 @@
 ---
 # Assertions over the deployed proxy stack's docker compose config output (PRD #11): config passes with the
 # example .env and with TRAEFIK_DASHBOARD true and false; volumes, images, networks, exposures, routers,
-# middleware, the socket proxy wiring, Authelia's user and environment, fail2ban's PGID, no cross-stack
-# depends_on, and the dashboard router and api.dashboard switch.
+# middleware, the socket proxy wiring and command allowlist, Authelia's user, environment and forward-auth
+# endpoint, fail2ban's PGID, wg-easy's INSECURE mode, no cross-stack depends_on, and the Traefik API switch.
 - name: Run docker compose config in the deployed proxy stack folder
   ansible.builtin.command:
     argv:
@@ -343,6 +343,38 @@
       (SOCKET_PROXY_HOST={{ verify_proxy_expected_socket_proxy_host }}), not the Docker socket; found
       {{ verify_proxy_web_environment.get('DOCKER_HOST', '<missing>') }}
 
+- name: The wg-easy service runs its UI on plain HTTP behind Traefik (INSECURE=true)
+  ansible.builtin.assert:
+    that:
+      - >-
+        (verify_proxy_norm_configs.base.services.get('wg-easy', {})
+         .get('environment', {}).get('INSECURE', '') | string | lower) == 'true'
+    fail_msg: >-
+      with its UI on plain HTTP behind Traefik, wg-easy must set INSECURE=true in its environment (wg-easy
+      15.5.0 keeps its host, DNS, allowed IPs and login in its database in appdata wireguard, not in env);
+      found environment {{ verify_proxy_norm_configs.base.services.get('wg-easy', {}).get('environment', {}) }}
+
+- name: Find the DuckDNS secret file declared in the example inventory
+  ansible.builtin.set_fact:
+    verify_proxy_duckdns_secret_names: >-
+      {{ verify_proxy_example_secret_files | selectattr('name', 'search', '(?i)duckdns')
+         | map(attribute='name') | list }}
+
+- name: The web service passes DUCKDNS_TOKEN as a secret file under /run/secrets
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_duckdns_secret_names | length == 1
+      - >-
+        verify_proxy_web_environment.get('DUCKDNS_TOKEN_FILE', '')
+        == '/run/secrets/' ~ (verify_proxy_duckdns_secret_names[0] | default(''))
+      - verify_proxy_web_environment.get('DUCKDNS_TOKEN', '') == ''
+    fail_msg: >-
+      Traefik's DuckDNS DNS challenge token must be passed as a secret file, so web's environment must set
+      DUCKDNS_TOKEN_FILE=/run/secrets/<the DuckDNS secret name> (inventory secret files:
+      {{ verify_proxy_example_secret_files | map(attribute='name') | list }}) and never DUCKDNS_TOKEN; found
+      DUCKDNS_TOKEN_FILE={{ verify_proxy_web_environment.get('DUCKDNS_TOKEN_FILE', '<missing>') }},
+      DUCKDNS_TOKEN={{ verify_proxy_web_environment.get('DUCKDNS_TOKEN', '<missing>') }}
+
 - name: Check every image in the proxy config output is pinned by tag and digest, with no latest tag
   ansible.builtin.set_fact:
     verify_proxy_config_image_violations: >-
@@ -551,6 +583,29 @@
       {{ verify_proxy_authelia_policy_mounts }}, fail2ban PGID
       {{ verify_proxy_fail2ban_environment.get('PGID', '<missing>') }}
 
+- name: Check the Authelia forward-auth middleware address in the proxy config
+  ansible.builtin.set_fact:
+    verify_proxy_forwardauth_addresses: >-
+      {%- set found = [] -%}
+      {%- for mname, mlabels in verify_proxy_routers_by_mode.base.middlewares.items() -%}
+      {%- if 'forwardauth.address' in mlabels -%}
+      {%- set _ = found.append(mlabels['forwardauth.address'] | string) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found }}
+
+- name: The Authelia forward-auth middleware points at Authelia's forward-auth endpoint
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_forwardauth_addresses | length > 0
+      - >-
+        verify_proxy_forwardauth_addresses
+        | reject('equalto', 'http://authelia:9091/api/authz/forward-auth') | list | length == 0
+    fail_msg: >-
+      every forwardauth middleware in the proxy stack must set forwardauth.address to Authelia's
+      forward-auth endpoint http://authelia:9091/api/authz/forward-auth (not the legacy /api/verify);
+      found {{ verify_proxy_forwardauth_addresses }}
+
 - name: Check every published port binds 127.0.0.1 unless it is Traefik 80/443 or wg-easy WG_PORT/udp
   ansible.builtin.set_fact:
     verify_proxy_port_violations: >-
@@ -733,71 +788,125 @@
       redirect {{ verify_proxy_public_redirect_violations }}, routers
       {{ verify_proxy_web_router_violations }}
 
-- name: Check the dashboard router and api.dashboard switch for TRAEFIK_DASHBOARD false and true
+- name: Extract the web commands, the dashboard routers and the home-only web routers in each mode
   ansible.builtin.set_fact:
-    verify_proxy_web_json_by_mode: >-
+    verify_proxy_web_commands_by_mode: >-
       {%- set out = {} -%}
       {%- for mode, norm in verify_proxy_norm_configs.items() -%}
-      {%- set svc = norm.services.get('web', {}).get('raw', {}) -%}
-      {%- set _ = out.update({mode: (svc | to_json | lower)}) -%}
+      {%- set raw = norm.services.get('web', {}).get('raw', {}).get('command', []) -%}
+      {%- if raw is sequence and raw is not string -%}
+      {%- set cmd = raw | map('string') | list -%}
+      {%- elif raw is string -%}
+      {%- set cmd = raw.split() -%}
+      {%- else -%}
+      {%- set cmd = [] -%}
+      {%- endif -%}
+      {%- set _ = out.update({mode: cmd}) -%}
       {%- endfor -%}
       {{ out }}
-    verify_proxy_home_only_routers_by_mode: >-
+    verify_proxy_dashboard_routers_by_mode: >-
       {%- set out = {} -%}
       {%- for mode, data in verify_proxy_routers_by_mode.items() -%}
-      {%- set routers = [] -%}
+      {%- set found = [] -%}
       {%- for rname, router in data.routers.items() -%}
-      {%- if router.entrypoints == 'web' -%}
-      {%- set public_hosts = [verify_proxy_env_map.WG_UI_HOST,
-            verify_proxy_env_map.AUTHELIA_HOST] -%}
-      {%- if router.hosts | select('in', public_hosts) | list | length == 0 -%}
-      {%- set _ = routers.append({'name': rname, 'router': router}) -%}
-      {%- endif -%}
+      {%- if (router.labels.get('service', '') | string) == 'api@internal' -%}
+      {%- set _ = found.append({'name': rname, 'router': router}) -%}
       {%- endif -%}
       {%- endfor -%}
-      {%- set _ = out.update({mode: routers}) -%}
+      {%- set _ = out.update({mode: found}) -%}
+      {%- endfor -%}
+      {{ out }}
+    verify_proxy_home_only_web_routers_by_mode: >-
+      {%- set out = {} -%}
+      {%- for mode, data in verify_proxy_routers_by_mode.items() -%}
+      {%- set found = [] -%}
+      {%- for rname, router in data.routers.items() -%}
+      {%- if router.entrypoints == 'web' and router.has_home_only -%}
+      {%- set _ = found.append({'name': rname, 'router': router}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set _ = out.update({mode: found}) -%}
       {%- endfor -%}
       {{ out }}
 
-- name: With TRAEFIK_DASHBOARD false the dashboard is off and there is no dashboard router
-  ansible.builtin.assert:
-    that:
-      - >-
-        verify_proxy_web_json_by_mode.false
-        is search('(api\\.dashboard|traefik_api_dashboard).{0,20}false')
-      - >-
-        verify_proxy_web_json_by_mode.false
-        is not search('(api\\.dashboard|traefik_api_dashboard).{0,20}true')
-      - verify_proxy_home_only_routers_by_mode.false | length == 1
-    fail_msg: >-
-      with TRAEFIK_DASHBOARD=false the Traefik service must show api.dashboard=false (not true) and there
-      must be no dashboard router (only fail2ban-ui's home-only router on web); web service config
-      {{ verify_proxy_web_json_by_mode.false }}, home-only routers
-      {{ verify_proxy_home_only_routers_by_mode.false | map(attribute='name') | list }}
+- name: Check for the insecure Traefik API flag and for unexpected home-only web routers with the dashboard off
+  ansible.builtin.set_fact:
+    verify_proxy_web_api_insecure_by_mode: >-
+      {%- set out = {} -%}
+      {%- for mode, cmd in verify_proxy_web_commands_by_mode.items() -%}
+      {%- set found = [] -%}
+      {%- for argument in cmd -%}
+      {%- if (argument | string) is match('^--api\\.insecure(=|$)') -%}
+      {%- set _ = found.append(argument | string) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set _ = out.update({mode: found}) -%}
+      {%- endfor -%}
+      {{ out }}
+    verify_proxy_web_home_only_unexpected_false: >-
+      {%- set bad = [] -%}
+      {%- for entry in verify_proxy_home_only_web_routers_by_mode.false | default([]) -%}
+      {%- set router = entry.router -%}
+      {%- set service = router.labels.get('service', '') | string -%}
+      {%- set lname = (entry.name | string) | lower -%}
+      {%- set lservice = service | lower -%}
+      {%- set is_dashboard = (service == 'api@internal') -%}
+      {%- set is_fail2ban_ui = ('fail2ban' in lname) or ('fail2ban' in lservice) -%}
+      {%- if not (is_dashboard or is_fail2ban_ui) -%}
+      {%- set _ = bad.append(entry.name ~ ' (service ' ~ service ~ ')') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
 
-- name: With TRAEFIK_DASHBOARD true the dashboard is on and adds one home-only HTTP router
+- name: With TRAEFIK_DASHBOARD false the web command disables the Traefik API and never enables the insecure API
   ansible.builtin.assert:
     that:
-      - >-
-        verify_proxy_web_json_by_mode.true
-        is search('(api\\.dashboard|traefik_api_dashboard).{0,20}true')
-      - >-
-        verify_proxy_web_json_by_mode.true
-        is not search('(api\\.dashboard|traefik_api_dashboard).{0,20}false')
-      - verify_proxy_home_only_routers_by_mode.true | length == 2
-      - >-
-        verify_proxy_home_only_routers_by_mode.true | map(attribute='name') | list | sort
-        != verify_proxy_home_only_routers_by_mode.false | map(attribute='name') | list | sort
-      - >-
-        (verify_proxy_home_only_routers_by_mode.true | map(attribute='name') | list
-         | difference(verify_proxy_home_only_routers_by_mode.false | map(attribute='name') | list))
-        | length == 1
+      - "'--api=false' in verify_proxy_web_commands_by_mode.false"
+      - "'--api=true' not in verify_proxy_web_commands_by_mode.false"
+      - verify_proxy_web_api_insecure_by_mode.false | length == 0
+      - verify_proxy_web_api_insecure_by_mode.true | length == 0
     fail_msg: >-
-      with TRAEFIK_DASHBOARD=true the Traefik service must show api.dashboard=true and one extra dashboard
-      router must appear on the web entrypoint under HOME_DOMAIN with home-only and no Authelia; web service
-      config {{ verify_proxy_web_json_by_mode.true }}, home-only routers false
-      {{ verify_proxy_home_only_routers_by_mode.false | map(attribute='name') | list }}, true
-      {{ verify_proxy_home_only_routers_by_mode.true | map(attribute='name') | list }}
+      with TRAEFIK_DASHBOARD=false the web (Traefik) service's command must contain --api=false (which
+      disables the whole API and the dashboard, unlike --api.dashboard=false alone) and never --api.insecure
+      in either mode; false command {{ verify_proxy_web_commands_by_mode.false }}, true command
+      {{ verify_proxy_web_commands_by_mode.true }}
+
+- name: With TRAEFIK_DASHBOARD true the web command enables the Traefik API
+  ansible.builtin.assert:
+    that:
+      - "'--api=true' in verify_proxy_web_commands_by_mode.true"
+      - "'--api=false' not in verify_proxy_web_commands_by_mode.true"
+      - verify_proxy_web_api_insecure_by_mode.true | length == 0
+    fail_msg: >-
+      with TRAEFIK_DASHBOARD=true the web (Traefik) service's command must contain --api=true and never
+      --api.insecure; true command {{ verify_proxy_web_commands_by_mode.true }}
+
+- name: With TRAEFIK_DASHBOARD true exactly one home-only web router serves the API dashboard
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_dashboard_routers_by_mode.true | length == 1
+      - >-
+        verify_proxy_dashboard_routers_by_mode.true | map(attribute='router')
+        | map(attribute='entrypoints') | list == ['web']
+      - >-
+        verify_proxy_dashboard_routers_by_mode.true | map(attribute='router')
+        | map(attribute='has_home_only') | map('bool') | list == [true]
+      - verify_proxy_dashboard_routers_by_mode.false | length <= 1
+    fail_msg: >-
+      with TRAEFIK_DASHBOARD=true exactly one router whose service is api@internal must be on the web
+      entrypoint with the home-only middleware (the Traefik dashboard; router labels may stay present with
+      false); found true {{ verify_proxy_dashboard_routers_by_mode.true | map(attribute='name') | list }},
+      false {{ verify_proxy_dashboard_routers_by_mode.false | map(attribute='name') | list }}
+
+- name: With TRAEFIK_DASHBOARD false only the dashboard's and fail2ban-ui's routers may be home-only on web
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_web_home_only_unexpected_false | length == 0
+    fail_msg: >-
+      with TRAEFIK_DASHBOARD=false the router labels may stay present (Traefik serves nothing without the
+      API), but no router other than the dashboard's (service api@internal) and fail2ban-ui's may be on the
+      web entrypoint with home-only; unexpected web home-only routers
+      {{ verify_proxy_web_home_only_unexpected_false }}
 
 - name: The dashboard router is on web, under HOME_DOMAIN, with home-only and no Authelia
   ansible.builtin.assert:
@@ -812,23 +921,22 @@
       - verify_proxy_dashboard_router.router.has_home_only | bool
       - not (verify_proxy_dashboard_router.router.has_authelia | bool)
     fail_msg: >-
-      the dashboard router (active only with TRAEFIK_DASHBOARD=true) must be on web only, on a Host under
-      HOME_DOMAIN ({{ verify_proxy_env_map.HOME_DOMAIN }}), with the home-only middleware and no Authelia
-      middleware; found {{ verify_proxy_dashboard_router }}
+      the dashboard router (service api@internal, active only with TRAEFIK_DASHBOARD=true) must be on web
+      only, on a Host under HOME_DOMAIN ({{ verify_proxy_env_map.HOME_DOMAIN }}), with the home-only
+      middleware and no Authelia middleware; found {{ verify_proxy_dashboard_router }}
   vars:
-    verify_proxy_dashboard_names: >-
-      {{ verify_proxy_home_only_routers_by_mode.true | map(attribute='name') | list
-         | difference(verify_proxy_home_only_routers_by_mode.false | map(attribute='name') | list) }}
+    verify_proxy_dashboard_entry: >-
+      {{ (verify_proxy_dashboard_routers_by_mode.true | first)
+         if (verify_proxy_dashboard_routers_by_mode.true | default([]) | length > 0) else {} }}
     verify_proxy_dashboard_router: >-
-      {%- set name = verify_proxy_dashboard_names[0] | default('') -%}
-      {%- set router = (verify_proxy_routers_by_mode.true.routers.get(name, {})
-            if name | length > 0 else {}) -%}
-      {{ {'name': name,
+      {%- set router = verify_proxy_dashboard_entry.get('router', {}) -%}
+      {{ {'name': verify_proxy_dashboard_entry.get('name', ''),
           'router': {
             'entrypoints': router.get('entrypoints', ''),
             'hosts': router.get('hosts', []),
             'has_home_only': router.get('has_home_only', false),
-            'has_authelia': router.get('has_authelia', false)}} }}
+            'has_authelia': router.get('has_authelia', false),
+            'service': (router.get('labels', {}).get('service', ''))}} }}
 
 - name: No service depends_on a service outside the proxy stack
   ansible.builtin.assert:
@@ -849,3 +957,223 @@
       {%- endfor -%}
       {%- endfor -%}
       {{ bad }}
+
+- name: Define the socket proxy allowGET path table
+  ansible.builtin.set_fact:
+    verify_proxy_socket_allowed_cases:
+      - /_ping
+      - /version
+      - /info
+      - /containers/json
+      - /containers/x/json
+      - /networks
+      - /networks/x
+      - /events
+      - /v1.47/_ping
+      - /v1.47/version
+      - /v1.47/info
+      - /v1.47/containers/json
+      - /v1.47/containers/x/json
+      - /v1.47/networks
+      - /v1.47/networks/x
+      - /v1.47/events
+      - /v1.24/containers/x/json
+    verify_proxy_socket_forbidden_cases:
+      - "/containers/x/archive?path=/"
+      - /containers/x/archive
+      - /v1.47/containers/x/archive
+      - /containers/x/export
+      - /v1.47/containers/x/export
+      - /containers/x/logs
+      - /containers/x/attach
+      - /containers/x/attach/ws
+      - /containers/x/top
+      - /containers/x/changes
+      - /containers/x/stats
+      - /containers/../containers/x/archive
+      - /containers//x/archive
+      - "//containers/json"
+      - /_ping/extra
+      - /containers/x/json/extra
+      - /v1.47/containers/x/json/extra
+
+- name: Identify the socket proxy service in the proxy config
+  ansible.builtin.set_fact:
+    verify_proxy_socket_service_config: >-
+      {{ verify_proxy_norm_configs.base.services
+         .get(verify_proxy_socket_services[0] | default(''), {}) }}
+    verify_proxy_socket_service_raw: >-
+      {{ verify_proxy_norm_configs.base.services
+         .get(verify_proxy_socket_services[0] | default(''), {}).get('raw', {}) }}
+
+- name: Parse the socket proxy's command, hardening and Docker socket mount
+  ansible.builtin.set_fact:
+    verify_proxy_socket_command: >-
+      {%- set raw = verify_proxy_socket_service_raw.get('command', []) -%}
+      {%- if raw is sequence and raw is not string -%}
+      {%- set cmd = raw | map('string') | list -%}
+      {%- elif raw is string -%}
+      {%- set cmd = raw.split() -%}
+      {%- else -%}
+      {%- set cmd = [] -%}
+      {%- endif -%}
+      {{ cmd }}
+    verify_proxy_socket_docker_socket_mounts: >-
+      {%- set found = [] -%}
+      {%- for vol in verify_proxy_socket_service_config.get('volumes', []) -%}
+      {%- if vol.source == verify_proxy_expected_docker_socket -%}
+      {%- set _ = found.append(vol) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found }}
+    verify_proxy_socket_cap_drop: >-
+      {%- set raw = verify_proxy_socket_service_raw.get('cap_drop', []) -%}
+      {%- if raw is sequence and raw is not string -%}{{ raw | map('string') | list -}}
+      {%- elif raw is string -%}{{ [raw] -}}
+      {%- else -%}{{ [] -}}
+      {%- endif -%}
+    verify_proxy_socket_security_opt: >-
+      {%- set raw = verify_proxy_socket_service_raw.get('security_opt', []) -%}
+      {%- if raw is sequence and raw is not string -%}{{ raw | map('string') | list -}}
+      {%- elif raw is string -%}{{ [raw] -}}
+      {%- else -%}{{ [] -}}
+      {%- endif -%}
+
+- name: Parse the socket proxy's allow method flags
+  ansible.builtin.set_fact:
+    verify_proxy_socket_allow_get: >-
+      {%- set found = [] -%}
+      {%- for flag in verify_proxy_socket_command -%}
+      {%- set token = flag | string -%}
+      {%- if token is match('^-allowGET=(.+)$') -%}
+      {%- set _ = found.append(token.split('=', 1)[1]) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found }}
+    verify_proxy_socket_allow_head: >-
+      {%- set found = [] -%}
+      {%- for flag in verify_proxy_socket_command -%}
+      {%- set token = flag | string -%}
+      {%- if token is match('^-allowHEAD=(.+)$') -%}
+      {%- set _ = found.append(token.split('=', 1)[1]) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found }}
+    verify_proxy_socket_other_allow_flags: >-
+      {%- set found = [] -%}
+      {%- for flag in verify_proxy_socket_command -%}
+      {%- set token = flag | string -%}
+      {%- if token is match('^-allow([A-Za-z]+)=') -%}
+      {%- set method = token.split('=', 1)[0][6:] -%}
+      {%- if method != 'from' and method not in ['GET', 'HEAD'] -%}
+      {%- set _ = found.append(token) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found }}
+    verify_proxy_socket_allow_from: >-
+      {%- set found = [] -%}
+      {%- for flag in verify_proxy_socket_command -%}
+      {%- set token = flag | string -%}
+      {%- if token is match('^-allowfrom=(.+)$') -%}
+      {%- set _ = found.append(token.split('=', 1)[1]) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found }}
+
+- name: Anchor the socket proxy's allowGET regex as the proxy does
+  ansible.builtin.set_fact:
+    verify_proxy_socket_get_pattern: >-
+      {%- if verify_proxy_socket_allow_get | length == 1 -%}
+      {{ '^(?:' ~ verify_proxy_socket_allow_get[0] ~ ')$' }}
+      {%- else -%}
+      {{ '' }}
+      {%- endif -%}
+
+- name: Match the socket proxy path table against the anchored allowGET regex
+  ansible.builtin.set_fact:
+    verify_proxy_socket_get_allow_violations: >-
+      {%- set bad = [] -%}
+      {%- for case in verify_proxy_socket_allowed_cases -%}
+      {%- set path = (case | string).split('?', 1)[0] -%}
+      {%- if verify_proxy_socket_get_pattern | length == 0
+            or path is not match(verify_proxy_socket_get_pattern) -%}
+      {%- set _ = bad.append(case | string) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+    verify_proxy_socket_get_forbid_violations: >-
+      {%- set bad = [] -%}
+      {%- for case in verify_proxy_socket_forbidden_cases -%}
+      {%- set path = (case | string).split('?', 1)[0] -%}
+      {%- if verify_proxy_socket_get_pattern | length > 0
+            and path is match(verify_proxy_socket_get_pattern) -%}
+      {%- set _ = bad.append(case | string) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: The socket proxy runs as wollomatic/socket-proxy with one allowGET regex, no write method and allowfrom
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_socket_services | length == 1
+      - verify_proxy_socket_command | length > 0
+      - verify_proxy_socket_allow_get | length == 1
+      - verify_proxy_socket_allow_get | reject('equalto', '') | list | length == 1
+      - verify_proxy_socket_allow_head | length <= 1
+      - verify_proxy_socket_other_allow_flags | length == 0
+      - verify_proxy_socket_allow_from | length > 0
+      - verify_proxy_socket_allow_from | reject('equalto', '') | list | length > 0
+    fail_msg: >-
+      the socket proxy (wollomatic/socket-proxy) is configured by command flags, not a file: its command
+      must have exactly one -allowGET=<regex> item, at most one -allowHEAD=<regex>, neither an empty allowGET
+      nor empty allowfrom, at least one -allowfrom=, and no other -allow<METHOD>= item (POST, PUT, DELETE,
+      PATCH...) so writes are refused; found command {{ verify_proxy_socket_command }}, allowGET
+      {{ verify_proxy_socket_allow_get }}, allowHEAD {{ verify_proxy_socket_allow_head }}, other allow flags
+      {{ verify_proxy_socket_other_allow_flags }}, allowfrom {{ verify_proxy_socket_allow_from }}
+
+- name: The socket proxy runs as 65534:DOCKER_GID, drops ALL caps, sets no-new-privileges and mounts the socket ro
+  ansible.builtin.assert:
+    that:
+      - >-
+        (verify_proxy_socket_service_config.get('user', '') | string)
+        == '65534:' ~ verify_proxy_env_map.DOCKER_GID
+      - verify_proxy_socket_docker_socket_mounts | length == 1
+      - >-
+        verify_proxy_socket_docker_socket_mounts | map(attribute='read_only')
+        | map('bool') | list == [true]
+      - verify_proxy_socket_service_raw.get('read_only', false) | bool
+      - >-
+        verify_proxy_socket_cap_drop | map('upper') | select('equalto', 'ALL') | list | length > 0
+      - >-
+        verify_proxy_socket_security_opt | map('lower')
+        | select('equalto', 'no-new-privileges:true') | list | length > 0
+    fail_msg: >-
+      the socket proxy (wollomatic/socket-proxy, a scratch image as uid 65534) must run as user
+      65534:DOCKER_GID ({{ verify_proxy_env_map.DOCKER_GID }}), mount DOCKER_SOCKET read-only, have
+      read_only: true, drop the ALL capability and set security_opt no-new-privileges:true; found user
+      {{ verify_proxy_socket_service_config.get('user', '<missing>') }}, socket mounts
+      {{ verify_proxy_socket_docker_socket_mounts }}, read_only
+      {{ verify_proxy_socket_service_raw.get('read_only', '<missing>') }}, cap_drop
+      {{ verify_proxy_socket_cap_drop }}, security_opt {{ verify_proxy_socket_security_opt }}
+
+- name: The socket proxy's allowGET regex allows every design allowed GET path
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_socket_get_pattern | length > 0
+      - verify_proxy_socket_get_allow_violations | length == 0
+    fail_msg: >-
+      the socket proxy's single -allowGET regex (anchored as ^(?:REGEX)$ and matched on the path without the
+      query string) must allow GET on /_ping, /version, /info, /containers/json, /containers/{id}/json,
+      /networks, /networks/{id} and /events with the optional /v1.NN prefix (unversioned, /v1.47, /v1.24);
+      not matched: {{ verify_proxy_socket_get_allow_violations }}
+
+- name: The socket proxy's allowGET regex refuses archive, export, logs, attach, top, changes, stats and odd paths
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_socket_get_pattern | length > 0
+      - verify_proxy_socket_get_forbid_violations | length == 0
+    fail_msg: >-
+      the socket proxy's -allowGET regex must refuse archive (including ?path=/ and /v1.47/...), export,
+      logs, attach, attach/ws, top, changes, stats, /containers/../containers/x/archive and //containers/json;
+      wrongly allowed: {{ verify_proxy_socket_get_forbid_violations }}

@@ -323,6 +323,17 @@
       {{ verify_proxy_raw_socket_service }} networks
       {{ verify_proxy_raw_services.get(verify_proxy_raw_socket_service, {}).get('networks', {}).keys() | list }}
 
+- name: The raw compose file runs the socket proxy as 65534:${DOCKER_GID}
+  ansible.builtin.assert:
+    that:
+      - >-
+        (verify_proxy_raw_services.get(verify_proxy_raw_socket_service, {})
+         .get('raw', {}).get('user', '') | string) == '65534:${DOCKER_GID}'
+    fail_msg: >-
+      the socket proxy is a scratch image that runs as uid 65534 and needs the host docker group to read the
+      socket, so its raw compose.yaml user: must be 65534:${DOCKER_GID}; found
+      {{ verify_proxy_raw_services.get(verify_proxy_raw_socket_service, {}).get('raw', {}).get('user', '<missing>') }}
+
 - name: Check the proxy raw compose.yaml holds no literal host path, domain, address or time zone
   ansible.builtin.set_fact:
     verify_proxy_raw_literal_violations: >-
@@ -393,8 +404,6 @@
     that:
       - verify_proxy_raw_file_mounts.authelia_policy | length == 1
       - verify_proxy_raw_file_mounts.fail2ban | length > 0
-      - >-
-        verify_proxy_raw_text is search('socket-proxy/allowlist\\.txt')
       - verify_proxy_raw_secret_file_references | length == 0
       - >-
         verify_proxy_raw_services.values()
@@ -404,11 +413,10 @@
     fail_msg: >-
       the proxy compose.yaml must mount ./authelia/access-control.yml read-only on
       /policy/access-control.yml (never from ${APPDATA}), mount its fail2ban files by a ./fail2ban relative
-      path, reference ./socket-proxy/allowlist.txt and reference each declared secret file by ./<name>;
-      authelia policy mounts {{ verify_proxy_raw_file_mounts.authelia_policy }}, fail2ban mounts
+      path and reference each declared secret file by ./<name>; authelia policy mounts
+      {{ verify_proxy_raw_file_mounts.authelia_policy }}, fail2ban mounts
       {{ verify_proxy_raw_file_mounts.fail2ban }}, missing secret references
-      {{ verify_proxy_raw_secret_file_references }}, allowlist referenced
-      {{ verify_proxy_raw_text is search('socket-proxy/allowlist\\.txt') }}
+      {{ verify_proxy_raw_secret_file_references }}
 
 # The literal internal-network subnets of every stack except the shared external networks and wg, for the
 # HOME_SUBNETS overlap check: a stack's own internal network must not contain a HOME_SUBNETS CIDR.

@@ -1,26 +1,12 @@
 ---
-# Docker's side of the deployer, included by main.yml only with compose_stacks_deploy on: the shared networks,
-# each enabled stack brought up in order, and each stack of compose_stacks_absent taken down. Not run in molecule,
-# whose containers have no Docker daemon (ADR 0013, PRD #10): the maintainer's apply proves it. main.yml has
-# checked every variable, the networks and media-net's subnet included, before anything changed; the one check
-# left here, an existing network's subnet, needs the daemon.
+# Docker's side of the deployer, included by main.yml only with compose_stacks_deploy on: the shared networks
+# that do not exist yet, each enabled stack brought up in order, and each stack of compose_stacks_absent taken
+# down. Not run in molecule, whose containers have no Docker daemon (ADR 0013, PRD #10): the maintainer's apply
+# proves it. Every check, those of the existing networks included (networks.yml, which registered
+# compose_stacks_networks_found), ran before anything changed.
 
-# The docker CLI, not community.docker.docker_network: that module needs Python's requests, which the host's
-# ansible-core venv (bootstrap/requirements-host.txt) does not hold. A network that does not exist is the one
-# failure expected here; any other error of the daemon fails the run.
-- name: Read the shared networks
-  ansible.builtin.command:
-    argv: [docker, network, inspect, "{{ compose_stacks_network.name }}"]
-  loop: "{{ compose_stacks_networks }}"
-  loop_control:
-    loop_var: compose_stacks_network
-    label: "{{ compose_stacks_network.name }}"
-  register: compose_stacks_networks_found
-  changed_when: false
-  failed_when: >-
-    compose_stacks_networks_found.rc != 0
-    and compose_stacks_networks_found.stderr is not search('not found|No such network', ignorecase=true)
-
+# The docker CLI, not community.docker.docker_network (networks.yml says why). no_log: a pinned subnet,
+# compose_stacks_media_net_subnet, is real data, and the command line would show it.
 - name: Create the shared networks that do not exist
   ansible.builtin.command:
     argv: >-
@@ -33,30 +19,7 @@
     loop_var: compose_stacks_network_found
     label: "{{ compose_stacks_network_found.compose_stacks_network.name }}"
   changed_when: true
-
-# A pinned network that already exists with another subnet (or none) is never left as it is: Compose would run
-# the stacks on it, and the firewall and the services' allow lists name the pinned subnet. Docker cannot change a
-# network's subnet in place, so the maintainer removes the network (and the containers on it) by hand.
-- name: Check the subnet of each existing pinned network
-  ansible.builtin.assert:
-    that:
-      - compose_stacks_network_subnets is contains(compose_stacks_network_found.compose_stacks_network.subnet)
-    fail_msg: >-
-      compose_stacks: the network {{ compose_stacks_network_found.compose_stacks_network.name }} exists with the
-      subnet(s) {{ compose_stacks_network_subnets | join(', ') or 'none' }}, not
-      {{ compose_stacks_network_found.compose_stacks_network.subnet }}; remove it (docker network rm, after taking
-      down the stacks on it) and apply again
-    quiet: true
-  loop: >-
-    {{ compose_stacks_networks_found.results | selectattr('rc', 'equalto', 0)
-       | selectattr('compose_stacks_network.subnet', 'defined') | list }}
-  loop_control:
-    loop_var: compose_stacks_network_found
-    label: "{{ compose_stacks_network_found.compose_stacks_network.name }}"
-  vars:
-    compose_stacks_network_subnets: >-
-      {{ (compose_stacks_network_found.stdout | from_json | first).IPAM.Config | default([], true)
-         | selectattr('Subnet', 'defined') | map(attribute='Subnet') | list }}
+  no_log: true
 
 - name: Check which stacks taken down still have a Compose file
   ansible.builtin.stat:

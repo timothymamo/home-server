@@ -8,9 +8,9 @@
 #
 # Every check of a variable runs before anything changes: the stacks, each stack's variables and secret files,
 # and, with compose_stacks_deploy on, the shared networks and compose_stacks_media_net_subnet; so does the symlink
-# check on the writable folder. Only the check that an existing network has its pinned subnet waits for Docker,
-# in deploy.yml. A task that handles a value of compose_stacks_env or compose_stacks_secret_files sets
-# no_log: true.
+# check on the writable folder and, with compose_stacks_deploy on, the check that each existing shared network is
+# the one asked for and on its pinned subnet (networks.yml, which reads the daemon). A task that handles a value
+# of compose_stacks_env or compose_stacks_secret_files sets no_log: true.
 
 - name: Check the ids the role sets
   ansible.builtin.assert:
@@ -139,6 +139,12 @@
          | rejectattr('stat.isdir') | map(attribute='compose_stacks_path') | list
          + compose_stacks_transcode_stats.results | selectattr('stat.exists') | selectattr('stat.islnk')
          | map(attribute='compose_stacks_path') | list }}
+
+# The checks that need the daemon, still before anything changes: an existing shared network must be the one
+# asked for and on its pinned subnet. deploy.yml creates the missing ones after the files are written.
+- name: Read the shared networks and check the existing ones
+  ansible.builtin.include_tasks: networks.yml
+  when: compose_stacks_deploy
 
 - name: Create the appdata root
   ansible.builtin.file:

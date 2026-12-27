@@ -1,0 +1,4 @@
+---
+# Plain values for the host (not secrets, D2). Secrets and real data are in secrets.sops.yaml.
+ssh_authorized_keys:
+  - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAIUVrLYuMImaXmOkU3picEHpph3dfIg2YQQOiPvFMaF

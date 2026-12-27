@@ -1,0 +1,4 @@
+creation_rules:
+  - path_regex: ^inventories/home/.*\.sops\.yaml$
+    age: >-
+      age1lrthdeqxmm69q04sq7henrqlq50yfufgahgwxtpgpwgj7wlgnukqyvq8gf

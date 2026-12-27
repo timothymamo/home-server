@@ -33,17 +33,23 @@ cd "${root}"
 
 # A key at the start of a line, after any indentation and list dashes: a quoted key followed by a colon, with or
 # without a space after it ("x_password":"changeme", as JSON writes it), or a plain key followed by a colon and a
-# space or the end of the line.
-# A plain key starts with no indicator (#, quote, brace, bracket, comma, colon, dash, space) and holds no colon.
-readonly plain_key='[^]#"'"'"'{}[,: -][^:]*'
-readonly key_re='^[ ]*(-[ ]+)*("([^"]*)"[[:blank:]]*:|'"'"'([^'"'"']*)'"'"'[[:blank:]]*:|('"${plain_key}"'):([ ]|$))'
-# A key of a flow mapping: after its opening brace or a comma, plain or quoted, followed by a colon, with or
-# without a space or tab before or after it ({x_password:changeme}, {"x_password":"changeme"}).
-readonly flow_key_re='[{,][[:blank:]]*("([^"]*)"[[:blank:]]*|'"'"'([^'"'"']*)'"'"'[[:blank:]]*|([A-Za-z0-9_.-]+)):'
+# space or the end of the line. Both may have spaces or tabs before the colon (x_password : changeme); they are
+# outside the captured key, so the name printed is x_password.
+# A plain key starts with no indicator (#, quote, brace, bracket, comma, colon, dash, space), holds no colon and
+# ends with no space or tab.
+readonly plain_key='[^]#"'"'"'{}[,: -]([^:]*[^:[:blank:]])?'
+readonly key_re='^[ ]*(-[ ]+)*("([^"]*)"[[:blank:]]*:|'"'"'([^'"'"']*)'"'"'[[:blank:]]*:|('"${plain_key}"')[[:blank:]]*:([ ]|$))'
+# A key of a flow mapping: after its opening brace or a comma, plain or quoted, followed by a colon. Spaces or
+# tabs may come after the brace or comma, before the colon (outside the captured key) and after it, for a plain
+# key and a quoted one alike ({x_password:changeme}, {x_password : changeme}, {"x_password":"changeme"}).
+readonly flow_key_re='[{,][[:blank:]]*("([^"]*)"[[:blank:]]*|'"'"'([^'"'"']*)'"'"'[[:blank:]]*|([A-Za-z0-9_.-]+)[[:blank:]]*):'
 # The name of a name=value pair (set_fact: x=..., an INI inventory's lines), at the start of the line or after a
-# space. Unspaced, any = ends the name (x_password==changeme: Ansible's INI parser splits on the first =).
-# Spaced (x_password = changeme, spaces or tabs), a == is a comparison (when: x == y), never a name.
+# space or tab. Unspaced, any = ends the name (x_password==changeme: Ansible's INI parser splits on the first =).
+# In YAML, spaced (x_password = changeme, spaces or tabs), a == is a comparison (when: x == y), never a name.
 readonly equals_key_re='(^|[[:space:]])([A-Za-z0-9_.-]+)(=|[[:blank:]]+=([^=]|$))'
+# In an INI inventory there is no comparison: Ansible's INI parser splits on the first = however it is spaced,
+# so x_password == changeme sets x_password (to "= changeme").
+readonly ini_equals_key_re='(^|[[:space:]])([A-Za-z0-9_.-]+)[[:blank:]]*='
 # pass alone only as a whole component of the name (db_pass, not compass or bypass).
 readonly secret_re='password|passwd|passphrase|secret|token|private_key|api_key|apikey|(^|[_.-])pass([_.-]|$)'
 
@@ -67,8 +73,10 @@ check_key() {
 }
 
 check_file() {
-  local file="$1" line n=0 rest match key shown
+  local file="$1" line n=0 rest match key shown eq_re="${equals_key_re}"
   shown="$(shown_name "${file}")"
+  # An INI inventory (list_files lists *.ini and files with no extension) has no comparisons to leave alone.
+  [[ "${file}" == *.ini || "${file##*/}" != *.* ]] && eq_re="${ini_equals_key_re}"
   while IFS= read -r line || [ -n "${line}" ]; do
     n=$((n + 1))
     # A comment line is never matched.
@@ -85,7 +93,7 @@ check_file() {
       check_key "${shown}" "${n}" "${key}"
     done
     rest="${line}"
-    while [[ "${rest}" =~ ${equals_key_re} ]]; do
+    while [[ "${rest}" =~ ${eq_re} ]]; do
       match="${BASH_REMATCH[0]}"
       key="${BASH_REMATCH[2]}"
       rest="${rest#*"${match}"}"

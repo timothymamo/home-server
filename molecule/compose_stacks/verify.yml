@@ -694,15 +694,14 @@
           {{ values | reject('equalto', '') | unique | list }}
       no_log: true
 
-    - name: Build the token-boundary PCRE patterns for the converge-log secret scan
+    - name: Build the single token-boundary PCRE pattern for the converge-log secret scan
       ansible.builtin.set_fact:
-        verify_converge_log_patterns: >-
-          {%- set patterns = [] -%}
+        verify_converge_log_pattern: >-
+          {%- set values = [] -%}
           {%- for value in verify_converge_log_secret_values | default([]) -%}
-          {%- set _ = patterns.append('(?<![A-Za-z0-9_-])' ~ (value | regex_escape)
-                ~ '(?![A-Za-z0-9_-])') -%}
+          {%- set _ = values.append(value | regex_escape) -%}
           {%- endfor -%}
-          {{ patterns | join('\n') }}
+          (?<![A-Za-z0-9_-])(?:{{ values | join('|') }})(?![A-Za-z0-9_-])
       no_log: true
 
     - name: Stat the converge log on the controller
@@ -723,7 +722,7 @@
           - -f
           - '-'
           - "{{ molecule_ephemeral_directory }}/ansible.log"
-        stdin: "{{ verify_converge_log_patterns }}"
+        stdin: "{{ verify_converge_log_pattern }}"
       delegate_to: localhost
       vars:
         ansible_connection: local
@@ -753,7 +752,7 @@
           - -f
           - '-'
           - "{{ molecule_ephemeral_directory }}/secret-scan-probe.log"
-        stdin: "{{ verify_converge_log_patterns }}"
+        stdin: "{{ verify_converge_log_pattern }}"
       delegate_to: localhost
       vars:
         ansible_connection: local

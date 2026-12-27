@@ -89,6 +89,19 @@ change and rotate one; the agents and the tests never need the backend.
     `*.sops.yaml`; role defaults, `inventories/example/`, `molecule/` and the encrypted files may name one.
     A `set_fact` or `include_vars` in a role's tasks, and real-data names that are not secret-named (a domain,
     an address), stay with review.
+  - Its forms widened (#59, item 1): it also reads a flow mapping's keys (`vars: {x_password: ...}`), a
+    `name=value` pair (`set_fact: x_token=...`) and INI inventories (`*.ini` and files without an extension:
+    `[all:vars]` lines and `host1 x_token=...`), and the names passphrase, credential, apikey and `pass` as a
+    whole part of the name (`db_pass`). Its failures print a file's path with every unusual byte as `?`
+    (#59, item 7). **Stay with review:** a `vars_files` or `include_vars` that names a file outside the linted
+    folders (the file it names is linted only where it lies), and a symlink (find lists only regular files,
+    so a linked file is read where its target lies, if there).
+  - The identity check after `main` moved (#59, items 9 and 10): a merge that takes an encrypted file from a
+    parent neither in the base's history nor among the PR's listed commits (a branch merged in that has since
+    landed on `main`, when an old run is re-run) is no longer a failure but a merge that is not clean, so it
+    must be the maintainer's verified commit. An accepted run prints the SHA of each commit it accepted, and
+    the guide asks the maintainer to compare the PR's commits with those they pushed before merging: a
+    verified commit of theirs merged in from outside `main` still passes, the risk that remains.
   - [x] The two scripts' rules, as far as tests without GitHub prove them: `make scripts-test` (part of
     `make check`, so CI runs it) runs `.github/scripts/tests/sops-encrypted-values-test.sh` and
     `sops-identity-test.sh` on scratch repositories, the identity test with a fake `gh` that applies the

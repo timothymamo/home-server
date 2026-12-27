@@ -1,8 +1,8 @@
 name: CI
 
 # One Linux job runs make check, the same gate the agents and the maintainer run before every commit:
-# lint-core (shellcheck, actionlint and gitleaks, whatever the language), then the language pack's lint,
-# test, vulnerability scan and extra checks (Makefile, mk/lang.mk). Linux runners only: macOS minutes cost
+# lint-core (shellcheck, actionlint, gitleaks and dev/secret-vars.sh, whatever the language), then the language
+# pack's lint, test, vulnerability scan and extra checks (Makefile, mk/lang.mk). Linux runners only: macOS minutes cost
 # ten times as much. The pack's setup steps (a toolchain, its cache settings) go before make check, and a pack may add steps after it
 # and jobs of its own.
 #

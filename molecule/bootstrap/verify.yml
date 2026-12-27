@@ -49,6 +49,14 @@
       - /opt/bootstrap-test/results/age-keygen-failure/next-cmd.log
       - /opt/bootstrap-test/results/age-keygen-failure/next-systemd-run.log
       - /opt/bootstrap-test/results/age-keygen-failure/next-ansible-pull.log
+      - /opt/bootstrap-test/results/age-keygen-derive-failure/rc
+      - /opt/bootstrap-test/results/age-keygen-derive-failure/out
+      - /opt/bootstrap-test/results/age-keygen-derive-failure/age-key.sha256.before
+      - /opt/bootstrap-test/results/age-keygen-derive-failure/age-key.sha256.after
+      - /opt/bootstrap-test/results/age-keygen-derive-failure/etc-home-server.entries
+      - /opt/bootstrap-test/results/age-keygen-derive-failure/cmd.log
+      - /opt/bootstrap-test/results/age-keygen-derive-failure/systemd-run.log
+      - /opt/bootstrap-test/results/age-keygen-derive-failure/ansible-pull.log
       - /opt/bootstrap-test/results/no-pull/pull.env
       - /opt/bootstrap-test/results/no-pull/age.key
       - /opt/bootstrap-test/results/no-pull/age-key.sha256.before
@@ -369,6 +377,14 @@
             | select('match', '^age-keygen ')
             | select('search', '(?:-o|--output) /etc/home-server/age\\.key(?: |$)')
             | list | length == 0
+          # The temporary name, and the ln that puts it in place as age.key (which fails if age.key exists).
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/no-key/cmd.log']).splitlines()
+            | select('match', '^age-keygen .*-o /etc/home-server/age\\.key\\.tmp$') | list | length == 1
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/no-key/cmd.log']).splitlines()
+            | select('match', '^ln .* -- /etc/home-server/age\\.key\\.tmp /etc/home-server/age\\.key$')
+            | list | length == 1
           - >-
             (verify_bootstrap_files['/opt/bootstrap-test/results/no-key/etc-home-server.entries']
             | trim).splitlines()[-1] == 'end'
@@ -993,6 +1009,9 @@
           - >-
             verify_sops_files[item ~ '/sops.sha256.before'] | trim
             == verify_sops_files[item ~ '/sops.sha256.after'] | trim
+          # The reinstall: the pinned release downloaded and checked again, never trusted as it was found.
+          - verify_sops_files[item ~ '/cmd.log'] is search('(?im)^(curl|wget) .*sops')
+          - verify_sops_files[item ~ '/cmd.log'] is search('(?m)^sha256sum ')
           - verify_sops_files[item ~ '/systemd-run.log'] | trim == ''
           - verify_sops_files[item ~ '/ansible-pull.log'] | trim == ''
         fail_msg: >-
@@ -1130,3 +1149,41 @@
           when age-keygen fails after writing part of a key, bootstrap.sh must remove the partial temporary
           file and leave no age.key or other entry in /etc/home-server, and its next run must generate a
           complete key
+
+    - name: An existing key age-keygen -y cannot derive a public key from stops the first step and is kept
+      ansible.builtin.assert:
+        that:
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/age-keygen-derive-failure/rc'] | trim | int)
+            != 0
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/age-keygen-derive-failure/out']
+            is search('cannot derive the public key from /etc/home-server/age\\.key')
+          - >-
+            'AGE-SECRET-KEY-PLACEHOLDER' not in
+            verify_bootstrap_files['/opt/bootstrap-test/results/age-keygen-derive-failure/out']
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/age-keygen-derive-failure/age-key.sha256.before']
+            | trim != ''
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/age-keygen-derive-failure/age-key.sha256.before']
+            | trim
+            == verify_bootstrap_files['/opt/bootstrap-test/results/age-keygen-derive-failure/age-key.sha256.after']
+            | trim
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/age-keygen-derive-failure/etc-home-server.entries']
+            | trim).splitlines() | select('match', '^/etc/home-server/age\\.key') | list
+            == ['/etc/home-server/age.key']
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/age-keygen-derive-failure/cmd.log']).splitlines()
+            | select('match', '^age-keygen .*-y /etc/home-server/age\\.key$') | list | length == 1
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/age-keygen-derive-failure/systemd-run.log']
+            | trim == ''
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/age-keygen-derive-failure/ansible-pull.log']
+            | trim == ''
+        fail_msg: >-
+          when age-keygen -y fails on an existing /etc/home-server/age.key, bootstrap.sh must stop non-zero
+          saying it cannot derive the public key, never print the key, keep it unchanged with no age.key.tmp
+          beside it, and run no ansible-pull or systemd-run

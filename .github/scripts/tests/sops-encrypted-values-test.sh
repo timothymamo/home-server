@@ -176,6 +176,10 @@ expect_case sops-without-mac reject secrets.sops.yaml \
 # --- A file whose last value is an age armour block never closed by END at end of file is refused. ---
 expect_case unclosed-age-armour reject secrets.sops.yaml \
   $'value: '"${enc}"$'\nsops:\n    lastmodified: "2020-01-01T00:00:00Z"\n    mac: '"${enc}"$'\n    version: 3.9.1\n    unencrypted_suffix: _unencrypted\n    age:\n        - recipient: '"${age_recipient}"$'\n          enc: |\n            -----BEGIN AGE ENCRYPTED FILE-----\n            YWJj\n'
+# The same armour left open where the sops: block ends, before the end of the file: the next line is a
+# top-level key with an encrypted value, which is fine on its own, so only the unclosed armour refuses it.
+expect_case unclosed-age-armour-before-block-end reject secrets.sops.yaml \
+  $'value: '"${enc}"$'\nsops:\n    lastmodified: "2020-01-01T00:00:00Z"\n    mac: '"${enc}"$'\n    version: 3.9.1\n    unencrypted_suffix: _unencrypted\n    age:\n        - recipient: '"${age_recipient}"$'\n          enc: |\n            -----BEGIN AGE ENCRYPTED FILE-----\n            YWJj\nafter_block: '"${enc}"$'\n'
 
 # --- An age recipient is age1 followed by exactly 58 letters and digits, no fewer and no more. ---
 metadata_with_recipient() {

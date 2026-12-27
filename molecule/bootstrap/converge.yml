@@ -191,6 +191,8 @@
       - age
       - age-keygen
       - sops
+      # A logging pass-through to the real ln, so the no-key case pins the link to age.key.
+      - ln
   tasks:
     - name: Create the test's directories
       ansible.builtin.file:
@@ -1784,6 +1786,10 @@
     # full identity. ---
     - name: Check a failed age-keygen leaves no partial age key behind
       ansible.builtin.include_tasks: tasks/age_keygen_fail_case.yml
+
+    # --- An existing key age-keygen -y cannot derive a public key from stops the first step, key kept. ---
+    - name: Check a failed age-keygen -y stops the first step and keeps the key
+      ansible.builtin.include_tasks: tasks/age_keygen_derive_fail_case.yml
 
     - name: Leave /usr/local/bin/sops absent so the next converge starts as a fresh container
       ansible.builtin.file:

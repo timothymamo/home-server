@@ -61,7 +61,7 @@ that passed the checks by mistake cannot empty the share.
 - [x] Given the `backup` scenario, then `/usr/local/sbin/home-server-backup` and its service and timer exist,
   the timer runs at `backup_schedule`, and the service has `RequiresMountsFor=` the share's mount point
   (`backup_destination_mount`, never the destination: the unit is world-readable), `TimeoutStopSec=10min`
-  and `KillMode=mixed`.
+  and no `KillMode=` (the default `control-group`).
 - [x] Given the script run inside the container with a source folder and a destination folder below
   `backup_destination_mount`, a mount point (a tmpfs the container already has, such as `/dev/shm`, or a
   tmpfs the driver adds), then the destination matches the source, a dated log is
@@ -180,8 +180,10 @@ that passed the checks by mistake cannot empty the share.
     that fails to start again also fails the run.
   - **`backup_run_timeout`** (default `6h`) is the service's `TimeoutStartSec=`: a hung copy is stopped and
     its services started again, rather than holding the lock and the stopped services for ever. The stop
-    has `TimeoutStopSec=10min` and `KillMode=mixed` (issue #58): the stop signal reaches the script alone,
-    and starting up to 17 services again takes longer than systemd's default 90 s.
+    has `TimeoutStopSec=10min` (issue #58): starting up to 17 services again takes longer than systemd's
+    default 90 s. `KillMode=` stays the default `control-group`, so the stop signal reaches rsync as well as
+    the script and the script's trap runs at once; with `mixed` the script would wait for rsync before its
+    trap, and the final SIGKILL could land before the services were started again.
   - **A key taken from the environment is logged** by its name, never its value, by both scripts (issue
     #58), so a run whose settings did not come from `backup.env` says so in the journal.
   - **No device node, socket or FIFO is copied** (`--no-devices --no-specials`, as in the restore, issue

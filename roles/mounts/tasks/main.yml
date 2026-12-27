@@ -96,8 +96,8 @@
             or mounts_option.split('=')[0] | lower in mounts_option_reserved
             or mounts_option.split('=')[0] | lower is match(mounts_option_account_pattern) -%}
       the share {{ mounts_share.path }} has an option that is invalid or the role's own
-      ({{ mounts_option.split('=')[0] if mounts_option is string and mounts_option is match(mounts_option_pattern)
-          else 'not shown' }});{{ ' ' }}
+      ({{ mounts_option | regex_search('^[A-Za-z0-9_.-]*') if mounts_option is string
+          and mounts_option is match(mounts_option_pattern) else 'not shown' }});{{ ' ' }}
       {%- endfor -%}
       {%- endif -%}
       {%- endfor -%}

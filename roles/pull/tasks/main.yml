@@ -1,6 +1,7 @@
 ---
 # The pull role: the folders ansible-pull uses, /etc/home-server/pull.env, and the two pull services with their
-# timers and failure hook (docs/design/ansible-pull-flow.md). First in the play, so a later role that fails
+# timers and failure hook (docs/design/ansible-pull-flow.md), and, last, the collections of requirements.yml when
+# that file changed. First in the play, so a later role that fails
 # never leaves the host without its timers.
 #
 # It never creates, changes or removes /etc/home-server/restore-pending (only bootstrap.sh --host-only and the
@@ -19,6 +20,11 @@
       - pull_full_run_time | string is match(pull_clock_time_pattern)
       - pull_run_timeout | string is match(pull_time_span_pattern)
       - pull_run_timeout | string | regex_findall('[0-9]+') | map('int') | sum > 0
+      # Paths a root run executes, reads and writes: absolute, of letters, digits and / . _ - only.
+      - pull_ansible_galaxy is match(pull_path_pattern)
+      - pull_requirements_file is match(pull_path_pattern)
+      - pull_collections_dir is match(pull_path_pattern)
+      - pull_requirements_stamp is match(pull_path_pattern)
     fail_msg: >-
       pull: pull_repo_url must be non-empty without whitespace, a quote or a backslash, pull_ref main or a full
       commit SHA (never a tag), pull_playbook a playbook under playbooks/,
@@ -26,9 +32,13 @@
       1h 30min; defaults/main.yml lists the units), pull_full_run_time HH:MM:SS;
       found pull_ref={{ pull_ref }}, pull_playbook={{ pull_playbook }},
       pull_interval={{ pull_interval }}, pull_run_timeout={{ pull_run_timeout }},
-      pull_full_run_time={{ pull_full_run_time }}, pull_repo_url={{ pull_repo_url }}
+      pull_full_run_time={{ pull_full_run_time }}, pull_repo_url={{ pull_repo_url }};
+      pull_ansible_galaxy, pull_requirements_file, pull_collections_dir and pull_requirements_stamp absolute
+      paths of letters, digits and / . _ -: {{ pull_ansible_galaxy }}, {{ pull_requirements_file }},
+      {{ pull_collections_dir }}, {{ pull_requirements_stamp }}
     quiet: true
   vars:
+    pull_path_pattern: '^(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+\Z'
     # The patterns are single-quoted YAML, so they reach the regex as written; \Z, not $, so that a trailing
     # line break is refused too. A pull.env value is printable ASCII but for space, " ' and \ (the pull.env
     # grammar below).
@@ -284,3 +294,50 @@
     - home-server-pull.timer
     - home-server-pull-full.timer
   when: pull_systemd.stat.exists and pull_systemd.stat.isdir
+
+# The collections of requirements.yml (#62 item 2), last, so a failed install never leaves the host without its
+# timers: installed again only when the file's SHA-256 differs from the stamp bootstrap.sh or an earlier run
+# wrote. This run has already loaded its playbook and plugins, so what it installs is used from the next run
+# (docs/guides/ansible-pull.md). An instance without ansible-pull's checkout (a molecule container applying
+# site.yml) has no requirements file and nothing to install.
+- name: Read the requirements file's checksum
+  ansible.builtin.stat:
+    path: "{{ pull_requirements_file }}"
+    checksum_algorithm: sha256
+  register: pull_requirements
+
+- name: Read the collections stamp
+  ansible.builtin.slurp:
+    src: "{{ pull_requirements_stamp }}"
+  register: pull_requirements_stamp_read
+  failed_when: false
+  when: pull_requirements.stat.exists
+
+- name: Install the collections of the requirements file
+  ansible.builtin.command:
+    argv:
+      - "{{ pull_ansible_galaxy }}"
+      - collection
+      - install
+      - -r
+      - "{{ pull_requirements_file }}"
+      - -p
+      - "{{ pull_collections_dir }}"
+  environment:
+    # ansible-galaxy refuses to start unless the locale's encoding is UTF-8, as ansible-pull does.
+    LC_ALL: C.UTF-8
+  changed_when: true
+  when: pull_requirements.stat.exists and pull_requirements_installed != pull_requirements.stat.checksum
+  vars:
+    pull_requirements_installed: >-
+      {{ (pull_requirements_stamp_read.content | default('') | b64decode | trim)
+         if pull_requirements_stamp_read.content is defined else '' }}
+
+- name: Write the collections stamp
+  ansible.builtin.copy:
+    content: "{{ pull_requirements.stat.checksum }}\n"
+    dest: "{{ pull_requirements_stamp }}"
+    owner: root
+    group: root
+    mode: "0644"
+  when: pull_requirements.stat.exists

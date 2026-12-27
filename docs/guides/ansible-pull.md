@@ -26,6 +26,24 @@ run never depends on the host's own locale. Both pass `--full`, so the checkout 
 history: without it ansible-pull fetches only the newest commit, and the checkout's `main` could no longer
 fast-forward once `main` moves on, so every run would fail.
 
+## When requirements.yml changes
+
+`bootstrap.sh` installs the collections of `requirements.yml` into `/opt/home-server/collections` once, and
+records the SHA-256 of the file it installed from in `/var/lib/home-server/requirements.sha256` (root, mode
+`0644`). From then on the `pull` role, first in the play, compares the checkout's `requirements.yml` with that
+stamp on every run: when they differ it runs `ansible-galaxy collection install -r requirements.yml -p
+/opt/home-server/collections` (with `LC_ALL=C.UTF-8`, the venv's `ansible-galaxy`) and, once that succeeds,
+writes the new stamp. A run where the file did not change installs nothing and reports no change. A host
+bootstrapped before the stamp existed has none, so its next run installs the collections once and writes it.
+
+A change takes effect from the run **after** the one that installs it. ansible-pull loads the playbook, its
+roles and its plugins (the `community.sops` vars plugin among them) when the run starts, with the collections
+as they were before, and the install happens during that same run: the run that pulls a new or bumped
+collection still uses the old one, or fails on a module it cannot find if the same change also starts using
+a new collection. The next run, the incremental one after a later commit or the daily full run, uses what was
+installed. So add or bump a collection in a PR of its own, merged before the PR that needs it, and start
+`systemctl start home-server-pull-full` after it reached the host when the next PR should not wait for 03:00.
+
 ## Everyday commands (on the host, as root)
 
 ```bash

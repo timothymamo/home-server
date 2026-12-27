@@ -46,6 +46,7 @@ readonly age_key="${config_dir}/age.key"
 readonly restore_marker="${config_dir}/restore-pending"
 readonly state_dir="/var/lib/home-server"
 readonly checkout="${state_dir}/checkout"
+readonly requirements_stamp="${state_dir}/requirements.sha256"
 readonly opt_dir="/opt/home-server"
 readonly venv="${opt_dir}/venv"
 readonly collections="${opt_dir}/collections"
@@ -425,6 +426,14 @@ prepare() {
   say "installing the collections of requirements.yml into ${collections}"
   install -d -o root -g root -m 0755 "${collections}"
   LC_ALL=C.UTF-8 "${venv}/bin/ansible-galaxy" collection install -r "${checkout}/requirements.yml" -p "${collections}"
+  # The stamp the pull role compares requirements.yml with on every run (#62 item 2): the SHA-256 of the file
+  # just installed from, so the first ansible-pull run does not install the same collections again.
+  local requirements_sum
+  requirements_sum="$(sha256sum "${checkout}/requirements.yml")"
+  printf '%s\n' "${requirements_sum%% *}" > "${requirements_stamp}.tmp"
+  chown root:root "${requirements_stamp}.tmp"
+  chmod 0644 "${requirements_stamp}.tmp"
+  mv -f "${requirements_stamp}.tmp" "${requirements_stamp}"
 
   # pull.env: the repository always; the ref and the playbook only where the file has none, so a pin or a
   # reinstall's host playbook set there is kept.

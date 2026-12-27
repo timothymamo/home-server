@@ -34,7 +34,10 @@ how it runs. The user guide [How ansible-pull runs](../guides/ansible-pull.md) i
    repository into ansible-pull's checkout at the ref `pull.env` pins, or `main`, creates
    `/opt/home-server/venv` from `bootstrap/requirements-host.txt` (ansible-core pinned by hash, the version CI
    tests with), and installs the collections of `requirements.yml` (`community.sops` among them) into
-   `/opt/home-server/collections`.
+   `/opt/home-server/collections`, then writes the SHA-256 of that `requirements.yml` to
+   `/var/lib/home-server/requirements.sha256` (root, `0644`). The `pull` role reinstalls the collections on a
+   later run whose `requirements.yml` differs from that stamp, and writes the new one; the change is usable
+   from the run after (#62 item 2, [the guide](../guides/ansible-pull.md#when-requirementsyml-changes)).
 4. On a new host, with no `/etc/home-server/age.key`, it generates the host's age identity with `age-keygen`
    under `umask 077` into a temporary file beside it, `/etc/home-server/age.key.tmp` (a leftover of a run cut
    short is removed first), makes that root's with mode `0400`, and only then moves it into place with `ln`,

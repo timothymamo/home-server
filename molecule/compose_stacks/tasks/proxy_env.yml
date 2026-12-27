@@ -1,0 +1,197 @@
+---
+# The deployed proxy stack's .env and secret files (PRD #11 Variables and "Given the compose_stacks scenario
+# with the proxy stack enabled, then its .env holds exactly the variables above, mode 0600"). The example
+# inventory's compose_stacks_env.proxy and compose_stacks_secret_files.proxy drive the assertions, so the
+# values live in inventories/example/host_vars/homeserver.yml, not here.
+- name: Stat the deployed proxy stack's folder and .env
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ verify_proxy_deploy_dir }}"
+    - "{{ verify_proxy_deploy_dir }}/.env"
+  register: verify_proxy_env_stats
+  loop_control:
+    label: "{{ item }}"
+
+- name: The deployed proxy stack folder exists and its .env is root-owned 0600
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_env_stats.results[0].stat.exists
+      - verify_proxy_env_stats.results[0].stat.isdir
+      - verify_proxy_env_stats.results[1].stat.exists
+      - verify_proxy_env_stats.results[1].stat.isreg
+      - verify_proxy_env_stats.results[1].stat.uid == 0
+      - verify_proxy_env_stats.results[1].stat.mode == '0600'
+    fail_msg: >-
+      the compose_stacks role must copy the proxy stack to {{ verify_proxy_deploy_dir }} and render its .env
+      as a root-owned file with mode 0600; found {{ verify_proxy_env_stats.results[1].stat | default({}) }}
+
+- name: Read the deployed proxy stack's .env
+  ansible.builtin.slurp:
+    src: "{{ verify_proxy_deploy_dir }}/.env"
+  register: verify_proxy_env_slurp
+  no_log: true
+
+- name: Decode the proxy .env into lines and a key/value mapping
+  ansible.builtin.set_fact:
+    verify_proxy_env_content: "{{ verify_proxy_env_slurp.content | b64decode }}"
+    verify_proxy_env_lines: "{{ (verify_proxy_env_slurp.content | b64decode).splitlines() }}"
+  no_log: true
+
+- name: Map the proxy .env values by key (unquoting single-quoted values)
+  ansible.builtin.set_fact:
+    verify_proxy_env_map: >-
+      {%- set mapping = {} -%}
+      {%- for line in verify_proxy_env_lines -%}
+      {%- if '=' in line and not line.startswith('#') -%}
+      {%- set key = line.split('=', 1)[0] -%}
+      {%- set raw = line.split('=', 1)[1] -%}
+      {%- if raw.startswith("'") and raw.endswith("'") and raw | length >= 2 -%}
+      {%- set value = raw[1:-1] -%}
+      {%- else -%}
+      {%- set value = raw -%}
+      {%- endif -%}
+      {%- set _ = mapping.update({key: value}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ mapping }}
+  no_log: true
+
+- name: The proxy .env holds every required PRD 11 variable
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_proxy_required_env_keys | reject('in', verify_proxy_env_map.keys() | list) | list | length == 0
+    fail_msg: >-
+      the proxy .env must hold the PRD #11 Variables list; missing:
+      {{ verify_proxy_required_env_keys | reject('in', verify_proxy_env_map.keys() | list) | list }}
+      (present: {{ verify_proxy_env_map.keys() | list | sort }})
+
+- name: The proxy .env holds no variable outside the PRD 11 list
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_unexpected_env_keys | length == 0
+    fail_msg: >-
+      the proxy .env holds keys outside the PRD #11 Variables list (only a fail2ban PUID variable and the
+      secret keys passed as files instead of .env may differ): {{ verify_proxy_unexpected_env_keys }}
+
+- name: The proxy .env holds no secret-named variable except DUCKDNS_TOKEN
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_secret_named_env_keys | length == 0
+    fail_msg: >-
+      secrets the proxy images read from a file must be passed as files (Compose secrets or *_FILE), never in
+      the proxy .env; secret-named keys found: {{ verify_proxy_secret_named_env_keys }}
+
+- name: The proxy .env has a non-empty value for every variable
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_proxy_env_map | dict2items | selectattr('value', 'equalto', '') | list | length == 0
+    fail_msg: >-
+      the proxy .env must set a value for every variable; empty values:
+      {{ verify_proxy_env_map | dict2items | selectattr('value', 'equalto', '') | map(attribute='key') | list }}
+
+- name: The proxy .env PUID, PGID, APPDATA and APPDATA_GID are the service account and appdata values
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_env_map.APPDATA == verify_proxy_appdata
+      - verify_proxy_env_map.PUID == verify_users_service_uid | string
+      - verify_proxy_env_map.PGID == verify_users_service_gid | string
+      - verify_proxy_env_map.APPDATA_GID == verify_users_appdata_gid | string
+      - verify_proxy_env_map.APPDATA_GID != verify_proxy_env_map.PGID
+    fail_msg: >-
+      the proxy .env must carry APPDATA={{ verify_proxy_appdata }}, PUID={{ verify_users_service_uid }},
+      PGID={{ verify_users_service_gid }} and APPDATA_GID={{ verify_users_appdata_gid }} (A17; the appdata
+      gid differs from PGID); found APPDATA={{ verify_proxy_env_map.APPDATA | default('<missing>') }},
+      PUID={{ verify_proxy_env_map.PUID | default('<missing>') }},
+      PGID={{ verify_proxy_env_map.PGID | default('<missing>') }},
+      APPDATA_GID={{ verify_proxy_env_map.APPDATA_GID | default('<missing>') }}
+
+- name: The proxy .env holds the example inventory's TZ, domain, public names and WireGuard subnets
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_env_map.TZ == verify_proxy_expected_tz
+      - verify_proxy_env_map.DOMAIN == 'example.duckdns.org'
+      - verify_proxy_env_map.WG_UI_HOST == 'wg-easy.example.duckdns.org'
+      - verify_proxy_env_map.AUTHELIA_HOST == 'auth.example.duckdns.org'
+      - verify_proxy_env_map.WG_SUBNET_V4 == '203.0.113.0/24'
+      - verify_proxy_env_map.WG_SUBNET_V6 == '2001:db8::/64'
+      - verify_proxy_env_map.TRAEFIK_DASHBOARD in ['true', 'false']
+      - verify_proxy_env_map.WG_PORT is match('^[0-9]+$')
+      - (verify_proxy_env_map.WG_PORT | int) >= 1
+      - (verify_proxy_env_map.WG_PORT | int) <= 65535
+    fail_msg: >-
+      the proxy .env must hold the example inventory's values: TZ={{ verify_proxy_expected_tz }},
+      DOMAIN=example.duckdns.org, WG_UI_HOST=wg-easy.example.duckdns.org,
+      AUTHELIA_HOST=auth.example.duckdns.org, WG_SUBNET_V4=203.0.113.0/24,
+      WG_SUBNET_V6=2001:db8::/64, TRAEFIK_DASHBOARD true|false and a numeric WG_PORT 1-65535; found TZ={{
+      verify_proxy_env_map.TZ | default('<missing>') }}, DOMAIN={{
+      verify_proxy_env_map.DOMAIN | default('<missing>') }}, WG_UI_HOST={{
+      verify_proxy_env_map.WG_UI_HOST | default('<missing>') }}, AUTHELIA_HOST={{
+      verify_proxy_env_map.AUTHELIA_HOST | default('<missing>') }}, WG_SUBNET_V4={{
+      verify_proxy_env_map.WG_SUBNET_V4 | default('<missing>') }}, WG_SUBNET_V6={{
+      verify_proxy_env_map.WG_SUBNET_V6 | default('<missing>') }}, TRAEFIK_DASHBOARD={{
+      verify_proxy_env_map.TRAEFIK_DASHBOARD | default('<missing>') }}, WG_PORT={{
+      verify_proxy_env_map.WG_PORT | default('<missing>') }}
+
+- name: Check DUCKDNS_TOKEN is either in .env or passed as a secret file
+  ansible.builtin.assert:
+    that:
+      - >-
+        'DUCKDNS_TOKEN' in verify_proxy_env_map.keys()
+        or (verify_proxy_example_secret_files | length > 0)
+    fail_msg: >-
+      the proxy stack must pass DUCKDNS_TOKEN either as the .env variable DUCKDNS_TOKEN or as a Compose secret
+      file (listed in compose_stacks_secret_files.proxy); neither is present
+
+- name: Stat the declared proxy secret files beside .env
+  ansible.builtin.stat:
+    path: "{{ verify_proxy_deploy_dir }}/{{ item.name }}"
+  loop: "{{ verify_proxy_example_secret_files }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: verify_proxy_secret_file_stats
+
+- name: Read the declared proxy secret files beside .env
+  ansible.builtin.slurp:
+    src: "{{ verify_proxy_deploy_dir }}/{{ item.name }}"
+  loop: "{{ verify_proxy_example_secret_files }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: verify_proxy_secret_file_slurps
+  failed_when: false
+  no_log: true
+
+- name: The declared proxy secret files exist beside .env, root-owned mode 0600, with their content
+  ansible.builtin.assert:
+    that:
+      - item.0.stat.exists
+      - item.0.stat.isreg
+      - item.0.stat.uid == 0
+      - item.0.stat.mode == '0600'
+      - item.1.content is defined
+      - (item.1.content | default('')) | b64decode == item.2.content
+    fail_msg: >-
+      every secret in compose_stacks_secret_files.proxy must be rendered beside the proxy .env as a root-owned
+      regular file with mode 0600 and its declared content (PRD #11: secrets passed as files are files, not
+      .env variables); {{ item.2.name }} has stat {{ item.0.stat | default({}) }} and
+      {{ (item.1.content | default('')) | b64decode | length }} bytes (expected
+      {{ item.2.content | length }})
+  loop: >-
+    {{ verify_proxy_secret_file_stats.results
+       | zip(verify_proxy_secret_file_slurps.results, verify_proxy_example_secret_files) | list }}
+  loop_control:
+    label: "{{ item.2.name }}"
+
+- name: The declared proxy secret files are absent from .env
+  ansible.builtin.assert:
+    that:
+      - item.name not in verify_proxy_env_map.keys()
+      - item.content not in verify_proxy_env_content
+    fail_msg: >-
+      a secret passed as a file must not also be in the proxy .env: {{ item.name }} is a key in .env or its
+      value appears in .env
+  loop: "{{ verify_proxy_example_secret_files }}"
+  loop_control:
+    label: "{{ item.name }}"

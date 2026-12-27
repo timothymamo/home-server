@@ -1,0 +1,363 @@
+---
+# The proxy stack's files (PRD #11): stacks/proxy/authelia/access-control.yml parses as YAML as it is and
+# renders with the example inventory's WG_UI_HOST to deny by default with one two_factor rule and regulation;
+# stacks/proxy/fail2ban/ holds a seed script, jails and a filter with the sshd and two Traefik jails; and the
+# socket proxy allowlist at stacks/proxy/socket-proxy/allowlist.txt (contract: one "METHOD REGEX" line per
+# rule, only GET, each regex anchored with ^ and $, optional /v1.NN prefix) allows exactly the design's paths
+# and refuses everything else.
+- name: Read the deployed Authelia access policy
+  ansible.builtin.slurp:
+    src: "{{ verify_proxy_deploy_dir }}/authelia/access-control.yml"
+  register: verify_proxy_authelia_slurp
+  failed_when: false
+
+# Authelia's Go template action is kept as sentinels so Ansible never mistakes {{ env "..." }} for its own
+# Jinja template while the test reads the file.
+- name: Keep the Authelia access policy's template braces as sentinels
+  ansible.builtin.set_fact:
+    verify_proxy_authelia_raw: >-
+      {{ (verify_proxy_authelia_slurp.content | default('') | b64decode)
+         | regex_replace('\\{\\{', '@@TPL_OPEN@@')
+         | regex_replace('\\}\\}', '@@TPL_CLOSE@@') }}
+
+- name: Parse the unrendered Authelia access policy as YAML
+  ansible.builtin.set_fact:
+    verify_proxy_authelia_unrendered: "{{ verify_proxy_authelia_raw | from_yaml }}"
+
+- name: The unrendered Authelia access policy parses as YAML
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_authelia_slurp.content is defined
+      - verify_proxy_authelia_unrendered is mapping
+      - verify_proxy_authelia_unrendered.access_control is defined
+    fail_msg: >-
+      stacks/proxy/authelia/access-control.yml must parse as YAML as it is (its template action is a quoted
+      YAML string so the unrendered domain line parses) and be deployed to
+      {{ verify_proxy_deploy_dir }}/authelia/access-control.yml; parsed {{ verify_proxy_authelia_unrendered }}
+
+- name: Find every template action in the Authelia access policy
+  ansible.builtin.set_fact:
+    verify_proxy_authelia_actions: >-
+      {{ verify_proxy_authelia_raw | regex_findall('@@TPL_OPEN@@[^@]*@@TPL_CLOSE@@') }}
+
+- name: Render the Authelia access policy with the example inventory's env values
+  ansible.builtin.set_fact:
+    verify_proxy_authelia_rendered: >-
+      {%- set ns = namespace(rendered=verify_proxy_authelia_raw) -%}
+      {%- set pattern = '^@@TPL_OPEN@@\\s*env\\s+"([A-Za-z_][A-Za-z0-9_]*)"\\s*@@TPL_CLOSE@@$' -%}
+      {%- for action in verify_proxy_authelia_actions -%}
+      {%- set name = action | regex_replace(pattern, '\\1') -%}
+      {%- set value = verify_proxy_example_env.get(name, '@@MISSING_VALUE@@') -%}
+      {%- set ns.rendered = ns.rendered | replace(action, value) -%}
+      {%- endfor -%}
+      {{ ns.rendered }}
+
+- name: Parse the rendered Authelia access policy as YAML
+  ansible.builtin.set_fact:
+    verify_proxy_authelia_data: "{{ verify_proxy_authelia_rendered | from_yaml }}"
+
+- name: The Authelia access policy uses only known env template actions and renders cleanly
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_authelia_actions | length > 0
+      - >-
+        verify_proxy_authelia_actions
+        | map('regex_replace', '^@@TPL_OPEN@@\\s*env\\s+"([A-Za-z_][A-Za-z0-9_]*)"\\s*@@TPL_CLOSE@@$', '')
+        | select | list | length == 0
+      - >-
+        verify_proxy_authelia_actions
+        | map('regex_replace', '^@@TPL_OPEN@@\\s*env\\s+"([A-Za-z_][A-Za-z0-9_]*)"\\s*@@TPL_CLOSE@@$', '\\1')
+        | reject('in', verify_proxy_example_env.keys() | list) | list | length == 0
+      - verify_proxy_authelia_rendered is not search('@@TPL_OPEN@@|@@TPL_CLOSE@@')
+      - verify_proxy_authelia_rendered is not search('\\{\\{|\\}\\}')
+      - verify_proxy_authelia_data is mapping
+    fail_msg: >-
+      stacks/proxy/authelia/access-control.yml may use only env template actions whose NAME is an example env
+      variable, and no other template action or leftover template braces; actions found:
+      {{ verify_proxy_authelia_actions }}, rendered has leftover markers or braces
+      {{ verify_proxy_authelia_rendered is search('@@TPL_OPEN@@|@@TPL_CLOSE@@') }}
+
+- name: The rendered Authelia access policy denies by default with one two_factor rule, no bypass or one_factor
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_access_control.default_policy == 'deny'
+      - verify_proxy_access_control.rules is sequence
+      - verify_proxy_access_control.rules is not string
+      - verify_proxy_access_control.rules | length == 1
+      - >-
+        verify_proxy_policy_rule.domain == verify_proxy_wg_ui_host
+      - verify_proxy_policy_rule.policy == 'two_factor'
+      - (verify_proxy_authelia_data | to_json) is not search('bypass')
+      - (verify_proxy_authelia_data | to_json) is not search('one_factor')
+    fail_msg: >-
+      the rendered Authelia access policy must have access_control.default_policy: deny and exactly one rule
+      whose domain is the example WG_UI_HOST ({{ verify_proxy_wg_ui_host }}) with policy: two_factor, and no
+      bypass or one_factor anywhere; parsed rendered policy: {{ verify_proxy_authelia_data }}
+  vars:
+    verify_proxy_access_control: >-
+      {{ verify_proxy_authelia_data.get('access_control', {})
+         if verify_proxy_authelia_data is mapping else {} }}
+    verify_proxy_policy_rules: >-
+      {{ verify_proxy_access_control.get('rules', [])
+         if verify_proxy_access_control is mapping else [] }}
+    verify_proxy_policy_rule: >-
+      {{ verify_proxy_policy_rules[0]
+         if (verify_proxy_policy_rules is sequence and verify_proxy_policy_rules is not string
+             and verify_proxy_policy_rules | length > 0) else {} }}
+
+- name: The rendered Authelia access policy enables regulation with max_retries, find_time and ban_time
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_regulation is mapping
+      - (verify_proxy_regulation.get('max_retries', 0) | int) > 0
+      - (verify_proxy_regulation.get('find_time', '') | string | length) > 0
+      - (verify_proxy_regulation.get('ban_time', '') | string | length) > 0
+    fail_msg: >-
+      the rendered Authelia access policy must enable regulation with max_retries above 0 and find_time and
+      ban_time set; found {{ verify_proxy_regulation }}
+  vars:
+    verify_proxy_regulation: >-
+      {{ verify_proxy_authelia_data.get('regulation', {})
+         if verify_proxy_authelia_data is mapping else {} }}
+
+- name: Stat the fail2ban folder on the controller
+  ansible.builtin.stat:
+    path: "{{ verify_proxy_source_dir }}/fail2ban"
+  delegate_to: localhost
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  register: verify_proxy_fail2ban_dir_stat
+
+- name: List the fail2ban files on the controller
+  ansible.builtin.find:
+    paths: "{{ verify_proxy_source_dir }}/fail2ban"
+    recurse: true
+    file_type: file
+  delegate_to: localhost
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  register: verify_proxy_fail2ban_found
+  when: verify_proxy_fail2ban_dir_stat.stat.exists
+
+- name: Read the fail2ban files from the controller
+  ansible.builtin.set_fact:
+    verify_proxy_fail2ban_files: >-
+      {%- set files = {} -%}
+      {%- for found in (verify_proxy_fail2ban_found.files | default([])) -%}
+      {%- set _ = files.update({found.path: lookup('ansible.builtin.file', found.path)}) -%}
+      {%- endfor -%}
+      {{ files }}
+    verify_proxy_fail2ban_combined: >-
+      {%- set parts = [] -%}
+      {%- for path, content in verify_proxy_fail2ban_files.items() -%}
+      {%- set _ = parts.append(content) -%}
+      {%- endfor -%}
+      {{ parts | join('\n') }}
+    verify_proxy_fail2ban_sections: >-
+      {%- set sections = [] -%}
+      {%- set ignored = ['Definition', 'INCLUDES', 'Init', 'DEFAULT', 'Description'] -%}
+      {%- for path, content in verify_proxy_fail2ban_files.items() -%}
+      {%- for section in content | regex_findall('(?m)^\\s*\\[([A-Za-z0-9_.-]+)\\]\\s*$') -%}
+      {%- if section not in ignored and section not in sections -%}
+      {%- set _ = sections.append(section) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ sections }}
+
+- name: The fail2ban folder exists with a seed script, jails and a filter, and names the three jails
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_fail2ban_dir_stat.stat.exists
+      - verify_proxy_fail2ban_dir_stat.stat.isdir
+      - verify_proxy_fail2ban_files | length >= 3
+      - >-
+        verify_proxy_fail2ban_files.values()
+        | select('search', '(?m)^#!.*\\b(sh|bash)\\b') | list | length > 0
+      - >-
+        verify_proxy_fail2ban_combined
+        | regex_findall('(?m)^\\s*\\[Definition\\]\\s*$') | length > 0
+      - >-
+        verify_proxy_fail2ban_files.values()
+        | select('search', '(?im)^\\s*failregex\\s*=') | list | length > 0
+      - "'sshd' in verify_proxy_fail2ban_sections"
+      - >-
+        verify_proxy_fail2ban_sections | select('search', '(?i)traefik')
+        | unique | list | length == 2
+      - verify_proxy_fail2ban_sections | length == 3
+      - >-
+        verify_proxy_fail2ban_combined is search('(?i)DOCKER-USER|forward')
+      - >-
+        verify_proxy_fail2ban_combined is search('(?i)\\binput\\b')
+    fail_msg: >-
+      stacks/proxy/fail2ban/ must hold a shell seed script, the jail configuration and a filter, and name
+      three jails: sshd (on input) and two Traefik jails (on Docker's DOCKER-USER chain or a forward-hook
+      chain, defect 14); found files {{ verify_proxy_fail2ban_files.keys() | list }}, sections
+      {{ verify_proxy_fail2ban_sections }}, shebang
+      {{ verify_proxy_fail2ban_files.values() | select('search', '(?m)^#!') | list | length }}, failregex
+      {{ verify_proxy_fail2ban_files.values() | select('search', '(?im)^\\s*failregex\\s*=') | list | length }},
+      DOCKER-USER/forward {{ verify_proxy_fail2ban_combined is search('(?i)DOCKER-USER|forward') }}, input
+      {{ verify_proxy_fail2ban_combined is search('(?i)\\binput\\b') }}
+
+- name: Stat the socket proxy allowlist file on the controller
+  ansible.builtin.stat:
+    path: "{{ verify_proxy_source_dir }}/socket-proxy/allowlist.txt"
+  delegate_to: localhost
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  register: verify_proxy_socket_allowlist_stat
+
+- name: Read the socket proxy allowlist file from the controller
+  ansible.builtin.slurp:
+    src: "{{ verify_proxy_source_dir }}/socket-proxy/allowlist.txt"
+  delegate_to: localhost
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  register: verify_proxy_socket_allowlist_slurp
+  failed_when: false
+
+# The allowlist contract: stacks/proxy/socket-proxy/allowlist.txt, one rule per line as "METHOD REGEX"
+# (comments start with #, blank lines ignored); only GET; every regex anchored with ^ at the start and $ (or
+# \Z) at the end; the optional /v1.NN prefix is part of the regex.
+- name: Parse the socket proxy allowlist into method and anchored path regex rules
+  ansible.builtin.set_fact:
+    verify_proxy_socket_allowlist_raw: >-
+      {{ verify_proxy_socket_allowlist_slurp.content | default('') | b64decode }}
+    verify_proxy_socket_allowlist_rules: >-
+      {%- set raw = verify_proxy_socket_allowlist_slurp.content | default('') | b64decode -%}
+      {%- set rules = [] -%}
+      {%- for line in raw.splitlines() | map('trim')
+            | reject('equalto', '') | reject('match', '^#') -%}
+      {%- set parts = line.split(' ', 1) -%}
+      {%- if parts | length == 2 -%}
+      {%- set _ = rules.append({'method': parts[0], 'pattern': parts[1] | trim}) -%}
+      {%- else -%}
+      {%- set _ = rules.append({'method': parts[0], 'pattern': ''}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ rules }}
+
+- name: Define the socket proxy allowlist path table
+  ansible.builtin.set_fact:
+    verify_proxy_socket_allowed_cases:
+      - { method: GET, path: /_ping }
+      - { method: GET, path: /version }
+      - { method: GET, path: /info }
+      - { method: GET, path: /containers/json }
+      - { method: GET, path: /containers/x/json }
+      - { method: GET, path: /networks }
+      - { method: GET, path: /networks/x }
+      - { method: GET, path: /events }
+      - { method: GET, path: /v1.47/_ping }
+      - { method: GET, path: /v1.47/version }
+      - { method: GET, path: /v1.47/info }
+      - { method: GET, path: /v1.47/containers/json }
+      - { method: GET, path: /v1.47/containers/x/json }
+      - { method: GET, path: /v1.47/networks }
+      - { method: GET, path: /v1.47/networks/x }
+      - { method: GET, path: /v1.47/events }
+      - { method: GET, path: /v1.24/containers/x/json }
+    verify_proxy_socket_forbidden_cases:
+      - { method: GET, path: "/containers/x/archive?path=/" }
+      - { method: GET, path: /containers/x/archive }
+      - { method: GET, path: /v1.47/containers/x/archive }
+      - { method: GET, path: /containers/x/export }
+      - { method: GET, path: /v1.47/containers/x/export }
+      - { method: GET, path: /containers/x/logs }
+      - { method: GET, path: /containers/x/attach }
+      - { method: GET, path: /containers/x/attach/ws }
+      - { method: GET, path: /containers/x/top }
+      - { method: GET, path: /containers/x/changes }
+      - { method: GET, path: /containers/x/stats }
+      - { method: GET, path: /containers/../containers/x/archive }
+      - { method: GET, path: /containers//x/archive }
+      - { method: GET, path: /_ping/extra }
+      - { method: GET, path: /containers/x/json/extra }
+      - { method: GET, path: /v1.47/containers/x/json/extra }
+      - { method: POST, path: /_ping }
+      - { method: POST, path: /containers/json }
+      - { method: POST, path: /containers/x/json }
+      - { method: POST, path: /networks }
+      - { method: POST, path: /events }
+      - { method: POST, path: /v1.47/containers/json }
+      - { method: PUT, path: /containers/x/json }
+      - { method: DELETE, path: /networks/x }
+
+- name: Check the socket proxy allowlist's anchoring, methods and path table
+  ansible.builtin.set_fact:
+    verify_proxy_socket_rule_violations: >-
+      {%- set bad = [] -%}
+      {%- for rule in verify_proxy_socket_allowlist_rules -%}
+      {%- if rule.method != 'GET' -%}
+      {%- set _ = bad.append('method ' ~ rule.method ~ ' on ' ~ rule.pattern ~ ' is not GET') -%}
+      {%- elif rule.pattern | length == 0 -%}
+      {%- set _ = bad.append('rule for ' ~ rule.method ~ ' has no pattern') -%}
+      {%- elif not rule.pattern.startswith('^') -%}
+      {%- set _ = bad.append('pattern ' ~ rule.pattern ~ ' is not anchored at the start (^)') -%}
+      {%- elif not (rule.pattern.endswith('$') or rule.pattern.endswith('\\Z')) -%}
+      {%- set _ = bad.append('pattern ' ~ rule.pattern ~ ' is not anchored at the end ($)') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+    verify_proxy_socket_allowed_violations: >-
+      {%- set bad = [] -%}
+      {%- for case in verify_proxy_socket_allowed_cases -%}
+      {%- set ns = namespace(matched=false) -%}
+      {%- for rule in verify_proxy_socket_allowlist_rules -%}
+      {%- if rule.method == case.method and case.path is match(rule.pattern) -%}
+      {%- set ns.matched = true -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- if not ns.matched -%}
+      {%- set _ = bad.append(case.method ~ ' ' ~ case.path) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+    verify_proxy_socket_forbidden_violations: >-
+      {%- set bad = [] -%}
+      {%- for case in verify_proxy_socket_forbidden_cases -%}
+      {%- set ns = namespace(matched=false) -%}
+      {%- for rule in verify_proxy_socket_allowlist_rules -%}
+      {%- if rule.method == case.method and case.path is match(rule.pattern) -%}
+      {%- set ns.matched = true -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- if ns.matched -%}
+      {%- set _ = bad.append(case.method ~ ' ' ~ case.path) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: The socket proxy allowlist file exists and follows the one-GET-anchored-regex-per-line contract
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_socket_allowlist_stat.stat.exists
+      - verify_proxy_socket_allowlist_stat.stat.isreg
+      - verify_proxy_socket_allowlist_rules | length > 0
+      - verify_proxy_socket_rule_violations | length == 0
+    fail_msg: >-
+      stacks/proxy/socket-proxy/allowlist.txt must exist with one "GET REGEX" rule per line (comments with #),
+      only GET, every regex anchored with ^ and $ (the optional /v1.NN prefix in the regex); rules
+      {{ verify_proxy_socket_allowlist_rules }}, problems {{ verify_proxy_socket_rule_violations }}
+
+- name: The socket proxy allowlist allows every design allowed GET path
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_socket_allowed_violations | length == 0
+    fail_msg: >-
+      the socket proxy allowlist must allow GET on /_ping, /version, /info, /containers/json,
+      /containers/{id}/json, /networks, /networks/{id} and /events with the optional /v1.NN prefix; not
+      matched: {{ verify_proxy_socket_allowed_violations }}
+
+- name: The socket proxy allowlist refuses archive, export, logs, attach, top, changes, stats, traversal and writes
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_socket_forbidden_violations | length == 0
+    fail_msg: >-
+      the socket proxy allowlist must refuse GET archive (with or without a query), /v1.47 archive, export,
+      logs, attach, attach/ws, top, changes, stats, path traversal, unanchored extras and every POST/PUT/
+      DELETE; wrongly allowed: {{ verify_proxy_socket_forbidden_violations }}

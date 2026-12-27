@@ -496,6 +496,138 @@
           tasks that set no_log: true so no secret reaches the converge output; candidate tasks found:
           {{ verify_compose_secret_tasks | default([]) | map(attribute='name', default='unnamed') | list }}
 
+# Verifies the proxy instance (PRD #11): the repository's proxy stack deployed with inventories/example's
+# values, its .env and secret files, docker compose config with TRAEFIK_DASHBOARD false and true, the static
+# checks over the source Compose files, the Authelia policy, fail2ban files, socket proxy allowlist and the
+# HOME_SUBNETS overlap check including its negative case.
+- name: Verify the proxy instance and the proxy stack's static files
+  hosts: compose_proxy
+  gather_facts: false
+  vars:
+    verify_proxy_repo_root: "{{ playbook_dir }}/../.."
+    verify_proxy_source_dir: "{{ verify_proxy_repo_root }}/stacks/proxy"
+    verify_proxy_deploy_dir: /opt/home-server/stacks/proxy
+    verify_proxy_appdata: /srv/appdata
+    verify_users_service_uid: "{{ users_service_uid }}"
+    verify_users_service_gid: "{{ users_service_gid }}"
+    verify_users_appdata_gid: "{{ users_appdata_gid }}"
+    verify_proxy_example_env: "{{ (compose_stacks_env | default({})).get('proxy', {}) }}"
+    verify_proxy_example_secret_files: >-
+      {{ (compose_stacks_secret_files | default({})).get('proxy', []) }}
+    verify_proxy_domain: "{{ verify_proxy_example_env.get('DOMAIN', '') }}"
+    verify_proxy_wg_ui_host: "{{ verify_proxy_example_env.get('WG_UI_HOST', '') }}"
+    verify_proxy_authelia_host: "{{ verify_proxy_example_env.get('AUTHELIA_HOST', '') }}"
+    verify_proxy_home_domain: "{{ verify_proxy_example_env.get('HOME_DOMAIN', '') }}"
+    verify_proxy_home_subnets: "{{ verify_proxy_example_env.get('HOME_SUBNETS', '') }}"
+    verify_proxy_expected_tz: "{{ packages_timezone | default('Europe/Amsterdam') }}"
+    verify_proxy_media_net_subnet: "{{ compose_stacks_media_net_subnet | default('198.51.100.0/24') }}"
+    verify_proxy_expected_docker_socket: >-
+      {{ verify_proxy_example_env.get('DOCKER_SOCKET', '/var/run/docker.sock') }}
+    verify_proxy_expected_socket_proxy_host: >-
+      {{ verify_proxy_example_env.get('SOCKET_PROXY_HOST', '') }}
+    verify_proxy_fixed_env_keys:
+      - TZ
+      - APPDATA
+      - PUID
+      - PGID
+      - APPDATA_GID
+      - DOMAIN
+      - HOME_DOMAIN
+      - HOME_SUBNETS
+      - WG_UI_HOST
+      - AUTHELIA_HOST
+      - ACME_EMAIL
+      - DUCKDNS_TOKEN
+      - TRAEFIK_DASHBOARD
+      - WG_HOST
+      - WG_PORT
+      - WG_ALLOWED_IPS
+      - WG_DEFAULT_DNS
+      - WG_SUBNET_V4
+      - WG_SUBNET_V6
+      - WG_ADDRESS_V4
+      - WG_ADDRESS_V6
+      - AUTH_LOG
+      - HOST_MODULES_DIR
+      - DOCKER_SOCKET
+      - SOCKET_PROXY_HOST
+    verify_proxy_optional_env_keys:
+      - DUCKDNS_TOKEN
+      - WG_ALLOWED_IPS
+      - WG_DEFAULT_DNS
+    verify_proxy_required_env_keys: >-
+      {{ verify_proxy_fixed_env_keys | reject('in', verify_proxy_optional_env_keys) | list }}
+    verify_proxy_allowed_extra_env_keys:
+      - F2B_PUID
+      - FAIL2BAN_PUID
+      - F2B_UID
+      - FAIL2BAN_UID
+    verify_proxy_unexpected_env_keys: >-
+      {{ verify_proxy_env_map.keys() | reject('in', verify_proxy_fixed_env_keys)
+         | reject('in', verify_proxy_allowed_extra_env_keys) | list }}
+    verify_proxy_secret_named_env_keys: >-
+      {{ verify_proxy_env_map.keys()
+         | select('search', '(?i)(password|passwd|hash|secret|token)')
+         | reject('equalto', 'DUCKDNS_TOKEN') | list }}
+  tasks:
+    - name: Load the example inventory's host values
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../inventories/example/host_vars/homeserver.yml"
+
+    - name: Check the deployed proxy .env and secret files
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/proxy_env.yml"
+
+    - name: Check the proxy and all stacks' raw Compose files
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/proxy_raw_compose.yml"
+
+    - name: Check the example HOME_SUBNETS contents and reserved subnets
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/proxy_home_subnets.yml"
+
+    - name: The example HOME_SUBNETS overlaps no Docker or stack bridge subnet
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/check_home_subnets.yml"
+      vars:
+        check_home_subnets_value: "{{ verify_proxy_home_subnets }}"
+        check_home_subnets_reserved: "{{ verify_proxy_home_subnet_reserved }}"
+
+    # The negative case: add 172.17.0.0/16, inside Docker's 172.16.0.0/12 default address pool and the
+    # default bridge, run the same check and assert it fails naming the offending CIDR and the reserved range.
+    - name: Check the HOME_SUBNETS overlap check rejects a Docker default-pool sub-range
+      block:
+        - name: Run the HOME_SUBNETS check with 172.17.0.0/16 added
+          ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/check_home_subnets.yml"
+          vars:
+            check_home_subnets_value: "{{ verify_proxy_home_subnets }},172.17.0.0/16"
+            check_home_subnets_reserved: "{{ verify_proxy_home_subnet_reserved }}"
+
+        - name: Record that the HOME_SUBNETS check accepted the overlapping value
+          ansible.builtin.set_fact:
+            verify_home_subnets_negative_rejected: false
+            verify_home_subnets_negative_error: ''
+      rescue:
+        - name: Record that the HOME_SUBNETS check rejected the overlapping value
+          ansible.builtin.set_fact:
+            verify_home_subnets_negative_rejected: true
+            verify_home_subnets_negative_error: "{{ ansible_failed_result.msg | default('') }}"
+
+    - name: The HOME_SUBNETS check fails on a sub-range overlapping Docker's default address pool
+      ansible.builtin.assert:
+        that:
+          - verify_home_subnets_negative_rejected | default(false) | bool
+          - "'172.17.0.0/16' in (verify_home_subnets_negative_error | default(''))"
+          - (verify_home_subnets_negative_error | default('')) is search('172.16.0.0/12|overlap')
+          - "'was not found' not in (verify_home_subnets_negative_error | default(''))"
+        fail_msg: >-
+          the HOME_SUBNETS overlap check must fail when HOME_SUBNETS contains 172.17.0.0/16 (inside Docker's
+          172.16.0.0/12 default address pool and the default bridge's /16); the check rejected
+          {{ verify_home_subnets_negative_rejected | default(false) }} with
+          {{ verify_home_subnets_negative_error | default('<no error>') }}
+
+    - name: Check the Authelia policy, fail2ban files and socket proxy allowlist
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/proxy_files.yml"
+
+    - name: Check the proxy stack's docker compose config output
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/proxy_config.yml"
+
 # Verifies the symlink instance: the role failed before changing anything, so the symlink still points at the
 # unchanged target, /var/cache/home-server is unchanged, and neither the stack folder nor the appdata root was
 # created.

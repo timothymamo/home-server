@@ -17,6 +17,36 @@
       ansible.builtin.include_role:
         name: compose_stacks
 
+# The proxy instance deploys the repository's stacks/proxy folder with the example inventory's values loaded
+# straight from inventories/example/host_vars/homeserver.yml (not copied into the scenario), as the host's
+# playbook passes them. compose_stacks_deploy stays false: no Docker daemon runs in the container.
+- name: Converge the proxy instance with the proxy stack and the example inventory's values
+  hosts: compose_proxy
+  gather_facts: false
+  vars:
+    compose_stacks_src: "{{ playbook_dir }}/../../stacks"
+  tasks:
+    - name: Load the example inventory's host values
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../inventories/example/host_vars/homeserver.yml"
+
+    - name: Apply the docker role
+      ansible.builtin.include_role:
+        name: docker
+
+    - name: Apply the compose_stacks role with the proxy stack enabled
+      ansible.builtin.include_role:
+        name: compose_stacks
+      vars:
+        compose_stacks_enabled:
+          - proxy
+        compose_stacks_absent: []
+        compose_stacks_deploy: false
+        compose_stacks_service_name: "{{ users_service_name }}"
+        compose_stacks_service_uid: "{{ users_service_uid }}"
+        compose_stacks_service_gid: "{{ users_service_gid }}"
+        compose_stacks_appdata_gid: "{{ users_appdata_gid }}"
+
 # The symlink instance starts with PLEX_TRANSCODE_DIR a symlink and a marker inside its target: the role must
 # fail and leave the symlink, its target and every path it would otherwise create unchanged. The failure is
 # rescued on each converge so molecule's idempotence run covers it too and reports no change.

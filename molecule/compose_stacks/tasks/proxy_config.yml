@@ -1,0 +1,851 @@
+---
+# Assertions over the deployed proxy stack's docker compose config output (PRD #11): config passes with the
+# example .env and with TRAEFIK_DASHBOARD true and false; volumes, images, networks, exposures, routers,
+# middleware, the socket proxy wiring, Authelia's user and environment, fail2ban's PGID, no cross-stack
+# depends_on, and the dashboard router and api.dashboard switch.
+- name: Run docker compose config in the deployed proxy stack folder
+  ansible.builtin.command:
+    argv:
+      - docker
+      - compose
+      - config
+    chdir: "{{ verify_proxy_deploy_dir }}"
+  register: verify_proxy_compose_plain
+  changed_when: false
+  failed_when: false
+
+- name: Render docker compose config as JSON with the example .env
+  ansible.builtin.command:
+    argv:
+      - docker
+      - compose
+      - config
+      - --format
+      - json
+    chdir: "{{ verify_proxy_deploy_dir }}"
+  register: verify_proxy_compose_json_base
+  changed_when: false
+  failed_when: false
+
+- name: Render docker compose config as JSON with TRAEFIK_DASHBOARD false
+  ansible.builtin.command:
+    argv:
+      - docker
+      - compose
+      - config
+      - --format
+      - json
+    chdir: "{{ verify_proxy_deploy_dir }}"
+  environment:
+    TRAEFIK_DASHBOARD: "false"
+  register: verify_proxy_compose_json_false
+  changed_when: false
+  failed_when: false
+
+- name: Render docker compose config as JSON with TRAEFIK_DASHBOARD true
+  ansible.builtin.command:
+    argv:
+      - docker
+      - compose
+      - config
+      - --format
+      - json
+    chdir: "{{ verify_proxy_deploy_dir }}"
+  environment:
+    TRAEFIK_DASHBOARD: "true"
+  register: verify_proxy_compose_json_true
+  changed_when: false
+  failed_when: false
+
+- name: Docker compose config passes on the deployed proxy stack with the example .env
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_compose_plain.rc == 0
+      - verify_proxy_compose_json_base.rc == 0
+    fail_msg: >-
+      docker compose config must exit 0 in {{ verify_proxy_deploy_dir }} with the proxy stack and the example
+      .env; exit {{ verify_proxy_compose_plain.rc }}, stderr
+      {{ verify_proxy_compose_plain.stderr | default('') }}
+
+- name: Docker compose config passes with TRAEFIK_DASHBOARD true and false
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_compose_json_false.rc == 0
+      - verify_proxy_compose_json_true.rc == 0
+    fail_msg: >-
+      docker compose config must pass on the proxy stack with TRAEFIK_DASHBOARD=false and
+      TRAEFIK_DASHBOARD=true; false exit {{ verify_proxy_compose_json_false.rc }} stderr
+      {{ verify_proxy_compose_json_false.stderr | default('') }}, true exit
+      {{ verify_proxy_compose_json_true.rc }} stderr {{ verify_proxy_compose_json_true.stderr | default('') }}
+
+- name: Parse the three docker compose config JSON outputs
+  ansible.builtin.set_fact:
+    verify_proxy_configs:
+      base: >-
+        {{ (verify_proxy_compose_json_base.stdout | from_json)
+           if (verify_proxy_compose_json_base.rc | default(1) == 0
+               and (verify_proxy_compose_json_base.stdout | default('') | trim | length > 0)) else {} }}
+      false: >-
+        {{ (verify_proxy_compose_json_false.stdout | from_json)
+           if (verify_proxy_compose_json_false.rc | default(1) == 0
+               and (verify_proxy_compose_json_false.stdout | default('') | trim | length > 0)) else {} }}
+      true: >-
+        {{ (verify_proxy_compose_json_true.stdout | from_json)
+           if (verify_proxy_compose_json_true.rc | default(1) == 0
+               and (verify_proxy_compose_json_true.stdout | default('') | trim | length > 0)) else {} }}
+
+- name: Normalize the proxy compose config services, networks, volumes, ports, labels and environment
+  ansible.builtin.set_fact:
+    verify_proxy_norm_configs: >-
+      {%- set out = {} -%}
+      {%- for mode, cfg in verify_proxy_configs.items() -%}
+      {%- set services = {} -%}
+      {%- for svc_name, svc in (cfg.get('services', {}) if cfg is mapping else {}).items() -%}
+      {%- set labels = {} -%}
+      {%- set raw_labels = svc.get('labels', {}) -%}
+      {%- if raw_labels is mapping -%}
+      {%- for key, value in raw_labels.items() -%}
+      {%- set _ = labels.update({key: ('' if value is none else value | string)}) -%}
+      {%- endfor -%}
+      {%- elif raw_labels is sequence and raw_labels is not string -%}
+      {%- for line in raw_labels -%}
+      {%- if line is string and '=' in line -%}
+      {%- set _ = labels.update({line.split('=', 1)[0]: line.split('=', 1)[1]}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- set environment = {} -%}
+      {%- set raw_env = svc.get('environment', {}) -%}
+      {%- if raw_env is mapping -%}
+      {%- for key, value in raw_env.items() -%}
+      {%- set _ = environment.update({key: ('' if value is none else value | string)}) -%}
+      {%- endfor -%}
+      {%- elif raw_env is sequence and raw_env is not string -%}
+      {%- for line in raw_env -%}
+      {%- if line is string and '=' in line -%}
+      {%- set _ = environment.update({line.split('=', 1)[0]: line.split('=', 1)[1]}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- set networks = {} -%}
+      {%- set raw_nets = svc.get('networks', {}) -%}
+      {%- if raw_nets is mapping -%}
+      {%- for nname, ncfg in raw_nets.items() -%}
+      {%- set _ = networks.update({nname: (ncfg if ncfg is mapping else {})}) -%}
+      {%- endfor -%}
+      {%- elif raw_nets is sequence and raw_nets is not string -%}
+      {%- for nname in raw_nets -%}
+      {%- set _ = networks.update({nname: {}}) -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- set depends = [] -%}
+      {%- set raw_dep = svc.get('depends_on', {}) -%}
+      {%- if raw_dep is mapping -%}
+      {%- set depends = raw_dep.keys() | list -%}
+      {%- elif raw_dep is sequence and raw_dep is not string -%}
+      {%- set depends = raw_dep | list -%}
+      {%- endif -%}
+      {%- set volumes = [] -%}
+      {%- for vol in svc.get('volumes', []) -%}
+      {%- if vol is mapping -%}
+      {%- set _ = volumes.append({'type': (vol.get('type', '') | string),
+            'source': (vol.get('source', '') | string),
+            'target': (vol.get('target', '') | string),
+            'read_only': (vol.get('read_only', false) | bool)}) -%}
+      {%- elif vol is string -%}
+      {%- set vparts = vol.split(':') -%}
+      {%- if vparts | length >= 2 -%}
+      {%- set vrest = vparts[2:] | join(':') -%}
+      {%- set _ = volumes.append({'type': '', 'source': vparts[0], 'target': vparts[1],
+            'read_only': ('ro' in vrest.split(','))}) -%}
+      {%- else -%}
+      {%- set _ = volumes.append({'type': 'volume', 'source': '', 'target': vparts[0],
+            'read_only': false}) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set ports = [] -%}
+      {%- for port in svc.get('ports', []) -%}
+      {%- if port is mapping -%}
+      {%- set _ = ports.append({'published': (port.get('published', '') | string),
+            'target': (port.get('target', '') | string),
+            'protocol': (port.get('protocol', 'tcp') | string),
+            'host_ip': (port.get('host_ip', '') | string)}) -%}
+      {%- elif port is string -%}
+      {%- set protocol = (port.split('/')[1] if '/' in port else 'tcp') -%}
+      {%- set main = port.split('/')[0] -%}
+      {%- set pparts = main.split(':') -%}
+      {%- if pparts | length >= 3 -%}
+      {%- set _ = ports.append({'host_ip': pparts[0], 'published': pparts[1],
+            'target': pparts[2], 'protocol': protocol}) -%}
+      {%- elif pparts | length == 2 -%}
+      {%- set _ = ports.append({'host_ip': '', 'published': pparts[0],
+            'target': pparts[1], 'protocol': protocol}) -%}
+      {%- else -%}
+      {%- set _ = ports.append({'host_ip': '', 'published': '',
+            'target': pparts[0], 'protocol': protocol}) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set _ = services.update({svc_name: {
+            'labels': labels, 'environment': environment, 'networks': networks,
+            'depends_on': depends, 'volumes': volumes, 'ports': ports,
+            'image': (svc.get('image', '') | string),
+            'user': (svc.get('user', '') | string),
+            'raw': svc}}) -%}
+      {%- endfor -%}
+      {%- set _ = out.update({mode: {
+            'services': services,
+            'networks': ((cfg.get('networks') or {}) if cfg is mapping else {}),
+            'raw': cfg}}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: Extract Traefik middlewares and effective routers from each compose config mode
+  ansible.builtin.set_fact:
+    verify_proxy_labels_by_mode: >-
+      {%- set out = {} -%}
+      {%- for mode, norm in verify_proxy_norm_configs.items() -%}
+      {%- set middlewares = {} -%}
+      {%- set routers_raw = {} -%}
+      {%- for svc_name, svc in norm.services.items() -%}
+      {%- for key, value in svc.labels.items() -%}
+      {%- if key is match('^traefik\\.http\\.middlewares\\.[^.]+\\..+$') -%}
+      {%- set rest = key | regex_replace('^traefik\\.http\\.middlewares\\.', '') -%}
+      {%- set mname = rest.split('.', 1)[0] -%}
+      {%- set attr = rest.split('.', 1)[1] -%}
+      {%- if mname not in middlewares -%}
+      {%- set _ = middlewares.update({mname: {}}) -%}
+      {%- endif -%}
+      {%- set _ = middlewares[mname].update({attr: (value | string)}) -%}
+      {%- elif key is match('^traefik\\.http\\.routers\\.[^.]+\\..+$') -%}
+      {%- set rest = key | regex_replace('^traefik\\.http\\.routers\\.', '') -%}
+      {%- set rname = rest.split('.', 1)[0] -%}
+      {%- set attr = rest.split('.', 1)[1] -%}
+      {%- if rname not in routers_raw -%}
+      {%- set _ = routers_raw.update({rname: {}}) -%}
+      {%- endif -%}
+      {%- set _ = routers_raw[rname].update({attr: (value | string)}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- set routers = {} -%}
+      {%- for rname, rlabels in routers_raw.items() -%}
+      {%- set rule = (rlabels.get('rule', '') | trim) -%}
+      {%- if rule | length > 0 -%}
+      {%- set hosts = [] -%}
+      {%- for argument in (rule | regex_findall('Host\\(([^)]*)\\)')) -%}
+      {%- for token in argument.split(',') -%}
+      {%- set host = token | trim
+            | regex_replace('^[`]+', '') | regex_replace('[`]+$', '')
+            | regex_replace('^"+', '') | regex_replace('"+$', '')
+            | regex_replace("^'+", '') | regex_replace("'+$", '') -%}
+      {%- if host | length > 0 -%}
+      {%- set _ = hosts.append(host) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- set _ = routers.update({rname: {
+            'labels': rlabels, 'rule': rule, 'hosts': hosts,
+            'entrypoints': (rlabels.get('entrypoints', '') | string),
+            'middlewares': (rlabels.get('middlewares', '') | string),
+            'certresolver': (rlabels.get('tls.certresolver', '') | string),
+            'tls_domain_main': (rlabels.get('tls.domains[0].main', '') | string)}}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set _ = out.update({mode: {'middlewares': middlewares, 'routers': routers}}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: Tag each router with its middleware flags for each compose config mode
+  ansible.builtin.set_fact:
+    verify_proxy_routers_by_mode: >-
+      {%- set out = {} -%}
+      {%- for mode, data in verify_proxy_labels_by_mode.items() -%}
+      {%- set authelia_names = [] -%}
+      {%- set redirect_names = [] -%}
+      {%- for mname, mlabels in data.middlewares.items() -%}
+      {%- if mlabels.keys() | select('match', '^forwardauth\\..+$') | list | length > 0 -%}
+      {%- set _ = authelia_names.append(mname) -%}
+      {%- endif -%}
+      {%- if (mlabels.get('redirectscheme.scheme', '') | lower) == 'https'
+            or (mlabels.get('redirectregex.replacement', '') | lower).startswith('https://') -%}
+      {%- set _ = redirect_names.append(mname) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set routers = {} -%}
+      {%- for rname, router in data.routers.items() -%}
+      {%- set tokens = (router.middlewares.split(',') if router.middlewares | length > 0 else [])
+            | map('trim') | reject('equalto', '') | list -%}
+      {%- set bases = tokens | map('regex_replace', '@.*$', '') | list -%}
+      {%- set r = router.copy() -%}
+      {%- set _ = r.update({
+            'middleware_tokens': tokens,
+            'has_authelia': (bases | select('in', authelia_names) | list | length > 0),
+            'has_redirect_https': (bases | select('in', redirect_names) | list | length > 0),
+            'has_home_only': ('home-only' in bases)}) -%}
+      {%- set _ = routers.update({rname: r}) -%}
+      {%- endfor -%}
+      {%- set _ = out.update({mode: {
+            'routers': routers, 'middlewares': data.middlewares,
+            'authelia_middlewares': authelia_names,
+            'redirect_middlewares': redirect_names}}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: Check the proxy services, socket proxy and Traefik DOCKER_HOST
+  ansible.builtin.set_fact:
+    verify_proxy_socket_services: >-
+      {%- set found = [] -%}
+      {%- for name, svc in verify_proxy_norm_configs.base.services.items() -%}
+      {%- for vol in svc.volumes -%}
+      {%- if vol.source == verify_proxy_expected_docker_socket -%}
+      {%- set _ = found.append(name) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ found | unique }}
+    verify_proxy_socket_traefik_volume_violations: >-
+      {%- set bad = [] -%}
+      {%- for vol in verify_proxy_norm_configs.base.services.get('web', {}).get('volumes', []) -%}
+      {%- if vol.source == verify_proxy_expected_docker_socket -%}
+      {%- set _ = bad.append('web mounts DOCKER_SOCKET') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+    verify_proxy_web_environment: >-
+      {{ verify_proxy_norm_configs.base.services.get('web', {}).get('environment', {}) }}
+
+- name: The proxy stack has its services, one socket proxy, and only that service mounts DOCKER_SOCKET
+  ansible.builtin.assert:
+    that:
+      - >-
+        ['web', 'authelia', 'fail2ban', 'fail2ban-ui', 'wg-easy']
+        | reject('in', verify_proxy_norm_configs.base.services.keys() | list) | list | length == 0
+      - verify_proxy_socket_services | length == 1
+      - verify_proxy_socket_services[0] not in ['web', 'authelia', 'fail2ban', 'fail2ban-ui', 'wg-easy']
+      - verify_proxy_socket_traefik_volume_violations | length == 0
+    fail_msg: >-
+      the proxy config must define web, authelia, fail2ban, fail2ban-ui and wg-easy plus exactly one socket
+      proxy service that alone mounts DOCKER_SOCKET (D13(a)), and web must mount no socket; services
+      {{ verify_proxy_norm_configs.base.services.keys() | list }}, socket services
+      {{ verify_proxy_socket_services }}, Traefik volume problems
+      {{ verify_proxy_socket_traefik_volume_violations }}
+
+- name: Traefik reaches Docker through the socket proxy's SOCKET_PROXY_HOST, not the socket
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_proxy_web_environment.get('DOCKER_HOST', '')
+        == verify_proxy_expected_socket_proxy_host
+    fail_msg: >-
+      the web (Traefik) service's environment DOCKER_HOST must be the socket proxy's address
+      (SOCKET_PROXY_HOST={{ verify_proxy_expected_socket_proxy_host }}), not the Docker socket; found
+      {{ verify_proxy_web_environment.get('DOCKER_HOST', '<missing>') }}
+
+- name: Check every image in the proxy config output is pinned by tag and digest, with no latest tag
+  ansible.builtin.set_fact:
+    verify_proxy_config_image_violations: >-
+      {%- set bad = [] -%}
+      {%- set pinned = '^.+:[^:@/]+@sha256:[0-9a-f]{64}$' -%}
+      {%- for name, svc in verify_proxy_norm_configs.base.services.items() -%}
+      {%- if svc.image is not match(pinned) -%}
+      {%- set _ = bad.append(name ~ ' image ' ~ svc.image ~ ' is not <name>:<tag>@sha256:<64 hex>') -%}
+      {%- elif svc.image is search(':latest@') -%}
+      {%- set _ = bad.append(name ~ ' image uses the latest tag') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: Every image in the proxy config is pinned by tag and digest, with no latest tag
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_config_image_violations | length == 0
+    fail_msg: >-
+      every proxy image must be pinned as <name>:<tag>@sha256:<64 hex> with no latest tag; problems
+      {{ verify_proxy_config_image_violations }}
+
+- name: Check the proxy stack's shared networks, wg subnets and internal socket-proxy network
+  ansible.builtin.set_fact:
+    verify_proxy_config_shared_violations: >-
+      {%- set bad = [] -%}
+      {%- for shared in ['proxy-net', 'media-net', 'monitoring-net'] -%}
+      {%- set ncfg = verify_proxy_norm_configs.base.networks.get(shared, {}) -%}
+      {%- if not (ncfg is mapping and (ncfg.get('external', false) | bool)) -%}
+      {%- set _ = bad.append(shared ~ ' is not external: true') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+    verify_proxy_config_wg_subnets: >-
+      {%- set subs = [] -%}
+      {%- set wg = verify_proxy_norm_configs.base.networks.get('wg', {}) -%}
+      {%- set configs = (wg.get('ipam', {}).get('config', [])
+            if wg is mapping and wg.get('ipam', {}) is mapping else []) -%}
+      {%- for cfg in configs -%}
+      {%- if cfg is mapping and cfg.get('subnet') is defined -%}
+      {%- set _ = subs.append(cfg.get('subnet') | string) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ subs }}
+    verify_proxy_config_internal_network: "{{ verify_proxy_raw_internal_network_name }}"
+    verify_proxy_config_internal_joiners: >-
+      {%- set joiners = [] -%}
+      {%- for name, svc in verify_proxy_norm_configs.base.services.items() -%}
+      {%- if verify_proxy_config_internal_network in svc.networks.keys() -%}
+      {%- set _ = joiners.append(name) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ joiners | sort }}
+
+- name: The proxy config declares the external networks, wg with its subnets and wg-easy's addresses
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_config_shared_violations | length == 0
+      - >-
+        verify_proxy_config_wg_subnets | sort
+        == [verify_proxy_env_map.WG_SUBNET_V4, verify_proxy_env_map.WG_SUBNET_V6] | sort
+      - >-
+        verify_proxy_norm_configs.base.services.get('wg-easy', {})
+        .get('networks', {}).get('wg', {}).get('ipv4_address', '')
+        == verify_proxy_env_map.WG_ADDRESS_V4
+      - >-
+        verify_proxy_norm_configs.base.services.get('wg-easy', {})
+        .get('networks', {}).get('wg', {}).get('ipv6_address', '')
+        == verify_proxy_env_map.WG_ADDRESS_V6
+      - verify_proxy_config_internal_network | length > 0
+      - >-
+        (verify_proxy_norm_configs.base.networks.get(verify_proxy_config_internal_network, {})
+        .get('internal', false) | bool)
+    fail_msg: >-
+      the proxy config must declare proxy-net, media-net and monitoring-net external: true, wg with subnets
+      WG_SUBNET_V4={{ verify_proxy_env_map.WG_SUBNET_V4 }} and WG_SUBNET_V6={{
+      verify_proxy_env_map.WG_SUBNET_V6 }}, wg-easy with addresses WG_ADDRESS_V4={{
+      verify_proxy_env_map.WG_ADDRESS_V4 }} and WG_ADDRESS_V6={{ verify_proxy_env_map.WG_ADDRESS_V6 }},
+      and an internal: true stack network; shared problems {{ verify_proxy_config_shared_violations }},
+      wg subnets {{ verify_proxy_config_wg_subnets }}, internal network
+      {{ verify_proxy_config_internal_network }}
+
+- name: The socket proxy joins only the internal network, which only it and Traefik join in the config
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_config_internal_network | length > 0
+      - >-
+        verify_proxy_config_internal_joiners
+        == ([verify_proxy_socket_services[0], 'web'] | sort)
+      - >-
+        verify_proxy_norm_configs.base.services
+        .get(verify_proxy_socket_services[0] | default(''), {}).get('networks', {}).keys() | list
+        == [verify_proxy_config_internal_network]
+    fail_msg: >-
+      the stack's internal: true network must be joined by only the socket proxy and web (Traefik), and the
+      socket proxy must join no other network; internal network
+      {{ verify_proxy_config_internal_network }}, joiners {{ verify_proxy_config_internal_joiners }},
+      socket proxy {{ verify_proxy_socket_services | first | default('') }} networks
+      {{ verify_proxy_norm_configs.base.services
+         .get(verify_proxy_socket_services[0] | default(''), {}).get('networks', {}).keys() | list }}
+
+- name: Check every resolved volume source in the proxy config against appdata, allowlist and stack paths
+  ansible.builtin.set_fact:
+    verify_proxy_config_volume_violations: >-
+      {%- set bad = [] -%}
+      {%- set appdata = verify_proxy_env_map.APPDATA | default('/srv/appdata') -%}
+      {%- set allowed_appdata = ['traefik', 'traefik-logs', 'authelia', 'fail2ban-lsio',
+            'fail2ban-ui', 'wireguard'] -%}
+      {%- set allowlist_paths = [verify_proxy_env_map.AUTH_LOG | default('/var/log/auth.log'),
+            verify_proxy_env_map.HOST_MODULES_DIR | default('/lib/modules'),
+            verify_proxy_expected_docker_socket] -%}
+      {%- set stack_dir = verify_proxy_deploy_dir -%}
+      {%- for name, svc in verify_proxy_norm_configs.base.services.items() -%}
+      {%- for vol in svc.volumes -%}
+      {%- set source = vol.source -%}
+      {%- if source.startswith(appdata ~ '/') -%}
+      {%- set relative = source[appdata | length + 1:] -%}
+      {%- set allowed_path = relative in allowed_appdata
+            or relative == 'fail2ban-lsio/fail2ban'
+            or relative.startswith('fail2ban-lsio/fail2ban/') -%}
+      {%- if not allowed_path or '../' in relative -%}
+      {%- set _ = bad.append(name ~ ' ' ~ source ~ ' is not a proxy row of the appdata layout') -%}
+      {%- endif -%}
+      {%- elif source in allowlist_paths -%}
+      {%- if not vol.read_only -%}
+      {%- set _ = bad.append(name ~ ' ' ~ source ~ ' must be read-only') -%}
+      {%- endif -%}
+      {%- elif vol.type == 'volume' -%}
+      {# a named volume has no host path #}
+      {%- elif source.startswith('./') or source.startswith(stack_dir ~ '/') -%}
+      {# a file from the stack's folder #}
+      {%- elif source == '' and vol.type == 'tmpfs' -%}
+      {# an in-memory mount has no host path #}
+      {%- else -%}
+      {%- set _ = bad.append(name ~ ' volume source ' ~ source ~ ' (' ~ vol.type
+            ~ ') is not ${APPDATA}/<path>, a named volume, a relative stack file or a read-only allowlist path') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: Every resolved proxy volume source is allowed and allowlist paths are read-only
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_config_volume_violations | length == 0
+    fail_msg: >-
+      the proxy config's volume sources must be under ${APPDATA}/<one of traefik, traefik-logs, authelia,
+      fail2ban-lsio, fail2ban-ui, wireguard>, a named volume, a path inside the deployed stack folder, or
+      AUTH_LOG, HOST_MODULES_DIR, DOCKER_SOCKET mounted read-only; problems
+      {{ verify_proxy_config_volume_violations }}
+
+- name: Check Authelia's user, environment, policy mount and fail2ban's PGID in the proxy config
+  ansible.builtin.set_fact:
+    verify_proxy_authelia_service: >-
+      {{ verify_proxy_norm_configs.base.services.get('authelia', {}) }}
+    verify_proxy_authelia_environment: >-
+      {{ verify_proxy_authelia_service.get('environment', {}) }}
+    verify_proxy_fail2ban_environment: >-
+      {{ verify_proxy_norm_configs.base.services.get('fail2ban', {}).get('environment', {}) }}
+    verify_proxy_authelia_policy_mounts: >-
+      {%- set found = [] -%}
+      {%- for vol in verify_proxy_authelia_service.get('volumes', []) -%}
+      {%- if vol.target == '/policy/access-control.yml' -%}
+      {%- set _ = found.append(vol) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found }}
+
+- name: Authelia runs as PUID:PGID, has WG_UI_HOST and its configuration filters, and fail2ban has APPDATA_GID
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_proxy_authelia_service.get('user', '')
+        == (verify_proxy_env_map.PUID ~ ':' ~ verify_proxy_env_map.PGID)
+      - verify_proxy_authelia_service.get('user', '') != '1000:1000'
+      - >-
+        verify_proxy_authelia_environment.get('WG_UI_HOST', '')
+        == verify_proxy_env_map.WG_UI_HOST
+      - >-
+        verify_proxy_authelia_environment.get('X_AUTHELIA_CONFIG_FILTERS', '')
+        == 'template'
+      - >-
+        '/policy/access-control.yml' in
+        verify_proxy_authelia_environment.get('X_AUTHELIA_CONFIG', '')
+      - verify_proxy_authelia_policy_mounts | length == 1
+      - >-
+        verify_proxy_authelia_policy_mounts | map(attribute='source') | list
+        | select('search', '/authelia/access-control\\.yml$') | list | length == 1
+      - >-
+        verify_proxy_authelia_policy_mounts | map(attribute='source') | list
+        | select('match', '^' ~ (verify_proxy_deploy_dir | regex_escape) ~ '/') | list | length == 1
+      - >-
+        verify_proxy_authelia_policy_mounts | map(attribute='read_only') | map('bool') | list
+        == [true]
+      - >-
+        verify_proxy_fail2ban_environment.get('PGID', '')
+        == verify_proxy_env_map.APPDATA_GID
+    fail_msg: >-
+      authelia must run as user PUID:PGID ({{ verify_proxy_env_map.PUID }}:{{ verify_proxy_env_map.PGID }},
+      never 1000:1000), set WG_UI_HOST={{ verify_proxy_env_map.WG_UI_HOST }},
+      X_AUTHELIA_CONFIG_FILTERS=template and X_AUTHELIA_CONFIG naming /policy/access-control.yml, and mount
+      ./authelia/access-control.yml on /policy/access-control.yml read-only; fail2ban's PGID must be
+      APPDATA_GID={{ verify_proxy_env_map.APPDATA_GID }}. Found authelia user
+      {{ verify_proxy_authelia_service.get('user', '<missing>') }}, environment
+      {{ verify_proxy_authelia_environment }}, policy mounts
+      {{ verify_proxy_authelia_policy_mounts }}, fail2ban PGID
+      {{ verify_proxy_fail2ban_environment.get('PGID', '<missing>') }}
+
+- name: Check every published port binds 127.0.0.1 unless it is Traefik 80/443 or wg-easy WG_PORT/udp
+  ansible.builtin.set_fact:
+    verify_proxy_port_violations: >-
+      {%- set bad = [] -%}
+      {%- set nonloop = {} -%}
+      {%- for name, svc in verify_proxy_norm_configs.base.services.items() -%}
+      {%- set ports = [] -%}
+      {%- for port in svc.ports -%}
+      {%- set host_ip = port.host_ip | default('') -%}
+      {%- set loopback = host_ip in ['127.0.0.1', '::1', 'localhost'] -%}
+      {%- if not loopback -%}
+      {%- set description = name ~ ' ' ~ port.published ~ '/' ~ port.protocol -%}
+      {%- set _ = ports.append(description) -%}
+      {%- set allowed_web = (name == 'web' and port.protocol == 'tcp'
+            and port.published in ['80', '443']) -%}
+      {%- set allowed_wg = (name == 'wg-easy' and port.protocol == 'udp'
+            and port.published == (verify_proxy_env_map.WG_PORT | default('51820'))) -%}
+      {%- if not (allowed_web or allowed_wg) -%}
+      {%- set _ = bad.append(description ~ ' publishes on a non-loopback address') -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set _ = nonloop.update({name: ports}) -%}
+      {%- endfor -%}
+      {{ {'violations': bad, 'nonloop': nonloop} }}
+
+- name: Only Traefik (80, 443) and wg-easy (WG_PORT/udp) publish on non-loopback addresses
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_port_violations.violations | length == 0
+      - >-
+        verify_proxy_port_violations.nonloop.get('web', []) | sort
+        == ['web 443/tcp', 'web 80/tcp']
+      - >-
+        ('wg-easy ' ~ verify_proxy_env_map.WG_PORT ~ '/udp')
+        in verify_proxy_port_violations.nonloop.get('wg-easy', [])
+    fail_msg: >-
+      only web (Traefik) on 80/tcp and 443/tcp and wg-easy on WG_PORT/udp
+      ({{ verify_proxy_env_map.WG_PORT | default('51820') }}/udp) may publish on a non-loopback address;
+      every other published port must bind 127.0.0.1 (D6). Found non-loopback ports
+      {{ verify_proxy_port_violations.nonloop }}, violations
+      {{ verify_proxy_port_violations.violations }}
+
+- name: Check home-only middleware source range and router classification in each compose config mode
+  ansible.builtin.set_fact:
+    verify_proxy_home_only_source: >-
+      {{ verify_proxy_routers_by_mode.base.middlewares.get('home-only', {})
+         .get('ipallowlist.sourcerange', '') }}
+    verify_proxy_home_only_tokens: >-
+      {{ (verify_proxy_routers_by_mode.base.middlewares.get('home-only', {})
+          .get('ipallowlist.sourcerange', '') | string).split(',')
+         | map('trim') | reject('equalto', '') | list }}
+    verify_proxy_websecure_violations: >-
+      {%- set bad = [] -%}
+      {%- set websecure = [] -%}
+      {%- for rname, router in verify_proxy_routers_by_mode.base.routers.items() -%}
+      {%- if router.entrypoints == 'websecure' -%}
+      {%- set _ = websecure.append({'name': rname, 'router': router}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- if websecure | length != 2 -%}
+      {%- set _ = bad.append('expected exactly two websecure routers, found ' ~ (websecure | length)) -%}
+      {%- endif -%}
+      {%- for name in ['wg-easy', 'authelia'] -%}
+      {%- set ns = namespace(found=false) -%}
+      {%- set expected_host = (verify_proxy_env_map.WG_UI_HOST if name == 'wg-easy'
+            else verify_proxy_env_map.AUTHELIA_HOST) -%}
+      {%- for entry in websecure -%}
+      {%- if expected_host in entry.router.hosts -%}
+      {%- set ns.found = true -%}
+      {%- if entry.router.hosts | sort != [expected_host] -%}
+      {%- set _ = bad.append(entry.name ~ ' hosts are not only ' ~ expected_host) -%}
+      {%- endif -%}
+      {%- if entry.router.certresolver | lower != 'duckdns' -%}
+      {%- set _ = bad.append(entry.name ~ ' certresolver is not duckdns') -%}
+      {%- endif -%}
+      {%- if entry.router.tls_domain_main != '*.' ~ verify_proxy_env_map.DOMAIN -%}
+      {%- set _ = bad.append(entry.name ~ ' tls.domains[0].main is not *.' ~ verify_proxy_env_map.DOMAIN) -%}
+      {%- endif -%}
+      {%- if entry.router.labels.keys() | select('search', '(?i)sans$') | list | length > 0 -%}
+      {%- set _ = bad.append(entry.name ~ ' has a tls sans label') -%}
+      {%- endif -%}
+      {%- if name == 'wg-easy' and not entry.router.has_authelia -%}
+      {%- set _ = bad.append('wg-easy websecure router has no Authelia middleware') -%}
+      {%- endif -%}
+      {%- if name == 'authelia' and entry.router.has_authelia -%}
+      {%- set _ = bad.append('authelia portal router has the Authelia middleware') -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- if not ns.found -%}
+      {%- set _ = bad.append('no websecure router for ' ~ name ~ ' on ' ~ expected_host) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+    verify_proxy_web_router_violations: >-
+      {%- set bad = [] -%}
+      {%- set public_hosts = [verify_proxy_env_map.WG_UI_HOST,
+            verify_proxy_env_map.AUTHELIA_HOST] -%}
+      {%- set home_domain = verify_proxy_env_map.HOME_DOMAIN -%}
+      {%- for rname, router in verify_proxy_routers_by_mode.base.routers.items() -%}
+      {%- if router.entrypoints == 'web' -%}
+      {%- if router.has_authelia -%}
+      {%- set _ = bad.append(rname ~ ' on web has the Authelia middleware') -%}
+      {%- endif -%}
+      {%- set is_public = (router.hosts | select('in', public_hosts) | list | length > 0) -%}
+      {%- if is_public -%}
+      {%- if not router.has_redirect_https -%}
+      {%- set _ = bad.append(rname ~ ' on web for a public name does not redirect to HTTPS') -%}
+      {%- endif -%}
+      {%- else -%}
+      {%- if router.entrypoints != 'web' -%}
+      {%- set _ = bad.append(rname ~ ' is not on web only') -%}
+      {%- endif -%}
+      {%- if router.hosts | length == 0 -%}
+      {%- set _ = bad.append(rname ~ ' has no Host rule') -%}
+      {%- endif -%}
+      {%- for host in router.hosts -%}
+      {%- if home_domain | length == 0 or not host.endswith('.' ~ home_domain) -%}
+      {%- set _ = bad.append(rname ~ ' host ' ~ host ~ ' is not under HOME_DOMAIN') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- if not router.has_home_only -%}
+      {%- set _ = bad.append(rname ~ ' is missing the home-only middleware') -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- elif router.entrypoints not in ['websecure'] -%}
+      {%- set _ = bad.append(rname ~ ' has entrypoint ' ~ router.entrypoints ~ ', not web or websecure') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+    verify_proxy_public_redirect_violations: >-
+      {%- set bad = [] -%}
+      {%- for host in [verify_proxy_env_map.WG_UI_HOST, verify_proxy_env_map.AUTHELIA_HOST] -%}
+      {%- set ns = namespace(found=false) -%}
+      {%- for rname, router in verify_proxy_routers_by_mode.base.routers.items() -%}
+      {%- if router.entrypoints == 'web' and host in router.hosts
+            and router.has_redirect_https -%}
+      {%- set ns.found = true -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- if not ns.found -%}
+      {%- set _ = bad.append('no web router redirecting ' ~ host ~ ' to HTTPS') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: The home-only middleware is an ipallowlist of HOME_SUBNETS
+  ansible.builtin.assert:
+    that:
+      - "'home-only' in verify_proxy_routers_by_mode.base.middlewares.keys()"
+      - verify_proxy_home_only_source | length > 0
+      - >-
+        verify_proxy_home_only_tokens | sort
+        == verify_proxy_env_map.HOME_SUBNETS.split(',') | map('trim') | sort
+    fail_msg: >-
+      the proxy stack's Traefik labels must define middleware home-only as an ipallowlist whose source range
+      is HOME_SUBNETS ({{ verify_proxy_env_map.HOME_SUBNETS }}); found middleware labels
+      {{ verify_proxy_routers_by_mode.base.middlewares.get('home-only', {}) }}
+
+- name: Exactly two routers are on websecure, with the wildcard certificate and Authelia on wg-easy
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_websecure_violations | length == 0
+    fail_msg: >-
+      exactly two routers may be on websecure: wg-easy on WG_UI_HOST ({{ verify_proxy_env_map.WG_UI_HOST }})
+      with the Authelia middleware, and Authelia on AUTHELIA_HOST ({{ verify_proxy_env_map.AUTHELIA_HOST }});
+      both with certresolver duckdns, tls.domains[0].main=*.{{ verify_proxy_env_map.DOMAIN }} and no sans.
+      Problems: {{ verify_proxy_websecure_violations }}
+
+- name: Every other router is on web only, under HOME_DOMAIN, with home-only and no Authelia
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_public_redirect_violations | length == 0
+      - verify_proxy_web_router_violations | length == 0
+    fail_msg: >-
+      HTTP requests for WG_UI_HOST and AUTHELIA_HOST must redirect to HTTPS, and every other router must be
+      on the web entrypoint only, on a Host under HOME_DOMAIN ({{ verify_proxy_env_map.HOME_DOMAIN }}), with
+      the home-only middleware and no Authelia middleware; no web router may use Authelia. Problems:
+      redirect {{ verify_proxy_public_redirect_violations }}, routers
+      {{ verify_proxy_web_router_violations }}
+
+- name: Check the dashboard router and api.dashboard switch for TRAEFIK_DASHBOARD false and true
+  ansible.builtin.set_fact:
+    verify_proxy_web_json_by_mode: >-
+      {%- set out = {} -%}
+      {%- for mode, norm in verify_proxy_norm_configs.items() -%}
+      {%- set svc = norm.services.get('web', {}).get('raw', {}) -%}
+      {%- set _ = out.update({mode: (svc | to_json | lower)}) -%}
+      {%- endfor -%}
+      {{ out }}
+    verify_proxy_home_only_routers_by_mode: >-
+      {%- set out = {} -%}
+      {%- for mode, data in verify_proxy_routers_by_mode.items() -%}
+      {%- set routers = [] -%}
+      {%- for rname, router in data.routers.items() -%}
+      {%- if router.entrypoints == 'web' -%}
+      {%- set public_hosts = [verify_proxy_env_map.WG_UI_HOST,
+            verify_proxy_env_map.AUTHELIA_HOST] -%}
+      {%- if router.hosts | select('in', public_hosts) | list | length == 0 -%}
+      {%- set _ = routers.append({'name': rname, 'router': router}) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set _ = out.update({mode: routers}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: With TRAEFIK_DASHBOARD false the dashboard is off and there is no dashboard router
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_proxy_web_json_by_mode.false
+        is search('(api\\.dashboard|traefik_api_dashboard).{0,20}false')
+      - >-
+        verify_proxy_web_json_by_mode.false
+        is not search('(api\\.dashboard|traefik_api_dashboard).{0,20}true')
+      - verify_proxy_home_only_routers_by_mode.false | length == 1
+    fail_msg: >-
+      with TRAEFIK_DASHBOARD=false the Traefik service must show api.dashboard=false (not true) and there
+      must be no dashboard router (only fail2ban-ui's home-only router on web); web service config
+      {{ verify_proxy_web_json_by_mode.false }}, home-only routers
+      {{ verify_proxy_home_only_routers_by_mode.false | map(attribute='name') | list }}
+
+- name: With TRAEFIK_DASHBOARD true the dashboard is on and adds one home-only HTTP router
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_proxy_web_json_by_mode.true
+        is search('(api\\.dashboard|traefik_api_dashboard).{0,20}true')
+      - >-
+        verify_proxy_web_json_by_mode.true
+        is not search('(api\\.dashboard|traefik_api_dashboard).{0,20}false')
+      - verify_proxy_home_only_routers_by_mode.true | length == 2
+      - >-
+        verify_proxy_home_only_routers_by_mode.true | map(attribute='name') | list | sort
+        != verify_proxy_home_only_routers_by_mode.false | map(attribute='name') | list | sort
+      - >-
+        (verify_proxy_home_only_routers_by_mode.true | map(attribute='name') | list
+         | difference(verify_proxy_home_only_routers_by_mode.false | map(attribute='name') | list))
+        | length == 1
+    fail_msg: >-
+      with TRAEFIK_DASHBOARD=true the Traefik service must show api.dashboard=true and one extra dashboard
+      router must appear on the web entrypoint under HOME_DOMAIN with home-only and no Authelia; web service
+      config {{ verify_proxy_web_json_by_mode.true }}, home-only routers false
+      {{ verify_proxy_home_only_routers_by_mode.false | map(attribute='name') | list }}, true
+      {{ verify_proxy_home_only_routers_by_mode.true | map(attribute='name') | list }}
+
+- name: The dashboard router is on web, under HOME_DOMAIN, with home-only and no Authelia
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_dashboard_router.name | length > 0
+      - verify_proxy_dashboard_router.router.entrypoints == 'web'
+      - verify_proxy_dashboard_router.router.hosts | length > 0
+      - >-
+        verify_proxy_dashboard_router.router.hosts
+        | reject('match', '\\.' ~ (verify_proxy_env_map.HOME_DOMAIN | regex_escape) ~ '$')
+        | list | length == 0
+      - verify_proxy_dashboard_router.router.has_home_only | bool
+      - not (verify_proxy_dashboard_router.router.has_authelia | bool)
+    fail_msg: >-
+      the dashboard router (active only with TRAEFIK_DASHBOARD=true) must be on web only, on a Host under
+      HOME_DOMAIN ({{ verify_proxy_env_map.HOME_DOMAIN }}), with the home-only middleware and no Authelia
+      middleware; found {{ verify_proxy_dashboard_router }}
+  vars:
+    verify_proxy_dashboard_names: >-
+      {{ verify_proxy_home_only_routers_by_mode.true | map(attribute='name') | list
+         | difference(verify_proxy_home_only_routers_by_mode.false | map(attribute='name') | list) }}
+    verify_proxy_dashboard_router: >-
+      {%- set name = verify_proxy_dashboard_names[0] | default('') -%}
+      {%- set router = (verify_proxy_routers_by_mode.true.routers.get(name, {})
+            if name | length > 0 else {}) -%}
+      {{ {'name': name,
+          'router': {
+            'entrypoints': router.get('entrypoints', ''),
+            'hosts': router.get('hosts', []),
+            'has_home_only': router.get('has_home_only', false),
+            'has_authelia': router.get('has_authelia', false)}} }}
+
+- name: No service depends_on a service outside the proxy stack
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_depends_violations | length == 0
+    fail_msg: >-
+      no proxy service may depends_on a service outside the stack (ADR 0011: no cross-stack depends_on);
+      offending dependencies: {{ verify_proxy_depends_violations }}
+  vars:
+    verify_proxy_depends_violations: >-
+      {%- set bad = [] -%}
+      {%- set services = verify_proxy_norm_configs.base.services.keys() | list -%}
+      {%- for name, svc in verify_proxy_norm_configs.base.services.items() -%}
+      {%- for dep in svc.depends_on -%}
+      {%- if dep not in services -%}
+      {%- set _ = bad.append(name ~ ' depends_on ' ~ dep) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ bad }}

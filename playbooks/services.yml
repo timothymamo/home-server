@@ -7,6 +7,7 @@
   gather_facts: false
   vars:
     docker_requires_mounts: "{{ mounts_shares | default([]) | map(attribute='path') | list }}"
+    compose_stacks_service_name: "{{ users_service_name }}"
     compose_stacks_service_uid: "{{ users_service_uid }}"
     compose_stacks_service_gid: "{{ users_service_gid }}"
     compose_stacks_appdata_gid: "{{ users_appdata_gid }}"

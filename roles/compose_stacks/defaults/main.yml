@@ -14,7 +14,8 @@ compose_stacks_absent: []
 # Each stack's .env variables, by stack: { <stack>: { NAME: value } }. May hold secrets and real data: on the host
 # they come from the secrets backend. The role adds PUID, PGID (the service account) and APPDATA
 # (compose_stacks_appdata_root) itself and refuses them here, as it refuses every COMPOSE_* and DOCKER_* name
-# (Compose's own settings). A value is a string, number or boolean on one line; one with characters other than
+# (Compose's own settings) but DOCKER_SOCKET, the host-path allowlist's socket. A value is a string, number or
+# boolean on one line (no CR, LF, NUL, vertical tab, form feed, NEL, U+2028 or U+2029); one with characters other than
 # letters, digits and _ . / : @ % + , = - is written single-quoted, so Compose reads it literally, and may not
 # hold a single quote or a backslash. PLEX_TRANSCODE_DIR, when an enabled stack sets it, is the
 # allowlist's writable folder (docs/design/compose-stacks.md#host-path-allowlist): the role creates it, a folder
@@ -24,7 +25,8 @@ compose_stacks_env: {}
 # Secrets rendered as files beside a stack's .env, for a service that reads a secret from a file (Compose
 # secrets: file:, or a *_FILE variable), by stack: { <stack>: [ { name, content, owner, group, mode } ] }.
 #   name:    the file name in the stack's folder (letters, digits and _ . -, not starting with a dot, not
-#            compose.yaml); content: the secret; owner: root (or 0); group: a name or a number; mode: a quoted
+#            compose.yaml); content: the secret; owner: root (or 0); group: root (or 0) or the service account's
+#            group (compose_stacks_service_gid, or compose_stacks_service_name when set); mode: a quoted
 #            string, "0400", "0440", "0600" or "0640". Compose outside Swarm bind-mounts the file with its host
 #            owner and mode, so these are what the service sees: root and the service's own group, 0640.
 compose_stacks_secret_files: {}
@@ -44,6 +46,10 @@ compose_stacks_cache_dir: /var/cache/home-server
 # compose_stacks_service_uid:
 # compose_stacks_service_gid:
 # compose_stacks_appdata_gid:
+
+# The service account's group by name, so a secret file may name it as its group as well as by
+# compose_stacks_service_gid; empty, a secret file's group is root, 0 or that gid.
+compose_stacks_service_name: ""
 
 # Whether to run Docker: create the shared networks, bring the enabled stacks up and the absent ones down with
 # community.docker. Off only where no Docker daemon runs (a molecule container, ADR 0013): the role then writes the

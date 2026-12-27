@@ -112,7 +112,16 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
   `version:` under a `# renovate: datasource=github-tags ... currentValue=` comment), not by this one.
 - Compose `secrets: file:` outside Swarm bind-mounts the host file with its host owner and mode (`uid`, `gid`
   and `mode` are ignored), so the scenario asserts each secret file's exact owner and mode (for example
-  `root:<service gid>` `0640`).
+  `root:<service gid>` `0640`). The role takes only owner root (or `0`) and group root (or `0`) or the
+  service account's group (`compose_stacks_service_gid`, or by name `compose_stacks_service_name`, which
+  `playbooks/services.yml` passes from `users_service_name`): another group's members would read the secret.
+- A `.env` value must be on one line: the role refuses one holding CR, LF, NUL, a vertical tab, a form feed,
+  NEL (U+0085) or the Unicode line and paragraph separators (U+2028, U+2029), which a reader may take for the
+  end of a line; a value that needs quoting may not hold a single quote or a backslash.
+- A pinned subnet (`compose_stacks_media_net_subnet`, a `subnet` of `compose_stacks_networks`) is a strict IPv4
+  CIDR: octets 0 to 255, prefix 0 to 32, and its network's own address with no host bit set (`198.51.100.1/24`
+  is refused for `198.51.100.0/24`); the message never shows the value. The check uses Jinja alone
+  (`ansible.utils` is not a dependency).
 - `docker compose config` in the scenario needs the Compose plugin inside the container, installed by the
   role under test.
 - The old host (the maintainer's inventory of the mini-PC) runs a Docker Engine newer than 28.0 with the

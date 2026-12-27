@@ -49,7 +49,8 @@ Rules that follow from splitting one Compose file into four projects:
 - **Secrets as files where the image allows.** A secret a service reads from `.env` is in its container's
   environment, which `docker inspect` (and so anything that can read the Docker API) shows. Where an image
   reads a secret from a file (Compose `secrets:`, or a `*_FILE` variable), the stack uses that, with the
-  file rendered by `compose_stacks` beside `.env`, readable only by root and the service's own uid; each
+  file rendered by `compose_stacks` beside `.env` (owner root, group root or the service account's), readable
+  only by root and the service's own uid; each
   stack's PRD lists which of its secrets can be files.
 
 `.env` per stack, rendered by the role with mode `0600` and owner root, holds the stack's variables; only the
@@ -130,7 +131,9 @@ plan now mounts so the backup holds it (a gap found with the
 `flaresolverr` and `telegraf` have no config data. `${APPDATA}` is `/srv/appdata` on the host.
 
 Deployment: the role checks every variable (with `compose_stacks_deploy` on, the shared networks and
-`compose_stacks_media_net_subnet` included), and that `PLEX_TRANSCODE_DIR` and its parent are no symlink, before
+`compose_stacks_media_net_subnet` included, each pinned subnet a strict IPv4 CIDR naming its network's own
+address; each `.env` value on one line, no CR, LF, NUL, vertical tab, form feed, NEL, U+2028 or U+2029; each
+secret file owned by root, its group root or the service account's), and that `PLEX_TRANSCODE_DIR` and its parent are no symlink, before
 it changes anything; so, with `compose_stacks_deploy` on, does the check that reads the shared networks from
 Docker and fails when an existing one is not the network asked for or not on its pinned subnet (the message
 names the network, never a subnet). It creates `${APPDATA}` (root, the appdata group, `0750`) and `/opt/home-server/stacks`

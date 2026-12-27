@@ -129,8 +129,9 @@ plan now mounts so the backup holds it (a gap found with the
 
 `flaresolverr` and `telegraf` have no config data. `${APPDATA}` is `/srv/appdata` on the host.
 
-Deployment: the role checks every variable, and that `PLEX_TRANSCODE_DIR` and its parent are no symlink, before
-it changes anything. It creates `${APPDATA}` (root, the appdata group, `0750`) and `/opt/home-server/stacks`
+Deployment: the role checks every variable (with `compose_stacks_deploy` on, the shared networks and
+`compose_stacks_media_net_subnet` included), and that `PLEX_TRANSCODE_DIR` and its parent are no symlink, before
+it changes anything; only the check that an existing pinned network has its subnet waits for Docker. It creates `${APPDATA}` (root, the appdata group, `0750`) and `/opt/home-server/stacks`
 (root, `0755`); for each enabled stack, in order, it copies the folder verbatim (`copy`, never `template`; files
 root `0644`, folders `0755`, so a script a service runs is started through its interpreter), renders `.env`
 (root, `0600`: `PUID`, `PGID` and `APPDATA` from the role, then `compose_stacks_env.<stack>`, a value that needs

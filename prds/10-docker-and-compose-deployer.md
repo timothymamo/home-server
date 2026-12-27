@@ -33,7 +33,7 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
   loopback-only rule depends on).
 - [x] Then `/etc/systemd/system/docker.service.d/10-home-server.conf` has `RequiresMountsFor=` with each path
   in `docker_requires_mounts`.
-- [ ] Then, with the default `docker_users: []`, the `docker` group has no member (D15); with a user listed,
+- [x] Then, with the default `docker_users: []`, the `docker` group has no member (D15); with a user listed,
   that user is a member.
 - [x] Then `/opt/home-server/stacks` and each stack's folder and files are owned by root and not writable by
   group or others.
@@ -61,7 +61,7 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
 
 ## Milestones
 
-1. [ ] The `docker` role and `molecule/docker/`.
+1. [x] The `docker` role and `molecule/docker/`.
 2. [x] The `compose_stacks` role and `molecule/compose_stacks/`, with the shared networks, the secret files
    and the allowlist's writable folder.
 

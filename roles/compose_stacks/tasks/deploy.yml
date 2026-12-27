@@ -1,24 +1,9 @@
 ---
 # Docker's side of the deployer, included by main.yml only with compose_stacks_deploy on: the shared networks,
 # each enabled stack brought up in order, and each stack of compose_stacks_absent taken down. Not run in molecule,
-# whose containers have no Docker daemon (ADR 0013, PRD #10): the maintainer's apply proves it.
-
-- name: Check the shared networks
-  ansible.builtin.assert:
-    that:
-      - compose_stacks_networks is sequence and compose_stacks_networks is not string
-      - compose_stacks_networks is not mapping
-      - compose_stacks_networks | reject('mapping') | list | length == 0
-      - compose_stacks_networks | rejectattr('name', 'defined') | list | length == 0
-      - compose_stacks_networks | map(attribute='name') | map('string')
-        | reject('match', '^[a-z0-9][a-z0-9_.-]*\Z') | list | length == 0
-      - compose_stacks_networks | selectattr('subnet', 'defined') | map(attribute='subnet') | map('string')
-        | reject('match', '^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}\Z') | list | length == 0
-    fail_msg: >-
-      compose_stacks: compose_stacks_networks must be a list of networks, each with a name and, for a pinned
-      one, subnet an IPv4 CIDR (compose_stacks_media_net_subnet for media-net, required with
-      compose_stacks_deploy on)
-    quiet: true
+# whose containers have no Docker daemon (ADR 0013, PRD #10): the maintainer's apply proves it. main.yml has
+# checked every variable, the networks and media-net's subnet included, before anything changed; the one check
+# left here, an existing network's subnet, needs the daemon.
 
 # The docker CLI, not community.docker.docker_network: that module needs Python's requests, which the host's
 # ansible-core venv (bootstrap/requirements-host.txt) does not hold. A network that does not exist is the one

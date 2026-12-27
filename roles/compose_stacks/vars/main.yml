@@ -9,11 +9,19 @@ compose_stacks_name_pattern: '^[a-z0-9][a-z0-9_-]*\Z'
 # reads literally (no ${} interpolation).
 compose_stacks_env_key_pattern: '^[A-Za-z_][A-Za-z0-9_]*\Z'
 compose_stacks_env_plain_pattern: '^[A-Za-z0-9_./:@%+,=-]*\Z'
+# Reserved names: the role's own (PUID, PGID, APPDATA), and every COMPOSE_ and DOCKER_ variable, which Compose
+# reads from the project's .env to choose its files, project, daemon or TLS settings.
 compose_stacks_env_reserved: [PUID, PGID, APPDATA]
-# A secret file's name in the stack's folder, and its mode: nothing for others.
+compose_stacks_env_reserved_pattern: '^(COMPOSE|DOCKER)_'
+# A secret file's name in the stack's folder, and its mode: read (and for the owner write), never execute, and
+# nothing for others: 0400, 0440, 0600 or 0640.
 compose_stacks_secret_name_pattern: '^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z'
-compose_stacks_secret_mode_pattern: '^0[0-7][0-7]0\Z'
-compose_stacks_secret_owner_pattern: '^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z'
+compose_stacks_secret_mode_pattern: '^0[46][04]0\Z'
+# Its owner is root (the service reads it through its group); its group a name or a number.
+compose_stacks_secret_group_pattern: '^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z'
+# A shared network's name, and a pinned network's subnet: an IPv4 CIDR.
+compose_stacks_network_name_pattern: '^[a-z0-9][a-z0-9_.-]*\Z'
+compose_stacks_cidr_pattern: '^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}\Z'
 # The allowlist's writable folder: a folder directly under compose_stacks_cache_dir.
 compose_stacks_transcode_pattern: >-
   {{ '^' ~ (compose_stacks_cache_dir | regex_escape) ~ '/[A-Za-z0-9_][A-Za-z0-9_.-]*\Z' }}
@@ -29,16 +37,19 @@ compose_stacks_variable_problems: >-
   {%- for compose_stacks_key, compose_stacks_value in compose_stacks_vars.items() -%}
   {%- if compose_stacks_key is not string or compose_stacks_key is not match(compose_stacks_env_key_pattern) -%}
   the stack {{ compose_stacks_stack }} has a variable whose name is not letters, digits and _;{{ ' ' }}
-  {%- elif compose_stacks_key in compose_stacks_env_reserved -%}
-  the stack {{ compose_stacks_stack }} sets {{ compose_stacks_key }}, which the role sets itself;{{ ' ' }}
+  {%- elif compose_stacks_key in compose_stacks_env_reserved
+        or compose_stacks_key is match(compose_stacks_env_reserved_pattern) -%}
+  the stack {{ compose_stacks_stack }} sets {{ compose_stacks_key }}, a reserved name (PUID, PGID and APPDATA
+  are the role's, COMPOSE_* and DOCKER_* Compose's);{{ ' ' }}
   {%- elif compose_stacks_value is none or compose_stacks_value is mapping
         or (compose_stacks_value is iterable and compose_stacks_value is not string) -%}
   the stack {{ compose_stacks_stack }}'s {{ compose_stacks_key }} is not a string, number or boolean;{{ ' ' }}
   {%- elif compose_stacks_value | string is search('[\r\n\x00]') -%}
   the stack {{ compose_stacks_stack }}'s {{ compose_stacks_key }} is not on one line;{{ ' ' }}
   {%- elif compose_stacks_value | string is not match(compose_stacks_env_plain_pattern)
-        and "'" in compose_stacks_value | string -%}
-  the stack {{ compose_stacks_stack }}'s {{ compose_stacks_key }} needs quoting and holds a single quote;{{ ' ' }}
+        and compose_stacks_value | string is search("['\\\\]") -%}
+  the stack {{ compose_stacks_stack }}'s {{ compose_stacks_key }} needs quoting and holds a single quote or a
+  backslash;{{ ' ' }}
   {%- endif -%}
   {%- endfor -%}
   {%- endif -%}
@@ -71,16 +82,17 @@ compose_stacks_secret_problems: >-
   {%- if compose_stacks_file.content is defined and compose_stacks_file.content is not string -%}
   the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} has content that is not a string;{{ ' ' }}
   {%- endif -%}
-  {%- for compose_stacks_key in ['owner', 'group']
-        if compose_stacks_file[compose_stacks_key] is defined
-        and compose_stacks_file[compose_stacks_key] | string is not match(compose_stacks_secret_owner_pattern) -%}
-  the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} has an invalid
-  {{ compose_stacks_key }};{{ ' ' }}
-  {%- endfor -%}
+  {%- if compose_stacks_file.owner is defined and compose_stacks_file.owner | string not in ['root', '0'] -%}
+  the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} needs the owner root;{{ ' ' }}
+  {%- endif -%}
+  {%- if compose_stacks_file.group is defined
+        and compose_stacks_file.group | string is not match(compose_stacks_secret_group_pattern) -%}
+  the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} has an invalid group;{{ ' ' }}
+  {%- endif -%}
   {%- if compose_stacks_file.mode is defined and (compose_stacks_file.mode is not string
         or compose_stacks_file.mode is not match(compose_stacks_secret_mode_pattern)) -%}
-  the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} needs a quoted mode with nothing for
-  others ("0640");{{ ' ' }}
+  the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} needs a quoted mode of "0400", "0440",
+  "0600" or "0640";{{ ' ' }}
   {%- endif -%}
   {%- endif -%}
   {%- endfor -%}

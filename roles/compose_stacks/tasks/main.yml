@@ -6,8 +6,11 @@
 # with community.docker. It creates the appdata root and the allowlist's writable folder (PLEX_TRANSCODE_DIR),
 # takes the stacks of compose_stacks_absent down and removes their folders, and leaves every other stack alone.
 #
-# Every check runs before anything changes, the symlink check on the writable folder included. A task that
-# handles a value of compose_stacks_env or compose_stacks_secret_files sets no_log: true.
+# Every check of a variable runs before anything changes: the stacks, each stack's variables and secret files,
+# and, with compose_stacks_deploy on, the shared networks and compose_stacks_media_net_subnet; so does the symlink
+# check on the writable folder. Only the check that an existing network has its pinned subnet waits for Docker,
+# in deploy.yml. A task that handles a value of compose_stacks_env or compose_stacks_secret_files sets
+# no_log: true.
 
 - name: Check the ids the role sets
   ansible.builtin.assert:
@@ -68,6 +71,38 @@
       compose_stacks: {{ compose_stacks_variable_problems | default('', true) }}
       {{ compose_stacks_secret_problems | default('', true) }}(the values are not shown)
     quiet: true
+
+# The shared networks matter only where Docker runs, and media-net's default subnet is
+# compose_stacks_media_net_subnet, which has no default: checked on its own first, so the message names it.
+- name: Check media-net's subnet
+  ansible.builtin.assert:
+    that:
+      - compose_stacks_media_net_subnet is defined
+      - compose_stacks_media_net_subnet is string
+      - compose_stacks_media_net_subnet is match(compose_stacks_cidr_pattern)
+    fail_msg: >-
+      compose_stacks: compose_stacks_media_net_subnet, media-net's pinned subnet, is required as an IPv4 CIDR
+      with compose_stacks_deploy on (the maintainer's, from the secrets backend)
+    quiet: true
+  when: compose_stacks_deploy
+
+- name: Check the shared networks
+  ansible.builtin.assert:
+    that:
+      - compose_stacks_networks is sequence and compose_stacks_networks is not string
+      - compose_stacks_networks is not mapping
+      - compose_stacks_networks | reject('mapping') | list | length == 0
+      - compose_stacks_networks | rejectattr('name', 'defined') | list | length == 0
+      - compose_stacks_networks | map(attribute='name') | map('string')
+        | reject('match', compose_stacks_network_name_pattern) | list | length == 0
+      - compose_stacks_networks | map(attribute='name') | unique | list | length == compose_stacks_networks | length
+      - compose_stacks_networks | selectattr('subnet', 'defined') | map(attribute='subnet') | map('string')
+        | reject('match', compose_stacks_cidr_pattern) | list | length == 0
+    fail_msg: >-
+      compose_stacks: compose_stacks_networks must be a list of networks, each with a distinct name (lower-case
+      letters, digits and _ . -) and, for a pinned one, subnet an IPv4 CIDR
+    quiet: true
+  when: compose_stacks_deploy
 
 - name: Check the allowlist's writable folder
   ansible.builtin.assert:

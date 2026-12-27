@@ -13,9 +13,10 @@ compose_stacks_absent: []
 
 # Each stack's .env variables, by stack: { <stack>: { NAME: value } }. May hold secrets and real data: on the host
 # they come from the secrets backend. The role adds PUID, PGID (the service account) and APPDATA
-# (compose_stacks_appdata_root) itself and refuses them here. A value is a string, number or boolean on one line;
-# one with characters other than letters, digits and _ . / : @ % + , = - is written single-quoted, so Compose
-# reads it literally, and may not hold a single quote. PLEX_TRANSCODE_DIR, when an enabled stack sets it, is the
+# (compose_stacks_appdata_root) itself and refuses them here, as it refuses every COMPOSE_* and DOCKER_* name
+# (Compose's own settings). A value is a string, number or boolean on one line; one with characters other than
+# letters, digits and _ . / : @ % + , = - is written single-quoted, so Compose reads it literally, and may not
+# hold a single quote or a backslash. PLEX_TRANSCODE_DIR, when an enabled stack sets it, is the
 # allowlist's writable folder (docs/design/compose-stacks.md#host-path-allowlist): the role creates it, a folder
 # directly under compose_stacks_cache_dir, and fails if it is a symlink.
 compose_stacks_env: {}
@@ -23,9 +24,9 @@ compose_stacks_env: {}
 # Secrets rendered as files beside a stack's .env, for a service that reads a secret from a file (Compose
 # secrets: file:, or a *_FILE variable), by stack: { <stack>: [ { name, content, owner, group, mode } ] }.
 #   name:    the file name in the stack's folder (letters, digits and _ . -, not starting with a dot, not
-#            compose.yaml); content: the secret; owner, group: a name or a number; mode: a quoted four-digit
-#            octal string with nothing for others ("0640"). Compose outside Swarm bind-mounts the file with its
-#            host owner and mode, so these are what the service sees: root and the service's own group, 0640.
+#            compose.yaml); content: the secret; owner: root (or 0); group: a name or a number; mode: a quoted
+#            string, "0400", "0440", "0600" or "0640". Compose outside Swarm bind-mounts the file with its host
+#            owner and mode, so these are what the service sees: root and the service's own group, 0640.
 compose_stacks_secret_files: {}
 
 # Where the stacks come from (the repository's stacks/) and where the role puts them on the host.

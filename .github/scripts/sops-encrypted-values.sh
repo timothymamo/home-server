@@ -58,8 +58,10 @@ readonly comment_re="^[ ]*#${enc}[ ]*\$"
 # The lines of the sops: block (indented, since the block is a top-level mapping).
 readonly mac_re="^[ ]+mac:[ ]+${enc}[ ]*\$"
 # An X25519 age recipient: age1 and 58 Bech32 characters, no more and no fewer (the host's identity is X25519,
-# PRD #8; a post-quantum age1pq1 recipient would need this widened).
+# PRD #8; a post-quantum age1pq1 recipient is refused, and would need this widened).
 readonly recipient_re='^[ ]+(-[ ]+)?recipient:[ ]+age1[0-9a-z]{58}[ ]*$'
+# A post-quantum recipient, refused as above; matched only to say why in the refusal.
+readonly recipient_pq_re='^[ ]+(-[ ]+)?recipient:[ ]+age1pq1'
 readonly age_re='^[ ]+age:[ ]*$'
 readonly enc_key_re='^[ ]+(-[ ]+)?enc:[ ]+\|[ ]*$'
 readonly armour_begin_re='^[ ]+-----BEGIN AGE ENCRYPTED FILE-----[ ]*$'
@@ -114,7 +116,7 @@ content() {
 }
 
 check_file() {
-  local file="$1" line n=0 in_sops=0 seen_sops=0 seen_mac=0 seen_recipient=0 bad=''
+  local file="$1" line n=0 in_sops=0 seen_sops=0 seen_mac=0 seen_recipient=0 seen_pq=0 bad=''
   armour=0
   while IFS= read -r line || [ -n "${line}" ]; do
     n=$((n + 1))
@@ -125,6 +127,7 @@ check_file() {
             [[ "${line}" =~ ${mac_re} ]] && seen_mac=1
             [[ "${line}" =~ ${recipient_re} ]] && seen_recipient=1
           else
+            [[ "${line}" =~ ${recipient_pq_re} ]] && seen_pq=1
             bad+="${bad:+, }${n}"
           fi
           continue
@@ -163,6 +166,9 @@ check_file() {
   else
     [ "${seen_mac}" -eq 1 ] || fail_file "${file}" "its sops: metadata holds no encrypted mac"
     [ "${seen_recipient}" -eq 1 ] || fail_file "${file}" "its sops: metadata names no age recipient"
+  fi
+  if [ "${seen_pq}" -eq 1 ]; then
+    fail_file "${file}" "its sops: metadata names a post-quantum age recipient (age1pq1...), which is not accepted yet: make an X25519 key with age-keygen -pq=false (docs/guides/add-a-secret.md)"
   fi
 }
 

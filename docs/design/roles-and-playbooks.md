@@ -28,6 +28,49 @@ path, uid or apt source the user planted. So a later role in the same play never
 source from `ansible_facts`: it takes them from its own variables, or reads them itself as root (`getent`,
 `stat`) at the point it uses them.
 
+### The docker role's pins and daemon options
+
+**What Renovate reads.** The role installs Docker's apt repository's build of each package (D6), but Renovate
+moves its three pins (`docker_version`, `docker_compose_version`, `docker_containerd_version`) from upstream's
+tags and releases (`docker/cli`, `docker/compose`, `containerd/containerd`), through the "annotated versions"
+custom manager. So a bump can name a version the apt repository does not serve yet, most often for
+`containerd.io`, which lags or skips upstream releases and publishes several Debian revisions of one release
+(`2.4.2-3`, `2.4.2-4`). The three move in one PR, whose note asks the maintainer to check the repository's
+`Packages` index before merging (#62, item 1). Later: Renovate's `deb` datasource reads an apt repository's
+`dists/<suite>/<component>/binary-<arch>/Packages.gz`, which Docker's repository serves, so the pins can follow
+the repository itself: `datasource=deb` with the package names (`docker-ce`, `docker-compose-plugin`,
+`containerd.io`), a `packageRules` entry that gives them the repository as `registryUrls`
+(`https://download.docker.com/linux/debian?suite=trixie&components=stable&binaryArch=amd64`, the suite following
+`docker_apt_codename`), and an `extractVersion` that drops the epoch and the Debian revision
+(`5:29.10.2-1~debian.13~trixie` to `29.10.2`). That change is a PR of its own; until then the note stands.
+
+**`no-new-privileges` and `live-restore`** (#62, item 10). Weighed against the stacks' needs (#11 to #14), the
+choice is to turn both on in `docker_daemon_options`' default, in a change of its own with its test:
+
+- `no-new-privileges: true` makes every container start with the kernel's `no_new_privs` flag, so no process
+  in it gains privileges through a setuid binary or a file capability. None of the services needs that: each
+  either starts as root and drops to its user (the linuxserver images' s6 init maps `abc` to `PUID`/`PGID` as
+  root and starts the service as `abc`, and dropping privileges is allowed under the flag; fail2ban and
+  wg-easy run as root), or runs as its `user:` from the start (Authelia, InfluxDB, Grafana, Telegraf). The
+  capabilities a stack adds (`NET_ADMIN`, `NET_RAW`, `SYS_MODULE`) are the container's from its start, not
+  gained through an `exec`, so the flag leaves them, and leaves `privileged` and host networking as they are
+  (D14). The old setup already ran Traefik, Authelia and wg-easy with the flag. What it does stop: a non-root
+  process reaching root through `sudo`, `su` or another setuid binary, or a binary's file capabilities taking
+  effect (a non-root `ping`, or Telegraf's entrypoint, which gives its binary capabilities with `setcap` when
+  started as root: #12 runs it as a dedicated uid, and checks its inputs need none). A service that does need
+  it opts out with `security_opt: ["no-new-privileges=false"]`, a choice its stack's PRD names and explains.
+- `live-restore: true` keeps the containers running while the daemon restarts. Without it, the role's restart
+  handler (a `daemon.json` change, the drop-in, or a package bump, which Renovate's Docker Engine PR brings)
+  stops every stack for the restart, the VPN and the reverse proxy among them, in the middle of an
+  unattended ansible-pull run. The costs, accepted: `docker_daemon_options` changes reach only containers
+  created after them (as they do without it); a container that writes much to its output can block while the
+  daemon is down, as the pipe the daemon reads fills; Docker reattaches to its containers across patch and
+  minor releases, which is how Renovate moves the pin, but may not across a skipped major release (restart
+  the stacks then); and stopping `docker.service`, by hand or because a NAS mount it requires
+  (`RequiresMountsFor=`) stops, no longer stops the containers: the drop-in still orders Docker's start after
+  the mounts at boot, which is its purpose, and the services are stopped with `docker compose stop`. The
+  handler's comment changes with the default.
+
 ## Playbooks and inventories
 
 Playbooks are thin (the `ansible-implement` skill): they name hosts and roles and nothing else.

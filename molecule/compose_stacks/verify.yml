@@ -295,11 +295,12 @@
       ansible.builtin.assert:
         that:
           - verify_compose_config_json.rc == 0
-          - "verify_compose_config_quoted_value == verify_env_quoted_value"
+          - "verify_compose_config_quoted_value == (verify_env_quoted_value | replace('$', '$$'))"
         fail_msg: >-
           docker compose config must read {{ verify_env_quoted_line }} from .env as the literal value
-          {{ verify_env_quoted_value }} in the hello service's environment; exit
-          {{ verify_compose_config_json.rc }}, found
+          {{ verify_env_quoted_value }} in the hello service's environment (Compose escapes each literal $
+          as $$ in its rendered output, so it must read {{ verify_env_quoted_value | replace('$', '$$') }},
+          not an expanded value); exit {{ verify_compose_config_json.rc }}, found
           {{ verify_compose_config_quoted_value | default('<missing>') }}, stderr
           {{ verify_compose_config_json.stderr | default('') }}
 

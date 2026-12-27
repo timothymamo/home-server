@@ -50,16 +50,22 @@
     mounts_bad_option_cases:
       - name: password2
         option: password2=changeme
+        option_key: password2
       - name: pass-upper
         option: PASS=changeme
+        option_key: PASS
       - name: credentials2
         option: credentials2=changeme
+        option_key: credentials2
       - name: cred
         option: Cred=changeme
+        option_key: Cred
       - name: user2
         option: user2=changeme
+        option_key: user2
       - name: username-upper
         option: USERNAME=changeme
+        option_key: USERNAME
       - name: username-value
         option: username=changeme-option-secret-value
         option_key: username

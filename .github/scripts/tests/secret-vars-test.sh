@@ -112,6 +112,16 @@ expect_reject playbook-set-fact-spaced-equals-password playbooks/example.yml \
   $'- name: Example play\n  hosts: all\n  tasks:\n    - name: Set a fact\n      ansible.builtin.set_fact: x_password = changeme\n' \
   x_password
 
+# --- INI equals-sign edge cases and flow-key tab spacing: Ansible's INI parser splits on the first =, so
+# x_password==changeme sets x_password to =changeme, and a tab before or after the = or before a flow key's
+# colon is whitespace to YAML, so all are refused too. ---
+expect_reject inventory-ini-double-equals-password inventories/staging/hosts.ini \
+  $'[all:vars]\nx_password==changeme\n' x_password
+expect_reject inventory-ini-tab-equals-password inventories/staging/hosts.ini \
+  $'[all:vars]\nx_password\t=\tchangeme\n' x_password
+expect_reject playbook-flow-mapping-tab-quoted-password playbooks/example.yml \
+  $'- name: Example play\n  hosts: all\n  vars: {"x_password"\t: changeme}\n  tasks: []\n' x_password
+
 # --- A failing path is printed with every byte outside [A-Za-z0-9._/-] shown as ?, like sops-encrypted-values.sh's
 # shown_name, so a control character or newline in a file name never reaches the log. ---
 sanitised_root="${work}/sanitised-path"
@@ -147,7 +157,7 @@ write_file "${allowed_root}" inventories/home/host_vars/homeserver.yml \
 write_file "${allowed_root}" roles/example/vars/main.yml \
   $'# a comment about password, passwd, secret, token, private_key and api_key\nnote: "a value with password and secret and token"\nx_message: changeme\nx_message = hello\n'
 write_file "${allowed_root}" playbooks/example.yml \
-  $'# a comment naming password and api_key\n- name: Example play\n  hosts: all\n  vars:\n    example_note: "token secret password"\n  tasks: []\n'
+  $'# a comment naming password and api_key\n- name: Example play\n  hosts: all\n  vars:\n    example_note: "token secret password"\n  tasks:\n    - name: Example comparison task\n      ansible.builtin.debug:\n        msg: example\n      when: x_password == changeme\n'
 run_lint "${allowed_root}"
 if [ "${run_rc}" -eq 0 ]; then
   record allowed-locations-and-non-key-words 1

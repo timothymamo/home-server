@@ -63,6 +63,14 @@
         option: username=changeme-option-secret-value
         option_key: username
         value_token: changeme-option-secret-value
+      - name: password-colon
+        option: password:changeme-colon-secret
+        option_key: password
+        value_token: changeme-colon-secret
+      - name: username-colon
+        option: username:changeme-colon-user
+        option_key: username
+        value_token: changeme-colon-user
   tasks:
     - name: Apply the mounts role
       ansible.builtin.include_role:

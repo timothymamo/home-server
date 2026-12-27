@@ -7,7 +7,8 @@
 #   /etc/systemd/system/home-server-backup.service      RequiresMountsFor=<backup_destination_mount>,
 #                                                       OnFailure=home-server-pull-failure.service,
 #                                                       ExecStart=/usr/local/sbin/home-server-backup,
-#                                                       TimeoutStopSec=10min, KillMode=mixed
+#                                                       TimeoutStopSec=10min, no KillMode= line
+#                                                       (the default control-group sends SIGTERM to rsync)
 #   /etc/systemd/system/home-server-backup.timer        OnCalendar=<backup_schedule>
 #   /etc/home-server/backup.env                         root:root, 0600, shell KEY=value lines
 #   /etc/home-server/restore-exceptions                 root:root, 0600
@@ -192,11 +193,12 @@
             verify_backup_service_content
             is search('(?m)^ExecStart=/usr/local/sbin/home-server-backup(?:\\s|$)')
           - verify_backup_service_content is search('(?m)^TimeoutStopSec=10min[ \\t]*$')
-          - verify_backup_service_content is search('(?m)^KillMode=mixed[ \\t]*$')
+          - verify_backup_service_content is not search('(?m)^KillMode=')
         fail_msg: >-
           {{ verify_backup_service }} must set RequiresMountsFor={{ backup_destination_mount }} (never the
           backup_destination when it differs), set OnFailure=home-server-pull-failure.service, run
-          /usr/local/sbin/home-server-backup, set TimeoutStopSec=10min and set KillMode=mixed; found
+          /usr/local/sbin/home-server-backup, set TimeoutStopSec=10min and leave KillMode unset so the default
+          control-group sends SIGTERM to rsync; found
           RequiresMountsFor={{ verify_backup_service_requires_mounts_for }},
           OnFailure={{ verify_backup_service_on_failure }}
 

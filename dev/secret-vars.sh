@@ -43,7 +43,7 @@ readonly flow_key_re='[{,][ ]*("([^"]*)"|'"'"'([^'"'"']*)'"'"'|([A-Za-z0-9_.-]+)
 # space.
 readonly equals_key_re='(^|[[:space:]])([A-Za-z0-9_.-]+)='
 # pass alone only as a whole component of the name (db_pass, not compass or bypass).
-readonly secret_re='password|passwd|passphrase|secret|token|private_key|api_key|apikey|(^|[_.-])pass([_.-]|$)'
+readonly secret_re='password|passwd|passphrase|secret|token|credential|private_key|api_key|apikey|(^|[_.-])pass([_.-]|$)'
 
 failed=0
 

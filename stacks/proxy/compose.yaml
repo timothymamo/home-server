@@ -287,6 +287,7 @@ volumes:
   fail2ban-run:
 
 secrets:
-  # DuckDNS's token for the DNS challenge, rendered by compose_stacks beside .env (root, 0600).
+  # DuckDNS's token for the DNS challenge, rendered by compose_stacks into the stack's root-only secrets/ folder
+  # (root, 0600).
   duckdns_token:
-    file: ./duckdns_token
+    file: ./secrets/duckdns_token

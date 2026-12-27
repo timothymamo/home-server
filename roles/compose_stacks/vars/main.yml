@@ -19,6 +19,9 @@ compose_stacks_env_line_break_pattern: '[\r\n\x00\x0b\x0c\x1c\x1d\x1e\x85\u2028\
 # which Compose itself does not read.
 compose_stacks_env_reserved: [PUID, PGID, APPDATA, DOCKER_GID]
 compose_stacks_env_reserved_pattern: '^(COMPOSE_|DOCKER_(?!SOCKET\Z))'
+# DOCKER_SOCKET's one accepted value: a socket proxy mounts it, and any other path would hand a service another
+# file than the daemon's socket.
+compose_stacks_docker_socket: /var/run/docker.sock
 # The host's docker group's gid, DOCKER_GID in each stack's .env (tasks/main.yml reads the group): empty when the
 # group does not exist, where no Docker runs and compose_stacks_deploy is off.
 compose_stacks_docker_gid: >-
@@ -79,6 +82,9 @@ compose_stacks_variable_problems: >-
         or compose_stacks_key is match(compose_stacks_env_reserved_pattern) -%}
   the stack {{ compose_stacks_stack }} sets {{ compose_stacks_key }}, a reserved name (PUID, PGID, APPDATA and
   DOCKER_GID are the role's; COMPOSE_* and DOCKER_* (but DOCKER_SOCKET) are Compose's);{{ ' ' }}
+  {%- elif compose_stacks_key == 'DOCKER_SOCKET' and compose_stacks_value | string != compose_stacks_docker_socket -%}
+  the stack {{ compose_stacks_stack }}'s DOCKER_SOCKET is not {{ compose_stacks_docker_socket }}, the allowlist's
+  only value;{{ ' ' }}
   {%- elif compose_stacks_value is none or compose_stacks_value is mapping
         or (compose_stacks_value is iterable and compose_stacks_value is not string) -%}
   the stack {{ compose_stacks_stack }}'s {{ compose_stacks_key }} is not a string, number or boolean;{{ ' ' }}
@@ -138,6 +144,35 @@ compose_stacks_credential_file_problems: >-
   {%- endif -%}
   {%- endfor -%}
   {%- endif -%}
+
+# The enabled stacks whose source folder holds a secrets entry (file, folder or link), read on the controller:
+# the role's own secrets/ folder in the deployed stack would mix with it, and its prune would remove it.
+compose_stacks_source_credential_dirs: >-
+  {%- set compose_stacks_found = [] -%}
+  {%- for compose_stacks_stack in compose_stacks_enabled | map('string') -%}
+  {%- set compose_stacks_entry = compose_stacks_src ~ '/' ~ compose_stacks_stack ~ '/secrets' -%}
+  {%- if compose_stacks_entry is exists or compose_stacks_entry is link -%}
+  {%- set _ = compose_stacks_found.append(compose_stacks_stack) -%}
+  {%- endif -%}
+  {%- endfor -%}
+  {{ compose_stacks_found }}
+# The path of every secret file the role writes, under each enabled stack's secrets/ folder: names only, never
+# the content. Any other file there is removed.
+compose_stacks_credential_file_paths: >-
+  {%- set compose_stacks_found = [] -%}
+  {%- for compose_stacks_stack, compose_stacks_files in compose_stacks_secret_files.items()
+        if compose_stacks_stack in compose_stacks_enabled -%}
+  {%- for compose_stacks_file in compose_stacks_files -%}
+  {%- set _ = compose_stacks_found.append(compose_stacks_dir ~ '/' ~ compose_stacks_stack ~ '/secrets/'
+        ~ compose_stacks_file.name) -%}
+  {%- endfor -%}
+  {%- endfor -%}
+  {{ compose_stacks_found }}
+# The names of the shared networks docker network inspect did not find (networks.yml's read; its assert has
+# refused any other error by then): deploy.yml shows them, then creates them.
+compose_stacks_missing_networks: >-
+  {{ compose_stacks_networks_found.results | rejectattr('rc', 'equalto', 0)
+     | map(attribute='compose_stacks_network_name') | list }}
 
 # The allowlist's writable folder of each enabled stack that sets PLEX_TRANSCODE_DIR (only the media stack does on
 # the host). A path, not a secret.

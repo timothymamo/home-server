@@ -2,13 +2,16 @@
 # The compose_stacks role, the deployer (PRD #10, ADR 0011, docs/design/compose-stacks.md): for each stack of
 # compose_stacks_enabled, in order, it copies stacks/<stack>/ verbatim to compose_stacks_dir/<stack>/ (copy, never
 # template: a stack's files are plain Compose and may hold {{ }} of their own), renders its .env (root, 0600) and
-# its secret files, then, with compose_stacks_deploy on, creates the shared networks and brings the stacks up
+# its secret files into its secrets/ folder (root, 0700, every other file there removed), then, with
+# compose_stacks_deploy on, creates the shared networks and brings the stacks up
 # with community.docker. It creates the appdata root and the allowlist's writable folder (PLEX_TRANSCODE_DIR),
 # takes the stacks of compose_stacks_absent down and removes their folders, and leaves every other stack alone.
 #
 # Every check of a variable runs before anything changes: the stacks, each stack's variables and secret files,
-# and, with compose_stacks_deploy on, the shared networks and compose_stacks_media_net_subnet; so does the symlink
-# check on the writable folder and, with compose_stacks_deploy on, the check that each existing shared network is
+# and, with compose_stacks_deploy on, the shared networks and compose_stacks_media_net_subnet; so do the source
+# folders' check for a secrets entry, the symlink checks on the writable folder, compose_stacks_dir and each
+# enabled stack's folders, the owner and mode check on an existing compose_stacks_cache_dir and, with
+# compose_stacks_deploy on, the check that each existing shared network is
 # the one asked for and on its pinned subnet (networks.yml, which reads the daemon). A task that handles a value
 # of compose_stacks_env or compose_stacks_secret_files sets no_log: true.
 
@@ -64,6 +67,18 @@
       {{ compose_stacks_enabled | map('string')
          | map('regex_replace', '^(.*)$', compose_stacks_src ~ '/\1/compose.yaml')
          | reject('file') | list }}
+
+# The role writes a stack's secret files into its own secrets/ folder in the deployed stack and removes every
+# other file there: a secrets entry of the stack's source folder would be copied into it, then pruned.
+- name: Check that no enabled stack's source folder holds a secrets entry
+  ansible.builtin.assert:
+    that:
+      - compose_stacks_source_credential_dirs | length == 0
+    fail_msg: >-
+      compose_stacks: the source folder of the stacks {{ compose_stacks_source_credential_dirs }} holds a secrets
+      entry; secrets/ in a deployed stack is the role's own folder for the stack's secret files: rename that
+      entry in the repository
+    quiet: true
 
 # The messages name the stack and the key, never a value (vars/main.yml).
 - name: Check each stack's variables and secret files
@@ -126,7 +141,7 @@
     path: "{{ compose_stacks_path }}"
     follow: false
     get_checksum: false
-  loop: "{{ ([compose_stacks_cache_dir] + compose_stacks_transcode_dirs) if compose_stacks_transcode_dirs else [] }}"
+  loop: "{{ [compose_stacks_cache_dir] + compose_stacks_transcode_dirs }}"
   loop_control:
     loop_var: compose_stacks_path
   register: compose_stacks_transcode_stats
@@ -137,14 +152,58 @@
     that:
       - compose_stacks_transcode_bad | length == 0
     fail_msg: >-
-      compose_stacks: PLEX_TRANSCODE_DIR and its parent must be folders, never a symlink or a file; the role
-      changed nothing. Not a folder: {{ compose_stacks_transcode_bad }}
+      compose_stacks: PLEX_TRANSCODE_DIR and its parent, compose_stacks_cache_dir, must be folders, never a
+      symlink or a file; the role changed nothing. Not a folder: {{ compose_stacks_transcode_bad }}
     quiet: true
   vars:
     compose_stacks_transcode_bad: >-
       {{ compose_stacks_transcode_stats.results | selectattr('stat.exists')
          | rejectattr('stat.isdir') | map(attribute='compose_stacks_path') | list
          + compose_stacks_transcode_stats.results | selectattr('stat.exists') | selectattr('stat.islnk')
+         | map(attribute='compose_stacks_path') | list }}
+
+# The role creates the writable folder in compose_stacks_cache_dir and never changes an existing
+# compose_stacks_cache_dir: another owner, or anyone, could otherwise swap the writable folder for a link.
+- name: Check that the writable folder's parent is root's and not world-writable
+  ansible.builtin.assert:
+    that:
+      - not compose_stacks_cache_stat.exists or compose_stacks_cache_stat.uid == 0
+      - not compose_stacks_cache_stat.exists or not compose_stacks_cache_stat.woth
+    fail_msg: >-
+      compose_stacks: compose_stacks_cache_dir ({{ compose_stacks_cache_dir }}) exists and is not owned by root
+      or is world-writable; the role changed nothing: fix its owner and mode by hand and apply again
+    quiet: true
+  vars:
+    compose_stacks_cache_stat: "{{ compose_stacks_transcode_stats.results[0].stat }}"
+
+- name: Stat the stacks folder and each enabled stack's folders
+  ansible.builtin.stat:
+    path: "{{ compose_stacks_path }}"
+    follow: false
+    get_checksum: false
+  loop: >-
+    {{ [compose_stacks_dir]
+       + (compose_stacks_enabled | map('string') | map('regex_replace', '^(.*)$', compose_stacks_dir ~ '/\1') | list)
+       + (compose_stacks_enabled | map('string')
+          | map('regex_replace', '^(.*)$', compose_stacks_dir ~ '/\1/secrets') | list) }}
+  loop_control:
+    loop_var: compose_stacks_path
+  register: compose_stacks_dir_stats
+
+# A symlink would let the copies, the secret files and the prune of secrets/ below reach its target.
+- name: Check that the stacks folder and each enabled stack's folders are no symlink
+  ansible.builtin.assert:
+    that:
+      - compose_stacks_dir_bad | length == 0
+    fail_msg: >-
+      compose_stacks: compose_stacks_dir, each enabled stack's folder in it and its secrets/ folder must be
+      folders, never a symlink or a file; the role changed nothing. Not a folder: {{ compose_stacks_dir_bad }}
+    quiet: true
+  vars:
+    compose_stacks_dir_bad: >-
+      {{ compose_stacks_dir_stats.results | selectattr('stat.exists')
+         | rejectattr('stat.isdir') | map(attribute='compose_stacks_path') | list
+         + compose_stacks_dir_stats.results | selectattr('stat.exists') | selectattr('stat.islnk')
          | map(attribute='compose_stacks_path') | list }}
 
 # The checks that need the daemon, still before anything changes: an existing shared network must be the one
@@ -226,10 +285,23 @@
     loop_var: compose_stacks_stack
   no_log: true
 
+# Root's alone: the daemon, as root, mounts a secret file into the service's container, where its own owner,
+# group and mode let the service read it.
+- name: Create each enabled stack's secrets folder
+  ansible.builtin.file:
+    path: "{{ compose_stacks_dir }}/{{ compose_stacks_stack }}/secrets"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop: "{{ compose_stacks_enabled }}"
+  loop_control:
+    loop_var: compose_stacks_stack
+
 - name: Render each enabled stack's secret files
   ansible.builtin.copy:
     content: "{{ compose_stacks_secret.1.content }}"
-    dest: "{{ compose_stacks_dir }}/{{ compose_stacks_secret.0.key }}/{{ compose_stacks_secret.1.name }}"
+    dest: "{{ compose_stacks_dir }}/{{ compose_stacks_secret.0.key }}/secrets/{{ compose_stacks_secret.1.name }}"
     owner: "{{ compose_stacks_secret.1.owner }}"
     group: "{{ compose_stacks_secret.1.group }}"
     mode: "{{ compose_stacks_secret.1.mode }}"
@@ -240,6 +312,29 @@
     loop_var: compose_stacks_secret
   register: compose_stacks_secrets_written
   no_log: true
+
+# A secret file dropped from compose_stacks_secret_files, or renamed, leaves nothing behind. Names only: find
+# reads no content.
+- name: Find the files in each enabled stack's secrets folder
+  ansible.builtin.find:
+    paths: >-
+      {{ compose_stacks_enabled | map('string')
+         | map('regex_replace', '^(.*)$', compose_stacks_dir ~ '/\1/secrets') | list }}
+    file_type: any
+    hidden: true
+    recurse: false
+  register: compose_stacks_credential_dir_found
+  when: compose_stacks_enabled | length > 0
+
+- name: Remove every other file from each enabled stack's secrets folder
+  ansible.builtin.file:
+    path: "{{ compose_stacks_path }}"
+    state: absent
+  loop: >-
+    {{ compose_stacks_credential_dir_found.files | default([]) | map(attribute='path')
+       | reject('in', compose_stacks_credential_file_paths) | list }}
+  loop_control:
+    loop_var: compose_stacks_path
 
 - name: Create the writable folder's parent
   ansible.builtin.file:

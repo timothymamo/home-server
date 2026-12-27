@@ -5,12 +5,61 @@
 # run timeout, a bad variable and an unescaped %, a single quote or a line break in the notify command refused,
 # and every whole-file pull.env
 # grammar rule pinned with the faulty line the only fault. Every seed and restore reports no change, so the
-# idempotence run starts from the same state and reports no change.
+# idempotence run starts from the same state and reports no change. Each seed or restore is one command in the
+# instance (#64: a copy, a slurp and a fixture each per case took minutes), which writes the file and prints
+# the bytes it then reads back.
 - name: Converge
   hosts: all
   gather_facts: false
   vars:
-    pull_env_fixture_dir: /var/tmp/pull-env-fixture
+    # Writes a file as copy did (a new file put in place, root:root, mode 0644) from its base64 bytes, then prints
+    # the file's bytes as read back, base64 as slurp gave them. Arguments: the path, the base64 bytes.
+    pull_write_file_code: |
+      import base64, os, sys
+      path, data = sys.argv[1], base64.b64decode(sys.argv[2])
+      with open(path + ".seed-tmp", "wb") as handle:
+          handle.write(data)
+      os.replace(path + ".seed-tmp", path)
+      os.chown(path, 0, 0)
+      os.chmod(path, 0o644)
+      with open(path, "rb") as handle:
+          sys.stdout.write(base64.b64encode(handle.read()).decode("ascii"))
+    # tasks/age_key_kind_case.yml's command. With "seed", it first does what that case's file tasks did: remove
+    # /etc/home-server/age.key, then for "symlink" write the made-up key to the target (root, 0400) and link the
+    # path to it, for "directory" create a folder there (root, 0700). Then, or with "state" alone, it prints the
+    # path's state as one line of stat's fields (follow: false) and, for "symlink", the target's bytes in base64.
+    # Arguments: seed or state, the case's kind, the symlink target.
+    pull_age_key_state_code: |
+      import base64, json, os, shutil, stat, sys
+      action, kind, target = sys.argv[1:4]
+      path = "/etc/home-server/age.key"
+      if action == "seed":
+          if os.path.isdir(path) and not os.path.islink(path):
+              shutil.rmtree(path)
+          elif os.path.lexists(path):
+              os.unlink(path)
+          if kind == "symlink":
+              with open(target + ".seed-tmp", "wb") as handle:
+                  handle.write(b"AGE-SECRET-KEY-PLACEHOLDER\n")
+              os.replace(target + ".seed-tmp", target)
+              os.chown(target, 0, 0)
+              os.chmod(target, 0o400)
+              os.symlink(target, path)
+          if kind == "directory":
+              os.mkdir(path)
+              os.chown(path, 0, 0)
+              os.chmod(path, 0o700)
+      try:
+          info = os.lstat(path)
+          fields = [True, stat.S_ISREG(info.st_mode), stat.S_ISDIR(info.st_mode), stat.S_ISLNK(info.st_mode),
+                    info.st_uid, info.st_gid, "%04o" % stat.S_IMODE(info.st_mode)]
+      except FileNotFoundError:
+          fields = [False, False, False, False, -1, -1, ""]
+      content = ""
+      if kind == "symlink":
+          with open(target, "rb") as handle:
+              content = base64.b64encode(handle.read()).decode("ascii")
+      json.dump({"state": " ".join(str(field) for field in fields), "target": content}, sys.stdout)
     pull_age_key_target: /var/tmp/pull-age-key-target
     pull_requirements_changed: |
       ---
@@ -135,14 +184,6 @@
           - every percent or dollar doubled
         distinctive_part: line1
   tasks:
-    - name: Create the byte fixture directory
-      ansible.builtin.file:
-        path: "{{ pull_env_fixture_dir }}"
-        state: directory
-        owner: root
-        group: root
-        mode: "0700"
-
     # --- Role variable checks: a compound time span accepted, a zero run timeout (TimeoutStartSec=0 means no
     # timeout in systemd) and an unescaped % (expanded by systemd itself) refused at the variable-check task. ---
     - name: The pull role accepts pull_interval 1h30min in its variable check
@@ -415,12 +456,13 @@
 
     # --- A valid # comment line and an empty line in pull.env: the role accepts the file. ---
     - name: Seed a pull.env with a valid comment and empty line
-      ansible.builtin.copy:
-        content: "{{ pull_env_comment_blank }}"
-        dest: /etc/home-server/pull.env
-        owner: root
-        group: root
-        mode: "0644"
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/python3
+          - -c
+          - "{{ pull_write_file_code }}"
+          - /etc/home-server/pull.env
+          - "{{ pull_env_comment_blank | b64encode }}"
       changed_when: false
 
     - name: The pull role accepts a pull.env with a valid comment and empty line
@@ -439,12 +481,13 @@
             pull_env_comment_blank_error: "{{ ansible_failed_result.msg | default('') }}"
       always:
         - name: Restore the good pull.env after the comment and empty-line check
-          ansible.builtin.copy:
-            content: "{{ pull_env_good.content | b64decode }}"
-            dest: /etc/home-server/pull.env
-            owner: root
-            group: root
-            mode: "0644"
+          ansible.builtin.command:
+            argv:
+              - /usr/local/bin/python3
+              - -c
+              - "{{ pull_write_file_code }}"
+              - /etc/home-server/pull.env
+              - "{{ pull_env_good.content }}"
           changed_when: false
 
     - name: The pull role accepts the comment and empty-line pull.env
@@ -456,18 +499,14 @@
           {{ pull_env_comment_blank_error | default('') }}
 
     # --- A valid pull.env with no final line feed: the role accepts it. ---
-    - name: Seed a valid pull.env with no final line feed
-      ansible.builtin.copy:
-        content: "{{ pull_env_no_final_lf }}"
-        dest: /etc/home-server/pull.env
-        owner: root
-        group: root
-        mode: "0644"
-      changed_when: false
-
-    - name: Read the seeded no-final-lf pull.env
-      ansible.builtin.slurp:
-        src: /etc/home-server/pull.env
+    - name: Seed a valid pull.env with no final line feed and read it back
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/python3
+          - -c
+          - "{{ pull_write_file_code }}"
+          - /etc/home-server/pull.env
+          - "{{ pull_env_no_final_lf | b64encode }}"
       register: pull_env_no_final_lf_seed_bytes
       changed_when: false
 
@@ -475,7 +514,7 @@
       ansible.builtin.assert:
         that:
           - >-
-            (pull_env_no_final_lf_seed_bytes.content | b64decode)
+            (pull_env_no_final_lf_seed_bytes.stdout | b64decode)
             == pull_env_no_final_lf
           - pull_env_no_final_lf is not search('\n$')
         fail_msg: "the no-final-lf pull.env seed did not hold the intended bytes"
@@ -497,12 +536,13 @@
             pull_env_no_final_lf_error: "{{ ansible_failed_result.msg | default('') }}"
       always:
         - name: Restore the good pull.env after the no-final-lf check
-          ansible.builtin.copy:
-            content: "{{ pull_env_good.content | b64decode }}"
-            dest: /etc/home-server/pull.env
-            owner: root
-            group: root
-            mode: "0644"
+          ansible.builtin.command:
+            argv:
+              - /usr/local/bin/python3
+              - -c
+              - "{{ pull_write_file_code }}"
+              - /etc/home-server/pull.env
+              - "{{ pull_env_good.content }}"
           changed_when: false
 
     - name: The pull role accepts a pull.env with no final line feed
@@ -564,14 +604,15 @@
 
     # --- A tag HOME_SERVER_REF in pull.env (D4: main or a full 40-hex commit SHA only). ---
     - name: Seed a tag HOME_SERVER_REF in pull.env
-      ansible.builtin.copy:
-        content: >-
-          {{ (pull_env_good.content | b64decode)
-             | regex_replace('(?m)^HOME_SERVER_REF=.*$', 'HOME_SERVER_REF=v1.2.3') }}
-        dest: /etc/home-server/pull.env
-        owner: root
-        group: root
-        mode: "0644"
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/python3
+          - -c
+          - "{{ pull_write_file_code }}"
+          - /etc/home-server/pull.env
+          - >-
+            {{ (pull_env_good.content | b64decode)
+               | regex_replace('(?m)^HOME_SERVER_REF=.*$', 'HOME_SERVER_REF=v1.2.3') | b64encode }}
       changed_when: false
 
     - name: The pull role refuses a tag HOME_SERVER_REF already in pull.env
@@ -591,12 +632,13 @@
             pull_tag_ref_error: "{{ ansible_failed_result.msg | default('') }}"
       always:
         - name: Restore the good pull.env after the tag-ref check
-          ansible.builtin.copy:
-            content: "{{ pull_env_good.content | b64decode }}"
-            dest: /etc/home-server/pull.env
-            owner: root
-            group: root
-            mode: "0644"
+          ansible.builtin.command:
+            argv:
+              - /usr/local/bin/python3
+              - -c
+              - "{{ pull_write_file_code }}"
+              - /etc/home-server/pull.env
+              - "{{ pull_env_good.content }}"
           changed_when: false
 
     - name: The pull role rejects a tag HOME_SERVER_REF in its pull.env check and names the key and value
@@ -616,14 +658,17 @@
     # --- A non-canonical HOME_SERVER_REF line after a canonical one (systemd's EnvironmentFile would take the
     # last assignment, so a line like HOME_SERVER_REF = v1.2.3 could get a tag past the check). ---
     - name: Seed a non-canonical HOME_SERVER_REF line after a canonical one
-      ansible.builtin.copy:
-        content: |
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/python3
+          - -c
+          - "{{ pull_write_file_code }}"
+          - /etc/home-server/pull.env
+          - "{{ pull_env_noncanonical_ref | b64encode }}"
+      vars:
+        pull_env_noncanonical_ref: |
           {{ pull_env_good.content | b64decode | trim }}
           HOME_SERVER_REF = v1.2.3
-        dest: /etc/home-server/pull.env
-        owner: root
-        group: root
-        mode: "0644"
       changed_when: false
 
     - name: The pull role refuses a non-canonical HOME_SERVER_REF line already in pull.env
@@ -643,12 +688,13 @@
             pull_noncanonical_ref_error: "{{ ansible_failed_result.msg | default('') }}"
       always:
         - name: Restore the good pull.env after the non-canonical ref check
-          ansible.builtin.copy:
-            content: "{{ pull_env_good.content | b64decode }}"
-            dest: /etc/home-server/pull.env
-            owner: root
-            group: root
-            mode: "0644"
+          ansible.builtin.command:
+            argv:
+              - /usr/local/bin/python3
+              - -c
+              - "{{ pull_write_file_code }}"
+              - /etc/home-server/pull.env
+              - "{{ pull_env_good.content }}"
           changed_when: false
 
     - name: The pull role rejects a non-canonical HOME_SERVER_REF line and names it
@@ -668,14 +714,15 @@
 
     # --- A short SHA HOME_SERVER_REF in pull.env (D4: a full 40-hex commit SHA only). ---
     - name: Seed a short SHA HOME_SERVER_REF in pull.env
-      ansible.builtin.copy:
-        content: >-
-          {{ (pull_env_good.content | b64decode)
-             | regex_replace('(?m)^HOME_SERVER_REF=.*$', 'HOME_SERVER_REF=0123456') }}
-        dest: /etc/home-server/pull.env
-        owner: root
-        group: root
-        mode: "0644"
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/python3
+          - -c
+          - "{{ pull_write_file_code }}"
+          - /etc/home-server/pull.env
+          - >-
+            {{ (pull_env_good.content | b64decode)
+               | regex_replace('(?m)^HOME_SERVER_REF=.*$', 'HOME_SERVER_REF=0123456') | b64encode }}
       changed_when: false
 
     - name: The pull role refuses a short SHA HOME_SERVER_REF already in pull.env
@@ -695,12 +742,13 @@
             pull_short_sha_error: "{{ ansible_failed_result.msg | default('') }}"
       always:
         - name: Restore the good pull.env after the short SHA check
-          ansible.builtin.copy:
-            content: "{{ pull_env_good.content | b64decode }}"
-            dest: /etc/home-server/pull.env
-            owner: root
-            group: root
-            mode: "0644"
+          ansible.builtin.command:
+            argv:
+              - /usr/local/bin/python3
+              - -c
+              - "{{ pull_write_file_code }}"
+              - /etc/home-server/pull.env
+              - "{{ pull_env_good.content }}"
           changed_when: false
 
     - name: The pull role rejects a short SHA HOME_SERVER_REF in its pull.env check and names the key and value
@@ -719,14 +767,15 @@
 
     # --- An empty HOME_SERVER_REF in pull.env (D4: main or a full 40-hex commit SHA only). ---
     - name: Seed an empty HOME_SERVER_REF in pull.env
-      ansible.builtin.copy:
-        content: >-
-          {{ (pull_env_good.content | b64decode)
-             | regex_replace('(?m)^HOME_SERVER_REF=.*$', 'HOME_SERVER_REF=') }}
-        dest: /etc/home-server/pull.env
-        owner: root
-        group: root
-        mode: "0644"
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/python3
+          - -c
+          - "{{ pull_write_file_code }}"
+          - /etc/home-server/pull.env
+          - >-
+            {{ (pull_env_good.content | b64decode)
+               | regex_replace('(?m)^HOME_SERVER_REF=.*$', 'HOME_SERVER_REF=') | b64encode }}
       changed_when: false
 
     - name: The pull role refuses an empty HOME_SERVER_REF already in pull.env
@@ -746,12 +795,13 @@
             pull_empty_ref_error: "{{ ansible_failed_result.msg | default('') }}"
       always:
         - name: Restore the good pull.env after the empty ref check
-          ansible.builtin.copy:
-            content: "{{ pull_env_good.content | b64decode }}"
-            dest: /etc/home-server/pull.env
-            owner: root
-            group: root
-            mode: "0644"
+          ansible.builtin.command:
+            argv:
+              - /usr/local/bin/python3
+              - -c
+              - "{{ pull_write_file_code }}"
+              - /etc/home-server/pull.env
+              - "{{ pull_env_good.content }}"
           changed_when: false
 
     - name: The pull role rejects an empty HOME_SERVER_REF in its pull.env check and names the value token

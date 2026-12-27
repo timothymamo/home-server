@@ -1,11 +1,13 @@
 # Managed by the home-server backup role (roles/backup): edits here are put back by the next run.
 # Copies /srv/appdata to the NAS's backup share (PRD #15). RequiresMountsFor= mounts the share first (its
 # automount's .mount unit) and fails the run when it cannot; the script refuses an unmounted share all the same.
+# It names the share's mount point, not this host's folder on it: this file is world-readable, and the folder's
+# name is real data, kept in the root-only backup.env.
 # A failure starts the same notification as the ansible-pull runs, which names this unit.
 [Unit]
 Description=home-server: copy the services' config data to the NAS
 Documentation=https://github.com/timothymamo/home-server/blob/main/prds/15-backup.md
-RequiresMountsFor={{ backup_destination }}
+RequiresMountsFor={{ backup_destination_mount }}
 After=docker.service
 OnFailure=home-server-pull-failure.service
 
@@ -13,5 +15,11 @@ OnFailure=home-server-pull-failure.service
 Type=oneshot
 ExecStart=/usr/local/sbin/home-server-backup
 TimeoutStartSec={{ backup_run_timeout }}
+# A stop (the run timeout, or systemctl stop) sends SIGTERM to every process of the unit (the default
+# KillMode=control-group): rsync ends, and the script's trap then starts each stopped service again, up to 17 of
+# them, longer than systemd's default 90 s. Only after this does systemd kill what is left. Never
+# KillMode=mixed: the script alone would get the SIGTERM, wait for rsync before its trap ran, and a SIGKILL could
+# land before the services were started again.
+TimeoutStopSec=10min
 Nice=10
 IOSchedulingClass=idle

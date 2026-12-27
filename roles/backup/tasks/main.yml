@@ -93,7 +93,9 @@
             or backup_exception[backup_key] | string is not match(backup_id_pattern) -%}
       the exception {{ backup_exception.path }} needs {{ backup_key }}, a number or a name;{{ ' ' }}
       {%- endfor -%}
-      {%- if backup_exception.mode | default('', true) | length > 0 -%}
+      {#- A mode YAML read as something else (an unquoted 700 is a number) is refused before its text is read. -#}
+      {%- if backup_exception.mode is defined and backup_exception.mode is not none
+            and (backup_exception.mode is not string or backup_exception.mode | length > 0) -%}
       {%- set backup_clauses = backup_exception.mode | string | split(',') -%}
       {%- if backup_exception.mode is not string
             or backup_clauses | reject('match', backup_clause_pattern) | list | length > 0

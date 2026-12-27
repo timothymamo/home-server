@@ -31,7 +31,8 @@
 #   parents while the other holds every merge base's blob of the file (left it unchanged). The parent taken is
 #   either in the base's history (a forward merge of the base, such as an "Update branch" that main has since
 #   moved past) or one of the pull request's listed commits (its own side, checked in turn; a parent that is
-#   neither fails the check). A replay or a rollback is not clean: the side that holds the later version
+#   neither, such as a branch merged in that has since landed on main when an old run is re-run, makes the
+#   merge not clean, so it must be the maintainer's own). A replay or a rollback is not clean: the side that holds the later version
 #   changed the file too, so neither side was taken unchanged. The pull request's author alone does not let
 #   such a commit through: on the maintainer's own pull request another writer could push it.
 #   Why a forward merge of the base brings no value to main: the version it takes is one main itself held, and
@@ -46,6 +47,8 @@
 #   signed commit.
 #   What remains: a verified commit of the maintainer's that changes an encrypted path counts as theirs
 #   wherever it came from, so an old one merged in from outside main (another branch, a fork) still passes.
+#   An accepted run prints the SHA of every commit it accepted, for the maintainer to compare with the commits
+#   they pushed before merging (docs/guides/add-a-secret.md).
 # - The API lists at most 250 commits of a pull request, and 3000 files: a pull request past either fails
 #   closed, never checked in part. So does anything the check cannot read or that does not add up (a head that
 #   moved while it ran, a commit count the list does not match): the new push's own run reports.
@@ -275,9 +278,12 @@ is_clean_merge() {
     [ "${rc}" -le 1 ] || fail "cannot tell whether ${provider} is in the base's history"
     # rc 0: a forward merge of the base (the provider is in its history, the other side left the file as every
     # merge base had it): clean. rc 1: the provider is on the pull request's side, so it must be one of the
-    # pull request's listed commits, each checked in turn; a list that misses it fails closed.
+    # pull request's listed commits, each checked in turn. A provider that is neither makes the merge not
+    # clean, so the merge itself must be the maintainer's verified commit: a re-run of an old run, whose base
+    # tip predates a branch that was merged into the pull request and has since landed on main (and so left
+    # the commit list), then still passes on the maintainer's merge (issue #59, item 9).
     if [ "${rc}" -eq 1 ] && [ -z "${c_author[${provider}]+set}" ]; then
-      fail "the merge ${sha} takes an encrypted file from ${provider}, which is neither in the base's history nor one of the pull request's listed commits"
+      return 1
     fi
   done
   return 0
@@ -389,3 +395,11 @@ if [ "${problems}" -ne 0 ]; then
 fi
 echo "sops-identity: the maintainer opened the pull request and made each of its ${#touching[@]} commit(s) that" \
   "introduce encrypted content and its ${#changing[@]} other commit(s) that bring an encrypted file's version in"
+# The accepted commits by SHA, for the maintainer to compare with the commits they pushed before merging: a
+# verified commit of theirs from outside main passes too (docs/guides/add-a-secret.md).
+for sha in "${touching[@]+"${touching[@]}"}"; do
+  echo "sops-identity: accepted, introduces encrypted content: ${sha}"
+done
+for sha in "${changing[@]+"${changing[@]}"}"; do
+  echo "sops-identity: accepted, brings an encrypted file's version in: ${sha}"
+done

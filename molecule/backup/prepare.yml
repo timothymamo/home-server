@@ -37,3 +37,19 @@
         owner: root
         group: root
         mode: "0755"
+
+    - name: Install the findmnt stub for the destination re-check case
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/findmnt-stub.sh"
+        dest: /opt/backup-test/bin/findmnt
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the flock stub for the destination re-check case
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/flock-stub.sh"
+        dest: /opt/backup-test/bin/flock
+        owner: root
+        group: root
+        mode: "0755"

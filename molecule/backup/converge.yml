@@ -1,7 +1,8 @@
 ---
-# Applies the backup role to the container. The converge never runs the backup or restore scripts: verify does,
-# against scratch folders it creates itself and values overridden in each command's environment. The role must
-# be idempotent on its own, so the idempotence converge reports no change.
+# Applies the backup role to the container, then checks the role refuses an exception whose mode is an unquoted
+# YAML integer with its own variable-check message, not a template error. The converge never runs the backup or
+# restore scripts: verify does, against scratch folders it creates itself and values overridden in each
+# command's environment. The role must be idempotent on its own, so the idempotence converge reports no change.
 - name: Converge
   hosts: all
   gather_facts: false
@@ -9,3 +10,41 @@
     - name: Apply the backup role
       ansible.builtin.include_role:
         name: backup
+
+    - name: Check the backup role refuses an unquoted integer exception mode with its own message
+      block:
+        - name: Apply the backup role with an unquoted integer exception mode
+          ansible.builtin.include_role:
+            name: backup
+          vars:
+            backup_restore_ownership_exceptions:
+              - path: traefik
+                owner: 0
+                group: 0
+                mode: 700
+
+        - name: Record that the backup role accepted an unquoted integer exception mode
+          ansible.builtin.set_fact:
+            backup_mode_refusal_rejected: false
+            backup_mode_refusal_task: ""
+            backup_mode_refusal_error: ""
+      rescue:
+        - name: Record that the backup role rejected an unquoted integer exception mode
+          ansible.builtin.set_fact:
+            backup_mode_refusal_rejected: true
+            backup_mode_refusal_task: "{{ ansible_failed_task.name }}"
+            backup_mode_refusal_error: "{{ ansible_failed_result.msg | default('') }}"
+
+    - name: The backup role refuses the integer exception mode with its own message, not a template error
+      ansible.builtin.assert:
+        that:
+          - backup_mode_refusal_rejected | default(false) | bool
+          - backup_mode_refusal_task | default('') == "Check the backup role's variables"
+          - "'the exception traefik has the mode 700, refused' in (backup_mode_refusal_error | default(''))"
+          - "'has no len' not in (backup_mode_refusal_error | default(''))"
+          - "'object of type' not in (backup_mode_refusal_error | default(''))"
+        fail_msg: >-
+          the backup role must refuse the exception mode 700 (an unquoted YAML integer) in its own variable
+          check, with its own message naming the exception and the refused mode, not fail with a template
+          error; failed task: {{ backup_mode_refusal_task | default('') }}, error:
+          {{ backup_mode_refusal_error | default('') }}

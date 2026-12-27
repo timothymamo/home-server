@@ -1,0 +1,6 @@
+---
+# The mounts role's constants: not for the inventory to set.
+
+# systemd-escape --path writes each - of a path as \x2d. The \x2d comes from a variable, a YAML single-quoted
+# string that keeps its one backslash: a backslash in a Jinja string literal came out doubled in the unit's name.
+mounts_unit_dash: '\x2d'

@@ -1,0 +1,47 @@
+---
+# The mounts pre-check scenario: a fresh container where a share's mount point is a regular file, so the
+# mounts role must refuse it before it changes anything: no cifs-utils installed and no SMB credentials file
+# written. Its instance is a container the project's own driver playbooks start and remove (molecule/driver/),
+# through nerdctl in the VM and docker in CI; molecule's driver is "default", which runs those playbooks and
+# nothing else.
+#
+# The container has no systemd: the role must refuse at the mount-point check and never reach the package,
+# credentials or unit-file tasks (ADR 0013). It is a scenario of its own because the mounts scenario applies the
+# role successfully first, leaving cifs-utils installed and the credentials file present, which is the opposite
+# of the clean starting state this check needs.
+driver:
+  name: default
+
+platforms:
+  - name: "${MOLECULE_INSTANCE:-molecule-instance}"
+
+provisioner:
+  name: ansible
+  playbooks:
+    create: ../driver/create.yml
+    destroy: ../driver/destroy.yml
+  env:
+    ANSIBLE_ROLES_PATH: "${MOLECULE_PROJECT_DIRECTORY}/roles"
+    ANSIBLE_CONNECTION_PLUGINS: "${MOLECULE_PROJECT_DIRECTORY}/molecule/driver/connection_plugins"
+  inventory:
+    group_vars:
+      all:
+        # Every task reaches the instance through the container CLI's exec, never over SSH.
+        ansible_connection: nerdctl
+        ansible_python_interpreter: /usr/local/bin/python3
+
+verifier:
+  name: ansible
+
+# make test's steps (molecule test). Molecule's own list, with only the steps the scenario has: no prepare,
+# dependency, cleanup or side-effect playbook exists, so those steps have nothing to run. Idempotence stays in
+# the sequence: the second converge must report no change.
+scenario:
+  test_sequence:
+    - destroy
+    - syntax
+    - create
+    - converge
+    - idempotence
+    - verify
+    - destroy

@@ -83,6 +83,41 @@ expect_reject inventory-home-group-vars-api-key inventories/home/group_vars/all.
 expect_reject inventory-other-group-vars-secret inventories/staging/group_vars/all.yml \
   $'example_secret: changeme\n' example_secret
 
+# --- Flow mappings, set_fact k=v, INI inventories and the pass, apikey and passphrase names. ---
+expect_reject playbook-flow-mapping-password playbooks/example.yml \
+  $'- name: Example play\n  hosts: all\n  vars: {x_password: changeme}\n  tasks: []\n' x_password
+expect_reject playbook-set-fact-equals-token playbooks/example.yml \
+  $'- name: Example play\n  hosts: all\n  tasks:\n    - name: Set a fact\n      ansible.builtin.set_fact: x_token=changeme\n' \
+  x_token
+expect_reject inventory-ini-group-vars-password inventories/staging/hosts.ini \
+  $'[all:vars]\nx_password=changeme\n' x_password
+expect_reject inventory-ini-host-var-token inventories/home/hosts.ini \
+  $'[all]\nhost1 x_token=changeme\n' x_token
+expect_reject role-vars-passphrase roles/example/vars/main.yml \
+  $'x_passphrase: changeme\n' x_passphrase
+expect_reject role-vars-pass roles/example/vars/main.yml \
+  $'db_pass: changeme\n' db_pass
+expect_reject role-vars-apikey roles/example/vars/main.yml \
+  $'x_apikey: changeme\n' x_apikey
+
+# --- A failing path is printed with every byte outside [A-Za-z0-9._/-] shown as ?, like sops-encrypted-values.sh's
+# shown_name, so a control character or newline in a file name never reaches the log. ---
+sanitised_root="${work}/sanitised-path"
+mkdir -p "${sanitised_root}/roles/example/vars"
+printf '%s' $'x_password: changeme\n' > "${sanitised_root}/roles/example/vars/bad"$'\t'"name.yml"
+printf '%s' $'x_password: changeme\n' > "${sanitised_root}/roles/example/vars/bad"$'\n'"name.yml"
+run_lint "${sanitised_root}"
+sanitised_lines="$(printf '%s\n' "${run_out}" | grep -c 'secret-vars: roles/example/vars/bad?name.yml:' || true)"
+raw_tab=$'bad\tname.yml'
+raw_newline=$'bad\nname.yml'
+if [ "${run_rc}" -ne 0 ] && [ "${sanitised_lines}" -ge 2 ] \
+  && [[ "${run_out}" != *"${raw_tab}"* ]] && [[ "${run_out}" != *"${raw_newline}"* ]]; then
+  record path-sanitised-control-and-newline 1
+else
+  record path-sanitised-control-and-newline 0 \
+    "expected both bad paths shown as bad?name.yml without raw control or newline bytes, rc=${run_rc}: ${run_out}"
+fi
+
 # --- Allowed locations, names in comments and values, and *.sops.yaml in inventories/home. ---
 allowed_root="${work}/allowed"
 write_file "${allowed_root}" roles/example/defaults/main.yml \
@@ -98,7 +133,7 @@ write_file "${allowed_root}" inventories/home/host_vars/homeserver/secrets.sops.
 write_file "${allowed_root}" inventories/home/host_vars/homeserver.yml \
   $'pull_repo_url: https://example.com/example/home-server.git\n'
 write_file "${allowed_root}" roles/example/vars/main.yml \
-  $'# a comment about password, passwd, secret, token, private_key and api_key\nnote: "a value with password and secret and token"\n'
+  $'# a comment about password, passwd, secret, token, private_key and api_key\nnote: "a value with password and secret and token"\nx_message: changeme\n'
 write_file "${allowed_root}" playbooks/example.yml \
   $'# a comment naming password and api_key\n- name: Example play\n  hosts: all\n  vars:\n    example_note: "token secret password"\n  tasks: []\n'
 run_lint "${allowed_root}"

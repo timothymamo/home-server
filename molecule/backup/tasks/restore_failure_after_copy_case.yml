@@ -41,6 +41,11 @@
       owner: 4242
       group: 4242
       mode: "4755"
+    - dest: /var/tmp/backup-test/restore/failure-after-copy/source/setgid-file
+      content: "setgid file\n"
+      owner: 4242
+      group: 4242
+      mode: "2755"
     - dest: /var/tmp/backup-test/restore/failure-after-copy/source/world-writable/inner-file
       content: "world writable file\n"
       owner: 4242
@@ -58,13 +63,31 @@
       mode: "0644"
   changed_when: false
 
-- name: Ensure the failure-after-copy source file keeps its setuid bit on the filesystem
+- name: Ensure the failure-after-copy source files keep their setuid and setgid bits on the filesystem
   ansible.builtin.file:
-    path: /var/tmp/backup-test/restore/failure-after-copy/source/setuid-file
+    path: "/var/tmp/backup-test/restore/failure-after-copy/source/{{ item.name }}"
     owner: 4242
     group: 4242
-    mode: "4755"
+    mode: "{{ item.mode }}"
+  loop:
+    - { name: setuid-file, mode: "4755" }
+    - { name: setgid-file, mode: "2755" }
   changed_when: false
+
+- name: Stat the failure-after-copy setgid source file
+  ansible.builtin.stat:
+    path: /var/tmp/backup-test/restore/failure-after-copy/source/setgid-file
+  register: restore_failure_after_copy_setgid_source
+  changed_when: false
+
+- name: The failure-after-copy source holds a setgid regular file, so the setgid assertion below is not vacuous
+  ansible.builtin.assert:
+    that:
+      - restore_failure_after_copy_setgid_source.stat.isreg
+      - restore_failure_after_copy_setgid_source.stat.isgid
+    fail_msg: >-
+      the source's setgid-file must be a regular file with setgid set; found
+      {{ restore_failure_after_copy_setgid_source.stat | default({}) }}
 
 - name: Run the restore script with an owner that does not exist so it fails after copying
   ansible.builtin.command:
@@ -124,6 +147,7 @@
         'the restore stopped after the copy began: closing the modes'
         in restore_failure_after_copy_run.stderr
       - "'setuid-file' in restore_failure_after_copy_names"
+      - "'setgid-file' in restore_failure_after_copy_names"
       - "'world-writable' in restore_failure_after_copy_names"
       - "'inner-file' in restore_failure_after_copy_names"
       - restore_failure_after_copy_target_stat.stat.exists

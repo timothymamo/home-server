@@ -1,0 +1,88 @@
+---
+# Case 24: the restore script's / and containment refusals happen before the target is created: a refused
+# restore whose target is missing leaves it missing. Runs the restore with a missing target and checks it
+# exits non-zero naming the refusal, without creating the target.
+- name: Reset the restore refusal-before-target workspace
+  ansible.builtin.file:
+    path: "{{ restore_before_target_case.workspace }}"
+    state: absent
+  changed_when: false
+
+- name: Create the restore refusal-before-target workspace and logs folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ restore_before_target_case.workspace }}"
+    - "{{ restore_before_target_case.workspace }}/logs"
+  changed_when: false
+
+- name: Create the restore refusal-before-target source folder where the case needs one
+  ansible.builtin.file:
+    path: "{{ restore_before_target_case.workspace }}/source"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  changed_when: false
+  when: restore_before_target_case.create_source
+
+- name: Create the restore refusal-before-target source file where the case needs one
+  ansible.builtin.copy:
+    content: "appdata\n"
+    dest: "{{ restore_before_target_case.workspace }}/source/file.txt"
+    owner: root
+    group: root
+    mode: "0644"
+  changed_when: false
+  when: restore_before_target_case.create_source
+
+- name: Create the restore refusal-before-target marker and empty exceptions file
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - dest: "{{ restore_before_target_case.workspace }}/restore-pending"
+      content: "changeme\n"
+    - dest: "{{ restore_before_target_case.workspace }}/exceptions"
+      content: ""
+  changed_when: false
+
+- name: Run the restore script with a refused source and a missing target
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - "{{ restore_before_target_case.source }}"
+  environment:
+    BACKUP_RESTORE_TARGET: "{{ restore_before_target_case.target }}"
+    BACKUP_RESTORE_OWNER: "3000"
+    BACKUP_RESTORE_GROUP: "3001"
+    BACKUP_RESTORE_MARKER: "{{ restore_before_target_case.workspace }}/restore-pending"
+    BACKUP_RESTORE_EXCEPTIONS_FILE: "{{ restore_before_target_case.workspace }}/exceptions"
+    BACKUP_LOG_DIR: "{{ restore_before_target_case.workspace }}/logs"
+  register: restore_before_target_run
+  changed_when: false
+  failed_when: false
+
+- name: Stat the missing target after the refused restore run
+  ansible.builtin.stat:
+    path: "{{ restore_before_target_case.target }}"
+  register: restore_before_target_stat
+  changed_when: false
+
+- name: A refused restore leaves a missing target missing
+  ansible.builtin.assert:
+    that:
+      - restore_before_target_run.rc != 0
+      - restore_before_target_case.error_token in restore_before_target_run.stderr
+      - not restore_before_target_stat.stat.exists
+    fail_msg: >-
+      the restore script must refuse the {{ restore_before_target_case.name }} case before it creates the
+      target, leaving a missing target missing; rc={{ restore_before_target_run.rc }}, stderr={{
+      restore_before_target_run.stderr }}, target exists={{ restore_before_target_stat.stat.exists }}

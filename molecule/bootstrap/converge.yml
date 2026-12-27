@@ -191,6 +191,8 @@
       - age
       - age-keygen
       - sops
+      # A logging pass-through to the real ln, so the no-key case pins the link to age.key.
+      - ln
   tasks:
     - name: Create the test's directories
       ansible.builtin.file:
@@ -842,6 +844,15 @@
         mode: "0400"
       changed_when: false
 
+    - name: Seed a leftover age.key.tmp beside the existing identity for the key-rerun case
+      ansible.builtin.copy:
+        content: "leftover temporary key\n"
+        dest: /etc/home-server/age.key.tmp
+        owner: root
+        group: root
+        mode: "0400"
+      changed_when: false
+
     - name: Clear the stub's logs before the key-rerun run
       ansible.builtin.copy:
         content: ""
@@ -900,6 +911,42 @@
         group: root
         mode: "0644"
       loop: "{{ bootstrap_key_rerun_snapshots.results }}"
+
+    - name: Stat the leftover age.key.tmp after the key-rerun run
+      ansible.builtin.stat:
+        path: /etc/home-server/age.key.tmp
+      register: bootstrap_key_rerun_tmp_stat
+      changed_when: false
+
+    - name: Save whether the key-rerun run left age.key.tmp
+      ansible.builtin.copy:
+        content: "{{ bootstrap_key_rerun_tmp_stat.stat.exists }}"
+        dest: "{{ bootstrap_results_dir }}/key-rerun/age-key-tmp.exists"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: List the entries directly under /etc/home-server after the key-rerun run
+      ansible.builtin.find:
+        paths: /etc/home-server
+        recurse: false
+        file_type: any
+        hidden: true
+        patterns:
+          - "*"
+      register: bootstrap_key_rerun_entries
+      changed_when: false
+
+    - name: Save the entries directly under /etc/home-server after the key-rerun run
+      ansible.builtin.copy:
+        content: |
+          {% for path in bootstrap_key_rerun_entries.files | map(attribute='path')
+             | reject('equalto', '/etc/home-server') | sort %}{{ path }}
+          {% endfor %}end
+        dest: "{{ bootstrap_results_dir }}/key-rerun/etc-home-server.entries"
+        owner: root
+        group: root
+        mode: "0644"
 
     # --- A pre-seeded tag HOME_SERVER_REF: the script refuses it before any checkout or pull (D4). ---
     - name: Start the tag-ref case with clean home-server directories
@@ -1739,6 +1786,10 @@
     # full identity. ---
     - name: Check a failed age-keygen leaves no partial age key behind
       ansible.builtin.include_tasks: tasks/age_keygen_fail_case.yml
+
+    # --- An existing key age-keygen -y cannot derive a public key from stops the first step, key kept. ---
+    - name: Check a failed age-keygen -y stops the first step and keeps the key
+      ansible.builtin.include_tasks: tasks/age_keygen_derive_fail_case.yml
 
     - name: Leave /usr/local/bin/sops absent so the next converge starts as a fresh container
       ansible.builtin.file:

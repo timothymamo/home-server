@@ -1,0 +1,139 @@
+---
+# One rerun case for bootstrap.sh's first step with an existing age identity that age-keygen -y cannot derive a
+# public key from (the stub fails -y when BOOTSTRAP_TEST_FAIL_AGE_KEYGEN_Y is 1, as for a damaged copy restored
+# on a reinstall): the script must stop with its own message, keep the key unchanged, leave no age.key.tmp and
+# run no pull.
+- name: Clean the age-keygen -y failure case's home-server paths
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/home-server
+    - /var/lib/home-server
+    - /opt/home-server
+    - /run/home-server
+    - /usr/local/bin/sops
+  changed_when: false
+
+- name: Create the configuration directory for the age-keygen -y failure case
+  ansible.builtin.file:
+    path: /etc/home-server
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  changed_when: false
+
+- name: Create the age-keygen -y failure case's results directory
+  ansible.builtin.file:
+    path: "{{ bootstrap_results_dir }}/age-keygen-derive-failure"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  changed_when: false
+
+- name: Seed an existing age identity for the age-keygen -y failure case
+  ansible.builtin.copy:
+    content: |
+      # created: 2000-01-01T00:00:00Z
+      # public key: age1examplepublickeyexample
+      AGE-SECRET-KEY-PLACEHOLDER
+    dest: /etc/home-server/age.key
+    owner: root
+    group: root
+    mode: "0400"
+  changed_when: false
+
+- name: Record the age key checksum before the age-keygen -y failure run
+  ansible.builtin.stat:
+    path: /etc/home-server/age.key
+    get_checksum: true
+  register: bootstrap_derive_fail_before
+  changed_when: false
+
+- name: Clear the stub's logs before the age-keygen -y failure run
+  ansible.builtin.copy:
+    content: ""
+    dest: "{{ bootstrap_log_dir }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - cmd.log
+    - systemd-run.log
+    - systemd-run.marker
+    - ansible-pull.log
+  changed_when: false
+
+- name: Run the bootstrap script's first step with an age-keygen that cannot derive the public key
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ bootstrap_test_dir }}/bootstrap.sh"
+  environment:
+    PATH: "{{ bootstrap_test_bin }}:{{ bootstrap_system_path }}"
+    BOOTSTRAP_TEST_FAIL_AGE_KEYGEN_Y: "1"
+  register: bootstrap_derive_fail_run
+  changed_when: false
+  failed_when: false
+
+- name: Record the age key checksum after the age-keygen -y failure run
+  ansible.builtin.stat:
+    path: /etc/home-server/age.key
+    get_checksum: true
+  register: bootstrap_derive_fail_after
+  changed_when: false
+
+- name: List the entries directly under /etc/home-server after the age-keygen -y failure run
+  ansible.builtin.find:
+    paths: /etc/home-server
+    recurse: false
+    file_type: any
+    hidden: true
+    patterns:
+      - "*"
+  register: bootstrap_derive_fail_entries
+
+- name: Save the age-keygen -y failure run's results
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ bootstrap_results_dir }}/age-keygen-derive-failure/{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - content: "{{ bootstrap_derive_fail_run.rc }}"
+      dest: rc
+    - content: "{{ (bootstrap_derive_fail_run.stdout ~ bootstrap_derive_fail_run.stderr) | trim }}"
+      dest: out
+    - content: "{{ bootstrap_derive_fail_before.stat.checksum }}"
+      dest: age-key.sha256.before
+    - content: "{{ bootstrap_derive_fail_after.stat.checksum | default('') }}"
+      dest: age-key.sha256.after
+    - content: |
+        {% for path in bootstrap_derive_fail_entries.files | map(attribute='path')
+           | reject('equalto', '/etc/home-server') | sort %}{{ path }}
+        {% endfor %}end
+      dest: etc-home-server.entries
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Snapshot the age-keygen -y failure run's stub logs
+  ansible.builtin.slurp:
+    src: "{{ bootstrap_log_dir }}/{{ item }}"
+  loop:
+    - cmd.log
+    - systemd-run.log
+    - ansible-pull.log
+  register: bootstrap_derive_fail_log_snapshots
+  changed_when: false
+
+- name: Save the age-keygen -y failure run's stub logs
+  ansible.builtin.copy:
+    content: "{{ item.content | b64decode }}"
+    dest: "{{ bootstrap_results_dir }}/age-keygen-derive-failure/{{ item.item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ bootstrap_derive_fail_log_snapshots.results }}"

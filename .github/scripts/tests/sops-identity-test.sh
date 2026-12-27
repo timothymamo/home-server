@@ -85,6 +85,8 @@ readonly web_flow='web-flow'
 
 passed=0
 failed=0
+last_out=''
+last_rc=0
 
 record() {
   local name="$1" ok="$2" detail="${3-}"
@@ -186,6 +188,8 @@ run_case() {
   else
     rc=$?
   fi
+  last_out="${out}"
+  last_rc="${rc}"
   if [ "${expected}" = accept ]; then
     if [ "${rc}" -eq 0 ]; then
       record "${name}" 1
@@ -595,6 +599,12 @@ write_commits "${data}" \
   "$(json_commit "${m1}" "${maintainer}" "${maintainer}" true "${base}")" \
   "$(json_commit "${head}" "${maintainer}" "${maintainer}" true "${m1}")"
 run_case "${repo}" "${data}" "${head}" accept maintainer-pr-two-verified-commits
+if [ "${last_rc}" -eq 0 ] && [[ "${last_out}" == *"${m1}"* && "${last_out}" == *"${head}"* ]]; then
+  record accepted-touching-commit-shas-printed 1
+else
+  record accepted-touching-commit-shas-printed 0 \
+    "expected an accepted run naming ${m1} and ${head} (rc=${last_rc}): ${last_out}"
+fi
 
 # 18. A replay of a superseded encrypted blob on the maintainer's pull request: after M1 (v1 -> v2) and M2
 #     (v2 -> v3), both verified and made by the maintainer, a merge with parents M2 and M1 that takes M1's tree
@@ -718,6 +728,34 @@ write_commits "${data}" \
   "$(json_commit "${m1}" "${maintainer}" "${maintainer}" true "${app_commit}")" \
   "$(json_commit "${head}" "${agent}" "${agent}" false "${m1}" "${main_v2}")"
 run_case "${repo}" "${data}" "${head}" accept maintainer-pr-old-update-branch-without-second-merge
+
+# 22. A re-run after main moved: a branch merged into the pull request has since landed on main, so the old
+#     run's base tip does not contain the merge's provider commit and the API's commit list no longer lists
+#     it. The merge is not clean (the identity check applies) instead of failing the provider-in-commit-list
+#     check. With the merge signed and made by the maintainer, it passes and the changing commit is printed.
+new_case rerun-after-main-moved-provider-landed-on-base
+base="$(write_commit "${repo}" secrets.sops.yaml $'value: v1\n' "base")"
+base="$(write_commit "${repo}" app.yaml $'base\n' "base app")"
+git -C "${repo}" checkout -q -b landed "${base}"
+landed_commit="$(write_commit "${repo}" secrets.sops.yaml $'value: v2\n' "landed secret")"
+git -C "${repo}" checkout -q -b pr "${base}"
+app_commit="$(write_commit "${repo}" app.yaml $'branch\n' "branch app")"
+git -C "${repo}" -c user.name="Fixture Author" -c user.email="fixture@example.com" \
+  merge -q --no-ff --no-edit landed
+head="$(git -C "${repo}" rev-parse HEAD)"
+set_head "${repo}" "${head}"
+write_pr "${data}" "${maintainer}" "${head}" 2
+write_files "${data}" "$(json_file app.yaml '' modified)" "$(json_file secrets.sops.yaml '' modified)"
+write_commits "${data}" \
+  "$(json_commit "${app_commit}" "${agent}" "${agent}" false "${base}")" \
+  "$(json_commit "${head}" "${maintainer}" "${maintainer}" true "${app_commit}" "${landed_commit}")"
+run_case "${repo}" "${data}" "${head}" accept rerun-after-main-moved-provider-landed-on-base
+if [ "${last_rc}" -eq 0 ] && [[ "${last_out}" == *"${head}"* ]]; then
+  record accepted-changing-commit-shas-printed 1
+else
+  record accepted-changing-commit-shas-printed 0 \
+    "expected an accepted run naming ${head} (rc=${last_rc}): ${last_out}"
+fi
 
 printf 'sops-identity-test: %d passed, %d failed\n' "${passed}" "${failed}"
 [ "${failed}" -eq 0 ]

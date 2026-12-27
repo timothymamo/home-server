@@ -29,10 +29,11 @@ Variables follow the role that uses them (`mounts_smb_password`), or, for a stac
 `compose_stacks_env.<stack>` with the name the Compose file reads (`DUCKDNS_TOKEN`). The PR that introduces
 one adds a made-up value under the same name in `inventories/example/` so the tests pass, such as `changeme`
 or `admin@example.com`; the comments there say which variables are encrypted on the host. A variable whose
-name holds password, passwd, secret, token, private_key or api_key is set nowhere else but role defaults
-(without a real value), `inventories/example/`, `molecule/` and the encrypted files: `make lint-core`
-(`dev/secret-vars.sh`) refuses one in a role's `vars/`, a playbook or the other inventories, where it would
-override the decrypted value.
+name holds password, passwd, passphrase, secret, token, private_key, api_key or apikey, or has pass as a
+whole part (`db_pass`), is set nowhere else but role defaults (without a real value),
+`inventories/example/`, `molecule/` and the encrypted files: `make lint-core` (`dev/secret-vars.sh`) refuses
+one in a role's `vars/`, a playbook or the other inventories (YAML or INI, a flow mapping or a `name=value`
+pair included), where it would override the decrypted value.
 
 SSH public keys (`ssh_authorized_keys`) are not secrets: they go in plain text in `inventories/home/`, with
 their comments removed, so review sees which key is added
@@ -50,8 +51,14 @@ Once, on the machine you encrypt on:
 
   ```bash
   mkdir -p ~/.config/sops/age
-  (umask 077 && age-keygen -o ~/.config/sops/age/keys.txt)   # prints your public key, age1...
+  (umask 077 && age-keygen -pq=false -o ~/.config/sops/age/keys.txt)   # prints your public key, age1...
   ```
+
+  `-pq=false` because age 1.4 and later make a post-quantum key by default (`age1pq1...`, about 1,960
+  characters), which the values check (`.github/scripts/sops-encrypted-values.sh`) refuses: it accepts only
+  X25519 recipients, `age1` and 58 more characters ([decision D1](../design/decisions.md#decisions-for-the-maintainer),
+  [#8](../../prds/8-secrets-backend.md)). age 1.2 and 1.3 make X25519 keys, and age 1.2 has no `-pq` option:
+  there, drop the flag. Check the public key it printed: 62 characters, starting `age1`, never `age1pq1`.
 
   `sops` reads it from there on Linux, from `~/Library/Application Support/sops/age/keys.txt` on macOS, or
   from the path in `SOPS_AGE_KEY_FILE`.
@@ -96,7 +103,8 @@ steps 4 and 6). Check it any time from the backup, without the private key reach
 ## Encrypt it with SOPS and age
 
 Once the PR that names the variable is merged (or before it, if the variable is harmless unset), in your clone,
-on a branch of your own:
+on a branch of your own made from `main`, never on an agent's branch: the pre-commit hook that checks your
+commit is the checked-out branch's own copy, so on another branch its code would run on your machine.
 
 ```bash
 git switch -c secrets/<short-name> origin/main
@@ -123,10 +131,12 @@ The diff shows the key you added and an encrypted value. How it reaches `main` i
 mode "for pull requests only". Let CI run, and merge the PR on GitHub yourself **only once its checks pass**:
 `make check` (gitleaks), "Encrypted values" (every value in every `*.sops.yaml` is encrypted) and "Encrypted
 files author (base)" (you opened the PR and signed each commit of it that adds encrypted content), without
-a second review. Never push to `main` directly: CI would not run first, and the commit would not carry
-GitHub's web-flow signature that commit verification (D5) expects. The bypass covers your account everywhere
-in the repository and every token of it, so keep 2FA on and no classic personal access token with `repo`
-scope on a shared machine.
+a second review. Before you merge, compare the PR's commit list with the commits you pushed: the check
+accepts any verified commit of yours that changes an encrypted file, wherever it came from, so an old one
+merged in from another branch or a fork passes too. Its log names each commit it accepted by its SHA. Never
+push to `main` directly: CI would not run first, and the commit would not carry GitHub's web-flow signature
+that commit verification (D5) expects. The bypass covers your account everywhere in the repository and every
+token of it, so keep 2FA on and no classic personal access token with `repo` scope on a shared machine.
 
 "Update branch" is safe when the merge is clean: a merge that takes each encrypted file unchanged from one
 of its parents adds no encrypted content, so the author check does not count it, in your PR or an agent's.

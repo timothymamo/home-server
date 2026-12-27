@@ -30,11 +30,13 @@
 
     - name: Start the containers
       ansible.builtin.command:
-        # An optional tmpfs list per platform adds one --tmpfs <path> argument each, so a scenario can have a
-        # mount point and a second file system below it without mounting anything inside the container.
-        cmd: >-
-          {{ molecule_container_cli }} run --detach --name {{ item.name }} --network host
-          {% for tmpfs_path in item.tmpfs | default([]) %}--tmpfs {{ tmpfs_path }} {% endfor %}
-          {{ molecule_container_image }} sleep infinity
+        # An argv list, never a command string the shell's word splitting would read. An optional tmpfs list per
+        # platform adds a --tmpfs and its path as two arguments each, so a scenario can have a mount point and a
+        # second file system below it without mounting anything inside the container.
+        argv: >-
+          {{ [molecule_container_cli, 'run', '--detach', '--name', item.name, '--network', 'host']
+             + (['--tmpfs'] | ansible.builtin.product(item.tmpfs | default([])) | map('list')
+                | ansible.builtin.flatten(levels=1))
+             + [molecule_container_image, 'sleep', 'infinity'] }}
       loop: "{{ molecule_yml.platforms }}"
       changed_when: true

@@ -26,10 +26,15 @@ docker_apt_gpg_url: https://download.docker.com/linux/debian/gpg
 docker_apt_gpg_sha256: 1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570
 
 # /etc/docker/daemon.json, as JSON. The journald log driver at the warn level, as the old host (A14): journald
-# rotates the logs itself. Docker's data stays in its default root, /var/lib/docker.
+# rotates the logs itself. Docker's data stays in its default root, /var/lib/docker. no-new-privileges: no
+# container process gains privileges through a setuid binary or file capabilities (a service that needs it opts
+# out in its stack); live-restore: the containers keep running while the daemon restarts (#62 item 10, weighed in
+# docs/design/roles-and-playbooks.md).
 docker_daemon_options:
   log-driver: journald
   log-level: warn
+  no-new-privileges: true
+  live-restore: true
 
 # Users in the docker group, which is root without a password (D15): none by default, so the maintainer uses
 # sudo docker. The role sets the group's members to exactly this list, removing anyone else.

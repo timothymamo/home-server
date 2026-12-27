@@ -45,7 +45,7 @@ the repository itself: `datasource=deb` with the package names (`docker-ce`, `do
 (`5:29.10.2-1~debian.13~trixie` to `29.10.2`). That change is a PR of its own; until then the note stands.
 
 **`no-new-privileges` and `live-restore`** (#62, item 10). Weighed against the stacks' needs (#11 to #14), the
-choice is to turn both on in `docker_daemon_options`' default, in a change of its own with its test:
+choice is to turn both on in `docker_daemon_options`' default; done, with the docker scenario's test:
 
 - `no-new-privileges: true` makes every container start with the kernel's `no_new_privs` flag, so no process
   in it gains privileges through a setuid binary or a file capability. None of the services needs that: each
@@ -69,7 +69,7 @@ choice is to turn both on in `docker_daemon_options`' default, in a change of it
   the stacks then); and stopping `docker.service`, by hand or because a NAS mount it requires
   (`RequiresMountsFor=`) stops, no longer stops the containers: the drop-in still orders Docker's start after
   the mounts at boot, which is its purpose, and the services are stopped with `docker compose stop`. The
-  handler's comment changes with the default.
+  handler's comment says so.
 
 ## Playbooks and inventories
 

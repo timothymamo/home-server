@@ -1,0 +1,47 @@
+---
+# One mounts refusal case for a share missing its path after a non-mapping entry: the refusal must name the
+# share by its real index in mounts_shares (mounts_shares[1]), not by the index among the mappings only.
+- name: Check the mounts role refuses a missing-path share after a non-mapping entry
+  block:
+    - name: Apply the mounts role with a non-mapping entry before a share missing its path
+      ansible.builtin.include_role:
+        name: mounts
+      vars:
+        mounts_shares:
+          - "not-a-mapping"
+          - remote: //192.0.2.10/incomplete
+            uid: 2000
+            gid: 2001
+            file_mode: "0664"
+            dir_mode: "0775"
+            options:
+              - vers=3.0
+        mounts_smb_username: example
+        mounts_smb_password: changeme
+
+    - name: Record that the mounts role accepted a missing-path share after a non-mapping entry
+      ansible.builtin.set_fact:
+        mounts_missing_key_index_rejected: false
+        mounts_missing_key_index_failed_task: ""
+        mounts_missing_key_index_error: ""
+  rescue:
+    - name: Record that the mounts role rejected a missing-path share after a non-mapping entry
+      ansible.builtin.set_fact:
+        mounts_missing_key_index_rejected: true
+        mounts_missing_key_index_failed_task: "{{ ansible_failed_task.name }}"
+        mounts_missing_key_index_error: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: The mounts role's missing-key message names the share at its real index after a non-mapping entry
+  ansible.builtin.assert:
+    that:
+      - mounts_missing_key_index_rejected | default(false) | bool
+      - mounts_missing_key_index_failed_task | default('') == "Check that every share has its required keys"
+      - "'mounts_shares[1]' in (mounts_missing_key_index_error | default(''))"
+      - "'mounts_shares[0]' not in (mounts_missing_key_index_error | default(''))"
+      - "'has no path' in (mounts_missing_key_index_error | default(''))"
+      - "'has no attribute' not in (mounts_missing_key_index_error | default(''))"
+    fail_msg: >-
+      the mounts role must label a share missing path by its real index in mounts_shares, mounts_shares[1],
+      even when a non-mapping entry precedes it at index 0 (never mounts_shares[0]); failed task:
+      {{ mounts_missing_key_index_failed_task | default('') }}, error:
+      {{ mounts_missing_key_index_error | default('') }}

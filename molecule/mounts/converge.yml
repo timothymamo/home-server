@@ -1,10 +1,11 @@
 ---
 # Applies the mounts role to the container, then checks the failure cases: for each of uid, gid, file_mode and
 # dir_mode, a share without that key must make the role fail with an assert message naming the share and the
-# missing key; a share without path is named by its index, never its remote; and an option whose key starts
-# with pass, cred or user (case-insensitively) is refused, naming the key but never the value. The container
-# has no systemd, so the role writes the unit files and the credentials file and installs cifs-utils; mounting
-# itself is not tested (ADR 0013).
+# missing key; a share without path is named by its real index in mounts_shares, never its remote, even after
+# a non-mapping entry; and an option whose leading key is reserved or starts with pass, cred or user (in any
+# case) is refused, naming the key in parentheses but never its value. The container has no systemd, so the
+# role writes the unit files and the credentials file and installs cifs-utils; mounting itself is not tested
+# (ADR 0013).
 - name: Converge
   hosts: all
   gather_facts: false
@@ -71,6 +72,29 @@
         option: username:changeme-colon-user
         option_key: username
         value_token: changeme-colon-user
+      - name: suid
+        option: suid
+        option_key: suid
+      - name: dev
+        option: dev
+        option_key: dev
+      - name: nosuid
+        option: nosuid
+        option_key: nosuid
+      - name: nodev
+        option: nodev
+        option_key: nodev
+      - name: uid-colon
+        option: "uid:0"
+        option_key: uid
+        value_token: ":0"
+      - name: suid-colon
+        option: "suid:1"
+        option_key: suid
+        value_token: ":1"
+      - name: suid-upper
+        option: SUID
+        option_key: SUID
   tasks:
     - name: Apply the mounts role
       ansible.builtin.include_role:
@@ -100,7 +124,10 @@
     - name: Check the mounts role refuses a share missing its path without naming its remote
       ansible.builtin.include_tasks: tasks/no_path_case.yml
 
-    - name: Check the mounts role refuses each option carrying a pass, cred or user key
+    - name: Check the mounts role names a missing-path share by its real index after a non-mapping entry
+      ansible.builtin.include_tasks: tasks/missing_key_index_case.yml
+
+    - name: Check the mounts role refuses each option carrying a reserved, pass, cred or user key
       ansible.builtin.include_tasks: tasks/option_case.yml
       loop: "{{ mounts_bad_option_cases }}"
       loop_control:

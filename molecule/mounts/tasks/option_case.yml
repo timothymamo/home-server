@@ -41,11 +41,11 @@
       - "'has no attribute' not in (mounts_option_error | default(''))"
       - >-
         mounts_option_case.option_key | default('') == ''
-        or mounts_option_case.option_key in (mounts_option_error | default(''))
+        or ('(' ~ mounts_option_case.option_key ~ ')') in (mounts_option_error | default(''))
       - >-
         mounts_option_case.value_token | default('') == ''
         or mounts_option_case.value_token not in (mounts_option_error | default(''))
     fail_msg: >-
       the mounts role must refuse the option {{ mounts_option_case.option }} in its option check, with its own
-      message naming the forbidden key and never showing its value; failed task:
+      message naming the forbidden key in parentheses and never showing its value; failed task:
       {{ mounts_option_failed_task | default('') }}, error: {{ mounts_option_error | default('') }}

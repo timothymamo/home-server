@@ -32,9 +32,10 @@
 #   either in the base's history (a forward merge of the base, such as an "Update branch" that main has since
 #   moved past) or one of the pull request's listed commits (its own side, checked in turn; a parent that is
 #   neither, such as a branch merged in that has since landed on main when an old run is re-run, makes the
-#   merge not clean, so it must be the maintainer's own). A replay or a rollback is not clean: the side that holds the later version
-#   changed the file too, so neither side was taken unchanged. The pull request's author alone does not let
-#   such a commit through: on the maintainer's own pull request another writer could push it.
+#   merge not clean, so it must be the maintainer's own). A replay or a rollback is not clean: the side that
+#   holds the later version changed the file too, so neither side was taken unchanged. The pull request's
+#   author alone does not let such a commit through: on the maintainer's own pull request another writer could
+#   push it.
 #   Why a forward merge of the base brings no value to main: the version it takes is one main itself held, and
 #   the side it merges into had not changed the file since their merge base, so the merge only moves that file
 #   along main's history. The head's blob is then that version of main's, the base tip's or one the pull

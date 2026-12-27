@@ -330,8 +330,9 @@ install_sops() {
 # Generates the host's age identity when there is none (a new host): age-keygen writes it under the script's
 # umask 077, so it is never readable by anyone but root, to a temporary file in /etc/home-server, which is made
 # root's and read-only and only then put in place as age.key, so age.key is never a key half written. X25519:
-# Debian 13's age (1.2.1) has no post-quantum identities (prds/8-secrets-backend.md). Nothing is read from
-# standard input.
+# Debian 13's age (1.2.1) has no post-quantum identities (prds/8-secrets-backend.md), and no -pq option either:
+# age-keygen would refuse -pq=false, so the call has no flag until the host's age is 1.4 or later, whose default
+# is a post-quantum key. Nothing is read from standard input.
 #
 # The temporary file has a fixed name, age.key.tmp, and age-keygen creates it itself (it refuses an output file
 # that exists, so mktemp could not create it first). Only root can create a file there: /etc/home-server is

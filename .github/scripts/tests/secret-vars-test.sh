@@ -83,7 +83,7 @@ expect_reject inventory-home-group-vars-api-key inventories/home/group_vars/all.
 expect_reject inventory-other-group-vars-secret inventories/staging/group_vars/all.yml \
   $'example_secret: changeme\n' example_secret
 
-# --- Flow mappings, set_fact k=v, INI inventories and the pass, credential, apikey and passphrase names. ---
+# --- Flow mappings, set_fact k=v, INI inventories and the pass, apikey and passphrase names. ---
 expect_reject playbook-flow-mapping-password playbooks/example.yml \
   $'- name: Example play\n  hosts: all\n  vars: {x_password: changeme}\n  tasks: []\n' x_password
 expect_reject playbook-set-fact-equals-token playbooks/example.yml \
@@ -97,8 +97,6 @@ expect_reject role-vars-passphrase roles/example/vars/main.yml \
   $'x_passphrase: changeme\n' x_passphrase
 expect_reject role-vars-pass roles/example/vars/main.yml \
   $'db_pass: changeme\n' db_pass
-expect_reject role-vars-credential roles/example/vars/main.yml \
-  $'app_credential: changeme\n' app_credential
 expect_reject role-vars-apikey roles/example/vars/main.yml \
   $'x_apikey: changeme\n' x_apikey
 

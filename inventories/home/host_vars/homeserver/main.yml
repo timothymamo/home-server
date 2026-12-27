@@ -2,3 +2,6 @@
 # Plain values for the host (not secrets, D2). Secrets and real data are in secrets.sops.yaml.
 ssh_authorized_keys:
   - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAIUVrLYuMImaXmOkU3picEHpph3dfIg2YQQOiPvFMaF
+# Backup's restore (#15): the service account and the appdata group (docs/design/ownership.md).
+backup_restore_owner: "{{ users_service_uid }}"
+backup_restore_group: "{{ users_appdata_gid }}"

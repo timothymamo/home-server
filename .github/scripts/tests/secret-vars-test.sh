@@ -116,7 +116,7 @@ expect_reject playbook-set-fact-spaced-equals-password playbooks/example.yml \
 
 # --- INI equals-sign edge cases and flow-key tab spacing: Ansible's INI parser splits on the first =, so
 # x_password==changeme sets x_password to =changeme, and a tab before or after the = or before a flow key's
-# colon is whitespace to YAML, so all are refused too. ---
+# colon is accepted by Ansible's libyaml loader, so all are refused too. ---
 expect_reject inventory-ini-double-equals-password inventories/staging/hosts.ini \
   $'[all:vars]\nx_password==changeme\n' x_password
 expect_reject inventory-ini-tab-equals-password inventories/staging/hosts.ini \
@@ -124,13 +124,23 @@ expect_reject inventory-ini-tab-equals-password inventories/staging/hosts.ini \
 expect_reject playbook-flow-mapping-tab-quoted-password playbooks/example.yml \
   $'- name: Example play\n  hosts: all\n  vars: {"x_password"\t: changeme}\n  tasks: []\n' x_password
 
-# --- A space or tab before the colon of a plain flow key is whitespace to YAML, and a spaced == in an INI
-# inventory splits on the first =, setting x_password to = changeme; all are refused too. ---
+# --- A space or tab before the colon of a plain flow key is accepted by Ansible's libyaml loader, and a
+# spaced == in an INI inventory splits on the first =, setting x_password to = changeme; all are refused too. ---
 expect_reject playbook-flow-mapping-space-plain-password playbooks/example.yml \
   $'- name: Example play\n  hosts: all\n  vars: {x_password : changeme}\n  tasks: []\n' x_password
 expect_reject playbook-flow-mapping-tab-plain-password playbooks/example.yml \
   $'- name: Example play\n  hosts: all\n  vars: {x_password\t: changeme}\n  tasks: []\n' x_password
 expect_reject inventory-ini-spaced-double-equals-password inventories/staging/hosts.ini \
+  $'[all:vars]\nx_password == changeme\n' x_password
+
+# --- Block keys: a tab after the colon and a space before it are accepted by Ansible's libyaml loader and
+# still name the same key, so both are refused. An extensionless INI inventory outside group_vars/ and
+# host_vars/ still splits on the first = (x_password == changeme sets x_password), and is refused. ---
+expect_reject role-vars-block-key-tab-after-colon roles/example/vars/main.yml \
+  $'x_password:\tchangeme\n' x_password
+expect_reject role-vars-block-key-space-before-colon roles/example/vars/main.yml \
+  $'x_password : changeme\n' x_password
+expect_reject inventory-extensionless-ini-spaced-equals inventories/staging/hosts \
   $'[all:vars]\nx_password == changeme\n' x_password
 
 # --- A failing path is printed with every byte outside [A-Za-z0-9._/-] shown as ?, like sops-encrypted-values.sh's
@@ -149,6 +159,31 @@ if [ "${run_rc}" -ne 0 ] && [ "${sanitised_lines}" -ge 2 ] \
 else
   record path-sanitised-control-and-newline 0 \
     "expected both bad paths shown as bad?name.yml without raw control or newline bytes, rc=${run_rc}: ${run_out}"
+fi
+
+# --- Extensionless files under group_vars/ and host_vars/ are YAML, not INI (Ansible loads them with its
+# libyaml loader), so a spaced == there is not an INI variable assignment and is accepted. ---
+extensionless_root="${work}/extensionless-yaml"
+write_file "${extensionless_root}" inventories/staging/group_vars/all \
+  $'example_note: x_password == changeme\n'
+write_file "${extensionless_root}" inventories/staging/host_vars/host1 \
+  $'example_other: x_token == changeme\n'
+run_lint "${extensionless_root}"
+if [ "${run_rc}" -eq 0 ]; then
+  record extensionless-group-and-host-vars-yaml 1
+else
+  record extensionless-group-and-host-vars-yaml 0 "expected accept, rc=${run_rc}: ${run_out}"
+fi
+
+# --- Semicolon comments in INI inventories are comments, like # lines, and are accepted. ---
+semicolon_root="${work}/semicolon-comment"
+write_file "${semicolon_root}" inventories/staging/hosts.ini \
+  $'; a comment about x_password=changeme and x_token=changeme\n[all:vars]\nexample=ok\n'
+run_lint "${semicolon_root}"
+if [ "${run_rc}" -eq 0 ]; then
+  record semicolon-comment-ini 1
+else
+  record semicolon-comment-ini 0 "expected accept, rc=${run_rc}: ${run_out}"
 fi
 
 # --- Allowed locations, names in comments and values, and *.sops.yaml in inventories/home. ---

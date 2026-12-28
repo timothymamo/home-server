@@ -409,10 +409,12 @@
             '/etc/grafana/provisioning/alerting'] -%}
       {%- set covered = namespace(value=false) -%}
       {%- for vol in mounts -%}
+      {%- set expected_source = verify_monitoring_deploy_dir
+            ~ (vol.target | regex_replace('^/etc/grafana', '/grafana')) -%}
       {%- if (vol.read_only | bool)
-            and vol.source.startswith(verify_monitoring_deploy_dir ~ '/')
             and (vol.target == target
-                 or vol.target in ['/etc/grafana/provisioning', '/etc/grafana']) -%}
+                 or vol.target in ['/etc/grafana/provisioning', '/etc/grafana'])
+            and vol.source == expected_source -%}
       {%- set covered.value = true -%}
       {%- endif -%}
       {%- endfor -%}
@@ -497,8 +499,9 @@
       socket-proxy alone, ${HOST_PROC}, ${HOST_SYS}, ${HOST_OS_RELEASE}, ${HOST_ROOTFS} (on /hostfs) and
       ${HOME_SERVER_STATE_DIR} (on /var/lib/home-server) on telegraf alone, telegraf with no .sock source and
       ./telegraf/telegraf.conf mounted read-only, and grafana's provisioning mounted read-only from the
-      deployed stack folder at both /etc/grafana/provisioning/datasources and
-      /etc/grafana/provisioning/alerting (or one parent covering both); uncovered grafana provisioning
+      matching deployed stack path at both /etc/grafana/provisioning/datasources and
+      /etc/grafana/provisioning/alerting (or its matching parent /grafana/provisioning or /grafana, never an
+      unrelated source under the stack folder); uncovered grafana provisioning
       targets {{ verify_monitoring_grafana_provisioning_uncovered }}, problems
       {{ verify_monitoring_config_volume_violations }}, allowlist mounts
       {{ verify_monitoring_allowlist_mounts }}, telegraf .sock sources

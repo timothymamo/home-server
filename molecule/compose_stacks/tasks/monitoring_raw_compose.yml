@@ -491,20 +491,16 @@
       {%- endfor -%}
       {%- endfor -%}
       {{ found }}
-    verify_monitoring_telegraf_docker_label_includes: >-
-      {%- set found = [] -%}
-      {%- for block in verify_monitoring_telegraf_blocks
-            if block.name == 'inputs.docker' -%}
-      {%- for arr in block.body | regex_findall('(?s)docker_label_include\\s*=\\s*\\[([^\\]]*)\\]') -%}
-      {%- for label in arr | regex_findall('"([^"]*)"') -%}
-      {%- set _ = found.append(label) -%}
-      {%- endfor -%}
-      {%- for label in arr | regex_findall("'([^']*)'") -%}
-      {%- set _ = found.append(label) -%}
-      {%- endfor -%}
-      {%- endfor -%}
-      {%- endfor -%}
-      {{ found }}
+
+- name: Check the monitoring telegraf.conf Docker input's docker_label_include labels
+  ansible.builtin.include_tasks: tasks/check_monitoring_telegraf_docker_label_include.yml
+  vars:
+    check_monitoring_telegraf_docker_bodies: >-
+      {{ verify_monitoring_telegraf_docker_blocks | map(attribute='body') | list }}
+
+- name: Record the monitoring telegraf.conf Docker input's docker_label_include labels
+  ansible.builtin.set_fact:
+    verify_monitoring_telegraf_docker_label_includes: "{{ check_monitoring_telegraf_docker_label_includes }}"
 
 - name: The monitoring telegraf.conf has the InfluxDB URL, full-run stamp filestat and Docker input
   ansible.builtin.assert:
@@ -555,6 +551,41 @@
       {%- endif -%}
       {%- endfor -%}
       {{ bad }}
+
+- name: The monitoring raw compose.yaml sets telegraf's user with required TELEGRAF_UID and TELEGRAF_GID variables
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_monitoring_raw_services.get('telegraf', {}).get('user', '')
+        is match('^[$][{]TELEGRAF_UID:[?][^}]*[}]:[$][{]TELEGRAF_GID:[?][^}]*[}]$')
+    fail_msg: >-
+      stacks/monitoring/compose.yaml's telegraf service must set user: to Compose's required-variable form
+      ${TELEGRAF_UID:?<message>}:${TELEGRAF_GID:?<message>} so docker compose config refuses an empty or root
+      uid or gid when either variable is unset, never ${TELEGRAF_UID}:${TELEGRAF_GID}; found
+      {{ verify_monitoring_raw_services.get('telegraf', {}).get('user', '<missing>') }}
+
+- name: Define the telegraf docker_label_include fixtures
+  ansible.builtin.set_fact:
+    verify_monitoring_docker_label_include_fixtures:
+      - name: active-line
+        bodies:
+          - |
+            docker_label_include = ["com.docker.compose.project", "com.docker.compose.service"]
+        expected:
+          - com.docker.compose.project
+          - com.docker.compose.service
+      - name: comment-only
+        bodies:
+          - |
+            # docker_label_include = ["com.docker.compose.project", "com.docker.compose.service"]
+        expected: []
+
+- name: Run the docker_label_include check on the fixture strings
+  ansible.builtin.include_tasks: tasks/monitoring_docker_label_include_fixture_case.yml
+  loop: "{{ verify_monitoring_docker_label_include_fixtures }}"
+  loop_control:
+    loop_var: monitoring_docker_label_include_fixture
+    label: "{{ monitoring_docker_label_include_fixture.name }}"
 
 - name: The monitoring telegraf.conf Docker input includes only the Compose project and service labels
   ansible.builtin.assert:

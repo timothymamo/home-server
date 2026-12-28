@@ -29,14 +29,14 @@ outside, Home Assistant is reached through Nabu Casa's cloud relay, with no port
 
 ## Acceptance criteria
 
-- [ ] Given `stacks/home_automation/compose.yaml`, then `docker compose config` passes with the example
+- [x] Given `stacks/home_automation/compose.yaml`, then `docker compose config` passes with the example
   values, both services use `network_mode: host`, and neither has a `depends_on`.
-- [ ] Then the device line reads `${HA_SERIAL_DEVICE}`, and the only host path outside `${APPDATA}` is
+- [x] Then the device line reads `${HA_SERIAL_DEVICE}`, and the only host path outside `${APPDATA}` is
   `${HOST_DBUS_DIR}`, mounted `:ro`; each `${APPDATA}` source is a row of the appdata layout.
-- [ ] Then every image is pinned by tag and digest.
-- [ ] Then each service's `privileged`, host networking and added capabilities (`homeassistant`:
+- [x] Then every image is pinned by tag and digest.
+- [x] Then each service's `privileged`, host networking and added capabilities (`homeassistant`:
   `NET_ADMIN`, `NET_RAW`) are listed in this PRD as kept, accepted debt per D14(a).
-- [ ] Then the stack's Traefik routers are on the HTTP entrypoint only, on names under `${HOME_DOMAIN}`, with
+- [x] Then the stack's Traefik routers are on the HTTP entrypoint only, on names under `${HOME_DOMAIN}`, with
   the `home-only` middleware and without Authelia; none is on the HTTPS entrypoint (D12(a)).
 - [ ] Given the `compose_stacks` scenario with all four stacks enabled, then they deploy in the order proxy,
   monitoring, media, home automation.
@@ -46,7 +46,7 @@ outside, Home Assistant is reached through Nabu Casa's cloud relay, with no port
 
 ## Milestones
 
-1. [ ] `stacks/home_automation/` and its example values.
+1. [x] `stacks/home_automation/` and its example values.
 
 ## Decisions and open questions
 

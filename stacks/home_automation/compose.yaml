@@ -1,0 +1,62 @@
+# The home automation stack (PRD #14): Home Assistant and ESPHome, the Compose project "home_automation" (ADR
+# 0011). Plain Compose: every per-host value and path comes from the .env the compose_stacks role renders beside
+# this file. No depends_on: the old file's on Traefik, Transmission, InfluxDB, Grafana and Telegraf are gone.
+#
+# Exposure (docs/design/security-model.md#exposure): both services are on the host network, so Traefik reaches
+# them through the host gateway (the proxy stack's web service maps host.docker.internal to host-gateway), on
+# home-only names under HOME_DOMAIN, on the HTTP entrypoint alone, without Authelia. From outside, Home
+# Assistant is reached through Nabu Casa's cloud relay (its config data), with no port forwarded.
+#
+# Kept as accepted debt (D14(a), listed in PRD #14): both services' privileged and host network, and Home
+# Assistant's NET_ADMIN and NET_RAW.
+
+services:
+  homeassistant:
+    image: ghcr.io/home-assistant/home-assistant:2026.12.3@sha256:fa89e5dd48140095bf5294949a4c8fdf5fd1bcf25bd2ef5b94638a68a140bbae
+    container_name: homeassistant
+    network_mode: host
+    privileged: true
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    environment:
+      TZ: ${TZ}
+    volumes:
+      - ${APPDATA}/homeassistant:/config
+      # Bluetooth, as in the old setup.
+      - ${HOST_DBUS_DIR}:/run/dbus:ro
+    devices:
+      # The Zigbee stick by its by-id link, at the path the old setup gave it inside the container, so the
+      # restored configuration finds it where it did.
+      - ${HA_SERIAL_DEVICE}:/dev/ttyACM0
+    # The old setup's health check, as it was.
+    healthcheck:
+      test: ["CMD", "curl", "-s", "http://localhost:8123"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.homeassistant.rule=Host(`ha.${HOME_DOMAIN}`)
+      - traefik.http.routers.homeassistant.entrypoints=web
+      - traefik.http.routers.homeassistant.middlewares=home-only@docker
+      - traefik.http.services.homeassistant.loadbalancer.server.url=http://host.docker.internal:8123
+    restart: unless-stopped
+
+  esphome:
+    image: ghcr.io/esphome/esphome:2026.12.2@sha256:fdb7390acb8882e11648b96b1fb40c0dff3955ae49ff3c589e111bec717ca122
+    container_name: esphome
+    network_mode: host
+    privileged: true
+    environment:
+      TZ: ${TZ}
+    volumes:
+      - ${APPDATA}/esphome/config:/config
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.esphome.rule=Host(`esphome.${HOME_DOMAIN}`)
+      - traefik.http.routers.esphome.entrypoints=web
+      - traefik.http.routers.esphome.middlewares=home-only@docker
+      # ESPHome's dashboard port.
+      - traefik.http.services.esphome.loadbalancer.server.url=http://host.docker.internal:6052
+    restart: unless-stopped

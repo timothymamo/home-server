@@ -122,7 +122,7 @@ backup_restore_ownership_exceptions:
 # values above (playbooks/services.yml). compose_stacks_deploy is off here only because the site scenario's
 # container runs no Docker daemon (ADR 0013), as packages_uplink_interface above is set for its container: the
 # host keeps the role's default, on. The site scenario enables no stack; the compose_stacks scenario deploys the
-# proxy stack with the values below.
+# proxy and home_automation stacks with the values below.
 compose_stacks_media_net_subnet: 198.51.100.0/24
 compose_stacks_enabled: []
 compose_stacks_deploy: false
@@ -155,6 +155,16 @@ compose_stacks_env:
     HOST_MODULES_DIR: /lib/modules
     DOCKER_SOCKET: /var/run/docker.sock
     SOCKET_PROXY_HOST: tcp://socket-proxy:2375
+  # The home automation stack's .env (PRD #14). The role adds PUID, PGID, APPDATA and DOCKER_GID itself.
+  # Encrypted, as real data: HA_SERIAL_DEVICE, the Zigbee stick's /dev/serial/by-id/ link, which holds its serial
+  # number. Not encrypted: TZ (from packages_timezone), HOME_DOMAIN (the suffix of the home-only names, as the
+  # proxy stack's) and the allowlist's HOST_DBUS_DIR, which keeps this value on the host. No secret files: Home
+  # Assistant's secrets are in its config data.
+  home_automation:
+    TZ: "{{ packages_timezone }}"
+    HOME_DOMAIN: home.arpa
+    HA_SERIAL_DEVICE: /dev/serial/by-id/usb-EXAMPLE-if00
+    HOST_DBUS_DIR: /run/dbus
 
 # The proxy stack's secret files. Encrypted: the content, DuckDNS's token for the DNS challenge (a secret), which
 # Traefik, running as root, reads from /run/secrets/duckdns_token (DUCKDNS_TOKEN_FILE).

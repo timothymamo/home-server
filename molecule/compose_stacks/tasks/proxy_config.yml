@@ -479,6 +479,32 @@
       {{ verify_proxy_norm_configs.base.services
          .get(verify_proxy_socket_services[0] | default(''), {}).get('networks', {}).keys() | list }}
 
+- name: Check the services joining the wg-net network in the proxy config
+  ansible.builtin.set_fact:
+    verify_proxy_config_wg_net_joiners: >-
+      {%- set joiners = [] -%}
+      {%- for name, svc in verify_proxy_norm_configs.base.services.items() -%}
+      {%- if 'wg-net' in svc.networks.keys() -%}
+      {%- set _ = joiners.append(name) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ joiners | sort }}
+
+- name: The wg-easy service joins its own wg-net network shared only with Traefik and is not on proxy-net
+  ansible.builtin.assert:
+    that:
+      - "'wg-net' in (verify_proxy_norm_configs.base.networks | default({})).keys()"
+      - "'wg-net' in verify_proxy_norm_configs.base.services.get('wg-easy', {}).get('networks', {}).keys()"
+      - "'wg-net' in verify_proxy_norm_configs.base.services.get('web', {}).get('networks', {}).keys()"
+      - verify_proxy_config_wg_net_joiners == ['web', 'wg-easy']
+      - >-
+        'proxy-net' not in verify_proxy_norm_configs.base.services
+        .get('wg-easy', {}).get('networks', {}).keys()
+    fail_msg: >-
+      wg-easy must be on a network of its own, wg-net, shared only with Traefik (web), and must not be on
+      proxy-net; wg-net joiners {{ verify_proxy_config_wg_net_joiners }}, wg-easy networks
+      {{ verify_proxy_norm_configs.base.services.get('wg-easy', {}).get('networks', {}).keys() | list }}
+
 - name: Check every resolved volume source in the proxy config against appdata, allowlist and stack paths
   ansible.builtin.set_fact:
     verify_proxy_config_volume_violations: >-
@@ -930,6 +956,47 @@
   loop: "{{ verify_proxy_web_commands_by_mode | dict2items }}"
   loop_control:
     label: "{{ item.key }}"
+
+- name: Normalize each proxy service's capability drop and add lists
+  ansible.builtin.set_fact:
+    verify_proxy_config_cap_drop: >-
+      {%- set out = {} -%}
+      {%- for name, svc in verify_proxy_norm_configs.base.services.items() -%}
+      {%- set raw = svc.get('raw', {}).get('cap_drop', []) -%}
+      {%- if raw is sequence and raw is not string -%}
+      {%- set caps = raw | map('string') | list -%}
+      {%- elif raw is string -%}
+      {%- set caps = [raw] -%}
+      {%- else -%}
+      {%- set caps = [] -%}
+      {%- endif -%}
+      {%- set _ = out.update({name: caps | map('upper') | list}) -%}
+      {%- endfor -%}
+      {{ out }}
+    verify_proxy_config_cap_add: >-
+      {%- set out = {} -%}
+      {%- for name, svc in verify_proxy_norm_configs.base.services.items() -%}
+      {%- set raw = svc.get('raw', {}).get('cap_add', []) -%}
+      {%- if raw is sequence and raw is not string -%}
+      {%- set caps = raw | map('string') | list -%}
+      {%- elif raw is string -%}
+      {%- set caps = [raw] -%}
+      {%- else -%}
+      {%- set caps = [] -%}
+      {%- endif -%}
+      {%- set _ = out.update({name: caps | map('upper') | list}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: The web service drops ALL capabilities and adds only NET_BIND_SERVICE
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_config_cap_drop.get('web', []) | sort == ['ALL']
+      - verify_proxy_config_cap_add.get('web', []) | sort == ['NET_BIND_SERVICE']
+    fail_msg: >-
+      the web (Traefik) service must drop ALL capabilities and add only NET_BIND_SERVICE, so it binds ports 80
+      and 443 with no other capability; found cap_drop {{ verify_proxy_config_cap_drop.get('web', []) }} and
+      cap_add {{ verify_proxy_config_cap_add.get('web', []) }}
 
 - name: With TRAEFIK_DASHBOARD true exactly one home-only web router serves the API dashboard
   ansible.builtin.assert:

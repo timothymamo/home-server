@@ -919,6 +919,18 @@
       with TRAEFIK_DASHBOARD=true the web (Traefik) service's command must contain --api=true and never
       --api.insecure; true command {{ verify_proxy_web_commands_by_mode.true }}
 
+- name: Every compose config mode makes the HTTP entrypoint the default (asDefault=true)
+  ansible.builtin.assert:
+    that:
+      - "'--entrypoints.web.asDefault=true' in item.value"
+    fail_msg: >-
+      the web (Traefik) service's command must contain --entrypoints.web.asDefault=true so a router without
+      an entrypoints label (and the Docker provider's default) uses the HTTP entrypoint, not a missing one;
+      mode {{ item.key }} command {{ item.value }}
+  loop: "{{ verify_proxy_web_commands_by_mode | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+
 - name: With TRAEFIK_DASHBOARD true exactly one home-only web router serves the API dashboard
   ansible.builtin.assert:
     that:

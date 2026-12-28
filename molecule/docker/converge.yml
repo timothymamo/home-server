@@ -166,3 +166,45 @@
         fail_msg: >-
           the docker role must fail when a passwd entry has the docker group's gid as its primary gid,
           naming the user primarydocker; error: {{ docker_primary_gid_error | default('') }}
+
+    - name: Read the dpkg status of docker-ce and docker-compose-plugin after the primary-gid refusal
+      ansible.builtin.command:
+        argv:
+          - dpkg-query
+          - -W
+          - -f=${Status}
+          - "{{ item }}"
+      loop:
+        - docker-ce
+        - docker-compose-plugin
+      register: docker_primary_gid_dpkg_status
+      changed_when: false
+      failed_when: false
+
+    - name: Stat the files the docker role must not write before refusing a primary-gid user
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /etc/docker/daemon.json
+        - /etc/systemd/system/docker.service.d/10-home-server.conf
+      register: docker_primary_gid_file_stats
+
+    - name: The primary-gid refusal leaves no Docker packages and writes no daemon.json or drop-in
+      ansible.builtin.assert:
+        that:
+          - >-
+            (docker_primary_gid_dpkg_status.results | default([]))
+            | map(attribute='stdout', default='') | map('trim')
+            | select('equalto', 'install ok installed') | list | length == 0
+          - >-
+            (docker_primary_gid_file_stats.results | default([]))
+            | selectattr('stat.exists') | list | length == 0
+        fail_msg: >-
+          the docker role must refuse a user whose primary gid is the docker group's gid before installing
+          docker-ce or docker-compose-plugin or writing /etc/docker/daemon.json or the systemd drop-in;
+          dpkg statuses
+          {{ docker_primary_gid_dpkg_status.results | default([])
+             | map(attribute='stdout') | map('trim') | list }},
+          existing files
+          {{ docker_primary_gid_file_stats.results | default([]) | selectattr('stat.exists')
+             | map(attribute='item') | list }}

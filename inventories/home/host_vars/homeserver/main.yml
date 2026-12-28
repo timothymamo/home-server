@@ -5,3 +5,8 @@ ssh_authorized_keys:
 # Backup's restore (#15): the service account and the appdata group (docs/design/ownership.md).
 backup_restore_owner: "{{ users_service_uid }}"
 backup_restore_group: "{{ users_appdata_gid }}"
+# The groups the monitoring stack's secret files may name besides root and the service account's:
+# Telegraf's own group, for its token file (#12, PR #87). Not a secret.
+compose_stacks_secret_file_groups:
+  monitoring:
+    - "{{ compose_stacks_env.monitoring.TELEGRAF_GID }}"

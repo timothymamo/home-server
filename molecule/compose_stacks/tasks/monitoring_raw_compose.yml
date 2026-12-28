@@ -353,6 +353,7 @@
 - name: Every monitoring secret file is referenced under ./secrets/ and no secret value is swallowed in the file
   ansible.builtin.assert:
     that:
+      - verify_monitoring_example_secret_files | length >= 5
       - verify_monitoring_raw_secret_references_missing | length == 0
       - verify_monitoring_raw_secret_literal_violations | length == 0
     fail_msg: >-
@@ -494,6 +495,7 @@
 - name: The monitoring telegraf.conf has the InfluxDB URL, full-run stamp filestat and Docker input
   ansible.builtin.assert:
     that:
+      - verify_monitoring_example_secret_files | length >= 5
       - verify_monitoring_telegraf_output_urls == ['http://influxdb:8086']
       - verify_monitoring_telegraf_filestat_count | int > 0
       - verify_monitoring_telegraf_docker_blocks | length > 0
@@ -689,6 +691,7 @@
 - name: A provisioned Grafana InfluxDB datasource has a fixed uid and its token from a /run/secrets file
   ansible.builtin.assert:
     that:
+      - verify_monitoring_example_secret_files | length >= 5
       - verify_monitoring_grafana_ds_details | length > 0
       - >-
         verify_monitoring_grafana_ds_details | map(attribute='uid')

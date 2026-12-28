@@ -704,7 +704,7 @@
         fail_msg: >-
           the converge-log secret scan builds one grep -P pattern from the collected secret values, so each
           value must be on a single line without a newline or carriage return; found
-          {{ verify_converge_log_secret_values | default([]) | select('search', '[\\r\\n]') | list | length }}
+          {{ verify_converge_log_secret_values | default([]) | select('search', '[\r\n]') | list | length }}
           value(s) holding a line break
 
     - name: Build the single token-boundary PCRE pattern for the converge-log secret scan

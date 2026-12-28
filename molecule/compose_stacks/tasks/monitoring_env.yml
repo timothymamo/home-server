@@ -144,18 +144,18 @@
   loop_control:
     label: "{{ item.key }}"
 
-- name: Stat the monitoring stack's secrets folder and declared secret files
+- name: Stat the monitoring stack's secrets folder
   ansible.builtin.stat:
-    path: "{{ item }}"
-  loop: >-
-    {{ [verify_monitoring_deploy_dir ~ '/secrets']
-       + (verify_monitoring_example_secret_files
-          | map(attribute='name')
-          | map('regex_replace', '^(.*)$', verify_monitoring_deploy_dir ~ '/secrets/\\1')
-          | list) }}
+    path: "{{ verify_monitoring_deploy_dir }}/secrets"
   register: verify_monitoring_secret_stats
+
+- name: Stat the monitoring stack's declared secret files
+  ansible.builtin.stat:
+    path: "{{ verify_monitoring_deploy_dir }}/secrets/{{ item.name }}"
+  loop: "{{ verify_monitoring_example_secret_files }}"
   loop_control:
-    label: "{{ item }}"
+    label: "{{ item.name }}"
+  register: verify_monitoring_secret_file_stats
 
 - name: Read the declared monitoring secret files under secrets/
   ansible.builtin.slurp:
@@ -171,22 +171,23 @@
   ansible.builtin.assert:
     that:
       - verify_monitoring_example_secret_files | length >= 5
-      - verify_monitoring_secret_stats.results[0].stat.exists
-      - verify_monitoring_secret_stats.results[0].stat.isdir
-      - verify_monitoring_secret_stats.results[0].stat.uid == 0
-      - verify_monitoring_secret_stats.results[0].stat.gid == 0
-      - verify_monitoring_secret_stats.results[0].stat.mode == '0700'
+      - verify_monitoring_secret_stats.stat.exists
+      - verify_monitoring_secret_stats.stat.isdir
+      - verify_monitoring_secret_stats.stat.uid == 0
+      - verify_monitoring_secret_stats.stat.gid == 0
+      - verify_monitoring_secret_stats.stat.mode == '0700'
       - >-
-        (verify_monitoring_secret_stats.results[1:]
-         | map(attribute='stat') | selectattr('exists') | map(attribute='isreg') | list | length)
+        (verify_monitoring_secret_file_stats.results
+         | map(attribute='stat') | selectattr('exists') | selectattr('isreg') | list | length)
         == (verify_monitoring_example_secret_files | length)
       - >-
-        verify_monitoring_secret_stats.results[1:]
+        verify_monitoring_secret_file_stats.results
         | map(attribute='stat') | selectattr('exists') | map(attribute='uid') | unique | list == [0]
     fail_msg: >-
       the compose_stacks role must render the monitoring stack's secrets/ folder as root:root 0700 and each
-      declared secret of compose_stacks_secret_files.monitoring as a root-owned regular file; found stat
-      {{ verify_monitoring_secret_stats.results | map(attribute='stat') | list }}
+      declared secret of compose_stacks_secret_files.monitoring as a root-owned regular file; found folder stat
+      {{ verify_monitoring_secret_stats.stat | default({}) }} and secret file stats
+      {{ verify_monitoring_secret_file_stats.results | map(attribute='stat') | list }}
 
 - name: The declared monitoring secret files hold their declared content and mode
   ansible.builtin.assert:
@@ -205,7 +206,7 @@
       {{ (item.1.content | default('')) | b64decode | length }} bytes (expected
       {{ item.2.content | length }})
   loop: >-
-    {{ verify_monitoring_secret_stats.results[1:]
+    {{ verify_monitoring_secret_file_stats.results
        | zip(verify_monitoring_secret_slurps.results, verify_monitoring_example_secret_files) | list }}
   loop_control:
     label: "{{ item.2.name }}"

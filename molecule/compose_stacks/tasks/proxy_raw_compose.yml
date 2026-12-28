@@ -48,7 +48,7 @@
     check_compose_static_text: "{{ item.value }}"
     check_compose_static_allowed_privileged: >-
       {{ ['homeassistant', 'esphome']
-         if item.key is search('/stacks/home_automation/compose\\.yaml$') else [] }}
+         if item.key is search('/stacks/home_automation/compose\.yaml$') else [] }}
     check_compose_static_violations_base: "{{ verify_all_stack_static_compose_accumulated }}"
 
 - name: Collect the static Compose violations across every stack

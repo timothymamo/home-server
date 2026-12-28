@@ -83,6 +83,13 @@
               extends:
                 file: x.yaml
                 service: base
+      - name: privileged-service
+        expected: privileged
+        text: |
+          services:
+            fixture:
+              image: example.com/fixture:1.0
+              privileged: true
 
 - name: Run the static Compose check on the fixture strings
   ansible.builtin.include_tasks: tasks/compose_static_fixture_case.yml
@@ -190,6 +197,20 @@
 - name: Define the secret-reference matcher fixtures
   ansible.builtin.set_fact:
     verify_secret_reference_fixtures:
+      - name: plain-brace-secret
+        expected_variable: DUCKDNS_TOKEN
+        text: |
+          services:
+            fixture:
+              command:
+                - echo ${DUCKDNS_TOKEN}
+      - name: plain-dollar-secret
+        expected_variable: DUCKDNS_TOKEN
+        text: |
+          services:
+            fixture:
+              command:
+                - echo $DUCKDNS_TOKEN
       - name: secret-outer-nested-greeting
         expected_variable: DUCKDNS_TOKEN
         text: |
@@ -204,6 +225,20 @@
             fixture:
               labels:
                 - fixture.label=${GREETING:-${DUCKDNS_TOKEN}}
+      - name: greeting-only
+        expected_variable: ''
+        text: |
+          services:
+            fixture:
+              command:
+                - echo ${GREETING}
+      - name: escaped-literal-dollar-secret-name
+        expected_variable: ''
+        text: |
+          services:
+            fixture:
+              command:
+                - echo $${DUCKDNS_TOKEN}
 
 - name: Run the secret-reference check on the fixture strings
   ansible.builtin.include_tasks: tasks/secret_reference_fixture_case.yml

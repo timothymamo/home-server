@@ -1,0 +1,32 @@
+---
+# One fixture case for the reusable .sock literal check: run the check on the case's YAML string and assert it
+# flags the .sock path when one is expected, or flags nothing for a clean fixture, so the check is non-vacuous.
+- name: Run the .sock literal check on the fixture Compose string
+  ansible.builtin.include_tasks: tasks/check_compose_socket_literals.yml
+  vars:
+    check_compose_socket_literals_label: "{{ compose_socket_literal_fixture.name }}"
+    check_compose_socket_literals_text: "{{ compose_socket_literal_fixture.text }}"
+
+- name: The .sock literal check flags a fixture's .sock path literal
+  ansible.builtin.assert:
+    that:
+      - check_compose_socket_literals_violations | default([]) | length > 0
+      - >-
+        (check_compose_socket_literals_violations | join(' '))
+        is search(compose_socket_literal_fixture.expected)
+      - "'was not found' not in (check_compose_socket_literals_violations | join(' '))"
+    fail_msg: >-
+      the .sock literal check must flag {{ compose_socket_literal_fixture.expected }} in the fixture string
+      {{ compose_socket_literal_fixture.name }}; found violations
+      {{ check_compose_socket_literals_violations | default([]) }}
+  when: compose_socket_literal_fixture.expected | default('') | length > 0
+
+- name: The .sock literal check accepts a fixture with no .sock path literal
+  ansible.builtin.assert:
+    that:
+      - check_compose_socket_literals_violations | default([]) | length == 0
+    fail_msg: >-
+      the .sock literal check must not flag any violation in the fixture string
+      {{ compose_socket_literal_fixture.name }} (it holds no .sock literal); found violations
+      {{ check_compose_socket_literals_violations | default([]) }}
+  when: compose_socket_literal_fixture.expected | default('') | length == 0

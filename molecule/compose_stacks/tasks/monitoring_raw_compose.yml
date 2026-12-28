@@ -274,24 +274,37 @@
       {%- set _ = out.update({var: found | unique | sort}) -%}
       {%- endfor -%}
       {{ out }}
-    verify_monitoring_raw_sock_literal_violations: >-
-      {%- set bad = [] -%}
-      {%- macro scan(node, bad) -%}
-      {%- if node is mapping -%}
-      {%- for key, value in node.items() -%}
-      {%- set _ = scan(key, bad) -%}
-      {%- set _ = scan(value, bad) -%}
-      {%- endfor -%}
-      {%- elif node is sequence and node is not string -%}
-      {%- for item in node -%}
-      {%- set _ = scan(item, bad) -%}
-      {%- endfor -%}
-      {%- elif node is string and '.sock' in node -%}
-      {%- set _ = bad.append(node) -%}
-      {%- endif -%}
-      {%- endmacro -%}
-      {%- set _ = scan(verify_monitoring_raw, bad) -%}
-      {{ bad | unique | list }}
+
+- name: Define the .sock literal fixtures
+  ansible.builtin.set_fact:
+    verify_monitoring_socket_literal_fixtures:
+      - name: socket-literal-in-volume
+        expected: /var/run/docker.sock
+        text: |
+          services:
+            fixture:
+              volumes:
+                - /var/run/docker.sock:/run/socket
+      - name: socket-through-variable
+        expected: ''
+        text: |
+          services:
+            fixture:
+              volumes:
+                - ${DOCKER_SOCKET}:/run/socket:ro
+
+- name: Run the .sock literal check on the fixture strings
+  ansible.builtin.include_tasks: tasks/compose_socket_literal_fixture_case.yml
+  loop: "{{ verify_monitoring_socket_literal_fixtures }}"
+  loop_control:
+    loop_var: compose_socket_literal_fixture
+    label: "{{ compose_socket_literal_fixture.name }}"
+
+- name: Check the monitoring raw compose.yaml for a literal .sock path
+  ansible.builtin.include_tasks: tasks/check_compose_socket_literals.yml
+  vars:
+    check_compose_socket_literals_label: "{{ verify_monitoring_source_dir }}/compose.yaml"
+    check_compose_socket_literals_text: "{{ verify_monitoring_raw_text }}"
 
 - name: Every monitoring volume source is appdata, relative or a read-only allowlist path with the right owner
   ansible.builtin.assert:
@@ -303,14 +316,14 @@
          '${HOME_SERVER_STATE_DIR}']
         | map('extract', verify_monitoring_raw_allowlist_services) | list
         == [['telegraf'], ['telegraf'], ['telegraf'], ['telegraf'], ['telegraf']]
-      - verify_monitoring_raw_sock_literal_violations | length == 0
+      - check_compose_socket_literals_violations | default([]) | length == 0
     fail_msg: >-
       the monitoring compose.yaml must mount only ${APPDATA}/<path>, a ./relative stack file, or the read-only
       allowlist variables ${HOST_PROC}, ${HOST_SYS}, ${HOST_OS_RELEASE}, ${HOST_ROOTFS},
       ${HOME_SERVER_STATE_DIR} (telegraf only) and ${DOCKER_SOCKET} (socket-proxy only), with no .sock literal
       in the file; problems {{ verify_monitoring_raw_volume_violations }}, allowlist services
       {{ verify_monitoring_raw_allowlist_services }}, .sock literals
-      {{ verify_monitoring_raw_sock_literal_violations }}
+      {{ check_compose_socket_literals_violations | default([]) }}
 
 - name: The monitoring raw compose.yaml gives telegraf DOCKER_HOST=${SOCKET_PROXY_HOST} and no literal value
   ansible.builtin.assert:
@@ -431,7 +444,24 @@
             if block.name == 'outputs.influxdb_v2' -%}
       {%- for line in block.body.splitlines() -%}
       {%- if line is search('^\\s*(token|token_file)\\s*=') -%}
-      {%- set _ = found.append(line.split('=', 1)[1] | trim) -%}
+      {%- for token_value in line | regex_findall(
+            '^\\s*(?:token|token_file)\\s*=\\s*[\\x22\\x27]([^\\x22\\x27]*)[\\x22\\x27]') -%}
+      {%- set _ = found.append(token_value) -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ found }}
+    verify_monitoring_telegraf_docker_secretstore_ids: >-
+      {%- set found = [] -%}
+      {%- for block in verify_monitoring_telegraf_blocks
+            if block.name == 'secretstores.docker' -%}
+      {%- for line in block.body.splitlines() -%}
+      {%- if line is search('^\\s*id\\s*=') -%}
+      {%- for store_id in line | regex_findall(
+            '^\\s*id\\s*=\\s*[\\x22\\x27]([^\\x22\\x27]*)[\\x22\\x27]') -%}
+      {%- set _ = found.append(store_id) -%}
+      {%- endfor -%}
       {%- endif -%}
       {%- endfor -%}
       {%- endfor -%}
@@ -472,9 +502,7 @@
         verify_monitoring_telegraf_docker_endpoints
         | reject('search', 'DOCKER_HOST') | list | length == 0
       - verify_monitoring_telegraf_output_tokens | length > 0
-      - >-
-        verify_monitoring_telegraf_output_tokens
-        | reject('search', '\\$|/run/secrets') | list | length == 0
+      - verify_monitoring_telegraf_token_source_violations | length == 0
       - verify_monitoring_telegraf_token_literal_violations | length == 0
     fail_msg: >-
       stacks/monitoring/telegraf/telegraf.conf must send to exactly ["http://influxdb:8086"]
@@ -482,10 +510,26 @@
       /var/lib/home-server/last-full-success (found {{ verify_monitoring_telegraf_filestat_count }}), an
       inputs.docker input whose endpoint is absent or ${DOCKER_HOST} (never unix://; endpoints
       {{ verify_monitoring_telegraf_docker_endpoints }}, whole file has unix://
-      {{ 'unix://' in verify_monitoring_telegraf_text }}), and a token read from an env var or file, never a
-      literal (tokens {{ verify_monitoring_telegraf_output_tokens }}, literal secret values
+      {{ 'unix://' in verify_monitoring_telegraf_text }}), and a token read from an env var, a /run/secrets
+      file or a Docker secret store declared by [[secretstores.docker]] with that id, never a literal
+      (tokens {{ verify_monitoring_telegraf_output_tokens }}, secret stores
+      {{ verify_monitoring_telegraf_docker_secretstore_ids }}, invalid token sources
+      {{ verify_monitoring_telegraf_token_source_violations }}, literal secret values
       {{ verify_monitoring_telegraf_token_literal_violations }})
   vars:
+    verify_monitoring_telegraf_token_source_violations: >-
+      {%- set bad = [] -%}
+      {%- for token in verify_monitoring_telegraf_output_tokens -%}
+      {%- set docker_secret_store = token is match('^@\\{[^}:]+:[^}]+\\}$')
+            and (token[2:].split(':', 1)[0]
+                 in verify_monitoring_telegraf_docker_secretstore_ids) -%}
+      {%- if not (token is search('^\\$')
+            or token is search('^/run/secrets')
+            or docker_secret_store) -%}
+      {%- set _ = bad.append(token) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
     verify_monitoring_telegraf_token_literal_violations: >-
       {%- set bad = [] -%}
       {%- for secret in verify_monitoring_example_secret_files -%}
@@ -568,24 +612,24 @@
       {{ found }}
     verify_monitoring_grafana_alert_rules: >-
       {%- set rules = [] -%}
-      {%- macro collect_rules(node, rules) -%}
+      {%- for entry in verify_monitoring_grafana_alert_docs -%}
+      {%- set pending = [entry.doc] -%}
+      {%- for node in pending -%}
       {%- if node is mapping -%}
       {%- if 'noDataState' in node.keys()
             or ('condition' in node.keys() and 'data' in node.keys()) -%}
       {%- set _ = rules.append(node) -%}
       {%- else -%}
       {%- for value in node.values() -%}
-      {%- set _ = collect_rules(value, rules) -%}
+      {%- set _ = pending.append(value) -%}
       {%- endfor -%}
       {%- endif -%}
       {%- elif node is sequence and node is not string -%}
       {%- for item in node -%}
-      {%- set _ = collect_rules(item, rules) -%}
+      {%- set _ = pending.append(item) -%}
       {%- endfor -%}
       {%- endif -%}
-      {%- endmacro -%}
-      {%- for entry in verify_monitoring_grafana_alert_docs -%}
-      {%- set _ = collect_rules(entry.doc, rules) -%}
+      {%- endfor -%}
       {%- endfor -%}
       {{ rules }}
 
@@ -593,26 +637,26 @@
   ansible.builtin.set_fact:
     verify_monitoring_grafana_ds_details: >-
       {%- set out = [] -%}
-      {%- macro collect_tokens(node, tokens) -%}
+      {%- for ds in verify_monitoring_grafana_datasources
+            if (ds.get('type', '') | string) == 'influxdb' -%}
+      {%- set tokens = [] -%}
+      {%- set pending = [ds] -%}
+      {%- for node in pending -%}
       {%- if node is mapping -%}
       {%- for key, value in node.items() -%}
       {%- if (key | string) == 'token' and value is not mapping
             and (value is not sequence or value is string) -%}
       {%- set _ = tokens.append(value | string) -%}
       {%- else -%}
-      {%- set _ = collect_tokens(value, tokens) -%}
+      {%- set _ = pending.append(value) -%}
       {%- endif -%}
       {%- endfor -%}
       {%- elif node is sequence and node is not string -%}
       {%- for item in node -%}
-      {%- set _ = collect_tokens(item, tokens) -%}
+      {%- set _ = pending.append(item) -%}
       {%- endfor -%}
       {%- endif -%}
-      {%- endmacro -%}
-      {%- for ds in verify_monitoring_grafana_datasources
-            if (ds.get('type', '') | string) == 'influxdb' -%}
-      {%- set tokens = [] -%}
-      {%- set _ = collect_tokens(ds, tokens) -%}
+      {%- endfor -%}
       {%- set _ = out.append({'name': ds.get('name', '') | string,
             'uid': ds.get('uid', '') | string, 'tokens': tokens}) -%}
       {%- endfor -%}
@@ -663,45 +707,45 @@
   ansible.builtin.set_fact:
     verify_monitoring_grafana_alert_details: >-
       {%- set out = [] -%}
-      {%- macro collect_numbers(node, values) -%}
-      {%- if node is mapping -%}
-      {%- for key, value in node.items() -%}
-      {%- set _ = collect_numbers(value, values) -%}
-      {%- endfor -%}
-      {%- elif node is sequence and node is not string -%}
-      {%- for item in node -%}
-      {%- set _ = collect_numbers(item, values) -%}
-      {%- endfor -%}
-      {%- elif node is number -%}
-      {%- set _ = values.append(node | float) -%}
-      {%- elif node is string and node is match('^[0-9]+(\\.[0-9]+)?$') -%}
-      {%- set _ = values.append(node | float) -%}
-      {%- endif -%}
-      {%- endmacro -%}
-      {%- macro collect_uids(node, values) -%}
-      {%- if node is mapping -%}
-      {%- for key, value in node.items() -%}
-      {%- if (key | string) == 'datasourceUid' and value is string -%}
-      {%- set _ = values.append(value) -%}
-      {%- endif -%}
-      {%- if (key | string) == 'datasource' and value is mapping
-            and value.get('uid') is string -%}
-      {%- set _ = values.append(value.get('uid')) -%}
-      {%- endif -%}
-      {%- set _ = collect_uids(value, values) -%}
-      {%- endfor -%}
-      {%- elif node is sequence and node is not string -%}
-      {%- for item in node -%}
-      {%- set _ = collect_uids(item, values) -%}
-      {%- endfor -%}
-      {%- endif -%}
-      {%- endmacro -%}
       {%- for rule in verify_monitoring_grafana_alert_rules -%}
       {%- set serialized = rule | to_json -%}
       {%- set nums = [] -%}
-      {%- set _ = collect_numbers(rule, nums) -%}
+      {%- set pending = [rule] -%}
+      {%- for node in pending -%}
+      {%- if node is mapping -%}
+      {%- for key, value in node.items() -%}
+      {%- set _ = pending.append(value) -%}
+      {%- endfor -%}
+      {%- elif node is sequence and node is not string -%}
+      {%- for item in node -%}
+      {%- set _ = pending.append(item) -%}
+      {%- endfor -%}
+      {%- elif node is number -%}
+      {%- set _ = nums.append(node | float) -%}
+      {%- elif node is string and node is match('^[0-9]+(\\.[0-9]+)?$') -%}
+      {%- set _ = nums.append(node | float) -%}
+      {%- endif -%}
+      {%- endfor -%}
       {%- set uids = [] -%}
-      {%- set _ = collect_uids(rule, uids) -%}
+      {%- set pending = [rule] -%}
+      {%- for node in pending -%}
+      {%- if node is mapping -%}
+      {%- for key, value in node.items() -%}
+      {%- if (key | string) == 'datasourceUid' and value is string -%}
+      {%- set _ = uids.append(value) -%}
+      {%- endif -%}
+      {%- if (key | string) == 'datasource' and value is mapping
+            and value.get('uid') is string -%}
+      {%- set _ = uids.append(value.get('uid')) -%}
+      {%- endif -%}
+      {%- set _ = pending.append(value) -%}
+      {%- endfor -%}
+      {%- elif node is sequence and node is not string -%}
+      {%- for item in node -%}
+      {%- set _ = pending.append(item) -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- endfor -%}
       {%- set threshold_ok = namespace(value=false) -%}
       {%- for n in nums -%}
       {%- if n >= 90000 and n <= 97200 -%}

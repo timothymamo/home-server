@@ -240,6 +240,35 @@
           - group
         forbidden_values:
           - changeme-secret-group-value-10
+      - name: secret-file-groups-zero
+        env:
+          GREETING: hello-example
+        secret_file_groups:
+          hello: [0]
+        expect_patterns:
+          - hello
+          - compose_stacks_secret_file_groups
+        forbidden_values: []
+      - name: secret-file-groups-appdata-gid
+        env:
+          GREETING: hello-example
+        secret_file_groups:
+          hello: [2001]
+        expect_patterns:
+          - hello
+          - compose_stacks_secret_file_groups
+        forbidden_values:
+          - "2001"
+      - name: secret-file-groups-not-a-number
+        env:
+          GREETING: hello-example
+        secret_file_groups:
+          hello: [changeme-not-a-gid]
+        expect_patterns:
+          - hello
+          - compose_stacks_secret_file_groups
+        forbidden_values:
+          - changeme-not-a-gid
       - name: deploy-without-media-net-subnet
         env:
           GREETING: hello-example

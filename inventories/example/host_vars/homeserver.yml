@@ -178,9 +178,10 @@ compose_stacks_env:
   # SOCKET_PROXY_HOST, which keep these values on the host, and TELEGRAF_UID and TELEGRAF_GID, Telegraf's own ids
   # (no account of the host's): 65530 is inside the range Debian reserves (65000 to 65533), which it allocates to
   # no account, and above systemd's dynamic range (which ends at 65519), so no system, regular or dynamic user or
-  # group, nor the service account (2000), the appdata group (2001) or the admin user, holds it. The role refuses
-  # either if it is not a number, is 0, PUID, PGID, the appdata gid or the docker group's gid, or an account or
-  # group of the host holds it.
+  # group, nor the service account (2000), the appdata group (2001) or the admin user, holds it. Both are
+  # required. The role refuses the uid unless it is a decimal number from 1 to 65533, not PUID and held by no
+  # account of the host, and the gid unless it is a decimal number from 1 to 65533, not PGID, the appdata gid or
+  # the docker group's gid, and held by no group of the host.
   monitoring:
     # A literal, not "{{ packages_timezone }}", for the proxy stack's reason above. Keep it the same as
     # packages_timezone.

@@ -355,7 +355,7 @@ services:
   # Host network, as today (D14(a)): its own port, 32400, is reached at home and over the VPN, and Traefik
   # reaches it through the host gateway. Transcoding scratch space is the allowlist's one writable folder.
   plex:
-    image: linuxserver/plex:1.43.6@sha256:67a0607a3f48c68bc88d6be7973b23cda4ee83abea72b62e9a234c9e14d6b0df
+    image: linuxserver/plex:1.43.6@sha256:61b02a5581f539c418fd3aea890852ca35609ca8f47dba84283586cc168a1292
     container_name: plex
     hostname: plex
     network_mode: host

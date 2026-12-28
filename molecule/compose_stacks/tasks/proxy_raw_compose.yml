@@ -31,6 +31,31 @@
       {%- endfor -%}
       {{ files }}
 
+- name: Find any service in any stack's Compose file that is privileged
+  ansible.builtin.set_fact:
+    verify_all_stack_privileged_services: >-
+      {%- set found = [] -%}
+      {%- for path, content in verify_proxy_all_compose_raw.items() -%}
+      {%- set parsed = content | from_yaml -%}
+      {%- set services = parsed.get('services', {}) if parsed is mapping else {} -%}
+      {%- for svc_name, svc in services.items() if svc is mapping -%}
+      {%- if (svc.get('privileged', false) | string | lower) == 'true' -%}
+      {%- set _ = found.append(path ~ ' (' ~ svc_name ~ ')') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ found }}
+
+- name: No service in any stack's Compose file is privileged
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_all_compose_paths | length > 0
+      - verify_all_stack_privileged_services | length == 0
+    fail_msg: >-
+      no service in any stacks/*/compose.yaml may set privileged: true (D14(a) keeps only the listed host
+      networking and capabilities as accepted debt); privileged services found:
+      {{ verify_all_stack_privileged_services }}
+
 # The check over every stack's Compose file: each traefik.http.routers.<name> has exactly one
 # traefik.http.routers.<name>.entrypoints label, whose value is web or websecure.
 - name: Check every router label in every stack for exactly one entrypoint

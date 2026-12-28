@@ -147,11 +147,26 @@
       {%- endfor -%}
       {{ files }}
 
-- name: Combine the fail2ban files and list their sections
+- name: Strip comment lines from the fail2ban files
+  ansible.builtin.set_fact:
+    verify_proxy_fail2ban_uncommented: >-
+      {%- set out = {} -%}
+      {%- for path, content in verify_proxy_fail2ban_files.items() -%}
+      {%- set kept = [] -%}
+      {%- for line in content.splitlines() -%}
+      {%- if line is not match('^\\s*[#;]') -%}
+      {%- set _ = kept.append(line) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set _ = out.update({path: kept | join('\n')}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: Combine the uncommented fail2ban files and list their sections
   ansible.builtin.set_fact:
     verify_proxy_fail2ban_combined: >-
       {%- set parts = [] -%}
-      {%- for path, content in verify_proxy_fail2ban_files.items() -%}
+      {%- for path, content in verify_proxy_fail2ban_uncommented.items() -%}
       {%- set _ = parts.append(content) -%}
       {%- endfor -%}
       {%- set combined = parts | join('\n') -%}
@@ -159,7 +174,7 @@
     verify_proxy_fail2ban_sections: >-
       {%- set sections = [] -%}
       {%- set ignored = ['Definition', 'INCLUDES', 'Init', 'DEFAULT', 'Description'] -%}
-      {%- for path, content in verify_proxy_fail2ban_files.items() -%}
+      {%- for path, content in verify_proxy_fail2ban_uncommented.items() -%}
       {%- for section in content | regex_findall('(?m)^\\s*\\[([A-Za-z0-9_.-]+)\\]\\s*$') -%}
       {%- if section not in ignored and section not in sections -%}
       {%- set _ = sections.append(section) -%}
@@ -201,3 +216,74 @@
       {{ verify_proxy_fail2ban_files.values() | select('search', '(?im)^\\s*failregex\\s*=') | list | length }},
       DOCKER-USER/forward {{ verify_proxy_fail2ban_combined is search('(?i)DOCKER-USER|forward') }}, input
       {{ verify_proxy_fail2ban_combined is search('(?i)\\binput\\b') }}
+
+- name: Parse each fail2ban jail's effective settings from the uncommented files
+  ansible.builtin.set_fact:
+    verify_proxy_fail2ban_jails: >-
+      {%- set sections = {} -%}
+      {%- for path, content in verify_proxy_fail2ban_uncommented.items() -%}
+      {%- if '/jail.d/' in path -%}
+      {%- set current = namespace(name='') -%}
+      {%- for line in content.splitlines() -%}
+      {%- set stripped = line | trim -%}
+      {%- if stripped is match('^\\[[^]]+\\]$') -%}
+      {%- set current.name = stripped[1:-1] -%}
+      {%- if current.name not in sections -%}
+      {%- set _ = sections.update({current.name: {}}) -%}
+      {%- endif -%}
+      {%- elif '=' in stripped and current.name != '' -%}
+      {%- set key = stripped.split('=', 1)[0] | trim | lower -%}
+      {%- set value = stripped.split('=', 1)[1] | trim -%}
+      {%- set _ = sections[current.name].update({key: value}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set defaults = sections.get('DEFAULT', {}) -%}
+      {%- set jails = {} -%}
+      {%- for sname, svals in sections.items() -%}
+      {%- if sname != 'DEFAULT' -%}
+      {%- set effective = defaults.copy() -%}
+      {%- set _ = effective.update(svals) -%}
+      {%- set _ = jails.update({sname: effective}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ jails }}
+    verify_proxy_fail2ban_action_text: >-
+      {%- set texts = [] -%}
+      {%- for path, content in verify_proxy_fail2ban_uncommented.items() -%}
+      {%- if '/action.d/' in path -%}
+      {%- set _ = texts.append(content) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ texts | join('\n') }}
+
+- name: The fail2ban jails set banaction, chain and port and the action acts in DOCKER-USER for the original port
+  ansible.builtin.assert:
+    that:
+      - "'sshd' in verify_proxy_fail2ban_jails"
+      - >-
+        verify_proxy_fail2ban_jails.get('sshd', {}).get('banaction', '') == 'iptables-multiport'
+      - verify_proxy_fail2ban_jails.get('sshd', {}).get('chain', '') == 'INPUT'
+      - verify_proxy_fail2ban_jails.get('sshd', {}).get('port', '') == 'ssh'
+      - >-
+        verify_proxy_fail2ban_jails.get('traefik-auth', {}).get('banaction', '') == 'docker-user'
+      - verify_proxy_fail2ban_jails.get('traefik-auth', {}).get('port', '') == '80,443'
+      - >-
+        (verify_proxy_fail2ban_jails.get('traefik-auth', {}).get('chain', '') | upper) != 'INPUT'
+      - >-
+        verify_proxy_fail2ban_jails.get('traefik-botsearch', {}).get('banaction', '') == 'docker-user'
+      - verify_proxy_fail2ban_jails.get('traefik-botsearch', {}).get('port', '') == '80,443'
+      - >-
+        (verify_proxy_fail2ban_jails.get('traefik-botsearch', {}).get('chain', '') | upper) != 'INPUT'
+      - >-
+        verify_proxy_fail2ban_action_text is search('DOCKER-USER')
+      - >-
+        verify_proxy_fail2ban_action_text is search('--ctorigdstport')
+    fail_msg: >-
+      the uncommented fail2ban files must configure sshd on the INPUT chain with the default iptables-multiport
+      banaction on port ssh, and both Traefik jails with banaction docker-user on ports 80,443 and not on
+      INPUT; the docker-user action must act in DOCKER-USER and match --ctorigdstport. Parsed jails
+      {{ verify_proxy_fail2ban_jails }}, action has DOCKER-USER
+      {{ verify_proxy_fail2ban_action_text is search('DOCKER-USER') }}, --ctorigdstport
+      {{ verify_proxy_fail2ban_action_text is search('--ctorigdstport') }}

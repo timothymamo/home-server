@@ -17,10 +17,13 @@
       ansible.builtin.include_role:
         name: compose_stacks
 
-# The proxy instance deploys the repository's stacks/proxy folder with the example inventory's values loaded
-# straight from inventories/example/host_vars/homeserver.yml (not copied into the scenario), as the host's
-# playbook passes them. compose_stacks_deploy stays false: no Docker daemon runs in the container.
-- name: Converge the proxy instance with the proxy stack and the example inventory's values
+# The proxy instance deploys the repository's stacks/proxy and stacks/home_automation folders with the example
+# inventory's values loaded straight from inventories/example/host_vars/homeserver.yml (not copied into the
+# scenario), as the host's playbook passes them. The proxy stack is enabled before home_automation, the design's
+# deployment order (proxy, monitoring, media, home automation); the role processes compose_stacks_enabled in
+# its given order (roles/compose_stacks/defaults/main.yml), which the assertion below pins. compose_stacks_deploy
+# stays false: no Docker daemon runs in the container.
+- name: Converge the proxy instance with the proxy and home_automation stacks and the example inventory's values
   hosts: compose_proxy
   gather_facts: false
   vars:
@@ -35,18 +38,31 @@
       ansible.builtin.include_role:
         name: docker
 
-    - name: Apply the compose_stacks role with the proxy stack enabled
+    - name: Apply the compose_stacks role with the proxy and home_automation stacks enabled
       ansible.builtin.include_role:
         name: compose_stacks
       vars:
         compose_stacks_enabled:
           - proxy
+          - home_automation
         compose_stacks_absent: []
         compose_stacks_deploy: false
         compose_stacks_service_name: "{{ users_service_name }}"
         compose_stacks_service_uid: "{{ users_service_uid }}"
         compose_stacks_service_gid: "{{ users_service_gid }}"
         compose_stacks_appdata_gid: "{{ users_appdata_gid }}"
+
+    - name: The compose_stacks role processes the enabled stacks in the order proxy, then home_automation
+      ansible.builtin.assert:
+        that:
+          - >-
+            (compose_stacks_copied | default({'results': []})).results
+            | map(attribute='compose_stacks_stack') | list == ['proxy', 'home_automation']
+        fail_msg: >-
+          the compose_stacks role must process compose_stacks_enabled in order: proxy, then home_automation
+          (ADR 0011, PRD #14); it processed
+          {{ (compose_stacks_copied | default({'results': []})).results
+             | map(attribute='compose_stacks_stack') | list }}
 
 # The symlink instance starts with PLEX_TRANSCODE_DIR a symlink and a marker inside its target: the role must
 # fail and leave the symlink, its target and every path it would otherwise create unchanged. The failure is

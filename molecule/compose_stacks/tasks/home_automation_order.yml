@@ -1,0 +1,40 @@
+---
+# Deploy order of the home_automation stack (PRD #14): the design's order is proxy, monitoring, media, home
+# automation, carried by the ordered list compose_stacks_enabled (docs/design/compose-stacks.md, ADR 0011). The
+# role does not sort the list; it processes it in order. The converge play pins the order the role processed
+# proxy and home_automation in, and this check pins that the deploy task brings the enabled stacks up in
+# compose_stacks_enabled order (the task cannot run where no Docker daemon exists).
+- name: Read the compose_stacks deploy tasks from the controller
+  ansible.builtin.set_fact:
+    verify_home_automation_deploy_tasks: >-
+      {{ lookup('ansible.builtin.file',
+               verify_home_automation_repo_root ~ '/roles/compose_stacks/tasks/deploy.yml') | from_yaml }}
+
+- name: Find the bring-up task's loop and any sort in deploy.yml
+  ansible.builtin.set_fact:
+    verify_home_automation_bring_up_loops: >-
+      {%- set loops = [] -%}
+      {%- for task in (verify_home_automation_deploy_tasks
+            if verify_home_automation_deploy_tasks is sequence else []) -%}
+      {%- if task is mapping and 'community.docker.docker_compose_v2' in task.keys() -%}
+      {%- set mod = task.get('community.docker.docker_compose_v2', {}) -%}
+      {%- if mod is mapping and (mod.get('state', '') | string) == 'present' -%}
+      {%- set _ = loops.append(task.get('loop', '') | string) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ loops }}
+
+- name: The compose_stacks deploy task brings the enabled stacks up in compose_stacks_enabled order
+  ansible.builtin.assert:
+    that:
+      - verify_home_automation_bring_up_loops | length == 1
+      - >-
+        (verify_home_automation_bring_up_loops[0] | regex_replace('\\s+', '') | string)
+        is match('^\\{\\{compose_stacks_enabled\\}\\}$')
+      - >-
+        (verify_home_automation_bring_up_loops[0] | lower) is not search('sort|reverse')
+    fail_msg: >-
+      the compose_stacks deploy task bringing each enabled stack up must loop over compose_stacks_enabled in
+      its given order (the design's order proxy, monitoring, media, home automation: ADR 0011), never sorted or
+      reversed; found bring-up loops {{ verify_home_automation_bring_up_loops }}

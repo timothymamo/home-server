@@ -1,0 +1,21 @@
+---
+# One fixture case for the telegraf.conf docker_label_include check: run it on the fixture's [[inputs.docker]]
+# block bodies and assert it returns exactly the active-line labels expected; a setting that exists only as a
+# comment yields none, so the exact-label assertion that reads the real file would flag it.
+- name: Run the docker_label_include check on the fixture Docker input bodies
+  ansible.builtin.include_tasks: tasks/check_monitoring_telegraf_docker_label_include.yml
+  vars:
+    check_monitoring_telegraf_docker_bodies: "{{ monitoring_docker_label_include_fixture.bodies }}"
+
+- name: The docker_label_include check matches active lines inside the Docker input block only
+  ansible.builtin.assert:
+    that:
+      - >-
+        check_monitoring_telegraf_docker_label_includes
+        == monitoring_docker_label_include_fixture.expected
+    fail_msg: >-
+      the telegraf.conf docker_label_include check must read docker_label_include from active lines inside the
+      [[inputs.docker]] block only, never from a comment: the fixture
+      {{ monitoring_docker_label_include_fixture.name }} must yield
+      {{ monitoring_docker_label_include_fixture.expected }}; found
+      {{ check_monitoring_telegraf_docker_label_includes }}

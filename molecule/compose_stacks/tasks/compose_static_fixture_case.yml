@@ -1,0 +1,22 @@
+---
+# One fixture case for the reusable static Compose check: run it on the case's YAML string and assert it flags
+# the file inclusion (a top-level include: or a service extends: with a file:), so the check itself is tested.
+- name: Run the static Compose check on the fixture string
+  ansible.builtin.include_tasks: tasks/check_compose_static.yml
+  vars:
+    check_compose_static_label: "{{ compose_static_fixture.name }}"
+    check_compose_static_text: "{{ compose_static_fixture.text }}"
+    check_compose_static_allowed_privileged: []
+    check_compose_static_violations_base: []
+
+- name: The static Compose check flags the fixture's file inclusion
+  ansible.builtin.assert:
+    that:
+      - check_compose_static_violations | default([]) | length > 0
+      - >-
+        (check_compose_static_violations | join(' '))
+        is search(compose_static_fixture.expected)
+      - "'was not found' not in (check_compose_static_violations | join(' '))"
+    fail_msg: >-
+      the static Compose check must flag {{ compose_static_fixture.expected }} in the fixture string
+      {{ compose_static_fixture.name }}; found violations {{ check_compose_static_violations | default([]) }}

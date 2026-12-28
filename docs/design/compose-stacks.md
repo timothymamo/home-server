@@ -52,7 +52,9 @@ Rules that follow from splitting one Compose file into four projects:
   environment, which `docker inspect` (and so anything that can read the Docker API) shows. Where an image
   reads a secret from a file (Compose `secrets:`, or a `*_FILE` variable), the stack uses that, with the
   file rendered by `compose_stacks` into the stack's `secrets/` folder (root, `0700`), as
-  `secrets/<name>` (owner root, group root or the service account's), readable only by root and the
+  `secrets/<name>` (owner root, group root, the service account's or, for a service with a dedicated
+  uid:gid of its own such as Telegraf, a gid its stack lists in `compose_stacks_secret_file_groups`),
+  readable only by root and the
   service's own uid, and referenced as `./secrets/<name>`; each stack's PRD lists which of its secrets can be
   files. The role removes every other file in `secrets/` (a secret dropped from `compose_stacks_secret_files`
   or renamed leaves nothing behind), and refuses a stack whose source folder in the repository holds a
@@ -81,8 +83,8 @@ here in the same PR. Device paths under `devices:` are variables in the same way
 | `HOST_PROC` | `/proc` | monitoring: `telegraf` | read-only | Host CPU, memory, network and process metrics (`HOST_PROC` in Telegraf) |
 | `HOST_SYS` | `/sys` | monitoring: `telegraf` | read-only | Host hardware and disk I/O metrics (`HOST_SYS` in Telegraf) |
 | `HOST_OS_RELEASE` | `/etc/os-release` | monitoring: `telegraf` | read-only | The host's OS in the metrics' tags |
-| `HOST_ROOTFS` | `/` | monitoring: `telegraf`, only if #12 shows the disk input needs it | read-only; uid 0 in the container would read root-only files (`age.key`, every `.env`), so Telegraf runs as a dedicated non-root uid:gid that no other service uses and that owns no host file, never `PUID` or the admin user's (#12) | Disk usage of the host's filesystems (`/hostfs` today); #12 prefers the narrower mounts above |
-| `LAST_SUCCESS_FILE` | `/var/lib/home-server/last-full-success` | monitoring: `telegraf` | read-only | The age of the last good full ansible-pull run (#28) |
+| `HOST_ROOTFS` | `/` | monitoring: `telegraf`, on `/hostfs` | read-only; uid 0 in the container would read root-only files (`age.key`, every `.env`), so Telegraf runs as a dedicated non-root uid:gid (`TELEGRAF_UID`:`TELEGRAF_GID`) that no other service uses and that owns no host file, never `PUID` or the admin user's (#12): it reads no root-only file | Disk usage of the host's filesystems: the disk input reads the host's mount table from `HOST_PROC` (`/proc/1/mountinfo`) and statfs's each filesystem through `/hostfs` (`HOST_MOUNT_PREFIX`); the narrower mounts above give a filesystem's usage only where they reach it, so #12 keeps it |
+| `HOME_SERVER_STATE_DIR` | `/var/lib/home-server` | monitoring: `telegraf` | read-only | The age of the last good full ansible-pull run (#28), from the stamp `last-full-success` inside it. The folder, not the file: the pull role replaces the stamp with `mv -f`, and a single-file bind mount keeps the old inode. The pull role makes the folder `0755` and the stamps `0644`; the checkout inside is root's, `0700`, so Telegraf's uid reads the stamps alone |
 | `HOST_MACHINE_ID` | `/etc/machine-id` | media: `notifiarr` | read-only (read-write today) | Notifiarr's stable client ID |
 | `TUN_DEVICE` | `/dev/net/tun` | media: `gluetun` (device) | device | The VPN tunnel |
 | `PLEX_TRANSCODE_DIR` | `/var/cache/home-server/plex-transcode` | media: `plex` | **read-write**, the one writable exception. `compose_stacks` creates it (parent `/var/cache/home-server` root, `0755`) owned by the media stack's `PUID`:`PGID`, mode `0700`, and fails if the path is a symlink; never under a sticky world-writable folder (`/tmp`, `/var/tmp`), where another local user could create it first. A `tmpfs` mount with no host path is the alternative #13 may choose | Scratch space for transcoding (`/tmp/transcoding` today); not appdata, not backed up |
@@ -144,7 +146,10 @@ Deployment: the role checks every variable (with `compose_stacks_deploy` on, the
 `compose_stacks_media_net_subnet` included, each pinned subnet a strict IPv4 CIDR naming its network's own
 address; each `.env` value on one line, no CR, LF, NUL, vertical tab, form feed, U+001C to U+001E, NEL, U+2028
 or U+2029; each
-secret file owned by root, its group root or the service account's; `DOCKER_SOCKET`, when set, exactly
+secret file owned by root, its group root, the service account's or one of its stack's
+`compose_stacks_secret_file_groups` (never `0`, the appdata group's, the docker group's or any gid a group of the
+host holds); `TELEGRAF_UID` and `TELEGRAF_GID` set together, and set by an enabled stack whose Compose file
+reads them, each a decimal number from 1 to 65533 that no account or group of the host holds; `DOCKER_SOCKET`, when set, exactly
 `/var/run/docker.sock`; no enabled stack's source folder holding a `secrets` entry), that `PLEX_TRANSCODE_DIR`
 and its parent are no symlink, that `compose_stacks_cache_dir`, when it exists, is owned by root and not
 world-writable, and that neither `compose_stacks_dir` nor an enabled stack's folder in it is a symlink (each

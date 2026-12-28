@@ -1,0 +1,58 @@
+# Grafana's alert rule on the full ansible-pull run's success stamp (PRD #12, #28): Telegraf's filestat input
+# reports /var/lib/home-server/last-full-success's modification_time, which only the daily full run's success
+# moves. The rule fires when the stamp is older than 26 hours (93600 seconds: the daily run plus slack for its
+# length and the timers' delays), and, with noDataState Alerting, when there is no such metric at all (the
+# stamp missing, Telegraf or InfluxDB down), so a failed full run stays visible after a later incremental run
+# succeeds. Where the alert is sent is Grafana's notification settings, in its restored database.
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: home-server
+    folder: home-server
+    interval: 5m
+    rules:
+      - uid: home-server-last-full-success
+        title: The full ansible-pull run has not succeeded for 26 hours
+        condition: C
+        data:
+          # The stamp's age in seconds, from its last reported modification_time (nanoseconds since the epoch).
+          - refId: A
+            relativeTimeRange:
+              from: 3600
+              to: 0
+            datasourceUid: influxdb-telegraf
+            model:
+              refId: A
+              query: |-
+                from(bucket: v.defaultBucket)
+                  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)
+                  |> filter(fn: (r) => r._measurement == "filestat" and r._field == "modification_time")
+                  |> filter(fn: (r) => r.file == "/var/lib/home-server/last-full-success")
+                  |> last()
+                  |> map(fn: (r) => ({r with _value: (int(v: now()) - r._value) / 1000000000}))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 93600
+        noDataState: Alerting
+        execErrState: Error
+        for: 0s
+        annotations:
+          summary: >-
+            /var/lib/home-server/last-full-success is older than 26 hours, or missing: the daily full ansible-pull
+            run has failed or not run (journalctl -u home-server-pull-full.service).

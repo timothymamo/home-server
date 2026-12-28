@@ -1,0 +1,19 @@
+# Grafana's InfluxDB datasource for Telegraf's bucket (PRD #12), provisioned at every start, with a fixed uid the
+# alert rule beside it (../alerting) names. Grafana reads the organisation and bucket from its environment and the
+# token from its secret file; neither is in this file. The restored Grafana database may hold the old setup's own
+# InfluxDB datasource, under another name: it is left as it is.
+apiVersion: 1
+
+datasources:
+  - name: InfluxDB (Telegraf)
+    uid: influxdb-telegraf
+    type: influxdb
+    access: proxy
+    url: http://influxdb:8086
+    jsonData:
+      version: Flux
+      organization: ${TELEGRAF_INFLUXDB_ORG}
+      defaultBucket: ${TELEGRAF_INFLUXDB_BUCKET}
+    secureJsonData:
+      token: '$__file{/run/secrets/grafana_influxdb_token}'
+    editable: false

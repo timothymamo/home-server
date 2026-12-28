@@ -1,0 +1,31 @@
+---
+# Reusable check over one Compose YAML text: no string key or value may hold a literal ".sock" path (a Docker
+# socket is mounted through ${DOCKER_SOCKET}, never written out). The walk is iterative over the parsed
+# document's keys and values, so it visits nested mappings and sequences without a recursive macro.
+#
+# Inputs:
+#   check_compose_socket_literals_label:  the path or fixture name shown in a violation
+#   check_compose_socket_literals_text:   the raw Compose YAML text
+# Outputs:
+#   check_compose_socket_literals_violations: strings naming each .sock literal found
+- name: Find .sock path literals in the Compose text
+  ansible.builtin.set_fact:
+    check_compose_socket_literals_violations: >-
+      {%- set label = check_compose_socket_literals_label | default('compose.yaml') -%}
+      {%- set bad = [] -%}
+      {%- set pending = [check_compose_socket_literals_text | from_yaml] -%}
+      {%- for node in pending -%}
+      {%- if node is mapping -%}
+      {%- for key, value in node.items() -%}
+      {%- set _ = pending.append(key) -%}
+      {%- set _ = pending.append(value) -%}
+      {%- endfor -%}
+      {%- elif node is sequence and node is not string -%}
+      {%- for item in node -%}
+      {%- set _ = pending.append(item) -%}
+      {%- endfor -%}
+      {%- elif node is string and '.sock' in node -%}
+      {%- set _ = bad.append(label ~ ' holds the .sock literal ' ~ node) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad | unique | list }}

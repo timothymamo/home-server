@@ -1,0 +1,33 @@
+---
+# One fixture case for the reusable home_automation host path check: run the check on the case's YAML string and
+# assert it flags the expected problem, or flags nothing for a clean fixture, so the check is non-vacuous.
+- name: Run the home_automation host path check on the fixture Compose string
+  ansible.builtin.include_tasks: tasks/check_home_automation_host_paths.yml
+  vars:
+    check_home_automation_host_paths_label: "{{ home_automation_host_path_fixture.name }}"
+    check_home_automation_host_paths_text: "{{ home_automation_host_path_fixture.text }}"
+
+- name: The home_automation host path check flags the fixture's violation
+  ansible.builtin.assert:
+    that:
+      - check_home_automation_host_paths_violations | default([]) | length > 0
+      - >-
+        (check_home_automation_host_paths_violations | join(' '))
+        is search(home_automation_host_path_fixture.expected)
+      - "'was not found' not in (check_home_automation_host_paths_violations | join(' '))"
+    fail_msg: >-
+      the home_automation host path check must flag {{ home_automation_host_path_fixture.expected }} in the
+      fixture string {{ home_automation_host_path_fixture.name }}; found violations
+      {{ check_home_automation_host_paths_violations | default([]) }}
+  when: home_automation_host_path_fixture.expected | default('') | length > 0
+
+- name: The home_automation host path check accepts a fixture with clean variable paths
+  ansible.builtin.assert:
+    that:
+      - check_home_automation_host_paths_violations | default([]) | length == 0
+    fail_msg: >-
+      the home_automation host path check must not flag any violation in the fixture string
+      {{ home_automation_host_path_fixture.name }} (it holds only ${VARIABLE} paths, a URL and the allowed
+      container-side targets); found violations
+      {{ check_home_automation_host_paths_violations | default([]) }}
+  when: home_automation_host_path_fixture.expected | default('') | length == 0

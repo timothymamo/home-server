@@ -143,6 +143,18 @@
           log-level warn (A14), no-new-privileges: true and live-restore: true; found
           {{ verify_docker_daemon_json_content | default('<missing>') }}
 
+    - name: /etc/docker/daemon.json sets Docker's default address pool to 172.16.0.0/12 with /24 networks
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_docker_daemon_json['default-address-pools'] | default([])
+            == [{'base': '172.16.0.0/12', 'size': 24}]
+        fail_msg: >-
+          /etc/docker/daemon.json must set default-address-pools to
+          [{"base": "172.16.0.0/12", "size": 24}] so Docker's bridges stay out of HOME_SUBNETS and the
+          HOME_SUBNETS check reserves that range; found
+          {{ verify_docker_daemon_json['default-address-pools'] | default('<missing>') }}
+
     - name: Stat the Docker systemd drop-in
       ansible.builtin.stat:
         path: "{{ verify_docker_dropin_path }}"

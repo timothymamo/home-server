@@ -32,6 +32,8 @@
         compose_stacks_env: >-
           {{ {compose_refusal_stack: (compose_refusal_case.env | default({}))} }}
         compose_stacks_secret_files: "{{ compose_refusal_case.secret_files | default({}) }}"
+        compose_stacks_secret_file_groups: >-
+          {{ compose_refusal_case.secret_file_groups | default({}) }}
 
     - name: Record that the compose_stacks role accepted the refusal case
       ansible.builtin.set_fact:

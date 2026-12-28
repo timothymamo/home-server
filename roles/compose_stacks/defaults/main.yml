@@ -24,7 +24,11 @@ compose_stacks_absent: []
 # stack sets it, is the home-only allowlist: IPv4 and IPv6 CIDRs with only a comma between them (no space, no
 # empty entry: nothing is trimmed), none a /0 and none overlapping the IPv4-mapped IPv6 range (::ffff:0:0/96,
 # which Traefik reads as IPv4), Docker's address pool (172.16.0.0/12) or a shared network's subnet; the role
-# refuses any other value.
+# refuses any other value. TELEGRAF_UID and TELEGRAF_GID are a dedicated service's own uid and gid (the monitoring
+# stack's Telegraf): a stack that sets one sets both, and an enabled stack whose compose.yaml reads them sets
+# them; each a decimal number from 1 to 65533, the uid not PUID and held by no account of the host, the gid not
+# PGID, compose_stacks_appdata_gid or the docker group's gid and held by no group of the host (the role reads both
+# with getent); the role refuses any other value.
 compose_stacks_env: {}
 
 # Secrets rendered as files in a stack's secrets/ folder, for a service that reads a secret from a file (Compose
@@ -37,6 +41,13 @@ compose_stacks_env: {}
 #            string, "0400", "0440", "0600" or "0640". Compose outside Swarm bind-mounts the file with its host
 #            owner and mode, so these are what the service sees: root and the service's own group, 0640.
 compose_stacks_secret_files: {}
+
+# The other groups a stack's secret files may name, by stack: { <stack>: [ gid, ... ] }, each a number, never 0,
+# compose_stacks_appdata_gid, the host's docker group's gid or any gid a group of the host holds. For a service
+# that runs as a dedicated uid:gid of its own, neither root nor the service account (the monitoring stack's
+# Telegraf, TELEGRAF_GID): its secret file is root and that group, 0440.
+# Not a secret.
+compose_stacks_secret_file_groups: {}
 
 # Where the stacks come from (the repository's stacks/) and where the role puts them on the host.
 compose_stacks_src: "{{ role_path }}/../../stacks"

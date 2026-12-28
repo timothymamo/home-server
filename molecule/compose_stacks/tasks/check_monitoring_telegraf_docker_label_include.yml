@@ -1,0 +1,24 @@
+---
+# Reusable check over telegraf.conf [[inputs.docker]] block bodies: docker_label_include is read from active
+# lines only, so a setting that exists only as a comment does not count and yields no labels.
+#
+# Inputs:
+#   check_monitoring_telegraf_docker_bodies: list of [[inputs.docker]] block body strings
+# Outputs:
+#   check_monitoring_telegraf_docker_label_includes: labels of the active docker_label_include lines found
+- name: Find docker_label_include labels on active lines of the Docker input blocks
+  ansible.builtin.set_fact:
+    check_monitoring_telegraf_docker_label_includes: >-
+      {%- set found = [] -%}
+      {%- for body in check_monitoring_telegraf_docker_bodies -%}
+      {%- for arr in body | regex_findall(
+            '(?m)^[ \\t]*docker_label_include\\s*=\\s*\\[([^\\]]*)\\]') -%}
+      {%- for label in arr | regex_findall('"([^"]*)"') -%}
+      {%- set _ = found.append(label) -%}
+      {%- endfor -%}
+      {%- for label in arr | regex_findall("'([^']*)'") -%}
+      {%- set _ = found.append(label) -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ found }}

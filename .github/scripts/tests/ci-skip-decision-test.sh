@@ -234,27 +234,30 @@ run_decision newline-unlisted run main pr
 new_case empty-change
 run_decision empty-change run main main
 
-# 14. Wrong argument counts fail without printing skip.
+# 14. Wrong argument counts fail with non-zero exit and empty stdout.
 new_case error-no-arguments
 run_decision error-no-arguments error
 
 new_case error-one-argument
 run_decision error-one-argument error main
 
-# 15. Unknown revisions fail without printing skip.
+# 15. Unknown revisions fail with non-zero exit and empty stdout.
 new_case error-unknown-head-revision
 run_decision error-unknown-head-revision error main no-such-revision
 
 new_case error-unknown-base-revision
 run_decision error-unknown-base-revision error no-such-revision main
 
-# 16. Not a git repository fails without printing skip.
+# 16. Not a git repository fails with non-zero exit and empty stdout.
 repo="${work}/not-a-git-repository"
 mkdir -p "${repo}"
 run_decision error-not-a-git-repository error main pr
 
-# 17. A real merge from main into the PR branch (git merge --no-ff): main's own commit after the fork, here
-# roles/x.yml, does not count, so a PR of only docs/a.md still skips.
+# 17. A real merge from main into the PR branch (git merge --no-ff), then main advancing again: main's own
+# commits after the fork (roles/x.yml, merged into the PR, and roles/y.yml, not merged) do not count, so a PR
+# of only docs/a.md still skips. This tells three-dot from two-dot: main's new tip (with roles/y.yml) is not
+# an ancestor of the PR, so a two-dot diff would list roles/y.yml and run, while the three-dot diff from the
+# merged main tip lists only docs/a.md.
 new_case merge-main-into-branch
 git -C "${repo}" checkout -q main
 write_file roles/x.yml $'x\n'
@@ -263,9 +266,26 @@ git -C "${repo}" checkout -q pr
 write_file docs/a.md $'changed\n'
 commit_pr "pr changes docs/a.md"
 git -C "${repo}" -c user.name="Fixture Author" -c user.email="fixture@example.com" merge -q --no-ff -m "merge main into pr" main
+git -C "${repo}" checkout -q main
+write_file roles/y.yml $'y\n'
+commit_pr "base changes roles/y.yml after the merge"
 run_decision merge-main-into-branch skip main pr
 
-# 18. A head with no common history with the base (an orphan branch) fails with non-zero exit and empty stdout.
+# 18. An evil merge: the merge commit itself changes a tested path (roles/x.yml to content different from
+# main's) on top of a PR of only docs/a.md, so the PR must run.
+new_case merge-commit-changes-tested-path
+git -C "${repo}" checkout -q main
+write_file roles/x.yml $'x\n'
+commit_pr "base changes roles/x.yml"
+git -C "${repo}" checkout -q pr
+write_file docs/a.md $'changed\n'
+commit_pr "pr changes docs/a.md"
+git -C "${repo}" -c user.name="Fixture Author" -c user.email="fixture@example.com" merge -q --no-ff --no-commit main
+write_file roles/x.yml $'edited during the merge\n'
+commit_pr "merge main into pr, editing roles/x.yml"
+run_decision merge-commit-changes-tested-path run main pr
+
+# 19. A head with no common history with the base (an orphan branch) fails with non-zero exit and empty stdout.
 new_case no-merge-base
 git -C "${repo}" checkout -q --orphan orphan
 git -C "${repo}" rm -q -rf .

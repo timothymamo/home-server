@@ -122,7 +122,7 @@ backup_restore_ownership_exceptions:
 # values above (playbooks/services.yml). compose_stacks_deploy is off here only because the site scenario's
 # container runs no Docker daemon (ADR 0013), as packages_uplink_interface above is set for its container: the
 # host keeps the role's default, on. The site scenario enables no stack; the compose_stacks scenario deploys the
-# proxy and home_automation stacks with the values below.
+# proxy, monitoring and home_automation stacks with the values below.
 compose_stacks_media_net_subnet: 198.51.100.0/24
 compose_stacks_enabled: []
 compose_stacks_deploy: false
@@ -170,6 +170,37 @@ compose_stacks_env:
     HOME_DOMAIN: home.arpa
     HA_SERIAL_DEVICE: /dev/serial/by-id/usb-EXAMPLE-if00
     HOST_DBUS_DIR: /run/dbus
+  # The monitoring stack's .env (PRD #12). The role adds PUID, PGID, APPDATA and DOCKER_GID itself. Encrypted, as
+  # real data: INFLUXDB_USER (InfluxDB's admin user name), SPEEDTEST_MAIL_HOST, SPEEDTEST_MAIL_USERNAME and
+  # SPEEDTEST_MAIL_FROM_ADDRESS (the mail account's server and addresses). Not encrypted: TZ (a literal, as
+  # packages_timezone), HOME_DOMAIN (as the proxy stack's), TELEGRAF_INFLUXDB_ORG and TELEGRAF_INFLUXDB_BUCKET
+  # (InfluxDB's names, no access), SPEEDTEST_MAIL_PORT and SPEEDTEST_MAIL_ENCRYPTION, the allowlist's paths and
+  # SOCKET_PROXY_HOST, which keep these values on the host, and TELEGRAF_UID and TELEGRAF_GID, Telegraf's own ids
+  # (no account of the host's), chosen outside the host's ranges: Debian's reserved 65000 to 65533 and systemd's
+  # unused 65520 to 65533, so no system, regular or dynamic user or group, nor the service account (2000), the
+  # appdata group (2001) or the admin user, has them.
+  monitoring:
+    # A literal, not "{{ packages_timezone }}", for the proxy stack's reason above. Keep it the same as
+    # packages_timezone.
+    TZ: Europe/Amsterdam
+    HOME_DOMAIN: home.arpa
+    TELEGRAF_UID: 65530
+    TELEGRAF_GID: 65530
+    HOST_PROC: /proc
+    HOST_SYS: /sys
+    HOST_OS_RELEASE: /etc/os-release
+    HOST_ROOTFS: /
+    HOME_SERVER_STATE_DIR: /var/lib/home-server
+    DOCKER_SOCKET: /var/run/docker.sock
+    SOCKET_PROXY_HOST: tcp://monitoring-socket-proxy:2375
+    INFLUXDB_USER: example
+    TELEGRAF_INFLUXDB_ORG: home
+    TELEGRAF_INFLUXDB_BUCKET: telegraf
+    SPEEDTEST_MAIL_HOST: smtp.example.com
+    SPEEDTEST_MAIL_PORT: 587
+    SPEEDTEST_MAIL_USERNAME: speedtest@example.com
+    SPEEDTEST_MAIL_ENCRYPTION: tls
+    SPEEDTEST_MAIL_FROM_ADDRESS: speedtest@example.com
 
 # The proxy stack's secret files. Encrypted: the content, DuckDNS's token for the DNS challenge (a secret), which
 # Traefik, running as root, reads from /run/secrets/duckdns_token (DUCKDNS_TOKEN_FILE).
@@ -180,3 +211,40 @@ compose_stacks_secret_files:
       owner: root
       group: root
       mode: "0600"
+  # The monitoring stack's secret files (PRD #12). Encrypted: every content, a secret. Each file's owner, group and
+  # mode let only its service read it: InfluxDB as the service account (DOCKER_INFLUXDB_INIT_PASSWORD_FILE, read
+  # on an empty data folder alone); Telegraf as TELEGRAF_GID (its Docker secret store); Grafana as the image's 472
+  # with the group root ($__file in its datasource); speedtest-tracker's init as root (FILE__MAIL_PASSWORD and
+  # FILE__APP_KEY).
+  monitoring:
+    - name: influxdb_password
+      content: changeme-influxdb-password
+      owner: root
+      group: "{{ users_service_gid }}"
+      mode: "0440"
+    - name: telegraf_influxdb_token
+      content: changeme-telegraf-influxdb-token
+      owner: root
+      group: "{{ compose_stacks_env.monitoring.TELEGRAF_GID }}"
+      mode: "0440"
+    - name: grafana_influxdb_token
+      content: changeme-grafana-influxdb-token
+      owner: root
+      group: root
+      mode: "0440"
+    - name: speedtest_mail_password
+      content: changeme-speedtest-mail-password
+      owner: root
+      group: root
+      mode: "0400"
+    - name: speedtest_app_key
+      content: changeme-speedtest-app-key
+      owner: root
+      group: root
+      mode: "0400"
+
+# The groups a stack's secret files may name besides root and the service account's: the monitoring stack's
+# Telegraf token file belongs to Telegraf's own group, TELEGRAF_GID. Not a secret.
+compose_stacks_secret_file_groups:
+  monitoring:
+    - "{{ compose_stacks_env.monitoring.TELEGRAF_GID }}"

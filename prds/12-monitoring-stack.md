@@ -25,15 +25,15 @@ Grafana's and InfluxDB's UIs are reached only at home or over WireGuard, through
 |---|---|---|
 | Services | `influxdb`, `telegraf`, `grafana`, `speedtest-tracker` at the old pinned tags, now with digests; the stack's own filtering Docker socket proxy for Telegraf (D13(a)) | Grafana dashboards (config data) |
 | Files | `stacks/monitoring/telegraf/telegraf.conf` (the old one, output URL changed, `HOST_PROC`/`HOST_SYS` paths, one input for the full run's success stamp, `last-full-success`) | |
-| Mounts | `${APPDATA}/<path>` per the design's [appdata layout](../docs/design/compose-stacks.md#appdata-layout) (`influxdb2`, `influxdb2-config`, `grafana`, `speedtest`); host paths only from the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist): `HOST_PROC`, `HOST_SYS`, `HOST_OS_RELEASE`, `LAST_SUCCESS_FILE`, `HOST_ROOTFS` only if the disk input needs it (this PRD says why), and `DOCKER_SOCKET` (mounted by the socket proxy only) | Telegraf's `privileged` (dropped) |
+| Mounts | `${APPDATA}/<path>` per the design's [appdata layout](../docs/design/compose-stacks.md#appdata-layout) (`influxdb2`, `influxdb2-config`, `grafana`, `speedtest`); host paths only from the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist): `HOST_PROC`, `HOST_SYS`, `HOST_OS_RELEASE`, `HOME_SERVER_STATE_DIR` (the success stamps' folder), `HOST_ROOTFS` (the disk input needs it: see Decisions), and `DOCKER_SOCKET` (mounted by the socket proxy only) | Telegraf's `privileged` (dropped) |
 | Networks | `monitoring-net` and `proxy-net` (speedtest-tracker) as external; the stack's own `internal: true` network that only the socket proxy and Telegraf join | A network shared with the proxy stack's socket proxy (no cross-stack dependency, ADR 0011) |
-| Variables | `.env`: `TZ`, `APPDATA`, `PUID`, `PGID`, `TELEGRAF_UID` and `TELEGRAF_GID` (unless the image's own `telegraf` user is used), `HOME_DOMAIN`, `HOST_PROC`, `HOST_SYS`, `HOST_OS_RELEASE`, `HOST_ROOTFS` (if kept), `DOCKER_SOCKET`, `SOCKET_PROXY_HOST` (the stack's socket proxy's `tcp://` address, passed to Telegraf as its own `DOCKER_HOST`; the deployer refuses a `DOCKER_HOST` key in `.env`, PRD #10), `LAST_SUCCESS_FILE`, `INFLUXDB_USER`, `INFLUXDB_PASSWORD` (secret), `TELEGRAF_INFLUXDB_TOKEN` (secret), `TELEGRAF_INFLUXDB_ORG`, `TELEGRAF_INFLUXDB_BUCKET`, the `SPEEDTEST_MAIL_*` values (password secret), `SPEEDTEST_APP_KEY` (secret) | The unused `TELEGRAF_DB_PASSWORD` and `PIHOLE_PASSWORD` (the latter a dummy value in the old repository's history: nothing to rotate) |
+| Variables | `.env` (`compose_stacks_env.monitoring`): `TZ`, `APPDATA`, `PUID`, `PGID`, `DOCKER_GID` (the last four the role's), `TELEGRAF_UID` and `TELEGRAF_GID` (`65530`, outside the host's uid and gid ranges), `HOME_DOMAIN`, `HOST_PROC`, `HOST_SYS`, `HOST_OS_RELEASE`, `HOST_ROOTFS`, `HOME_SERVER_STATE_DIR` (`/var/lib/home-server`), `DOCKER_SOCKET`, `SOCKET_PROXY_HOST` (the stack's socket proxy's `tcp://` address, passed to Telegraf as its own `DOCKER_HOST`; the deployer refuses a `DOCKER_HOST` key in `.env`, PRD #10), `INFLUXDB_USER` (real data), `TELEGRAF_INFLUXDB_ORG`, `TELEGRAF_INFLUXDB_BUCKET`, `SPEEDTEST_MAIL_HOST`, `SPEEDTEST_MAIL_USERNAME` and `SPEEDTEST_MAIL_FROM_ADDRESS` (real data), `SPEEDTEST_MAIL_PORT`, `SPEEDTEST_MAIL_ENCRYPTION`. Secret files (`compose_stacks_secret_files.monitoring`, every content a secret): `influxdb_password` (the old `INFLUXDB_USER_PASSWORD`), `telegraf_influxdb_token`, `grafana_influxdb_token` (Grafana's datasource's token), `speedtest_mail_password`, `speedtest_app_key`; and `compose_stacks_secret_file_groups.monitoring`, `TELEGRAF_GID`, the group of Telegraf's token file | The unused `TELEGRAF_DB_PASSWORD` and `PIHOLE_PASSWORD` (the latter a dummy value in the old repository's history: nothing to rotate) |
 
 ## Acceptance criteria
 
-- [ ] Given `stacks/monitoring/compose.yaml`, then `docker compose config` passes with the example values,
+- [x] Given `stacks/monitoring/compose.yaml`, then `docker compose config` passes with the example values,
   and `monitoring-net` and `proxy-net` are external.
-- [ ] Then `telegraf` has no `privileged` (D14(a) carries the other services' privileges over as accepted debt, not
+- [x] Then `telegraf` has no `privileged` (D14(a) carries the other services' privileges over as accepted debt, not
   Telegraf's), and its `user:` is a dedicated uid:gid that
   no other service uses and that owns no host file: the image's own `telegraf` user, or
   `${TELEGRAF_UID}:${TELEGRAF_GID}`; never `${PUID}`, never
@@ -44,30 +44,30 @@ Grafana's and InfluxDB's UIs are reached only at home or over WireGuard, through
   user's uid, and the gid (`TELEGRAF_GID`) from `PGID` and from every group of the admin user's. The PRD
   recommends `TELEGRAF_UID`/`TELEGRAF_GID` always, chosen outside the host's uid and gid ranges: an image's
   fixed `telegraf` uid can match a host system account that owns files.
-- [ ] Then the file holds no literal host path: every volume source starts with `${APPDATA}` (a row of the
+- [x] Then the file holds no literal host path: every volume source starts with `${APPDATA}` (a row of the
   appdata layout), is relative to the stack's folder, or is `${HOST_PROC}`, `${HOST_SYS}`,
-  `${HOST_OS_RELEASE}`, `${LAST_SUCCESS_FILE}`, `${DOCKER_SOCKET}` or, only if this PRD says why the disk
+  `${HOST_OS_RELEASE}`, `${HOME_SERVER_STATE_DIR}`, `${DOCKER_SOCKET}` or, only if this PRD says why the disk
   input needs it, `${HOST_ROOTFS}`, each mounted `:ro`.
-- [ ] Then every image is pinned by tag and digest.
-- [ ] Then the `influxdb` service's `user:` is `${PUID}:${PGID}` (never the image's uid 1000, the admin
+- [x] Then every image is pinned by tag and digest.
+- [x] Then the `influxdb` service's `user:` is `${PUID}:${PGID}` (never the image's uid 1000, the admin
   user's on the new host), and its folders take the default owner: neither `influxdb2` nor
   `influxdb2-config` is a path of `backup_restore_ownership_exceptions` in `inventories/example/`.
-- [ ] Then the `influxdb` service mounts `${APPDATA}/influxdb2` on `/var/lib/influxdb2` (its data) and
+- [x] Then the `influxdb` service mounts `${APPDATA}/influxdb2` on `/var/lib/influxdb2` (its data) and
   `${APPDATA}/influxdb2-config` on `/etc/influxdb2` (its configuration), so no path the image declares as a
   volume is left an anonymous volume: `docker compose config` shows both binds, and the first milestone
   lists here the volumes the pinned image declares (its `Config.Volumes`), each the target of one of them.
-- [ ] Then every secret whose image reads it from a file is passed as a file, not an environment variable.
-- [ ] Then `telegraf.conf`'s InfluxDB output URL is `http://influxdb:8086`.
-- [ ] Then `telegraf.conf` has a file-age input on the full run's success stamp,
+- [x] Then every secret whose image reads it from a file is passed as a file, not an environment variable.
+- [x] Then `telegraf.conf`'s InfluxDB output URL is `http://influxdb:8086`.
+- [x] Then `telegraf.conf` has a file-age input on the full run's success stamp,
   `/var/lib/home-server/last-full-success` (written by the daily full run on its own success only, #28),
-  mounted read-only from `${LAST_SUCCESS_FILE}`, and an alert fires when the stamp is older than about 26 hours
+  read from its folder, mounted read-only from `${HOME_SERVER_STATE_DIR}`, and an alert fires when the stamp is older than about 26 hours
   (the daily run plus slack for the run's length and the timers' delays), so a failed full run stays visible
   after a later incremental run succeeds (that run updates only `last-success`, which monitoring does not read).
-- [ ] Then Grafana, InfluxDB and speedtest-tracker are routed by Traefik only on the HTTP entrypoint, on
+- [x] Then Grafana, InfluxDB and speedtest-tracker are routed by Traefik only on the HTTP entrypoint, on
   names under `${HOME_DOMAIN}`, with the proxy stack's `home-only` middleware and without Authelia (D12(a),
   the [exposure model](../docs/design/security-model.md#exposure)); none is on the HTTPS entrypoint; and they
   publish no port except on `127.0.0.1` (Home Assistant, on the host network, reaches InfluxDB there).
-- [ ] Then the stack has its own socket proxy (D13(a)), the only service that
+- [x] Then the stack has its own socket proxy (D13(a)), the only service that
   mounts `${DOCKER_SOCKET}`, allowing only `GET` on `/_ping`, `/version`, `/info`, `/containers/json`,
   `/containers/{id}/json`, `/containers/{id}/stats`, `/networks`, `/networks/{id}` and `/events`, filtered
   by method and exact path (the [design's allowlist](../docs/design/security-model.md#containers-with-host-access)), and
@@ -75,15 +75,21 @@ Grafana's and InfluxDB's UIs are reached only at home or over WireGuard, through
   refused, as are `logs`, `attach` (including `/attach/ws`), `top`, `changes` and anything that writes; it
   and Telegraf alone join the stack's `internal: true` network; Telegraf's
   Docker endpoint is `${SOCKET_PROXY_HOST}` (its `DOCKER_HOST`) and it mounts no socket.
-- [ ] Given the `compose_stacks` scenario with the stack enabled, then its `.env` holds exactly the variables
+- [x] Given the `compose_stacks` scenario with the stack enabled, then its `.env` holds exactly the variables
   above, mode `0600`.
 - [ ] The maintainer's apply: Grafana shows the host's metrics and the full run's success-stamp age, at home and over the
   VPN, and none of the stack's names answers from the internet.
 
 ## Milestones
 
-1. [ ] `stacks/monitoring/` and its example values.
-2. [ ] Its secrets in the backend (the maintainer, in commits of their own).
+1. [x] `stacks/monitoring/` and its example values.
+   The pinned image `influxdb:2.10.3@sha256:31744e294887be53884d2f1dc4b933d652c6be0517f3334171ca3be2d945b065`
+   declares two volumes (`Config.Volumes`, linux/amd64): `/etc/influxdb2` and `/var/lib/influxdb2`, the
+   targets of `${APPDATA}/influxdb2-config` and `${APPDATA}/influxdb2`.
+2. [ ] Its secrets in the backend (the maintainer, in commits of their own): the encrypted values of
+   `compose_stacks_env.monitoring` (`INFLUXDB_USER`, `SPEEDTEST_MAIL_HOST`, `SPEEDTEST_MAIL_USERNAME`,
+   `SPEEDTEST_MAIL_FROM_ADDRESS`, with the stack's other keys beside them) and every content of
+   `compose_stacks_secret_files.monitoring`.
 
 ## Decisions and open questions
 
@@ -93,18 +99,26 @@ Grafana's and InfluxDB's UIs are reached only at home or over WireGuard, through
   left to D14: a privileged container is root on the host, and a uid-0 one with `/` mounted reads the
   backend's key and every `.env`, so this PRD removes both. Telegraf's inputs need only read access to
   `/proc`, `/sys` and the filesystems' usage.
-- Whether the disk input still needs `${HOST_ROOTFS}` (the host's `/`, read-only) to report every
-  filesystem's usage, or the narrow mounts suffice: settled in the first milestone; if `/` stays, it is
-  readable only as Telegraf's dedicated uid, which cannot read root-only files and owns no file of the host's
-  or another service's.
+- **The disk input keeps `${HOST_ROOTFS}`** (the host's `/`, read-only, on `/hostfs`), settled in the first
+  milestone: the input reads the host's mount table from `HOST_PROC` (`/proc/1/mountinfo`) and statfs's each
+  filesystem through `HOST_MOUNT_PREFIX` (`/hostfs`), so the narrow mounts give no filesystem's usage but
+  those they happen to sit on. It is readable only as Telegraf's dedicated uid:gid (`65530`:`65530` in the
+  example, outside Debian's and systemd's allocated ranges), which reads no root-only file and owns no file
+  of the host's or another service's.
+- **Telegraf's token file.** Telegraf reads its InfluxDB token with its Docker secret store
+  (`@{docker_secretstore:telegraf_influxdb_token}`, `/run/secrets`), never from the environment. Compose
+  outside Swarm mounts a secret file with its host owner, group and mode, so the file is root's with the group
+  `TELEGRAF_GID`, `0440`: the `compose_stacks` role now takes a stack's extra secret-file groups from
+  `compose_stacks_secret_file_groups` (never `0` or the appdata group's). The old `docker_log` input is
+  dropped: the socket proxy refuses `logs`.
 - The socket proxy's path rules are anchored at both ends, allow the optional `/v1.NN` prefix and match the
   path after normalisation (no `..` or `//` route to `archive`); the refusal checks include the versioned
   form (`/v1.47/containers/{id}/archive`).
-- The full run's success stamp (`last-full-success`) is a single-file bind mount, which keeps the old inode if
-  the file is replaced by a rename, and the pull role does replace it so (a `.new` file moved into place with
-  `mv -f`): this PRD either mounts the stamp's folder `/var/lib/home-server` read-only instead (its checkout
-  is root's, mode `0700`, so Telegraf's uid reads only the stamps), or its scenario asserts the metric updates
-  after the stamp is replaced.
+- **The stamp's folder is mounted, not the stamp.** A single-file bind mount keeps the old inode when the file
+  is replaced by a rename, and the pull role does replace `last-full-success` so (a `.new` file moved into
+  place with `mv -f`): Telegraf mounts the folder, `${HOME_SERVER_STATE_DIR}` (`/var/lib/home-server`),
+  read-only on the same path. The pull role makes the folder root's `0755` and the stamps `0644`, so Telegraf's
+  uid reads them; the checkout inside is root's, `0700`, so it reads nothing of the repository.
 - Home Assistant's InfluxDB variables (`HA_INFLUXDB_BUCKET`, `HA_INFLUXDB_ORG`, `HA_INFLUXDB_TOKEN`) are in
   the old `.env-example` and the live `.env` (the maintainer's inventory of the mini-PC), but the Compose
   file passes them to no service: Home Assistant's InfluxDB settings, if any, are in its own config data

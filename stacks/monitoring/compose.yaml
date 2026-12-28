@@ -1,0 +1,231 @@
+# The monitoring stack (PRD #12): InfluxDB, Telegraf, Grafana and speedtest-tracker, and Telegraf's own Docker
+# socket proxy, the Compose project "monitoring" (ADR 0011). Plain Compose: every per-host value and path comes
+# from the .env the compose_stacks role renders beside this file, the secrets from the files it renders in
+# ./secrets, and the files the services mount from the repository sit beside it (./telegraf, ./grafana).
+#
+# Exposure (docs/design/security-model.md#exposure): Grafana, InfluxDB and speedtest-tracker are on the HTTP
+# entrypoint alone, on home-only names under HOME_DOMAIN, without Authelia (D12(a)); they publish no port but on
+# 127.0.0.1 (Home Assistant, on the host network, writes to InfluxDB there).
+#
+# No service is privileged. Telegraf runs as a dedicated uid:gid of its own (TELEGRAF_UID:TELEGRAF_GID), never
+# PUID, the admin user's or root: with the host's /proc mounted, a process reads /proc/<pid>/environ of every
+# process of its own uid, and with the host's / mounted, every file its uid or gid may read.
+
+services:
+  influxdb:
+    image: influxdb:2.10.3@sha256:31744e294887be53884d2f1dc4b933d652c6be0517f3334171ca3be2d945b065
+    container_name: influxdb
+    hostname: influxdb
+    # The service account, never the image's influxdb user (uid 1000, the admin user's on the host): its two
+    # folders keep the appdata layout's default owner.
+    user: ${PUID}:${PGID}
+    security_opt:
+      - no-new-privileges:true
+    # The DOCKER_INFLUXDB_INIT_* settings act only on an empty data folder; the restored one keeps its own
+    # organisation, bucket and users.
+    environment:
+      TZ: ${TZ}
+      DOCKER_INFLUXDB_INIT_MODE: setup
+      DOCKER_INFLUXDB_INIT_USERNAME: ${INFLUXDB_USER}
+      DOCKER_INFLUXDB_INIT_PASSWORD_FILE: /run/secrets/influxdb_password
+      DOCKER_INFLUXDB_INIT_ORG: home
+      DOCKER_INFLUXDB_INIT_BUCKET: home-assistant
+    secrets:
+      - influxdb_password
+    # Both folders the image declares as volumes (its Config.Volumes), so neither is an anonymous volume.
+    volumes:
+      - ${APPDATA}/influxdb2:/var/lib/influxdb2
+      - ${APPDATA}/influxdb2-config:/etc/influxdb2
+    # Loopback only (D6): Home Assistant, on the host network, writes here.
+    ports:
+      - target: 8086
+        host_ip: 127.0.0.1
+        published: "8086"
+        protocol: tcp
+    networks:
+      - monitoring-net
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.influxdb.rule=Host(`influxdb.${HOME_DOMAIN}`)
+      - traefik.http.routers.influxdb.entrypoints=web
+      - traefik.http.routers.influxdb.middlewares=home-only@docker
+      - traefik.http.services.influxdb.loadbalancer.server.port=8086
+    restart: unless-stopped
+
+  # Unprivileged, as its own uid:gid, with no capability and no socket: the host's /proc, /sys and os-release
+  # for its system inputs; the host's / on /hostfs for the disk input, which reads the host's mount table from
+  # /proc/1/mountinfo and statfs's each filesystem through /hostfs (HOST_MOUNT_PREFIX); the success stamps'
+  # folder for the full run's stamp; and Docker through the stack's socket proxy (DOCKER_HOST).
+  telegraf:
+    image: telegraf:1.41.0@sha256:ee9a722c3624091e0cd106ebcd3197924d5f54c329f9011c3a392abf96790c6e
+    container_name: telegraf
+    hostname: telegraf
+    user: ${TELEGRAF_UID}:${TELEGRAF_GID}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      - influxdb
+      - socket-proxy
+    environment:
+      DOCKER_HOST: ${SOCKET_PROXY_HOST}
+      HOST_PROC: /host/proc
+      HOST_SYS: /host/sys
+      HOST_ETC: /host/etc
+      HOST_MOUNT_PREFIX: /hostfs
+      TELEGRAF_INFLUXDB_ORG: ${TELEGRAF_INFLUXDB_ORG}
+      TELEGRAF_INFLUXDB_BUCKET: ${TELEGRAF_INFLUXDB_BUCKET}
+    # Read by telegraf.conf's Docker secret store (/run/secrets/telegraf_influxdb_token): root and TELEGRAF_GID,
+    # 0440.
+    secrets:
+      - telegraf_influxdb_token
+    volumes:
+      - ./telegraf/telegraf.conf:/etc/telegraf/telegraf.conf:ro
+      - ${HOST_PROC}:/host/proc:ro
+      - ${HOST_SYS}:/host/sys:ro
+      - ${HOST_OS_RELEASE}:/host/etc/os-release:ro
+      - ${HOST_ROOTFS}:/hostfs:ro
+      # The folder, not the stamp: the pull role replaces last-full-success with mv -f, and a single-file bind
+      # would keep showing the old file. The checkout inside it is root's, 0700.
+      - ${HOME_SERVER_STATE_DIR}:/var/lib/home-server:ro
+    networks:
+      - docker-api
+      - monitoring-net
+    restart: unless-stopped
+
+  # The stack's own filtering Docker socket proxy (D13(a)): the only service that mounts the socket, reached only
+  # by Telegraf on the internal network docker-api. It allows GET on the design's paths alone, each anchored at
+  # both ends (the proxy compiles ^<regex>$), with an optional /v1.NN prefix and container and network ids that
+  # start with a letter or digit, so no .. or // reaches another path: no archive, export, logs, attach, top or
+  # changes, and no other method (the Docker client falls back from HEAD /_ping to GET).
+  socket-proxy:
+    image: wollomatic/socket-proxy:1.14.0@sha256:fead157c4de4092461267092be49c993c2e6dd296a54c89ed04b8c870016b045
+    container_name: monitoring-socket-proxy
+    hostname: monitoring-socket-proxy
+    # The image's nobody, with the host's docker group to read the socket.
+    user: 65534:${DOCKER_GID}
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - -loglevel=info
+      # Every IPv4 address of the container, on docker-api alone (an IPv4-only network); allowfrom admits
+      # Telegraf only.
+      - -listenip=0.0.0.0
+      - -proxyport=2375
+      - -allowfrom=telegraf
+      - '-allowGET=(/v1\.[0-9]+)?/(_ping|version|info|events|networks|networks/[a-zA-Z0-9][a-zA-Z0-9_.-]*|containers/json|containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/(json|stats))'
+      # Where the socket is mounted below: the file names no socket path but ${DOCKER_SOCKET}.
+      - -socketpath=/run/docker-api/socket
+    volumes:
+      - ${DOCKER_SOCKET}:/run/docker-api/socket:ro
+    networks:
+      - docker-api
+    restart: unless-stopped
+
+  # The image's own user, 472, with its primary group root: the grafana folder is 472's (an ownership
+  # exception), and the datasource's token file is root's, group root, 0440.
+  grafana:
+    image: grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2
+    container_name: grafana
+    hostname: grafana
+    user: "472:0"
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      - influxdb
+    environment:
+      TZ: ${TZ}
+      GF_DATE_FORMATS_INTERVAL_DAY: DD/MM
+      # Read by the provisioned datasource (./grafana/provisioning/datasources).
+      TELEGRAF_INFLUXDB_ORG: ${TELEGRAF_INFLUXDB_ORG}
+      TELEGRAF_INFLUXDB_BUCKET: ${TELEGRAF_INFLUXDB_BUCKET}
+    secrets:
+      - grafana_influxdb_token
+    volumes:
+      - ${APPDATA}/grafana:/var/lib/grafana
+      # The InfluxDB datasource and the alert rule on the full run's success stamp.
+      - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./grafana/provisioning/alerting:/etc/grafana/provisioning/alerting:ro
+    ports:
+      - target: 3000
+        host_ip: 127.0.0.1
+        published: "3000"
+        protocol: tcp
+    networks:
+      - monitoring-net
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.grafana.rule=Host(`grafana.${HOME_DOMAIN}`)
+      - traefik.http.routers.grafana.entrypoints=web
+      - traefik.http.routers.grafana.middlewares=home-only@docker
+      - traefik.http.services.grafana.loadbalancer.server.port=3000
+    restart: unless-stopped
+
+  # linuxserver's image: its init reads each FILE__<NAME> file into <NAME> as root, then runs the app as PUID.
+  speedtest-tracker:
+    image: linuxserver/speedtest-tracker:1.15.3@sha256:60bc15f1b022a47571999bc139d0bf2c842ea98b60f227f274ba3cc6c21adc23
+    container_name: speedtest-tracker
+    hostname: speedtest-tracker
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      PUID: ${PUID}
+      PGID: ${PGID}
+      TZ: ${TZ}
+      MAIL_HOST: ${SPEEDTEST_MAIL_HOST}
+      MAIL_PORT: ${SPEEDTEST_MAIL_PORT}
+      MAIL_USERNAME: ${SPEEDTEST_MAIL_USERNAME}
+      MAIL_ENCRYPTION: ${SPEEDTEST_MAIL_ENCRYPTION}
+      MAIL_FROM_ADDRESS: ${SPEEDTEST_MAIL_FROM_ADDRESS}
+      FILE__MAIL_PASSWORD: /run/secrets/speedtest_mail_password
+      FILE__APP_KEY: /run/secrets/speedtest_app_key
+      DB_CONNECTION: sqlite
+      SPEEDTEST_SCHEDULE: "0 */6 * * *"
+      SPEEDTEST_SERVERS: "49730,61186"
+      PRUNE_RESULTS_OLDER_THAN: "120"
+    secrets:
+      - speedtest_mail_password
+      - speedtest_app_key
+    volumes:
+      - ${APPDATA}/speedtest:/config
+    expose:
+      - 80
+    networks:
+      - monitoring-net
+      - proxy-net
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=proxy-net
+      - traefik.http.routers.speedtest-tracker.rule=Host(`speedtest.${HOME_DOMAIN}`)
+      - traefik.http.routers.speedtest-tracker.entrypoints=web
+      - traefik.http.routers.speedtest-tracker.middlewares=home-only@docker
+      - traefik.http.services.speedtest-tracker.loadbalancer.server.port=80
+    restart: unless-stopped
+
+networks:
+  # Shared networks, created by the compose_stacks role.
+  monitoring-net:
+    external: true
+  proxy-net:
+    external: true
+  # The Docker API's network: only the socket proxy and Telegraf join it, and it has no route out.
+  docker-api:
+    internal: true
+
+secrets:
+  # Rendered by compose_stacks into the stack's root-only secrets/ folder (compose_stacks_secret_files): Compose
+  # bind-mounts each file with its owner, group and mode, which let only its service read it.
+  influxdb_password:
+    file: ./secrets/influxdb_password
+  telegraf_influxdb_token:
+    file: ./secrets/telegraf_influxdb_token
+  grafana_influxdb_token:
+    file: ./secrets/grafana_influxdb_token
+  speedtest_mail_password:
+    file: ./secrets/speedtest_mail_password
+  speedtest_app_key:
+    file: ./secrets/speedtest_app_key

@@ -34,8 +34,9 @@ compose_stacks_docker_gid: >-
 compose_stacks_mounted_file_name_pattern: '^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z'
 compose_stacks_mounted_file_mode_pattern: '^0[46][04]0\Z'
 # Its owner is root (the service reads it through its group); its group root or the service account's group,
-# by number or, when compose_stacks_service_name is set, by name: never another group, whose members would read
-# the secret.
+# by number or, when compose_stacks_service_name is set, by name, or a gid its stack lists in
+# compose_stacks_secret_file_groups (a dedicated service's own group): never another group, whose members would
+# read the secret.
 compose_stacks_mounted_file_groups: >-
   {{ ['root', '0', compose_stacks_service_gid | string]
      + ([compose_stacks_service_name | string] if compose_stacks_service_name | default('', true) else []) }}
@@ -192,10 +193,31 @@ compose_stacks_variable_problems: >-
   {%- endif -%}
 
 compose_stacks_mounted_file_problems: >-
+  {%- if compose_stacks_secret_file_groups is not mapping -%}
+  compose_stacks_secret_file_groups is not a mapping of stacks;{{ ' ' }}
+  {%- else -%}
+  {%- for compose_stacks_stack, compose_stacks_gids in compose_stacks_secret_file_groups.items() -%}
+  {%- if compose_stacks_gids is string or compose_stacks_gids is mapping or compose_stacks_gids is not sequence
+        or compose_stacks_gids | map('string') | reject('match', '^[0-9]+\Z') | list | length > 0
+        or compose_stacks_gids | map('int') | select('in', [0, compose_stacks_appdata_gid | int]) | list
+           | length > 0 -%}
+  the stack {{ compose_stacks_stack }}'s compose_stacks_secret_file_groups is not a list of gids other than 0
+  and the appdata group's;{{ ' ' }}
+  {%- endif -%}
+  {%- endfor -%}
+  {%- endif -%}
   {%- if compose_stacks_secret_files is not mapping -%}
   compose_stacks_secret_files is not a mapping of stacks;{{ ' ' }}
   {%- else -%}
   {%- for compose_stacks_stack, compose_stacks_files in compose_stacks_secret_files.items() -%}
+  {%- set compose_stacks_extra_gids = (compose_stacks_secret_file_groups
+        if compose_stacks_secret_file_groups is mapping else {}).get(compose_stacks_stack, []) -%}
+  {%- if compose_stacks_extra_gids is string or compose_stacks_extra_gids is mapping
+        or compose_stacks_extra_gids is not sequence -%}
+  {%- set compose_stacks_extra_gids = [] -%}
+  {%- endif -%}
+  {%- set compose_stacks_stack_groups = compose_stacks_mounted_file_groups
+        + (compose_stacks_extra_gids | map('string') | list) -%}
   {%- if compose_stacks_files is string or compose_stacks_files is mapping
         or compose_stacks_files is not sequence -%}
   the stack {{ compose_stacks_stack }} has no list of secret files;{{ ' ' }}
@@ -221,9 +243,9 @@ compose_stacks_mounted_file_problems: >-
   the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} needs the owner root;{{ ' ' }}
   {%- endif -%}
   {%- if compose_stacks_file.group is defined
-        and compose_stacks_file.group | string not in compose_stacks_mounted_file_groups -%}
-  the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} needs the group root or the service
-  account's group;{{ ' ' }}
+        and compose_stacks_file.group | string not in compose_stacks_stack_groups -%}
+  the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} needs the group root, the service
+  account's group or one of the stack's compose_stacks_secret_file_groups;{{ ' ' }}
   {%- endif -%}
   {%- if compose_stacks_file.mode is defined and (compose_stacks_file.mode is not string
         or compose_stacks_file.mode is not match(compose_stacks_mounted_file_mode_pattern)) -%}

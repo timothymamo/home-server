@@ -156,8 +156,9 @@ or U+2029; each
 secret file owned by root, its group root, the service account's or one of its stack's
 `compose_stacks_secret_file_groups` (never `0`, the appdata group's, the docker group's or any gid a group of the
 host holds), its content neither empty nor only whitespace; `TELEGRAF_UID` and `TELEGRAF_GID` set together, and
-set by an enabled stack whose Compose file reads them, each a decimal number from 1 to 65533 that no account or
-group of the host holds; `DOCKER_SOCKET`, when set, exactly
+set by an enabled stack whose Compose file reads them, each a decimal number from 1 to 65533, the uid not `PUID`
+and held by no account of the host, the gid not `PGID`, the appdata gid or the docker group's gid and held by no
+group of the host (read with `getent`); `DOCKER_SOCKET`, when set, exactly
 `/var/run/docker.sock`; no enabled stack's source folder holding a `secrets` entry), that `PLEX_TRANSCODE_DIR`
 and its parent are no symlink, that `compose_stacks_cache_dir`, when it exists, is owned by root and not
 world-writable, and that neither `compose_stacks_dir` nor an enabled stack's folder in it is a symlink (each

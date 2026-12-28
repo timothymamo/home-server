@@ -57,8 +57,11 @@ HTTP without Authelia; from outside, Plex is reached through Plex Relay, with no
 - [x] Then every service of the stack has `security_opt: [no-new-privileges:true]`, `transmission` and `plex`
   included, and gluetun's control server listens on `127.0.0.1:8000` alone (`HTTP_CONTROL_SERVER_ADDRESS`).
 - [x] Then Transmission's `USER` and Notifiarr's `DN_UI_PASSWORD` use Compose's required form
-  (`${TRANSMISSION_USERNAME:?...}`, `${NOTIFIARR_UI_PASSWORD:?...}`), and `docker compose config` fails,
-  naming `TRANSMISSION_USERNAME`, when it is missing or empty in `.env`: no service starts with a blank login.
+  (`${TRANSMISSION_USERNAME:?...}`, `${NOTIFIARR_UI_PASSWORD:?...}`), and `docker compose config` fails with
+  Compose's required-variable error, naming the variable, when `TRANSMISSION_USERNAME` or
+  `NOTIFIARR_UI_PASSWORD` is missing or empty in `.env`; and the `compose_stacks` role refuses a secret file
+  whose content is empty or only whitespace (so Transmission's password file is never blank): no service
+  starts with a blank login.
 - [ ] Then `.github/renovate.json5` has the two `packageRules`, and Renovate's config validation passes.
 - [x] Given the `compose_stacks` scenario with the stack enabled, then its `.env` holds exactly the variables
   above, mode `0600`.
@@ -99,14 +102,16 @@ HTTP without Authelia; from outside, Plex is reached through Plex Relay, with no
 - **Logins fail closed:** `TRANSMISSION_USERNAME` (Transmission's `USER`) and `NOTIFIARR_UI_PASSWORD`
   (Notifiarr's `DN_UI_PASSWORD`) are in Compose's required form (`${NAME:?...}`), so a missing or empty value
   stops `docker compose` instead of starting the UI without its login. Notifiarr's two secrets are in its
-  container's environment, which Traefik can read through the socket proxy (`GET containers/<id>/json`), so a
+  container's environment until the `filepath:` follow-up is confirmed (v0.10.1's source suggests it works), which Traefik can read through the socket proxy (`GET containers/<id>/json`), so a
   compromise of Traefik yields them ([security model](../docs/design/security-model.md#accepted-risk-plain-http-at-home-and-over-the-vpn)).
 - **Secrets as files:** gluetun's WireGuard private key (`VPN_WIREGUARD_PRIVATE_KEY`) is the secret file
   `secrets/wireguard_private_key` (root, `0600`; gluetun runs as root), read through
   `WIREGUARD_PRIVATE_KEY_SECRETFILE`; Transmission's password (`TRANSMISSION_PASSWORD`) is
   `secrets/transmission_password` (root, the service account's group, `0640`), read through linuxserver's
-  `FILE__PASS`. Neither is a `.env` key. Notifiarr reads `DN_API_KEY` and `DN_UI_PASSWORD` from its
-  environment alone, so `NOTIFIARR_API_KEY` and `NOTIFIARR_UI_PASSWORD` stay in `.env`.
+  `FILE__PASS`. Neither is a `.env` key. Notifiarr's `DN_API_KEY` and `DN_UI_PASSWORD` stay in its
+  environment, so `NOTIFIARR_API_KEY` and `NOTIFIARR_UI_PASSWORD` stay in `.env`, until the follow-up that
+  passes them through Notifiarr's `filepath:` values is confirmed (v0.10.1's source suggests `filepath:` works;
+  untested here). The role refuses any secret file whose content is empty or only whitespace.
 - **Transcoding:** `PLEX_TRANSCODE_DIR` stays a host folder (`/var/cache/home-server/plex-transcode`), not a
   `tmpfs` mount, so its allowlist row stays; the role creates it for any enabled stack that sets it.
 - Answered by the maintainer ([answers](../docs/design/decisions.md#answers-to-the-plans-open-points)): A5

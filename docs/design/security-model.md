@@ -225,8 +225,9 @@ maintainer accepts that risk, for these reasons:
   value stops `docker compose` instead of starting the dashboard with no login: the login fails closed. The
   password is in the container's environment, which Traefik can read through the socket proxy
   (`GET containers/<id>/json`, which the proxy allows for discovery), so a compromise of Traefik yields it;
-  Notifiarr's two secrets (`NOTIFIARR_API_KEY`, `NOTIFIARR_UI_PASSWORD`, which its image reads from its
-  environment alone) are exposed the same way. Its password travels over plain HTTP at home like every other
+  Notifiarr's two secrets (`NOTIFIARR_API_KEY`, `NOTIFIARR_UI_PASSWORD`) are exposed the same way: they stay
+  in its environment until the follow-up that reads them through Notifiarr's `filepath:` values is confirmed
+  (v0.10.1's source suggests it works; [PRD #13](../../prds/13-media-stack.md)). Its password travels over plain HTTP at home like every other
   login here, and ESPHome's privileged host
   network stays accepted debt, recorded in [PRD #14](../../prds/14-home-automation-stack.md), until the
   hardening PRD that follows #16 ([D14](decisions.md#decisions-for-the-maintainer)).

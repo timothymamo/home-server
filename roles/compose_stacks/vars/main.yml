@@ -216,6 +216,10 @@ compose_stacks_mounted_file_problems: >-
   {%- endif -%}
   {%- if compose_stacks_file.content is defined and compose_stacks_file.content is not string -%}
   the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} has content that is not a string;{{ ' ' }}
+  {%- elif compose_stacks_file.content is defined and compose_stacks_file.content is string
+        and compose_stacks_file.content | trim | length == 0 -%}
+  the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} has empty or whitespace-only
+  content;{{ ' ' }}
   {%- endif -%}
   {%- if compose_stacks_file.owner is defined and compose_stacks_file.owner | string not in ['root', '0'] -%}
   the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} needs the owner root;{{ ' ' }}

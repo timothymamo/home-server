@@ -151,7 +151,8 @@ Deployment: the role checks every variable (with `compose_stacks_deploy` on, the
 `compose_stacks_media_net_subnet` and `compose_stacks_proxy_net_subnet` included, each pinned subnet a strict IPv4 CIDR naming its network's own
 address; each `.env` value on one line, no CR, LF, NUL, vertical tab, form feed, U+001C to U+001E, NEL, U+2028
 or U+2029; each
-secret file owned by root, its group root or the service account's; `DOCKER_SOCKET`, when set, exactly
+secret file owned by root, its group root or the service account's, its content neither empty nor only
+whitespace; `DOCKER_SOCKET`, when set, exactly
 `/var/run/docker.sock`; no enabled stack's source folder holding a `secrets` entry), that `PLEX_TRANSCODE_DIR`
 and its parent are no symlink, that `compose_stacks_cache_dir`, when it exists, is owned by root and not
 world-writable, and that neither `compose_stacks_dir` nor an enabled stack's folder in it is a symlink (each

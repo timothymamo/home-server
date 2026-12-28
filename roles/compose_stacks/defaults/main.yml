@@ -32,7 +32,8 @@ compose_stacks_env: {}
 #   name:    the file name in the stack's secrets/ folder (root, 0700), which the stack's Compose file names as
 #            ./secrets/<name>, and from which the role removes every other file (letters, digits and _ . -, not
 #            starting with a dot, not compose.yaml);
-#   content: the secret; owner: root (or 0); group: root (or 0) or the service account's
+#   content: the secret, never empty or only whitespace (refused: a service would start with a blank
+#            login); owner: root (or 0); group: root (or 0) or the service account's
 #            group (compose_stacks_service_gid, or compose_stacks_service_name when set); mode: a quoted
 #            string, "0400", "0440", "0600" or "0640". Compose outside Swarm bind-mounts the file with its host
 #            owner and mode, so these are what the service sees: root and the service's own group, 0640.

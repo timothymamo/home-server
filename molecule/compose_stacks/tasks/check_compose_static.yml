@@ -1,0 +1,46 @@
+---
+# Reusable static check over one stack's raw Compose YAML: the stack may not pull a service in from another
+# file (a top-level include: or a service extends: with a file:), which would let it dodge the checks over the
+# file's own services, and no service may set privileged: true unless it is one of the D14(a) accepted-debt
+# services passed in. Inputs:
+#   check_compose_static_label:                the path or fixture name shown in a violation
+#   check_compose_static_text:                 the raw Compose YAML text
+#   check_compose_static_allowed_privileged:   service names allowed privileged: true (default [])
+#   check_compose_static_violations_base:      earlier violations to carry along (default [])
+# Outputs:
+#   check_compose_static_violations:   violations found in this text
+#   check_compose_static_accumulated:  base + this text's violations
+- name: Find file inclusion and unexpected privileged services in the Compose text
+  ansible.builtin.set_fact:
+    check_compose_static_violations: >-
+      {%- set bad = [] -%}
+      {%- set label = check_compose_static_label | default('compose.yaml') -%}
+      {%- set allowed = check_compose_static_allowed_privileged | default([]) -%}
+      {%- set parsed = check_compose_static_text | from_yaml -%}
+      {%- if parsed is mapping -%}
+      {%- if 'include' in parsed.keys() -%}
+      {%- set _ = bad.append(label ~ ' uses a top-level include: key') -%}
+      {%- endif -%}
+      {%- set services = parsed.get('services', {}) -%}
+      {%- if services is mapping -%}
+      {%- for name, svc in services.items() -%}
+      {%- if svc is mapping -%}
+      {%- set extends = svc.get('extends', none) -%}
+      {%- if extends is mapping and 'file' in extends.keys() -%}
+      {%- set _ = bad.append(label ~ ' service ' ~ name ~ ' uses extends: with a file:') -%}
+      {%- endif -%}
+      {%- if ((svc.get('privileged', false) | string) | lower) == 'true'
+            and name not in allowed -%}
+      {%- set _ = bad.append(label ~ ' service ' ~ name ~ ' sets privileged: true') -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- endif -%}
+      {{ bad | unique | list }}
+
+- name: Carry the static Compose violations into the accumulated list
+  ansible.builtin.set_fact:
+    check_compose_static_accumulated: >-
+      {{ (check_compose_static_violations_base | default([]))
+         + (check_compose_static_violations | default([])) }}

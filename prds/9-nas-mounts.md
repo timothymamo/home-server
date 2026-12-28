@@ -58,7 +58,8 @@ with a root-only credentials file, and the units are what the `docker` role (#10
 - Built: the role refuses, besides a missing ownership key, a malformed `remote`, `path`, `uid`, `gid` or mode
   (modes are quoted four-digit strings), two shares on one path, an option it writes itself (`uid`, `gid`,
   `file_mode`, `dir_mode`, `forceuid`, `forcegid`, `nosuid`, `nodev`, `_netdev`), one that would undo those
-  (`suid`, `dev`, `noperm`, `guest`, `posix`, `unix`, `cifsacl`, `modefromsid`, `idsfromsid`), `sec=none`
+  (`suid`, `dev`, `noperm`, `guest`, `posix`, `unix`, `linux`, `cifsacl`, `modefromsid`, `idsfromsid`,
+  `setuids`, `dynperm`), `sec=none`
   (refused by its value, so `sec=krb5` and the other `sec=` values stay allowed), `vers=1.0` and `vers=1` in
   any case (SMB1 is obsolete and negotiates the CIFS Unix Extensions, which bring back the server's modes
   `unix` is refused for; `vers=2.0`, `vers=3.0` and the others stay allowed), and one that would put a

@@ -123,6 +123,15 @@
       - name: idsfromsid
         option: idsfromsid
         option_key: idsfromsid
+      - name: linux
+        option: linux
+        option_key: linux
+      - name: setuids
+        option: setuids
+        option_key: setuids
+      - name: dynperm
+        option: dynperm
+        option_key: dynperm
       - name: sec-none
         option: "sec=none"
         option_key: sec

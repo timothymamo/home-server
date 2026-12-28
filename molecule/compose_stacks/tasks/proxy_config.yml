@@ -1213,6 +1213,10 @@
       - /_ping/extra
       - /containers/x/json/extra
       - /v1.47/containers/x/json/extra
+      - /x/containers/json
+      - /_pingx
+      - /_ping/../containers/x/archive
+      - /v1.47/_pingx
 
 - name: Identify the socket proxy service in the proxy config
   ansible.builtin.set_fact:
@@ -1320,7 +1324,7 @@
   ansible.builtin.set_fact:
     verify_proxy_socket_get_pattern: >-
       {%- if verify_proxy_socket_allow_get | length == 1 -%}
-      {{ '^(?:' ~ verify_proxy_socket_allow_get[0] ~ ')$' }}
+      {{ '^' ~ verify_proxy_socket_allow_get[0] ~ '$' }}
       {%- else -%}
       {{ '' }}
       {%- endif -%}
@@ -1352,7 +1356,7 @@
   ansible.builtin.set_fact:
     verify_proxy_socket_head_pattern: >-
       {%- if verify_proxy_socket_allow_head | length == 1 -%}
-      {{ '^(?:' ~ verify_proxy_socket_allow_head[0] ~ ')$' }}
+      {{ '^' ~ verify_proxy_socket_allow_head[0] ~ '$' }}
       {%- else -%}
       {{ '' }}
       {%- endif -%}
@@ -1442,7 +1446,7 @@
       - verify_proxy_socket_get_pattern | length > 0
       - verify_proxy_socket_get_allow_violations | length == 0
     fail_msg: >-
-      the socket proxy's single -allowGET regex (anchored as ^(?:REGEX)$ and matched on the path without the
+      the socket proxy's single -allowGET regex (anchored as ^REGEX$ and matched on the path without the
       query string) must allow GET on /_ping, /version, /info, /containers/json, /containers/{id}/json,
       /networks, /networks/{id} and /events with the optional /v1.NN prefix (unversioned, /v1.47, /v1.24);
       not matched: {{ verify_proxy_socket_get_allow_violations }}
@@ -1454,8 +1458,9 @@
       - verify_proxy_socket_get_forbid_violations | length == 0
     fail_msg: >-
       the socket proxy's -allowGET regex must refuse archive (including ?path=/ and /v1.47/...), export,
-      logs, attach, attach/ws, top, changes, stats, /containers/../containers/x/archive and //containers/json;
-      wrongly allowed: {{ verify_proxy_socket_get_forbid_violations }}
+      logs, attach, attach/ws, top, changes, stats, /containers/../containers/x/archive, //containers/json,
+      /x/containers/json, /_pingx, /_ping/../containers/x/archive and /v1.47/_pingx; wrongly allowed:
+      {{ verify_proxy_socket_get_forbid_violations }}
 
 - name: The socket proxy's allowHEAD regex allows only /_ping and /v1.NN/_ping
   ansible.builtin.assert:
@@ -1464,7 +1469,7 @@
       - verify_proxy_socket_head_allow_violations | length == 0
       - verify_proxy_socket_head_forbid_violations | length == 0
     fail_msg: >-
-      the socket proxy's -allowHEAD regex (anchored as ^(?:REGEX)$ and matched on the path without the query
+      the socket proxy's -allowHEAD regex (anchored as ^REGEX$ and matched on the path without the query
       string) must allow only /_ping and /v1.NN/_ping, and refuse /version, /info, /containers/json,
       archive, trailing segments and //_ping; not matched:
       {{ verify_proxy_socket_head_allow_violations }}, wrongly allowed:

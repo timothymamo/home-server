@@ -6,7 +6,8 @@
 # (PathPrefix(/api), /bin/true) are never scanned. A host side must be ${VAR} (or ${VAR}/segments with no . or
 # .. segment), a ./relative path without . or .. components, or a named volume declared under the Compose
 # file's top-level volumes. Bare $NAME, .., ., a relative path without ./, literal absolute paths and bad
-# components are violations. The scan applies to every stack under stacks/ (proxy, home_automation, media).
+# components are violations. The scan applies to every stack under stacks/ (proxy, monitoring, home_automation,
+# media).
 - name: Find every stack's compose.yaml on the controller
   ansible.builtin.find:
     paths: "{{ playbook_dir }}/../../stacks"
@@ -33,14 +34,14 @@
       {%- endfor -%}
       {{ out }}
 
-- name: The stack folders proxy, home_automation and media are all present for the host-path scan
+- name: The stack folders proxy, monitoring, home_automation and media are all present for the host-path scan
   ansible.builtin.assert:
     that:
       - >-
-        ['home_automation', 'media', 'proxy']
+        ['home_automation', 'media', 'monitoring', 'proxy']
         | reject('in', verify_literal_path_stacks.keys() | list) | list | length == 0
     fail_msg: >-
-      the host-path scan must cover every stack written so far - proxy, home_automation and media under
+      the host-path scan must cover every stack - proxy, monitoring, home_automation and media under
       stacks/ (issue #81); found stacks {{ verify_literal_path_stacks.keys() | list | sort }}
 
 - name: Define the known-bad and known-good host-path scan fixtures
@@ -418,7 +419,7 @@
   ansible.builtin.assert:
     that:
       - >-
-        ['home_automation', 'media', 'proxy']
+        ['home_automation', 'media', 'monitoring', 'proxy']
         | reject('in', verify_literal_path_actual_labels) | list | length == 0
       - >-
         literal_path_case_results | selectattr('group', 'equalto', 'stack') | list | length

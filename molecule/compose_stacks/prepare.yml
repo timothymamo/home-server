@@ -1,9 +1,10 @@
 ---
 # Builds the starting state the compose_stacks role must take over: the fixed accounts and groups (the admin
-# user at uid 1000 in the appdata group, the service account 2000:2000, the appdata group 2001), the stacks
-# folder with the untouched other/ marker and the old/ folder for compose_stacks_absent, and on the symlink
-# instance /var/cache/home-server/transcode and /var/cache/home-server/plex-transcode as symlinks to targets
-# holding marker files.
+# user at uid 1000 in the appdata group, the service account 2000:2000, the appdata group 2001), the docker
+# group at gid 1999 on the refusal instance (so a TELEGRAF_GID or secret file group equal to DOCKER_GID can be
+# refused), the stacks folder with the untouched other/ marker and the old/ folder for compose_stacks_absent,
+# and on the symlink instance /var/cache/home-server/transcode and /var/cache/home-server/plex-transcode as
+# symlinks to targets holding marker files.
 - name: Prepare the accounts and groups
   hosts: all
   gather_facts: false
@@ -45,6 +46,15 @@
         shell: /bin/bash
         home: /home/admin
         create_home: false
+
+- name: Prepare the docker group for the refusal cases
+  hosts: compose_refusals
+  gather_facts: false
+  tasks:
+    - name: Create the docker group
+      ansible.builtin.group:
+        name: docker
+        gid: 1999
 
 - name: Prepare the pre-existing stack folders
   hosts: compose_main

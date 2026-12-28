@@ -14,7 +14,10 @@
 # enabled stack's folders, the owner and mode check on an existing compose_stacks_cache_dir and, with
 # compose_stacks_deploy on, the check that each existing shared network is
 # the one asked for and on its pinned subnet (networks.yml, which reads the daemon). A task that handles a value
-# of compose_stacks_env or compose_stacks_secret_files sets no_log: true.
+# of compose_stacks_env or compose_stacks_secret_files sets no_log: true. The host's groups and accounts are read
+# (getent, nothing changes) before the variables' check, which refuses a dedicated service's id
+# (TELEGRAF_UID, TELEGRAF_GID) or a stack's extra secret-file group that one of them holds, a dedicated id above
+# 65533, and a stack that sets one of the pair without the other or whose compose.yaml reads one it does not set.
 
 - name: Check the ids the role sets
   ansible.builtin.assert:
@@ -80,6 +83,22 @@
       entry; secrets/ in a deployed stack is the role's own folder for the stack's secret files: rename that
       entry in the repository
     quiet: true
+
+# The host's groups and accounts, read before the checks below: the docker group's gid is DOCKER_GID in each
+# stack's .env (a socket proxy reads the Docker socket as that group, D13(a)), and neither it nor any id a group
+# or account of the host holds may be a dedicated service's own id (TELEGRAF_UID, TELEGRAF_GID) or, for the
+# docker group, a secret file's group. Docker's packages create the docker group. Not secrets.
+- name: Read the host's groups
+  ansible.builtin.getent:
+    database: group
+  register: compose_stacks_host_groups
+
+- name: Read the host's accounts
+  ansible.builtin.getent:
+    database: passwd
+  register: compose_stacks_host_accounts
+  # Each entry carries the account's password field.
+  no_log: true
 
 # The messages name the stack and the key, never a value (vars/main.yml).
 - name: Check each stack's variables and secret files
@@ -237,16 +256,8 @@
   ansible.builtin.include_tasks: networks.yml
   when: compose_stacks_deploy
 
-# The docker group's gid, DOCKER_GID in each stack's .env: a socket proxy reads the Docker socket as that group
-# (D13(a)). Read from the host, where Docker's packages create the group; Docker needs it, so with
-# compose_stacks_deploy on the group must exist. Not a secret.
-- name: Read the docker group
-  ansible.builtin.getent:
-    database: group
-    key: docker
-    fail_key: false
-  register: compose_stacks_docker_group
-
+# The docker group's gid, DOCKER_GID in each stack's .env, read above with the host's groups: Docker needs the
+# group, so with compose_stacks_deploy on it must exist.
 - name: Check the docker group
   ansible.builtin.assert:
     that:

@@ -1,0 +1,852 @@
+---
+# Static checks over stacks/monitoring/compose.yaml, stacks/monitoring/telegraf/telegraf.conf and the Grafana
+# provisioning files (PRD #12): plain Compose with no Jinja; every image pinned by tag and digest; no depends_on
+# outside the stack; every volume source is ${APPDATA}/<path>, ./relative, or a read-only allowlist variable
+# (${HOST_PROC}, ${HOST_SYS}, ${HOST_OS_RELEASE}, ${HOST_ROOTFS}, ${HOME_SERVER_STATE_DIR}, ${DOCKER_SOCKET}),
+# with the socket mounted only by socket-proxy and the host paths only by telegraf; no .sock literal; Telegraf's
+# DOCKER_HOST is ${SOCKET_PROXY_HOST}; no secret-named variable is referenced; every secret file is referenced
+# under ./secrets/; telegraf.conf points at http://influxdb:8086, reads
+# /var/lib/home-server/last-full-success with an inputs.filestat, uses inputs.docker without unix:// and never a
+# literal token; Grafana's provisioning files hold the alert rule on filestat modification_time older than 26
+# hours (noDataState Alerting) and an InfluxDB datasource with a fixed uid and a $__file token.
+- name: Stat the monitoring stack's raw compose.yaml on the controller
+  ansible.builtin.stat:
+    path: "{{ verify_monitoring_source_dir }}/compose.yaml"
+  delegate_to: localhost
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  register: verify_monitoring_raw_compose_stat
+
+- name: The monitoring stack's raw compose.yaml exists in stacks/monitoring
+  ansible.builtin.assert:
+    that:
+      - verify_monitoring_raw_compose_stat.stat.exists
+      - verify_monitoring_raw_compose_stat.stat.isreg
+    fail_msg: >-
+      stacks/monitoring/compose.yaml must exist as a regular file beside the stack's other files (PRD #12);
+      found {{ verify_monitoring_raw_compose_stat.stat | default({}) }}
+
+- name: Read the monitoring stack's raw compose.yaml from the controller
+  ansible.builtin.set_fact:
+    verify_monitoring_raw_text: >-
+      {{ lookup('ansible.builtin.file', verify_monitoring_source_dir ~ '/compose.yaml') }}
+    verify_monitoring_raw: >-
+      {{ lookup('ansible.builtin.file', verify_monitoring_source_dir ~ '/compose.yaml') | from_yaml }}
+
+- name: Check the monitoring raw compose.yaml for file inclusion, privilege and secret references
+  ansible.builtin.include_tasks: tasks/check_compose_static.yml
+  vars:
+    check_compose_static_label: "{{ verify_monitoring_source_dir }}/compose.yaml"
+    check_compose_static_text: "{{ verify_monitoring_raw_text }}"
+    check_compose_static_allowed_privileged: []
+    check_compose_static_violations_base: []
+
+- name: The monitoring raw compose.yaml uses no include or extends.file and no privileged service
+  ansible.builtin.assert:
+    that:
+      - check_compose_static_violations | default([]) | length == 0
+    fail_msg: >-
+      stacks/monitoring/compose.yaml may not use a top-level include: or a service extends: with a file: (a
+      service pulled in from another file would dodge the static checks), and no monitoring service may set
+      privileged: true; problems: {{ check_compose_static_violations | default([]) }}
+
+- name: Check the monitoring raw compose.yaml for secret-named variable references
+  ansible.builtin.include_tasks: tasks/check_secret_references.yml
+  vars:
+    check_secret_references_label: "{{ verify_monitoring_source_dir }}/compose.yaml"
+    check_secret_references_text: "{{ verify_monitoring_raw_text }}"
+    check_secret_references_violations_base: []
+
+- name: The monitoring raw compose.yaml references no secret-named variable
+  ansible.builtin.assert:
+    that:
+      - check_secret_references_violations | default([]) | length == 0
+    fail_msg: >-
+      stacks/monitoring/compose.yaml may not reference a secret-named variable anywhere (a secret belongs in a
+      secret file); problems: {{ check_secret_references_violations | default([]) }}
+
+- name: Normalize the monitoring raw services for static checks
+  ansible.builtin.set_fact:
+    verify_monitoring_raw_services: >-
+      {%- set out = {} -%}
+      {%- for name, svc in (verify_monitoring_raw.get('services', {})
+            if verify_monitoring_raw is mapping else {}).items() -%}
+      {%- set labels = {} -%}
+      {%- set raw_labels = svc.get('labels', {}) if svc is mapping else {} -%}
+      {%- if raw_labels is mapping -%}
+      {%- for k, v in raw_labels.items() -%}
+      {%- set _ = labels.update({k: ('' if v is none else v | string)}) -%}
+      {%- endfor -%}
+      {%- elif raw_labels is sequence and raw_labels is not string -%}
+      {%- for line in raw_labels -%}
+      {%- if line is string and '=' in line -%}
+      {%- set _ = labels.update({line.split('=', 1)[0]: line.split('=', 1)[1]}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- set environment = {} -%}
+      {%- set raw_env = svc.get('environment', {}) if svc is mapping else {} -%}
+      {%- if raw_env is mapping -%}
+      {%- for k, v in raw_env.items() -%}
+      {%- set _ = environment.update({k: ('' if v is none else v | string)}) -%}
+      {%- endfor -%}
+      {%- elif raw_env is sequence and raw_env is not string -%}
+      {%- for line in raw_env -%}
+      {%- if line is string and '=' in line -%}
+      {%- set _ = environment.update({line.split('=', 1)[0]: line.split('=', 1)[1]}) -%}
+      {%- elif line is string -%}
+      {%- set _ = environment.update({line: ''}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- set networks = [] -%}
+      {%- set raw_nets = svc.get('networks', {}) if svc is mapping else {} -%}
+      {%- if raw_nets is mapping -%}
+      {%- set networks = raw_nets.keys() | list -%}
+      {%- elif raw_nets is sequence and raw_nets is not string -%}
+      {%- set networks = raw_nets | map('string') | list -%}
+      {%- endif -%}
+      {%- set volumes = [] -%}
+      {%- for vol in (svc.get('volumes', []) if svc is mapping else []) -%}
+      {%- if vol is mapping -%}
+      {%- set _ = volumes.append({'source': (vol.get('source', '') | string),
+            'target': (vol.get('target', '') | string),
+            'read_only': (vol.get('read_only', false) | bool),
+            'type': (vol.get('type', '') | string)}) -%}
+      {%- elif vol is string -%}
+      {%- set vparts = vol.split(':') -%}
+      {%- if vparts | length >= 2 -%}
+      {%- set vrest = vparts[2:] | join(':') -%}
+      {%- set _ = volumes.append({'source': vparts[0], 'target': vparts[1],
+            'read_only': ('ro' in vrest.split(',')), 'type': ''}) -%}
+      {%- else -%}
+      {%- set _ = volumes.append({'source': '__anonymous__', 'target': vparts[0],
+            'read_only': false, 'type': 'anonymous'}) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set depends = [] -%}
+      {%- set raw_dep = svc.get('depends_on', none) if svc is mapping else none -%}
+      {%- if raw_dep is mapping -%}
+      {%- set depends = raw_dep.keys() | list -%}
+      {%- elif raw_dep is sequence and raw_dep is not string -%}
+      {%- set depends = raw_dep | map('string') | list -%}
+      {%- elif raw_dep is string -%}
+      {%- set depends = [raw_dep] -%}
+      {%- endif -%}
+      {%- set raw_command = svc.get('command', []) if svc is mapping else [] -%}
+      {%- if raw_command is sequence and raw_command is not string -%}
+      {%- set command = raw_command | map('string') | list -%}
+      {%- elif raw_command is string -%}
+      {%- set command = raw_command.split() -%}
+      {%- else -%}
+      {%- set command = [] -%}
+      {%- endif -%}
+      {%- set _ = out.update({name: {
+            'labels': labels, 'environment': environment, 'networks': networks,
+            'volumes': volumes, 'depends_on': depends, 'command': command,
+            'image': (svc.get('image', '') | string) if svc is mapping else '',
+            'user': (svc.get('user', '') | string) if svc is mapping else '',
+            'privileged': ((svc.get('privileged', false) | bool) if svc is mapping else false),
+            'raw': svc}}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: The monitoring raw compose.yaml holds no Jinja and no secret-named environment key
+  ansible.builtin.assert:
+    that:
+      - verify_monitoring_raw_text is not search('\\x7b\\x7b|\\x7b%')
+      - verify_monitoring_raw_env_secret_keys | length == 0
+    fail_msg: >-
+      stacks/monitoring/compose.yaml must be plain Compose with no Jinja braces, and no secret-named variable
+      may be passed through environment: (secrets come as files under ./secrets/); secret-named environment
+      keys {{ verify_monitoring_raw_env_secret_keys }}
+  vars:
+    verify_monitoring_raw_env_secret_keys: >-
+      {%- set bad = [] -%}
+      {%- set secret_key_pattern = '(?i)(password|passwd|passphrase|secret|token|credential|'
+            ~ 'private_key|api_key|apikey|hash|(^|[_.-])pass([_.-]|$)|(^|_)key($|_))' -%}
+      {%- for name, svc in verify_monitoring_raw_services.items() -%}
+      {%- for key, value in svc.environment.items() -%}
+      {%- if (key | string) is search(secret_key_pattern)
+            and not ((key | string) is search('(?i)_file$'))
+            and not ((key | string) is search('^FILE__')) -%}
+      {%- set _ = bad.append(name ~ ' environment ' ~ key) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: The monitoring raw compose.yaml defines exactly its five services and every image pinned
+  ansible.builtin.assert:
+    that:
+      - verify_monitoring_raw_services.keys() | list | sort
+        == ['grafana', 'influxdb', 'socket-proxy', 'speedtest-tracker', 'telegraf']
+      - verify_monitoring_raw_image_violations | length == 0
+      - >-
+        (verify_monitoring_raw_services.get('socket-proxy', {}).get('image', '')
+         is search('wollomatic/socket-proxy:'))
+    fail_msg: >-
+      stacks/monitoring/compose.yaml must define exactly influxdb, telegraf, grafana, speedtest-tracker and
+      socket-proxy, with socket-proxy using wollomatic/socket-proxy and every image pinned as
+      <name>:<tag>@sha256:<64 hex> with no latest tag; services
+      {{ verify_monitoring_raw_services.keys() | list }}, image problems
+      {{ verify_monitoring_raw_image_violations }}, socket-proxy image
+      {{ verify_monitoring_raw_services.get('socket-proxy', {}).get('image', '<missing>') }}
+  vars:
+    verify_monitoring_raw_image_violations: >-
+      {%- set bad = [] -%}
+      {%- set pinned = '^.+:[^:@/]+@sha256:[0-9a-f]{64}$' -%}
+      {%- for name, svc in verify_monitoring_raw_services.items() -%}
+      {%- if svc.image is not match(pinned) -%}
+      {%- set _ = bad.append(name ~ ' image ' ~ svc.image ~ ' is not <name>:<tag>@sha256:<64 hex>') -%}
+      {%- elif svc.image is search(':latest@') -%}
+      {%- set _ = bad.append(name ~ ' image uses the latest tag') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: No monitoring service depends_on a service outside the monitoring stack
+  ansible.builtin.assert:
+    that:
+      - verify_monitoring_raw_depends_violations | length == 0
+    fail_msg: >-
+      no monitoring service may depends_on a service outside the stack (ADR 0011: no cross-stack depends_on);
+      offending dependencies: {{ verify_monitoring_raw_depends_violations }}
+  vars:
+    verify_monitoring_raw_depends_violations: >-
+      {%- set bad = [] -%}
+      {%- set services = verify_monitoring_raw_services.keys() | list -%}
+      {%- for name, svc in verify_monitoring_raw_services.items() -%}
+      {%- for dep in svc.depends_on -%}
+      {%- if dep not in services -%}
+      {%- set _ = bad.append(name ~ ' depends_on ' ~ dep) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: Check the monitoring raw volume sources and allowlist mounts
+  ansible.builtin.set_fact:
+    verify_monitoring_raw_volume_violations: >-
+      {%- set bad = [] -%}
+      {%- set appdata = '${APPDATA}/' -%}
+      {%- set allowlist_vars = ['${HOST_PROC}', '${HOST_SYS}', '${HOST_OS_RELEASE}', '${HOST_ROOTFS}',
+            '${HOME_SERVER_STATE_DIR}', '${DOCKER_SOCKET}'] -%}
+      {%- for name, svc in verify_monitoring_raw_services.items() -%}
+      {%- for vol in svc.volumes -%}
+      {%- set source = vol.source -%}
+      {%- if source.startswith(appdata) -%}
+      {%- if '../' in source[11:] -%}
+      {%- set _ = bad.append(name ~ ' ' ~ source ~ ' escapes appdata') -%}
+      {%- endif -%}
+      {%- elif source.startswith('./') -%}
+      {%- if '..' in source.split('/') -%}
+      {%- set _ = bad.append(name ~ ' ' ~ source ~ ' escapes the stack folder') -%}
+      {%- endif -%}
+      {%- elif source in allowlist_vars -%}
+      {%- if not vol.read_only -%}
+      {%- set _ = bad.append(name ~ ' ' ~ source ~ ' must be mounted read-only (:ro)') -%}
+      {%- endif -%}
+      {%- elif source == '__anonymous__' -%}
+      {%- set _ = bad.append(name ~ ' has an anonymous volume on ' ~ vol.target) -%}
+      {%- else -%}
+      {%- set _ = bad.append(name ~ ' volume source ' ~ source
+            ~ ' is not ${APPDATA}/<path>, ./relative or an allowlist variable') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ bad }}
+    verify_monitoring_raw_allowlist_services: >-
+      {%- set out = {} -%}
+      {%- set allowlist_vars = ['${HOST_PROC}', '${HOST_SYS}', '${HOST_OS_RELEASE}', '${HOST_ROOTFS}',
+            '${HOME_SERVER_STATE_DIR}', '${DOCKER_SOCKET}'] -%}
+      {%- for var in allowlist_vars -%}
+      {%- set found = [] -%}
+      {%- for name, svc in verify_monitoring_raw_services.items() -%}
+      {%- for vol in svc.volumes -%}
+      {%- if vol.source == var -%}
+      {%- set _ = found.append(name) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- set _ = out.update({var: found | unique | sort}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: Define the .sock literal fixtures
+  ansible.builtin.set_fact:
+    verify_monitoring_socket_literal_fixtures:
+      - name: socket-literal-in-volume
+        expected: /var/run/docker.sock
+        text: |
+          services:
+            fixture:
+              volumes:
+                - /var/run/docker.sock:/run/socket
+      - name: socket-through-variable
+        expected: ''
+        text: |
+          services:
+            fixture:
+              volumes:
+                - ${DOCKER_SOCKET}:/run/socket:ro
+
+- name: Run the .sock literal check on the fixture strings
+  ansible.builtin.include_tasks: tasks/compose_socket_literal_fixture_case.yml
+  loop: "{{ verify_monitoring_socket_literal_fixtures }}"
+  loop_control:
+    loop_var: compose_socket_literal_fixture
+    label: "{{ compose_socket_literal_fixture.name }}"
+
+- name: Check the monitoring raw compose.yaml for a literal .sock path
+  ansible.builtin.include_tasks: tasks/check_compose_socket_literals.yml
+  vars:
+    check_compose_socket_literals_label: "{{ verify_monitoring_source_dir }}/compose.yaml"
+    check_compose_socket_literals_text: "{{ verify_monitoring_raw_text }}"
+
+- name: Every monitoring volume source is appdata, relative or a read-only allowlist path with the right owner
+  ansible.builtin.assert:
+    that:
+      - verify_monitoring_raw_volume_violations | length == 0
+      - verify_monitoring_raw_allowlist_services['${DOCKER_SOCKET}'] == ['socket-proxy']
+      - >-
+        ['${HOST_PROC}', '${HOST_SYS}', '${HOST_OS_RELEASE}', '${HOST_ROOTFS}',
+         '${HOME_SERVER_STATE_DIR}']
+        | map('extract', verify_monitoring_raw_allowlist_services) | list
+        == [['telegraf'], ['telegraf'], ['telegraf'], ['telegraf'], ['telegraf']]
+      - check_compose_socket_literals_violations | default([]) | length == 0
+    fail_msg: >-
+      the monitoring compose.yaml must mount only ${APPDATA}/<path>, a ./relative stack file, or the read-only
+      allowlist variables ${HOST_PROC}, ${HOST_SYS}, ${HOST_OS_RELEASE}, ${HOST_ROOTFS},
+      ${HOME_SERVER_STATE_DIR} (telegraf only) and ${DOCKER_SOCKET} (socket-proxy only), with no .sock literal
+      in the file; problems {{ verify_monitoring_raw_volume_violations }}, allowlist services
+      {{ verify_monitoring_raw_allowlist_services }}, .sock literals
+      {{ check_compose_socket_literals_violations | default([]) }}
+
+- name: The monitoring raw compose.yaml gives telegraf DOCKER_HOST=${SOCKET_PROXY_HOST} and no literal value
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_monitoring_raw_services.get('telegraf', {}).get('environment', {}).get('DOCKER_HOST', '')
+        == '${SOCKET_PROXY_HOST}'
+      - verify_monitoring_raw_docker_host_violations | length == 0
+    fail_msg: >-
+      telegraf's environment must set DOCKER_HOST: ${SOCKET_PROXY_HOST} (never a literal address, and no
+      DOCKER_HOST in .env per PRD #10); found telegraf environment
+      {{ verify_monitoring_raw_services.get('telegraf', {}).get('environment', {}) }}, literal DOCKER_HOST
+      values {{ verify_monitoring_raw_docker_host_violations }}
+  vars:
+    verify_monitoring_raw_docker_host_violations: >-
+      {%- set bad = [] -%}
+      {%- for name, svc in verify_monitoring_raw_services.items() -%}
+      {%- if 'DOCKER_HOST' in svc.environment.keys() -%}
+      {%- set value = svc.environment['DOCKER_HOST'] -%}
+      {%- if value is not match('^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$') -%}
+      {%- set _ = bad.append(name ~ ' DOCKER_HOST=' ~ value) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: Every monitoring secret file is referenced under ./secrets/ and no secret value is swallowed in the file
+  ansible.builtin.assert:
+    that:
+      - verify_monitoring_example_secret_files | length >= 5
+      - verify_monitoring_raw_secret_references_missing | length == 0
+      - verify_monitoring_raw_secret_literal_violations | length == 0
+    fail_msg: >-
+      every secret in compose_stacks_secret_files.monitoring must be referenced as ./secrets/<name> in
+      stacks/monitoring/compose.yaml, and no example secret content may appear literally in the file; missing
+      references {{ verify_monitoring_raw_secret_references_missing }}, literal secret values
+      {{ verify_monitoring_raw_secret_literal_violations }}
+  vars:
+    verify_monitoring_raw_secret_references_missing: >-
+      {%- set missing = [] -%}
+      {%- for secret in verify_monitoring_example_secret_files -%}
+      {%- if ('./secrets/' ~ secret.name) not in verify_monitoring_raw_text -%}
+      {%- set _ = missing.append(secret.name) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ missing }}
+    verify_monitoring_raw_secret_literal_violations: >-
+      {%- set bad = [] -%}
+      {%- for secret in verify_monitoring_example_secret_files -%}
+      {%- set content = (secret.content | default('')) | string -%}
+      {%- if content | length > 0 and content in verify_monitoring_raw_text -%}
+      {%- set _ = bad.append(secret.name) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: Stat the monitoring telegraf.conf on the controller
+  ansible.builtin.stat:
+    path: "{{ verify_monitoring_source_dir }}/telegraf/telegraf.conf"
+  delegate_to: localhost
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  register: verify_monitoring_telegraf_conf_stat
+
+- name: The monitoring telegraf.conf exists in stacks/monitoring/telegraf
+  ansible.builtin.assert:
+    that:
+      - verify_monitoring_telegraf_conf_stat.stat.exists
+      - verify_monitoring_telegraf_conf_stat.stat.isreg
+    fail_msg: >-
+      stacks/monitoring/telegraf/telegraf.conf must exist as a regular file mounted read-only into telegraf
+      (PRD #12); found {{ verify_monitoring_telegraf_conf_stat.stat | default({}) }}
+
+- name: Read and split the monitoring telegraf.conf into TOML table blocks
+  ansible.builtin.set_fact:
+    verify_monitoring_telegraf_text: >-
+      {{ lookup('ansible.builtin.file', verify_monitoring_source_dir ~ '/telegraf/telegraf.conf') }}
+    verify_monitoring_telegraf_blocks: >-
+      {%- set blocks = [] -%}
+      {%- set state = namespace(name='', lines=[]) -%}
+      {%- for line in (lookup('ansible.builtin.file',
+            verify_monitoring_source_dir ~ '/telegraf/telegraf.conf')).splitlines() -%}
+      {%- set stripped = line.strip() -%}
+      {%- if stripped.startswith('[') and stripped.endswith(']') -%}
+      {%- if state.name != '' or state.lines | length > 0 -%}
+      {%- set _ = blocks.append({'name': state.name, 'body': state.lines | join('\n')}) -%}
+      {%- endif -%}
+      {%- set state.name = stripped | regex_replace('^\\[+', '') | regex_replace('\\]+$', '') -%}
+      {%- set state.lines = [] -%}
+      {%- else -%}
+      {%- set state.lines = state.lines + [line] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- if state.name != '' or state.lines | length > 0 -%}
+      {%- set _ = blocks.append({'name': state.name, 'body': state.lines | join('\n')}) -%}
+      {%- endif -%}
+      {{ blocks }}
+
+- name: Check the monitoring telegraf.conf InfluxDB output, filestat input and Docker input
+  ansible.builtin.set_fact:
+    verify_monitoring_telegraf_output_urls: >-
+      {%- set found = [] -%}
+      {%- for block in verify_monitoring_telegraf_blocks
+            if block.name == 'outputs.influxdb_v2' -%}
+      {%- for arr in block.body | regex_findall('(?s)urls\\s*=\\s*\\[([^\\]]*)\\]') -%}
+      {%- for url in arr | regex_findall('"([^"]*)"') -%}
+      {%- set _ = found.append(url) -%}
+      {%- endfor -%}
+      {%- for url in arr | regex_findall("'([^']*)'") -%}
+      {%- set _ = found.append(url) -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ found }}
+    verify_monitoring_telegraf_output_tokens: >-
+      {%- set found = [] -%}
+      {%- for block in verify_monitoring_telegraf_blocks
+            if block.name == 'outputs.influxdb_v2' -%}
+      {%- for line in block.body.splitlines() -%}
+      {%- if line is search('^\\s*(token|token_file)\\s*=') -%}
+      {%- for token_value in line | regex_findall(
+            '^\\s*(?:token|token_file)\\s*=\\s*[\\x22\\x27]([^\\x22\\x27]*)[\\x22\\x27]') -%}
+      {%- set _ = found.append(token_value) -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ found }}
+    verify_monitoring_telegraf_docker_secretstore_ids: >-
+      {%- set found = [] -%}
+      {%- for block in verify_monitoring_telegraf_blocks
+            if block.name == 'secretstores.docker' -%}
+      {%- for line in block.body.splitlines() -%}
+      {%- if line is search('^\\s*id\\s*=') -%}
+      {%- for store_id in line | regex_findall(
+            '^\\s*id\\s*=\\s*[\\x22\\x27]([^\\x22\\x27]*)[\\x22\\x27]') -%}
+      {%- set _ = found.append(store_id) -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ found }}
+    verify_monitoring_telegraf_filestat_count: >-
+      {%- set found = [] -%}
+      {%- for block in verify_monitoring_telegraf_blocks
+            if block.name == 'inputs.filestat' -%}
+      {%- for arr in block.body | regex_findall('(?s)\\bfiles\\s*=\\s*\\[([^\\]]*)\\]') -%}
+      {%- if '/var/lib/home-server/last-full-success' in arr -%}
+      {%- set _ = found.append(block.body) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ found | length }}
+    verify_monitoring_telegraf_docker_blocks: >-
+      {{ verify_monitoring_telegraf_blocks | selectattr('name', 'equalto', 'inputs.docker') | list }}
+    verify_monitoring_telegraf_docker_endpoints: >-
+      {%- set found = [] -%}
+      {%- for block in verify_monitoring_telegraf_blocks
+            if block.name == 'inputs.docker' -%}
+      {%- for line in block.body.splitlines() -%}
+      {%- if line is search('^\\s*endpoint\\s*=') -%}
+      {%- set _ = found.append(line.split('=', 1)[1] | trim) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ found }}
+
+- name: Check the monitoring telegraf.conf Docker input's docker_label_include labels
+  ansible.builtin.include_tasks: tasks/check_monitoring_telegraf_docker_label_include.yml
+  vars:
+    check_monitoring_telegraf_docker_bodies: >-
+      {{ verify_monitoring_telegraf_docker_blocks | map(attribute='body') | list }}
+
+- name: Record the monitoring telegraf.conf Docker input's docker_label_include labels
+  ansible.builtin.set_fact:
+    verify_monitoring_telegraf_docker_label_includes: "{{ check_monitoring_telegraf_docker_label_includes }}"
+
+- name: The monitoring telegraf.conf has the InfluxDB URL, full-run stamp filestat and Docker input
+  ansible.builtin.assert:
+    that:
+      - verify_monitoring_example_secret_files | length >= 5
+      - verify_monitoring_telegraf_output_urls == ['http://influxdb:8086']
+      - verify_monitoring_telegraf_filestat_count | int > 0
+      - verify_monitoring_telegraf_docker_blocks | length > 0
+      - "'unix://' not in verify_monitoring_telegraf_text"
+      - >-
+        verify_monitoring_telegraf_docker_endpoints
+        | reject('search', 'DOCKER_HOST') | list | length == 0
+      - verify_monitoring_telegraf_output_tokens | length > 0
+      - verify_monitoring_telegraf_token_source_violations | length == 0
+      - verify_monitoring_telegraf_token_literal_violations | length == 0
+    fail_msg: >-
+      stacks/monitoring/telegraf/telegraf.conf must send to exactly ["http://influxdb:8086"]
+      (found {{ verify_monitoring_telegraf_output_urls }}), have an inputs.filestat whose files holds
+      /var/lib/home-server/last-full-success (found {{ verify_monitoring_telegraf_filestat_count }}), an
+      inputs.docker input whose endpoint is absent or ${DOCKER_HOST} (never unix://; endpoints
+      {{ verify_monitoring_telegraf_docker_endpoints }}, whole file has unix://
+      {{ 'unix://' in verify_monitoring_telegraf_text }}), and a token read from an env var, a /run/secrets
+      file or a Docker secret store declared by [[secretstores.docker]] with that id, never a literal
+      (tokens {{ verify_monitoring_telegraf_output_tokens }}, secret stores
+      {{ verify_monitoring_telegraf_docker_secretstore_ids }}, invalid token sources
+      {{ verify_monitoring_telegraf_token_source_violations }}, literal secret values
+      {{ verify_monitoring_telegraf_token_literal_violations }})
+  vars:
+    verify_monitoring_telegraf_token_source_violations: >-
+      {%- set bad = [] -%}
+      {%- for token in verify_monitoring_telegraf_output_tokens -%}
+      {%- set docker_secret_store = token is match('^@\\{[^}:]+:[^}]+\\}$')
+            and (token[2:].split(':', 1)[0]
+                 in verify_monitoring_telegraf_docker_secretstore_ids) -%}
+      {%- if not (token is search('^\\$')
+            or token is search('^/run/secrets')
+            or docker_secret_store) -%}
+      {%- set _ = bad.append(token) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+    verify_monitoring_telegraf_token_literal_violations: >-
+      {%- set bad = [] -%}
+      {%- for secret in verify_monitoring_example_secret_files -%}
+      {%- set content = (secret.content | default('')) | string -%}
+      {%- if content | length > 0 and content in verify_monitoring_telegraf_text -%}
+      {%- set _ = bad.append(secret.name) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: The monitoring raw compose.yaml sets telegraf's user with required TELEGRAF_UID and TELEGRAF_GID variables
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_monitoring_raw_services.get('telegraf', {}).get('user', '')
+        is match('^[$][{]TELEGRAF_UID:[?][^}]*[}]:[$][{]TELEGRAF_GID:[?][^}]*[}]$')
+    fail_msg: >-
+      stacks/monitoring/compose.yaml's telegraf service must set user: to Compose's required-variable form
+      ${TELEGRAF_UID:?<message>}:${TELEGRAF_GID:?<message>} so docker compose config refuses an empty or root
+      uid or gid when either variable is unset, never ${TELEGRAF_UID}:${TELEGRAF_GID}; found
+      {{ verify_monitoring_raw_services.get('telegraf', {}).get('user', '<missing>') }}
+
+- name: Define the telegraf docker_label_include fixtures
+  ansible.builtin.set_fact:
+    verify_monitoring_docker_label_include_fixtures:
+      - name: active-line
+        bodies:
+          - |
+            docker_label_include = ["com.docker.compose.project", "com.docker.compose.service"]
+        expected:
+          - com.docker.compose.project
+          - com.docker.compose.service
+      - name: comment-only
+        bodies:
+          - |
+            # docker_label_include = ["com.docker.compose.project", "com.docker.compose.service"]
+        expected: []
+
+- name: Run the docker_label_include check on the fixture strings
+  ansible.builtin.include_tasks: tasks/monitoring_docker_label_include_fixture_case.yml
+  loop: "{{ verify_monitoring_docker_label_include_fixtures }}"
+  loop_control:
+    loop_var: monitoring_docker_label_include_fixture
+    label: "{{ monitoring_docker_label_include_fixture.name }}"
+
+- name: The monitoring telegraf.conf Docker input includes only the Compose project and service labels
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_monitoring_telegraf_docker_label_includes
+        == ['com.docker.compose.project', 'com.docker.compose.service']
+    fail_msg: >-
+      stacks/monitoring/telegraf/telegraf.conf's [[inputs.docker]] must set docker_label_include to exactly
+      ["com.docker.compose.project", "com.docker.compose.service"], never an empty list (every container label,
+      including Traefik rules with the home domain, would land in InfluxDB as tags); found
+      {{ verify_monitoring_telegraf_docker_label_includes }}
+
+- name: Find the monitoring Grafana provisioning files on the controller
+  ansible.builtin.find:
+    paths:
+      - "{{ verify_monitoring_source_dir }}/grafana/provisioning/alerting"
+      - "{{ verify_monitoring_source_dir }}/grafana/provisioning/datasources"
+    patterns:
+      - "*.yml"
+      - "*.yaml"
+    recurse: true
+    file_type: file
+  delegate_to: localhost
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  register: verify_monitoring_grafana_found
+  failed_when: false
+
+- name: List the monitoring Grafana alerting and datasource provisioning files
+  ansible.builtin.set_fact:
+    verify_monitoring_grafana_alert_paths: >-
+      {{ verify_monitoring_grafana_found.files | default([]) | map(attribute='path')
+         | select('search', '/grafana/provisioning/alerting/') | sort }}
+    verify_monitoring_grafana_ds_paths: >-
+      {{ verify_monitoring_grafana_found.files | default([]) | map(attribute='path')
+         | select('search', '/grafana/provisioning/datasources/') | sort }}
+
+- name: The monitoring Grafana provisioning directories hold alerting and datasource files
+  ansible.builtin.assert:
+    that:
+      - verify_monitoring_grafana_alert_paths | length > 0
+      - verify_monitoring_grafana_ds_paths | length > 0
+    fail_msg: >-
+      stacks/monitoring/grafana/provisioning/alerting/ must hold the full-run alert rule file and
+      stacks/monitoring/grafana/provisioning/datasources/ must hold the InfluxDB datasource file (PRD #12);
+      alerting files {{ verify_monitoring_grafana_alert_paths }}, datasource files
+      {{ verify_monitoring_grafana_ds_paths }}
+
+- name: Read and parse the monitoring Grafana provisioning files
+  ansible.builtin.set_fact:
+    verify_monitoring_grafana_alert_docs: >-
+      {%- set docs = [] -%}
+      {%- for path in verify_monitoring_grafana_alert_paths -%}
+      {%- set _ = docs.append({'path': path,
+            'doc': lookup('ansible.builtin.file', path) | from_yaml}) -%}
+      {%- endfor -%}
+      {{ docs }}
+    verify_monitoring_grafana_ds_docs: >-
+      {%- set docs = [] -%}
+      {%- for path in verify_monitoring_grafana_ds_paths -%}
+      {%- set _ = docs.append({'path': path,
+            'doc': lookup('ansible.builtin.file', path) | from_yaml}) -%}
+      {%- endfor -%}
+      {{ docs }}
+
+- name: Check the provisioned Grafana datasources and alert rules
+  ansible.builtin.set_fact:
+    verify_monitoring_grafana_datasources: >-
+      {%- set found = [] -%}
+      {%- for entry in verify_monitoring_grafana_ds_docs -%}
+      {%- set doc = entry.doc -%}
+      {%- if doc is mapping and doc.get('datasources') is sequence
+            and doc.get('datasources') is not string -%}
+      {%- for ds in doc.get('datasources') if ds is mapping -%}
+      {%- set _ = found.append(ds) -%}
+      {%- endfor -%}
+      {%- elif doc is mapping and doc.get('type') is defined and doc.get('uid') is defined -%}
+      {%- set _ = found.append(doc) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found }}
+    verify_monitoring_grafana_alert_rules: >-
+      {%- set rules = [] -%}
+      {%- for entry in verify_monitoring_grafana_alert_docs -%}
+      {%- set pending = [entry.doc] -%}
+      {%- for node in pending -%}
+      {%- if node is mapping -%}
+      {%- if 'noDataState' in node.keys()
+            or ('condition' in node.keys() and 'data' in node.keys()) -%}
+      {%- set _ = rules.append(node) -%}
+      {%- else -%}
+      {%- for value in node.values() -%}
+      {%- set _ = pending.append(value) -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- elif node is sequence and node is not string -%}
+      {%- for item in node -%}
+      {%- set _ = pending.append(item) -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ rules }}
+
+- name: Check the Grafana datasource uids and token file references
+  ansible.builtin.set_fact:
+    verify_monitoring_grafana_ds_details: >-
+      {%- set out = [] -%}
+      {%- for ds in verify_monitoring_grafana_datasources
+            if (ds.get('type', '') | string) == 'influxdb' -%}
+      {%- set tokens = [] -%}
+      {%- set pending = [ds] -%}
+      {%- for node in pending -%}
+      {%- if node is mapping -%}
+      {%- for key, value in node.items() -%}
+      {%- if (key | string) == 'token' and value is not mapping
+            and (value is not sequence or value is string) -%}
+      {%- set _ = tokens.append(value | string) -%}
+      {%- else -%}
+      {%- set _ = pending.append(value) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- elif node is sequence and node is not string -%}
+      {%- for item in node -%}
+      {%- set _ = pending.append(item) -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set _ = out.append({'name': ds.get('name', '') | string,
+            'uid': ds.get('uid', '') | string, 'tokens': tokens}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: Find the Grafana datasource token and uid problems
+  ansible.builtin.set_fact:
+    verify_monitoring_grafana_ds_token_violations: >-
+      {%- set bad = [] -%}
+      {%- for detail in verify_monitoring_grafana_ds_details -%}
+      {%- if detail.tokens | length == 0 -%}
+      {%- set _ = bad.append(detail.name ~ ' has no token') -%}
+      {%- endif -%}
+      {%- for token in detail.tokens -%}
+      {%- if token is not match('^\\$__file\\{/run/secrets/[^}]+\\}$') -%}
+      {%- set _ = bad.append(detail.name ~ ' token is not $__file{/run/secrets/...}: ' ~ token) -%}
+      {%- endif -%}
+      {%- for secret in verify_monitoring_example_secret_files -%}
+      {%- set content = (secret.content | default('')) | string -%}
+      {%- if content | length > 0 and content in token -%}
+      {%- set _ = bad.append(detail.name ~ ' token holds the literal secret ' ~ secret.name) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ bad }}
+    verify_monitoring_grafana_ds_uids: >-
+      {{ verify_monitoring_grafana_ds_details | map(attribute='uid') | list }}
+
+- name: A provisioned Grafana InfluxDB datasource has a fixed uid and its token from a /run/secrets file
+  ansible.builtin.assert:
+    that:
+      - verify_monitoring_example_secret_files | length >= 5
+      - verify_monitoring_grafana_ds_details | length > 0
+      - >-
+        verify_monitoring_grafana_ds_details | map(attribute='uid')
+        | reject('match', '^[A-Za-z0-9_-]+$') | list | length == 0
+      - >-
+        verify_monitoring_grafana_ds_details | map(attribute='uid')
+        | select('match', '^$') | list | length == 0
+      - verify_monitoring_grafana_ds_token_violations | length == 0
+    fail_msg: >-
+      stacks/monitoring/grafana/provisioning/datasources/ must provision an InfluxDB datasource with a fixed
+      non-empty uid and its token read from a file as $__file{/run/secrets/<name>}, never a literal secret;
+      found datasources {{ verify_monitoring_grafana_ds_details }} with problems
+      {{ verify_monitoring_grafana_ds_token_violations }}
+
+- name: Check the provisioned Grafana alert rules for the full-run stamp, 26h threshold and datasource uid
+  ansible.builtin.set_fact:
+    verify_monitoring_grafana_alert_details: >-
+      {%- set out = [] -%}
+      {%- for rule in verify_monitoring_grafana_alert_rules -%}
+      {%- set serialized = rule | to_json -%}
+      {%- set nums = [] -%}
+      {%- set pending = [rule] -%}
+      {%- for node in pending -%}
+      {%- if node is mapping -%}
+      {%- for key, value in node.items() -%}
+      {%- set _ = pending.append(value) -%}
+      {%- endfor -%}
+      {%- elif node is sequence and node is not string -%}
+      {%- for item in node -%}
+      {%- set _ = pending.append(item) -%}
+      {%- endfor -%}
+      {%- elif node is number -%}
+      {%- set _ = nums.append(node | float) -%}
+      {%- elif node is string and node is match('^[0-9]+(\\.[0-9]+)?$') -%}
+      {%- set _ = nums.append(node | float) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set uids = [] -%}
+      {%- set pending = [rule] -%}
+      {%- for node in pending -%}
+      {%- if node is mapping -%}
+      {%- for key, value in node.items() -%}
+      {%- if (key | string) == 'datasourceUid' and value is string -%}
+      {%- set _ = uids.append(value) -%}
+      {%- endif -%}
+      {%- if (key | string) == 'datasource' and value is mapping
+            and value.get('uid') is string -%}
+      {%- set _ = uids.append(value.get('uid')) -%}
+      {%- endif -%}
+      {%- set _ = pending.append(value) -%}
+      {%- endfor -%}
+      {%- elif node is sequence and node is not string -%}
+      {%- for item in node -%}
+      {%- set _ = pending.append(item) -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set threshold_ok = namespace(value=false) -%}
+      {%- for n in nums -%}
+      {%- if n >= 90000 and n <= 97200 -%}
+      {%- set threshold_ok.value = true -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- if serialized is search('(?i)\\b2[5-7]h\\b') -%}
+      {%- set threshold_ok.value = true -%}
+      {%- endif -%}
+      {%- set _ = out.append({
+            'noDataState': (rule.get('noDataState', '') | string),
+            'has_filestat': ('filestat' in serialized),
+            'has_modification_time': ('modification_time' in serialized),
+            'has_last_full_success': ('last-full-success' in serialized),
+            'threshold_ok': threshold_ok.value,
+            'datasource_uids': uids | unique | list}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: A Grafana alert rule alerts on the stale last-full-success stamp after about 26 hours with its datasource
+  ansible.builtin.assert:
+    that:
+      - verify_monitoring_grafana_alert_rules | length > 0
+      - verify_monitoring_grafana_matching_alert_rules | length > 0
+    fail_msg: >-
+      a provisioned Grafana alert rule must watch the filestat measurement's modification_time of
+      last-full-success, alert when it is missing (noDataState: Alerting), fire at about 26 hours (93600
+      seconds, accepted 25h to 27h) and reference the provisioned InfluxDB datasource uid
+      ({{ verify_monitoring_grafana_ds_uids }}); rules found
+      {{ verify_monitoring_grafana_alert_details }}
+  vars:
+    verify_monitoring_grafana_matching_alert_rules: >-
+      {%- set matched = [] -%}
+      {%- for rule in verify_monitoring_grafana_alert_details -%}
+      {%- if rule.noDataState == 'Alerting'
+            and rule.has_filestat | bool
+            and rule.has_modification_time | bool
+            and rule.has_last_full_success | bool
+            and rule.threshold_ok | bool
+            and (rule.datasource_uids | intersect(verify_monitoring_grafana_ds_uids) | length > 0) -%}
+      {%- set _ = matched.append(rule) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ matched }}

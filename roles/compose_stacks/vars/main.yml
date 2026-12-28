@@ -22,11 +22,36 @@ compose_stacks_env_reserved_pattern: '^(COMPOSE_|DOCKER_(?!SOCKET\Z))'
 # DOCKER_SOCKET's one accepted value: a socket proxy mounts it, and any other path would hand a service another
 # file than the daemon's socket.
 compose_stacks_docker_socket: /var/run/docker.sock
-# The host's docker group's gid, DOCKER_GID in each stack's .env (tasks/main.yml reads the group): empty when the
-# group does not exist, where no Docker runs and compose_stacks_deploy is off.
+# The host's docker group's gid, DOCKER_GID in each stack's .env (tasks/main.yml reads the host's groups): empty
+# when the group does not exist, where no Docker runs and compose_stacks_deploy is off.
+compose_stacks_host_group_entries: >-
+  {{ (compose_stacks_host_groups.ansible_facts | default({})).getent_group | default({}) }}
+compose_stacks_host_account_entries: >-
+  {{ (compose_stacks_host_accounts.ansible_facts | default({})).getent_passwd | default({}) }}
 compose_stacks_docker_gid: >-
-  {{ (((compose_stacks_docker_group.ansible_facts | default({})).getent_group | default({})).docker
-      | default([], true))[1] | default('') | string }}
+  {{ (compose_stacks_host_group_entries.docker | default([], true))[1] | default('') | string }}
+# Every gid a group of the host holds, and every uid an account holds, as numbers.
+compose_stacks_host_gids: >-
+  {{ compose_stacks_host_group_entries.values() | map(attribute='1') | map('int') | list }}
+compose_stacks_host_uids: >-
+  {{ compose_stacks_host_account_entries.values() | map(attribute='1') | map('int') | list }}
+# The .env variables that hold a dedicated service's own uid and gid, in any stack that sets them: a service that
+# runs as neither root nor the service account (the monitoring stack's Telegraf, D13(a)). Each must be a number
+# (no leading zero) from 1 to compose_stacks_dedicated_id_max; a uid not PUID and no account's of the host, a gid
+# not PGID, the appdata gid, the docker group's gid or any group's of the host. Such an id owns no file of the
+# host's or another service's. The two lists pair up by position (TELEGRAF_UID with TELEGRAF_GID): a stack that
+# sets one of a pair sets the other, and an enabled stack whose source compose.yaml reads ${<key> sets that key.
+compose_stacks_env_dedicated_uid_keys: [TELEGRAF_UID]
+compose_stacks_env_dedicated_gid_keys: [TELEGRAF_GID]
+# The highest dedicated id: below nobody and nogroup (65534) and well below (uid_t)-1, within the range the design
+# reasons about (docs/design/compose-stacks.md).
+compose_stacks_dedicated_id_max: 65533
+compose_stacks_dedicated_gids_refused: >-
+  {{ [0, compose_stacks_service_gid | int, compose_stacks_appdata_gid | int]
+     + ([compose_stacks_docker_gid | int] if compose_stacks_docker_gid | length > 0 else [])
+     + compose_stacks_host_gids }}
+compose_stacks_dedicated_uids_refused: >-
+  {{ [0, compose_stacks_service_uid | int] + compose_stacks_host_uids }}
 # A secret file's name in the stack's folder, and its mode: read (and for the owner write), never execute, and
 # nothing for others: 0400, 0440, 0600 or 0640. The checks on compose_stacks_secret_files are named
 # compose_stacks_mounted_file_* (the files a service mounts), not after the secret: dev/secret-vars.sh refuses a
@@ -34,8 +59,9 @@ compose_stacks_docker_gid: >-
 compose_stacks_mounted_file_name_pattern: '^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z'
 compose_stacks_mounted_file_mode_pattern: '^0[46][04]0\Z'
 # Its owner is root (the service reads it through its group); its group root or the service account's group,
-# by number or, when compose_stacks_service_name is set, by name: never another group, whose members would read
-# the secret.
+# by number or, when compose_stacks_service_name is set, by name, or a gid its stack lists in
+# compose_stacks_secret_file_groups (a dedicated service's own group): never another group, whose members would
+# read the secret.
 compose_stacks_mounted_file_groups: >-
   {{ ['root', '0', compose_stacks_service_gid | string]
      + ([compose_stacks_service_name | string] if compose_stacks_service_name | default('', true) else []) }}
@@ -176,6 +202,20 @@ compose_stacks_variable_problems: >-
         and compose_stacks_home_subnets_problem(compose_stacks_value | string) | length > 0 -%}
   the stack {{ compose_stacks_stack }}'s HOME_SUBNETS, a comma-separated list of IPv4 and IPv6 CIDRs, has
   {{ compose_stacks_home_subnets_problem(compose_stacks_value | string) }};{{ ' ' }}
+  {%- elif compose_stacks_key in compose_stacks_env_dedicated_uid_keys
+        and (compose_stacks_value is boolean or compose_stacks_value | string is not match('^[1-9][0-9]*\Z')
+             or compose_stacks_value | int > compose_stacks_dedicated_id_max | int
+             or compose_stacks_value | int in compose_stacks_dedicated_uids_refused) -%}
+  the stack {{ compose_stacks_stack }}'s {{ compose_stacks_key }}, a dedicated service's own uid, must be a decimal
+  number from 1 to {{ compose_stacks_dedicated_id_max }} other than PUID and every uid an account of the host
+  holds;{{ ' ' }}
+  {%- elif compose_stacks_key in compose_stacks_env_dedicated_gid_keys
+        and (compose_stacks_value is boolean or compose_stacks_value | string is not match('^[1-9][0-9]*\Z')
+             or compose_stacks_value | int > compose_stacks_dedicated_id_max | int
+             or compose_stacks_value | int in compose_stacks_dedicated_gids_refused) -%}
+  the stack {{ compose_stacks_stack }}'s {{ compose_stacks_key }}, a dedicated service's own gid, must be a decimal
+  number from 1 to {{ compose_stacks_dedicated_id_max }} other than PGID, the appdata gid, the docker group's gid
+  and every gid a group of the host holds;{{ ' ' }}
   {%- elif compose_stacks_value is none or compose_stacks_value is mapping
         or (compose_stacks_value is iterable and compose_stacks_value is not string) -%}
   the stack {{ compose_stacks_stack }}'s {{ compose_stacks_key }} is not a string, number or boolean;{{ ' ' }}
@@ -190,12 +230,58 @@ compose_stacks_variable_problems: >-
   {%- endif -%}
   {%- endfor -%}
   {%- endif -%}
+  {#- The dedicated ids' keys: a stack that sets one of a pair sets the other, and an enabled stack whose source
+      compose.yaml (read on the controller, its existence checked above) reads ${<key> sets that key. -#}
+  {%- set compose_stacks_env_map = compose_stacks_env if compose_stacks_env is mapping else {} -%}
+  {%- set compose_stacks_enabled_names = compose_stacks_enabled | map('string') | list -%}
+  {%- for compose_stacks_stack in (compose_stacks_enabled_names
+        + compose_stacks_env_map.keys() | map('string') | list) | unique -%}
+  {%- set compose_stacks_vars = compose_stacks_env_map.get(compose_stacks_stack, {}) -%}
+  {%- set compose_stacks_vars = compose_stacks_vars if compose_stacks_vars is mapping else {} -%}
+  {%- set compose_stacks_source = compose_stacks_src ~ '/' ~ compose_stacks_stack ~ '/compose.yaml' -%}
+  {%- set compose_stacks_source_text = lookup('ansible.builtin.file', compose_stacks_source)
+        if compose_stacks_stack in compose_stacks_enabled_names and compose_stacks_source is file else '' -%}
+  {%- for compose_stacks_pair in compose_stacks_env_dedicated_uid_keys
+        | zip(compose_stacks_env_dedicated_gid_keys) -%}
+  {%- set compose_stacks_pair_set = compose_stacks_pair | select('in', compose_stacks_vars) | list | length > 0 -%}
+  {%- for compose_stacks_key in compose_stacks_pair
+        if compose_stacks_key not in compose_stacks_vars
+        and (compose_stacks_pair_set
+             or compose_stacks_source_text is search('[$][{]' ~ compose_stacks_key ~ '(?![A-Za-z0-9_])')) -%}
+  the stack {{ compose_stacks_stack }} sets no {{ compose_stacks_key }}, a dedicated service's own id, which its
+  Compose file or the other id of its pair ({{ compose_stacks_pair | join(', ') }}) needs;{{ ' ' }}
+  {%- endfor -%}
+  {%- endfor -%}
+  {%- endfor -%}
 
 compose_stacks_mounted_file_problems: >-
+  {%- if compose_stacks_secret_file_groups is not mapping -%}
+  compose_stacks_secret_file_groups is not a mapping of stacks;{{ ' ' }}
+  {%- else -%}
+  {%- for compose_stacks_stack, compose_stacks_gids in compose_stacks_secret_file_groups.items() -%}
+  {%- if compose_stacks_gids is string or compose_stacks_gids is mapping or compose_stacks_gids is not sequence
+        or compose_stacks_gids | map('string') | reject('match', '^[0-9]+\Z') | list | length > 0
+        or compose_stacks_gids | map('int') | select('in', [0, compose_stacks_appdata_gid | int]
+             + ([compose_stacks_docker_gid | int] if compose_stacks_docker_gid | length > 0 else [])
+             + compose_stacks_host_gids) | list
+           | length > 0 -%}
+  the stack {{ compose_stacks_stack }}'s compose_stacks_secret_file_groups is not a list of gids other than 0,
+  the appdata group's, the docker group's and every gid a group of the host holds;{{ ' ' }}
+  {%- endif -%}
+  {%- endfor -%}
+  {%- endif -%}
   {%- if compose_stacks_secret_files is not mapping -%}
   compose_stacks_secret_files is not a mapping of stacks;{{ ' ' }}
   {%- else -%}
   {%- for compose_stacks_stack, compose_stacks_files in compose_stacks_secret_files.items() -%}
+  {%- set compose_stacks_extra_gids = (compose_stacks_secret_file_groups
+        if compose_stacks_secret_file_groups is mapping else {}).get(compose_stacks_stack, []) -%}
+  {%- if compose_stacks_extra_gids is string or compose_stacks_extra_gids is mapping
+        or compose_stacks_extra_gids is not sequence -%}
+  {%- set compose_stacks_extra_gids = [] -%}
+  {%- endif -%}
+  {%- set compose_stacks_stack_groups = compose_stacks_mounted_file_groups
+        + (compose_stacks_extra_gids | map('string') | list) -%}
   {%- if compose_stacks_files is string or compose_stacks_files is mapping
         or compose_stacks_files is not sequence -%}
   the stack {{ compose_stacks_stack }} has no list of secret files;{{ ' ' }}
@@ -225,9 +311,9 @@ compose_stacks_mounted_file_problems: >-
   the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} needs the owner root;{{ ' ' }}
   {%- endif -%}
   {%- if compose_stacks_file.group is defined
-        and compose_stacks_file.group | string not in compose_stacks_mounted_file_groups -%}
-  the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} needs the group root or the service
-  account's group;{{ ' ' }}
+        and compose_stacks_file.group | string not in compose_stacks_stack_groups -%}
+  the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} needs the group root, the service
+  account's group or one of the stack's compose_stacks_secret_file_groups;{{ ' ' }}
   {%- endif -%}
   {%- if compose_stacks_file.mode is defined and (compose_stacks_file.mode is not string
         or compose_stacks_file.mode is not match(compose_stacks_mounted_file_mode_pattern)) -%}

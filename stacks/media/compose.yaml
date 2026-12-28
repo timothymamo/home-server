@@ -1,0 +1,467 @@
+# The media stack (PRD #13): gluetun and Transmission behind it, SABnzbd, the *arr services, Prowlarr and
+# FlareSolverr, Bazarr, Plex and Tautulli, Audiobookshelf and Notifiarr, the Compose project "media" (ADR 0011).
+# Plain Compose: every per-host value and path comes from the .env the compose_stacks role renders beside this
+# file, and the secrets an image reads from a file come from the stack's secrets/ folder, which the role renders.
+#
+# Exposure (docs/design/security-model.md#exposure): no service publishes a port (A9). Every router is on the
+# HTTP entrypoint alone, on a name under HOME_DOMAIN, behind home-only, without Authelia; Traefik reaches the
+# services on media-net, and Plex, on the host network, through the host gateway. From outside, Plex is reached
+# through Plex Relay, with no port forwarded.
+#
+# Transmission runs in gluetun's network namespace, so its web UI and RPC are gluetun's port 9091 on media-net:
+# Traefik's router and the four *arr services (their download client: gluetun, port 9091) reach it there.
+# gluetun's firewall keeps the old file's setting, which sets neither FIREWALL_INPUT_PORTS nor
+# FIREWALL_OUTBOUND_SUBNETS: gluetun accepts input from the subnet of its own Docker network (media-net), and
+# nothing reaches it from anywhere else (PRD #13).
+#
+# Kept as accepted debt (D14(a), listed in PRD #13): plex's host network and gluetun's NET_ADMIN.
+
+services:
+  gluetun:
+    image: ghcr.io/qdm12/gluetun:v3.41.3@sha256:fa19cc76b2af13d57a8d3dc3066f2ada061b1c761b8aecf989b3877c0486e027
+    container_name: gluetun
+    hostname: gluetun
+    cap_add:
+      - NET_ADMIN
+    security_opt:
+      - no-new-privileges:true
+    devices:
+      - ${TUN_DEVICE}:/dev/net/tun
+    environment:
+      TZ: ${TZ}
+      VPN_SERVICE_PROVIDER: nordvpn
+      VPN_TYPE: wireguard
+      SERVER_COUNTRIES: ${VPN_SERVER_COUNTRIES}
+      SERVER_CITIES: ${VPN_SERVER_CITIES}
+      # The WireGuard private key, read from the secret file (gluetun runs as root: root, 0600).
+      WIREGUARD_PRIVATE_KEY_SECRETFILE: /run/secrets/wireguard_private_key
+      # Server list updater: https://github.com/qdm12/gluetun-wiki/blob/main/setup/servers.md
+      UPDATER_PERIOD: 24h
+    secrets:
+      - wireguard_private_key
+    volumes:
+      - ${APPDATA}/gluetun:/gluetun
+    networks:
+      - media-net
+    labels:
+      # Transmission has no network of its own (network_mode: service:gluetun): its router is here, to gluetun's
+      # port 9091 on media-net.
+      - traefik.enable=true
+      - traefik.http.routers.transmission.rule=Host(`transmission.${HOME_DOMAIN}`)
+      - traefik.http.routers.transmission.entrypoints=web
+      - traefik.http.routers.transmission.middlewares=home-only@docker
+      - traefik.http.routers.transmission.service=transmission
+      - traefik.http.services.transmission.loadbalancer.server.port=9091
+    restart: unless-stopped
+
+  transmission:
+    image: linuxserver/transmission:4.1.5@sha256:4b6f09cc5c6664182f957b8fa2096e80e56f53cc9fde2da6ea2ea10a848fd582
+    container_name: transmission
+    network_mode: service:gluetun
+    depends_on:
+      - gluetun
+    environment:
+      PUID: ${PUID}
+      PGID: ${PGID}
+      TZ: ${TZ}
+      USER: ${TRANSMISSION_USERNAME}
+      # linuxserver's FILE__ prefix: PASS is read from the secret file (root, the service account's group, 0640).
+      FILE__PASS: /run/secrets/transmission_password
+    secrets:
+      - transmission_password
+    volumes:
+      - ${APPDATA}/transmission:/config
+      - ${MEDIA_ROOT}/torrents:/data/torrents
+    restart: unless-stopped
+
+  sabnzbd:
+    image: lscr.io/linuxserver/sabnzbd:5.2.0@sha256:361b58afad0cd626c467b70ee96380e8d06b7770146d5013271245fa3cc9590a
+    container_name: sabnzbd
+    hostname: sabnzbd
+    environment:
+      PUID: ${PUID}
+      PGID: ${PGID}
+      TZ: ${TZ}
+    volumes:
+      - ${APPDATA}/sabnzbd:/config
+      - ${MEDIA_ROOT}/usenet:/data/usenet
+    expose:
+      - 8080
+    networks:
+      - media-net
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.sabnzbd.rule=Host(`sabnzbd.${HOME_DOMAIN}`)
+      - traefik.http.routers.sabnzbd.entrypoints=web
+      - traefik.http.routers.sabnzbd.middlewares=home-only@docker
+      - traefik.http.services.sabnzbd.loadbalancer.server.port=8080
+    restart: unless-stopped
+
+  sonarr:
+    image: linuxserver/sonarr:4.0.20@sha256:d6bac2bcea29983e4588289bfcea8264639a7f2fce5d2a71af2c4283c15e9293
+    container_name: sonarr
+    hostname: sonarr
+    depends_on:
+      - prowlarr
+      - transmission
+      - sabnzbd
+    environment:
+      PUID: ${PUID}
+      PGID: ${PGID}
+      TZ: ${TZ}
+    volumes:
+      - ${APPDATA}/sonarr:/config
+      - ${MEDIA_ROOT}:/data
+    expose:
+      - 8989
+    networks:
+      - media-net
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.sonarr.rule=Host(`sonarr.${HOME_DOMAIN}`)
+      - traefik.http.routers.sonarr.entrypoints=web
+      - traefik.http.routers.sonarr.middlewares=home-only@docker
+      - traefik.http.services.sonarr.loadbalancer.server.port=8989
+    restart: unless-stopped
+
+  sonarr-4k:
+    image: linuxserver/sonarr:4.0.20@sha256:d6bac2bcea29983e4588289bfcea8264639a7f2fce5d2a71af2c4283c15e9293
+    container_name: sonarr-4k
+    hostname: sonarr-4k
+    depends_on:
+      - prowlarr
+      - sabnzbd
+    environment:
+      PUID: ${PUID}
+      PGID: ${PGID}
+      TZ: ${TZ}
+    volumes:
+      - ${APPDATA}/sonarr-4k:/config
+      - ${MEDIA_ROOT}:/data
+    expose:
+      - 8989
+    networks:
+      - media-net
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.sonarr-4k.rule=Host(`sonarr4k.${HOME_DOMAIN}`)
+      - traefik.http.routers.sonarr-4k.entrypoints=web
+      - traefik.http.routers.sonarr-4k.middlewares=home-only@docker
+      - traefik.http.services.sonarr-4k.loadbalancer.server.port=8989
+    restart: unless-stopped
+
+  radarr:
+    image: linuxserver/radarr:7.0.3@sha256:07d984c203ea7f124d7382cf8155b3a84737f2d7877447259c9d20b69702d994
+    container_name: radarr
+    hostname: radarr
+    depends_on:
+      - prowlarr
+      - transmission
+      - sabnzbd
+    environment:
+      PUID: ${PUID}
+      PGID: ${PGID}
+      TZ: ${TZ}
+    volumes:
+      - ${APPDATA}/radarr:/config
+      - ${MEDIA_ROOT}:/data
+    expose:
+      - 7878
+    networks:
+      - media-net
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.radarr.rule=Host(`radarr.${HOME_DOMAIN}`)
+      - traefik.http.routers.radarr.entrypoints=web
+      - traefik.http.routers.radarr.middlewares=home-only@docker
+      - traefik.http.services.radarr.loadbalancer.server.port=7878
+    restart: unless-stopped
+
+  radarr-4k:
+    image: linuxserver/radarr:7.0.3@sha256:07d984c203ea7f124d7382cf8155b3a84737f2d7877447259c9d20b69702d994
+    container_name: radarr-4k
+    hostname: radarr-4k
+    depends_on:
+      - prowlarr
+      - sabnzbd
+    environment:
+      PUID: ${PUID}
+      PGID: ${PGID}
+      TZ: ${TZ}
+    volumes:
+      - ${APPDATA}/radarr-4k:/config
+      - ${MEDIA_ROOT}:/data
+    expose:
+      - 7878
+    networks:
+      - media-net
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.radarr-4k.rule=Host(`radarr4k.${HOME_DOMAIN}`)
+      - traefik.http.routers.radarr-4k.entrypoints=web
+      - traefik.http.routers.radarr-4k.middlewares=home-only@docker
+      - traefik.http.services.radarr-4k.loadbalancer.server.port=7878
+    restart: unless-stopped
+
+  lidarr:
+    image: lscr.io/linuxserver/lidarr:4.0.0-nightly@sha256:2cd98109c02150876f4e422da897b47d119bcc4eb1969b433beebcacd52db1db
+    container_name: lidarr
+    hostname: lidarr
+    environment:
+      PUID: ${PUID}
+      PGID: ${PGID}
+      TZ: ${TZ}
+    volumes:
+      - ${APPDATA}/lidarr:/config
+      - ${MEDIA_ROOT}:/data
+    expose:
+      - 8686
+    networks:
+      - media-net
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.lidarr.rule=Host(`lidarr.${HOME_DOMAIN}`)
+      - traefik.http.routers.lidarr.entrypoints=web
+      - traefik.http.routers.lidarr.middlewares=home-only@docker
+      - traefik.http.services.lidarr.loadbalancer.server.port=8686
+    restart: unless-stopped
+
+  chaptarr:
+    image: robertlordhood/chaptarr:0.9.1002@sha256:89dc0a584ce2d6628b68a016c8ef3614aa3d38afb26232dba6f1be15e1770280
+    container_name: chaptarr
+    hostname: chaptarr
+    environment:
+      PUID: ${PUID}
+      PGID: ${PGID}
+      TZ: ${TZ}
+    volumes:
+      - ${APPDATA}/chaptarr:/config
+      - ${MEDIA_ROOT}:/data
+    expose:
+      - 8789
+    networks:
+      - media-net
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.chaptarr.rule=Host(`chaptarr.${HOME_DOMAIN}`)
+      - traefik.http.routers.chaptarr.entrypoints=web
+      - traefik.http.routers.chaptarr.middlewares=home-only@docker
+      - traefik.http.services.chaptarr.loadbalancer.server.port=8789
+    restart: unless-stopped
+
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr:3.3.0-nightly@sha256:4e0dc4e1d414eee0b6ad85404ea797e0d9394d6f6fb436930af1388347939657
+    container_name: prowlarr
+    hostname: prowlarr
+    depends_on:
+      - flaresolverr
+    environment:
+      PUID: ${PUID}
+      PGID: ${PGID}
+      TZ: ${TZ}
+    volumes:
+      - ${APPDATA}/prowlarr:/config
+    expose:
+      - 9696
+    networks:
+      - media-net
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.prowlarr.rule=Host(`prowlarr.${HOME_DOMAIN}`)
+      - traefik.http.routers.prowlarr.entrypoints=web
+      - traefik.http.routers.prowlarr.middlewares=home-only@docker
+      - traefik.http.services.prowlarr.loadbalancer.server.port=9696
+    restart: unless-stopped
+
+  # No config data. LOG_LEVEL, LOG_HTML and CAPTCHA_SOLVER are not in the live .env, so the old file's defaults
+  # apply: written here as literals.
+  flaresolverr:
+    image: ghcr.io/flaresolverr/flaresolverr:v3.5.2@sha256:c80ae007ce2ccdcd217a12426e4f039ef763ff90738c808d38810c3e59323767
+    container_name: flaresolverr
+    hostname: flaresolverr
+    environment:
+      TZ: ${TZ}
+      LOG_LEVEL: info
+      LOG_HTML: "false"
+      CAPTCHA_SOLVER: none
+    expose:
+      - 8191
+    networks:
+      - media-net
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.flaresolverr.rule=Host(`flaresolverr.${HOME_DOMAIN}`)
+      - traefik.http.routers.flaresolverr.entrypoints=web
+      - traefik.http.routers.flaresolverr.middlewares=home-only@docker
+      - traefik.http.services.flaresolverr.loadbalancer.server.port=8191
+    restart: unless-stopped
+
+  bazarr:
+    image: ghcr.io/lavx/bazarr:2.8.2@sha256:ca7173e7c521bc02a2f39dcdec19bd361bc6f890f9a9b4f3d9594e611d120fe2
+    container_name: bazarr
+    hostname: bazarr
+    environment:
+      PUID: ${PUID}
+      PGID: ${PGID}
+      TZ: ${TZ}
+    volumes:
+      - ${APPDATA}/bazarr/config:/config
+      - ${MEDIA_ROOT}/media/movies:/movies
+      - ${MEDIA_ROOT}/media/tv:/tv
+    expose:
+      - 6767
+    networks:
+      - media-net
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.bazarr.rule=Host(`bazarr.${HOME_DOMAIN}`)
+      - traefik.http.routers.bazarr.entrypoints=web
+      - traefik.http.routers.bazarr.middlewares=home-only@docker
+      - traefik.http.services.bazarr.loadbalancer.server.port=6767
+    restart: unless-stopped
+
+  # Host network, as today (D14(a)): its own port, 32400, is reached at home and over the VPN, and Traefik
+  # reaches it through the host gateway. Transcoding scratch space is the allowlist's one writable folder.
+  plex:
+    image: linuxserver/plex:1.43.6@sha256:67a0607a3f48c68bc88d6be7973b23cda4ee83abea72b62e9a234c9e14d6b0df
+    container_name: plex
+    hostname: plex
+    network_mode: host
+    depends_on:
+      - sonarr
+      - radarr
+    environment:
+      PUID: ${PUID}
+      PGID: ${PGID}
+      TZ: ${TZ}
+      VERSION: docker
+    volumes:
+      - ${APPDATA}/plex:/config
+      - ${MEDIA_ROOT}/media:/data/media
+      - ${PLEX_TRANSCODE_DIR}:/tmp/transcoding
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.plex.rule=Host(`plex.${HOME_DOMAIN}`)
+      - traefik.http.routers.plex.entrypoints=web
+      - traefik.http.routers.plex.middlewares=home-only@docker
+      - traefik.http.services.plex.loadbalancer.server.url=http://host.docker.internal:32400
+    restart: unless-stopped
+
+  tautulli:
+    image: ghcr.io/tautulli/tautulli:v2.19.2@sha256:ace097d989148687f565cf752fb587fba98e2fdda45448667e8ab3f95322b811
+    container_name: tautulli
+    hostname: tautulli
+    depends_on:
+      - plex
+    environment:
+      PUID: ${PUID}
+      PGID: ${PGID}
+      TZ: ${TZ}
+    volumes:
+      - ${APPDATA}/tautulli:/config
+    expose:
+      - 8181
+    networks:
+      - media-net
+      - monitoring-net
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      - traefik.enable=true
+      # Two networks: Traefik reaches it on media-net.
+      - traefik.docker.network=media-net
+      - traefik.http.routers.tautulli.rule=Host(`tautulli.${HOME_DOMAIN}`)
+      - traefik.http.routers.tautulli.entrypoints=web
+      - traefik.http.routers.tautulli.middlewares=home-only@docker
+      - traefik.http.services.tautulli.loadbalancer.server.port=8181
+    restart: unless-stopped
+
+  audiobookshelf:
+    image: ghcr.io/advplyr/audiobookshelf:3.0.0@sha256:fa87af8f53744247b52ccefbfa7a99e825eb561acad2012e41fe562387db97ef
+    container_name: audiobookshelf
+    hostname: audiobookshelf
+    environment:
+      TZ: ${TZ}
+      PORT: 13378
+    volumes:
+      - ${APPDATA}/audiobookshelf:/config
+      - ${MEDIA_ROOT}/media/audio/audiobooks:/audiobooks
+      - ${MEDIA_ROOT}/media/audio/podcasts:/podcasts
+      # Its metadata stays in the media folder, as today (the appdata layout).
+      - ${MEDIA_ROOT}/media/audiobookshelf/metadata:/metadata
+    expose:
+      - 13378
+    networks:
+      - media-net
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.audiobookshelf.rule=Host(`audiobookshelf.${HOME_DOMAIN}`)
+      - traefik.http.routers.audiobookshelf.entrypoints=web
+      - traefik.http.routers.audiobookshelf.middlewares=home-only@docker
+      - traefik.http.services.audiobookshelf.loadbalancer.server.port=13378
+    restart: unless-stopped
+
+  # The image reads its API key and UI password from the environment only (DN_*). The old /var/run/utmp mount is
+  # dropped (it only shows logged-in users), and the machine id is now read-only.
+  notifiarr:
+    image: golift/notifiarr:v0.10.1@sha256:b1846f17213900efbb3d613905ed06e1a3ff854e9dc1080c4e1f272f3bbe2240
+    container_name: notifiarr
+    hostname: notifiarr
+    environment:
+      TZ: ${TZ}
+      DN_API_KEY: ${NOTIFIARR_API_KEY}
+      DN_UI_PASSWORD: ${NOTIFIARR_UI_PASSWORD}
+    volumes:
+      - ${APPDATA}/notifiarr:/config
+      - ${HOST_MACHINE_ID}:/etc/machine-id:ro
+    expose:
+      - 5454
+    networks:
+      - media-net
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.notifiarr.rule=Host(`notifiarr.${HOME_DOMAIN}`)
+      - traefik.http.routers.notifiarr.entrypoints=web
+      - traefik.http.routers.notifiarr.middlewares=home-only@docker
+      - traefik.http.services.notifiarr.loadbalancer.server.port=5454
+    restart: unless-stopped
+
+networks:
+  # Shared networks, created by the compose_stacks role (media-net on its pinned subnet).
+  media-net:
+    external: true
+  monitoring-net:
+    external: true
+
+secrets:
+  # Rendered by compose_stacks into the stack's root-only secrets/ folder (compose_stacks_secret_files.media).
+  # gluetun's WireGuard private key (root, root, 0600).
+  wireguard_private_key:
+    file: ./secrets/wireguard_private_key
+  # Transmission's RPC and web UI password (root, the service account's group, 0640).
+  transmission_password:
+    file: ./secrets/transmission_password

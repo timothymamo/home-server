@@ -63,14 +63,18 @@ compose_stacks_service_name: ""
 # files alone.
 compose_stacks_deploy: true
 
-# The shared networks every stack that joins one declares external: name, and subnet for a pinned one. media-net
-# keeps its pinned subnet, which SABnzbd's trusted-proxy setting relies on; the others take Docker's.
+# The shared networks every stack that joins one declares external: name, and subnet for a pinned one. proxy-net
+# is pinned so Traefik's fixed address on it (the proxy stack's TRAEFIK_PROXY_NET_ADDRESS, which Home Assistant's
+# trusted proxies list) lies inside it; media-net keeps its pinned subnet, which SABnzbd's trusted-proxy setting
+# relies on; monitoring-net takes Docker's.
 compose_stacks_networks:
   - name: proxy-net
+    subnet: "{{ compose_stacks_proxy_net_subnet }}"
   - name: media-net
     subnet: "{{ compose_stacks_media_net_subnet }}"
   - name: monitoring-net
 
-# media-net's subnet, a CIDR, required when compose_stacks_deploy is on: the maintainer's, real data, from the
-# secrets backend (inventories/example/ has 198.51.100.0/24).
+# proxy-net's and media-net's subnets, each a CIDR, required when compose_stacks_deploy is on: the maintainer's,
+# real data, from the secrets backend (inventories/example/ has 198.18.0.0/24 and 198.51.100.0/24).
+# compose_stacks_proxy_net_subnet:
 # compose_stacks_media_net_subnet:

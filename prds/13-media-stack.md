@@ -25,7 +25,7 @@ HTTP without Authelia; from outside, Plex is reached through Plex Relay, with no
 | Mounts | `${APPDATA}/<path>` per the design's [appdata layout](../docs/design/compose-stacks.md#appdata-layout) (including `bazarr/config`); media under `${MEDIA_ROOT}`; host paths only from the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist): `HOST_MACHINE_ID` (notifiarr, now read-only), `PLEX_TRANSCODE_DIR` (plex, the one writable exception), `TUN_DEVICE` (gluetun's device) | Notifiarr's `/var/run/utmp` mount (dropped: it only shows logged-in users) |
 | Networks | `media-net` (external, created by `compose_stacks` with its pinned subnet in `compose_stacks_networks`) and `monitoring-net` (tautulli) | |
 | Exposure | Routers on the HTTP entrypoint only, on names under `${HOME_DOMAIN}`, with the proxy stack's `home-only` middleware; Plex's own port on the host network, reached at home and over the VPN; Plex Relay from outside | A port forward for Plex; Authelia |
-| Variables | `.env`: `TZ`, `APPDATA`, `MEDIA_ROOT`, `HOME_DOMAIN`, `PUID`, `PGID`, `HOST_MACHINE_ID`, `PLEX_TRANSCODE_DIR`, `TUN_DEVICE`, `VPN_WIREGUARD_PRIVATE_KEY` (secret), `VPN_SERVER_COUNTRIES`, `VPN_SERVER_CITIES`, `TRANSMISSION_USERNAME`, `TRANSMISSION_PASSWORD` (secret), `NOTIFIARR_API_KEY` (secret), `NOTIFIARR_UI_PASSWORD` (secret) | |
+| Variables | `.env`: `TZ`, `APPDATA`, `MEDIA_ROOT`, `HOME_DOMAIN`, `PUID`, `PGID`, `HOST_MACHINE_ID`, `PLEX_TRANSCODE_DIR`, `TUN_DEVICE`, `VPN_SERVER_COUNTRIES`, `VPN_SERVER_CITIES`, `TRANSMISSION_USERNAME`, `NOTIFIARR_API_KEY` (secret), `NOTIFIARR_UI_PASSWORD` (secret), beside the `DOCKER_GID` the deployer adds to every stack. Secret files (`compose_stacks_secret_files.media`), never `.env` keys: `VPN_WIREGUARD_PRIVATE_KEY` (`wireguard_private_key`) and `TRANSMISSION_PASSWORD` (`transmission_password`) | |
 | Renovate | The two `packageRules` (regex versioning for the nightly prowlarr and lidarr tags) in `.github/renovate.json5` | Other Renovate changes |
 
 ## Acceptance criteria
@@ -51,6 +51,9 @@ HTTP without Authelia; from outside, Plex is reached through Plex Relay, with no
 - [ ] Then every Traefik router of the stack is on the HTTP entrypoint only, on a name under `${HOME_DOMAIN}`,
   with the `home-only` middleware and without Authelia; none is on the HTTPS entrypoint (D12(a)).
 - [ ] Then no `depends_on` names a service of another stack.
+- [ ] Then, in `docker compose config`, gluetun and every \*arr service that uses Transmission (`sonarr`,
+  `sonarr-4k`, `radarr`, `radarr-4k`) share `media-net`, and gluetun publishes no port: they reach
+  Transmission at gluetun's name on `media-net`, port 9091 (issue #13's comment).
 - [ ] Then `.github/renovate.json5` has the two `packageRules`, and Renovate's config validation passes.
 - [ ] Given the `compose_stacks` scenario with the stack enabled, then its `.env` holds exactly the variables
   above, mode `0600`.
@@ -58,7 +61,9 @@ HTTP without Authelia; from outside, Plex is reached through Plex Relay, with no
   \*arr services see their libraries, at home and over the VPN; from outside without the VPN, a Plex app
   plays through Plex Relay while the router forwards no port for Plex and has UPnP and NAT-PMP off, and none
   of the stack's names answers; from a device at home, none of gluetun's old ports (8888, 8388, 9091, 51413,
-  8090) answers on the host's address, and Transmission's web UI answers on its home-only name.
+  8090) answers on the host's address, and Transmission's web UI answers on its home-only name. After the
+  cut-over, the Transmission download client's test in each of `sonarr`, `sonarr-4k`, `radarr` and
+  `radarr-4k` goes green (host `gluetun`, port 9091).
 
 ## Milestones
 
@@ -70,6 +75,24 @@ HTTP without Authelia; from outside, Plex is reached through Plex Relay, with no
 
 - Decided ([design](../docs/design/decisions.md#decisions-for-the-maintainer)): D14(a), privileges carried
   over, so Plex keeps host networking, as today; D12(a), plain HTTP at home and over the VPN.
+- **Accepted debt (D14(a)), kept as it is:** `plex` keeps the host network (its own port, 32400, answers at
+  home and over the VPN, and Traefik reaches it through the host gateway), and `gluetun` keeps `NET_ADMIN`
+  and the tun device (`${TUN_DEVICE}`), which its VPN tunnel and firewall need. Both are narrowed, where
+  possible, in the hardening PRD after #16.
+- **gluetun's firewall (issue #13's comment):** the old file sets neither `FIREWALL_INPUT_PORTS` nor
+  `FIREWALL_OUTBOUND_SUBNETS`, and the stack keeps that: gluetun's firewall accepts input from the subnet of
+  its own Docker network, `media-net`, so Traefik and the four \*arr services reach Transmission at
+  `gluetun:9091` there, and nothing else does (gluetun publishes no port). Recorded here; the maintainer's
+  apply (the download client tests above) proves it on the host. If a test fails there, the fix is
+  `FIREWALL_INPUT_PORTS=9091` on gluetun, never a published port.
+- **Secrets as files:** gluetun's WireGuard private key (`VPN_WIREGUARD_PRIVATE_KEY`) is the secret file
+  `secrets/wireguard_private_key` (root, `0600`; gluetun runs as root), read through
+  `WIREGUARD_PRIVATE_KEY_SECRETFILE`; Transmission's password (`TRANSMISSION_PASSWORD`) is
+  `secrets/transmission_password` (root, the service account's group, `0640`), read through linuxserver's
+  `FILE__PASS`. Neither is a `.env` key. Notifiarr reads `DN_API_KEY` and `DN_UI_PASSWORD` from its
+  environment alone, so `NOTIFIARR_API_KEY` and `NOTIFIARR_UI_PASSWORD` stay in `.env`.
+- **Transcoding:** `PLEX_TRANSCODE_DIR` stays a host folder (`/var/cache/home-server/plex-transcode`), not a
+  `tmpfs` mount, so its allowlist row stays; the role creates it for any enabled stack that sets it.
 - Answered by the maintainer ([answers](../docs/design/decisions.md#answers-to-the-plans-open-points)): A5
   (no Plex setting needed), A9 (gluetun publishes no port) and A15 (hardware transcoding in a later PR,
   accepted).

@@ -48,8 +48,12 @@ services:
     container_name: esphome
     network_mode: host
     privileged: true
+    # The dashboard's own login (issue #81): it covers both its router and port 6052 on the host network, which
+    # Authelia on the router alone would not.
     environment:
       TZ: ${TZ}
+      USERNAME: ${ESPHOME_USERNAME}
+      PASSWORD: ${ESPHOME_PASSWORD}
     volumes:
       - ${APPDATA}/esphome/config:/config
     labels:

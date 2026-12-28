@@ -3,7 +3,7 @@
 # .env the compose_stacks role renders beside this file, and the files the services mount from the repository
 # sit beside it (./authelia, ./fail2ban). Exposure (docs/design/security-model.md#exposure): only wg-easy's UI
 # and Authelia's portal are on the HTTPS entrypoint; every other router is on the HTTP entrypoint, under
-# HOME_DOMAIN, behind home-only.
+# HOME_DOMAIN, behind home-only. fail2ban-ui has no router: it is reached through an SSH tunnel alone.
 #
 # Kept as accepted debt (D14(a), listed in PRD #11): fail2ban's host network and NET_ADMIN and NET_RAW, and
 # wg-easy's NET_ADMIN and SYS_MODULE.
@@ -81,12 +81,17 @@ services:
     ports:
       - "80:80"
       - "443:443"
+    # A fixed address on proxy-net (pinned by the compose_stacks role), and proxy-net its default route: Traefik
+    # reaches the services on the host network through the host gateway, so they see this address as Traefik's
+    # (Home Assistant's http.trusted_proxies lists it alone, docs/design/security-model.md#exposure).
     networks:
-      - docker-api
-      - proxy-net
-      - media-net
-      - monitoring-net
-      - wg-net
+      docker-api: {}
+      proxy-net:
+        ipv4_address: ${TRAEFIK_PROXY_NET_ADDRESS}
+        gw_priority: 1
+      media-net: {}
+      monitoring-net: {}
+      wg-net: {}
     # Lets Traefik reach the services on the host network (homeassistant, esphome, plex).
     extra_hosts:
       - host.docker.internal:host-gateway
@@ -192,13 +197,14 @@ services:
       - fail2ban-run:/var/run/fail2ban
     restart: unless-stopped
 
+  # No login of its own, and worth root on the host: no Traefik router, and no network another container joins.
+  # Reached only on the host's loopback, through an SSH tunnel to 127.0.0.1:8095 (issue #85).
   fail2ban-ui:
     image: swissmakers/fail2ban-ui:v1.6.2@sha256:f667a3c56921229cdb527524cfcd7d652c7c063cef68864ec2b809a57d5c3f75
     container_name: fail2ban-ui
     hostname: fail2ban-ui
     depends_on:
       - fail2ban
-      - web
     environment:
       TZ: ${TZ}
       # fail2ban, on the host network, calls back to the UI through the loopback port published below.
@@ -211,20 +217,14 @@ services:
       # The same logs as fail2ban, for the UI's log path tests.
       - ${APPDATA}/traefik-logs:/var/log/traefik:ro
       - ${AUTH_LOG}:/var/log/auth.log:ro
-    # Loopback only (D6): the host's IPv4 loopback, where fail2ban's callback reaches it.
+    # Loopback only (D6): the host's IPv4 loopback, where fail2ban's callback and the SSH tunnel reach it.
     ports:
       - target: 8080
         host_ip: 127.0.0.1
         published: "8095"
         protocol: tcp
     networks:
-      - proxy-net
-    labels:
-      - traefik.enable=true
-      - traefik.http.routers.fail2ban-ui.rule=Host(`fail2ban.${HOME_DOMAIN}`)
-      - traefik.http.routers.fail2ban-ui.entrypoints=web
-      - traefik.http.routers.fail2ban-ui.middlewares=home-only@docker
-      - traefik.http.services.fail2ban-ui.loadbalancer.server.port=8080
+      - fail2ban-ui
     restart: unless-stopped
 
   # wg-easy 15 keeps its host, port, DNS, allowed IPs and login in its own database (${APPDATA}/wireguard), so
@@ -295,6 +295,8 @@ networks:
       config:
         - subnet: ${WG_SUBNET_V4}
         - subnet: ${WG_SUBNET_V6}
+  # fail2ban-ui's own network, which no other container joins: its port is published on the loopback alone.
+  fail2ban-ui: {}
   # The Docker API's network: only the socket proxy and Traefik join it, and it has no route out.
   docker-api:
     internal: true

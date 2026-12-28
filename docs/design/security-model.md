@@ -149,13 +149,17 @@ Rules that follow:
   authentication", and `docs/security.md`, "Authentication model", in its repository) offers only OIDC, with an
   external provider (`OIDC_ENABLED`, `OIDC_PROVIDER` and the provider's issuer, client and redirect URL), and
   no local username or password. The proxy stack configures no provider, so the UI answers anyone who reaches
-  it: through Traefik, a home-only name on the HTTP entrypoint; and on its loopback port (`127.0.0.1:8095`, for
-  fail2ban's callback), every process on the host and every service on the host network (fail2ban, Home
-  Assistant, ESPHome, Plex). A request there is worth root on the host (below). The path: OIDC, once the
-  home network has an identity provider (Authelia's OpenID Connect provider is the candidate), recorded here
-  and in #11 when it is turned on. Until then the maintainer checks on each apply of the proxy stack that the
-  port is bound to `127.0.0.1` alone (`ss -ltnp`) and that no other host-network service is added without a
-  review of this risk; the apply check stays the maintainer's (#78).
+  it, and a request there is worth root on the host (below). So it has **no Traefik router** (#85): no device
+  at home or on the VPN reaches it by name, and it joins a network of its own, `fail2ban-ui`, which no other
+  container joins. It answers only on its loopback port (`127.0.0.1:8095`, for fail2ban's callback), which the
+  maintainer reaches through an SSH tunnel (`ssh -L 8095:127.0.0.1:8095 <host>`, then
+  `http://127.0.0.1:8095`); there, every process on the host and every service on the host network (fail2ban,
+  Home Assistant, ESPHome, Plex) still reaches it, the risk left. The path: OIDC, once the home network has an
+  identity provider (Authelia's OpenID Connect provider is the candidate), recorded here and in #11 when it is
+  turned on; a router comes back only with it, or on `websecure` behind Authelia if the UI is needed from a
+  phone. Until then the maintainer checks on each apply of the proxy stack that the port is bound to
+  `127.0.0.1` alone (`ss -ltnp`), that `fail2ban.<home domain>` does not answer, and that no other host-network
+  service is added without a review of this risk; the apply check stays the maintainer's (#78).
 - **wg-easy's UI is reached only by Traefik.** wg-easy and Traefik share a network of their own, `wg-net`,
   which no other container joins: wg-easy is not on `proxy-net`, whose other containers would otherwise reach
   its UI without Authelia (#78).
@@ -212,20 +216,25 @@ maintainer accepts that risk, for these reasons:
   the services' logins and session cookies (Grafana, InfluxDB, fail2ban-ui, the \*arr services, Home
   Assistant), and so act in those services. It would gain no route to the internet-facing name, which stays on
   HTTPS behind Authelia. For most services that is the limit: their own data and secrets.
-- **The exceptions: Home Assistant, fail2ban-ui and ESPHome.** A session on Home Assistant or fail2ban-ui
-  is worth **root on the host**, and ESPHome needs no session: its dashboard has **no login at all: any device
-  at home is root on the host**. It runs privileged on the host network and compiles and runs code (external
-  components, PlatformIO scripts) for whoever reaches port 6052: accepted debt carried over from the old setup
-  and recorded in [PRD #14](../../prds/14-home-automation-stack.md), until the hardening PRD that follows #16
-  ([D14](decisions.md#decisions-for-the-maintainer)).
+- **The exceptions: Home Assistant, ESPHome and fail2ban-ui.** A session on Home Assistant or ESPHome's
+  dashboard is worth **root on the host**. ESPHome runs privileged on the host network and compiles and runs
+  code (external components, PlatformIO scripts) for whoever is logged in to its dashboard, on its router or
+  on port 6052; its dashboard login (`ESPHOME_USERNAME` and `ESPHOME_PASSWORD`, #81) is the control, chosen
+  over Authelia because it covers the direct port on the host network too, which a router's middleware would
+  not. Its password travels over plain HTTP at home like every other login here, and ESPHome's privileged host
+  network stays accepted debt, recorded in [PRD #14](../../prds/14-home-automation-stack.md), until the
+  hardening PRD that follows #16 ([D14](decisions.md#decisions-for-the-maintainer)).
   Home Assistant runs privileged, on the host network, with `NET_ADMIN`, and its administrator can add a
-  `shell_command` or an integration that runs code in that container; fail2ban-ui drives fail2ban, which runs
-  on the host network with `NET_ADMIN` and `NET_RAW` and whose configuration names the commands its actions
-  run. So a cleartext Home Assistant or fail2ban-ui session read on the home network is a path to the host
-  itself, its secrets included, not only to that service. The maintainer accepts this risk as stated here.
-- **What keeps it small.** The services keep their own logins, except ESPHome's dashboard and fail2ban-ui,
-  which have none (both above); no admin UI publishes a port beyond loopback; the HTTP routers accept only the
-  home and VPN subnets; Authelia is never put on an HTTP route, so no doc claims a protection HTTP cannot give.
+  `shell_command` or an integration that runs code in that container. So a cleartext Home Assistant or ESPHome
+  session or login read on the home network is a path to the host itself, its secrets included, not only to
+  that service. fail2ban-ui, which drives fail2ban (on the host network with `NET_ADMIN` and `NET_RAW`, its
+  configuration naming the commands its actions run), has no login and so no router: it is reached only
+  through an SSH tunnel to its loopback port (above), never over plain HTTP. The maintainer accepts this risk
+  as stated here.
+- **What keeps it small.** The services keep their own logins, ESPHome's dashboard included (#81);
+  fail2ban-ui, which has none, has no router and answers on loopback alone, reached through an SSH tunnel
+  (#85); no admin UI publishes a port beyond loopback; the HTTP routers accept only the home and VPN subnets;
+  Authelia is never put on an HTTP route, so no doc claims a protection HTTP cannot give.
 - **What would change it.** A device on the home network that is not trusted (a guest network bridged into
   it, IoT devices on the same segment), or a service that holds something worth more than its own data,
   reopens the decision.
@@ -234,8 +243,8 @@ maintainer accepts that risk, for these reasons:
 only at home and over the VPN) and the wildcard certificate the public names already use (`*.<domain>`, so
 the names never appear in the public Certificate Transparency logs), is a possible later PRD. It needs no
 change to the stacks' files beyond their routers' entrypoints, and would let Authelia protect the admin UIs
-at home too. Home Assistant and fail2ban-ui, whose sessions are worth root on the host (above), are its
-first candidates.
+at home too. Home Assistant and ESPHome, whose sessions are worth root on the host (above), are its first
+candidates, and fail2ban-ui's router could come back with it.
 
 ## The old host's risks and their answers
 
@@ -267,7 +276,8 @@ what the old host does, what the new host does instead, and what is left.
    the uplink takes no global IPv6 address, so there is no IPv6 path around the NAT
    ([A8](decisions.md#answers-to-the-plans-open-points)). At home, the SMB server is gone (A10), the `iperf3`
    server and `rpcbind` are disabled (A11), gluetun publishes no port (A9), the admin UIs are reached only
-   through Traefik's `home-only` routers or on `127.0.0.1`, and the ports published on loopback stay there
+   through Traefik's `home-only` routers or on `127.0.0.1` (fail2ban-ui on `127.0.0.1` alone, #85), and the
+   ports published on loopback stay there
    because Docker Engine is 28.0 or later (D6). Left: sshd (keys only) and the host-network services
    (Home Assistant, ESPHome, Plex, fail2ban's own) answer any device at home, as they do today; D14 carries
    them over as accepted debt.

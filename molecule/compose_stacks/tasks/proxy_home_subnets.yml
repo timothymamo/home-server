@@ -6,8 +6,7 @@
 - name: Split the example HOME_SUBNETS into its CIDRs
   ansible.builtin.set_fact:
     verify_proxy_home_subnet_tokens: >-
-      {{ (verify_proxy_home_subnets | default('') | string).split(',')
-         | map('trim') | reject('equalto', '') | list }}
+      {{ (verify_proxy_home_subnets | default('') | string).split(',') }}
 
 - name: The example HOME_SUBNETS holds only the home and WireGuard subnets
   ansible.builtin.assert:

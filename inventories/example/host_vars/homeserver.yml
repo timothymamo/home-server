@@ -131,13 +131,16 @@ compose_stacks_deploy: false
 # itself. Encrypted, as real data: DOMAIN (the DuckDNS domain), WG_UI_HOST and AUTHELIA_HOST (names under it),
 # ACME_EMAIL, and HOME_SUBNETS, WG_SUBNET_V4, WG_SUBNET_V6, WG_ADDRESS_V4 and WG_ADDRESS_V6 (the home network's
 # and the WireGuard addresses). The example's are documentation ranges: the home network 192.0.2.0/24 and the
-# WireGuard subnets 203.0.113.0/24 and 2001:db8::/64, never media-net's 198.51.100.0/24. Not encrypted: TZ (from
-# packages_timezone), APPDATA_GID (the appdata group, A17), HOME_DOMAIN (the suffix of the home-only names),
+# WireGuard subnets 203.0.113.0/24 and 2001:db8::/64, never media-net's 198.51.100.0/24. Not encrypted: TZ (a
+# literal, as packages_timezone), APPDATA_GID (the appdata group, A17), HOME_DOMAIN (the suffix of the home-only names),
 # TRAEFIK_DASHBOARD (true in the home inventory until a week after the cut-over, A3), WG_PORT and the
 # allowlist's paths and SOCKET_PROXY_HOST, which keep these values on the host.
 compose_stacks_env:
   proxy:
-    TZ: "{{ packages_timezone }}"
+    # A literal, not "{{ packages_timezone }}": the services play (playbooks/services.yml) does not load the
+    # packages role, so where an inventory leaves packages_timezone to that role's default the name is undefined
+    # there. Keep it the same as packages_timezone above.
+    TZ: Europe/Amsterdam
     APPDATA_GID: "{{ users_appdata_gid }}"
     DOMAIN: example.duckdns.org
     HOME_DOMAIN: home.arpa
@@ -157,11 +160,13 @@ compose_stacks_env:
     SOCKET_PROXY_HOST: tcp://socket-proxy:2375
   # The home automation stack's .env (PRD #14). The role adds PUID, PGID, APPDATA and DOCKER_GID itself.
   # Encrypted, as real data: HA_SERIAL_DEVICE, the Zigbee stick's /dev/serial/by-id/ link, which holds its serial
-  # number. Not encrypted: TZ (from packages_timezone), HOME_DOMAIN (the suffix of the home-only names, as the
-  # proxy stack's) and the allowlist's HOST_DBUS_DIR, which keeps this value on the host. No secret files: Home
-  # Assistant's secrets are in its config data.
+  # number. Not encrypted: TZ (a literal, as packages_timezone), HOME_DOMAIN (the suffix of the home-only names,
+  # as the proxy stack's) and the allowlist's HOST_DBUS_DIR, which keeps this value on the host. No secret files:
+  # Home Assistant's secrets are in its config data.
   home_automation:
-    TZ: "{{ packages_timezone }}"
+    # A literal, not "{{ packages_timezone }}", for the proxy stack's reason above. Keep it the same as
+    # packages_timezone.
+    TZ: Europe/Amsterdam
     HOME_DOMAIN: home.arpa
     HA_SERIAL_DEVICE: /dev/serial/by-id/usb-EXAMPLE-if00
     HOST_DBUS_DIR: /run/dbus

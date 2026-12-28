@@ -319,6 +319,9 @@
       - "{{ pull_ansible_galaxy }}"
       - collection
       - install
+      # A changed requirements file is installed as it now pins: without --force, ansible-galaxy keeps a
+      # collection that is already installed at another version.
+      - --force
       - -r
       - "{{ pull_requirements_file }}"
       - -p

@@ -149,11 +149,29 @@
     database: group
     key: docker
 
+# no_log: a gshadow entry holds the group's password hash, which -v would print with the facts. So the read never
+# fails, which would show only "censored": the check below says what went wrong, never the entry.
 - name: Read the docker group's administrators
   ansible.builtin.getent:
     database: gshadow
     key: docker
     fail_key: false
+  failed_when: false
+  no_log: true
+
+# The group exists by now (the read of its members above fails otherwise), and Debian's shadow tools give every
+# group a gshadow entry: a missing one means gshadow is out of step with the group file, and the role could not
+# tell whether the group has administrators, so it stops rather than skip the clearing below.
+- name: Check that the docker group's gshadow entry was read
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.getent_gshadow is defined
+      - ansible_facts.getent_gshadow.docker is defined
+    fail_msg: >-
+      docker: the docker group's gshadow entry could not be read or is missing (the output is not shown: it may
+      hold the group's password hash); run getent gshadow docker and grpck -r as root to see why, fix
+      /etc/gshadow (grpconv adds missing entries), and apply again
+    quiet: true
 
 # A gshadow administrator of the group can add anyone to it with gpasswd, so it has none (D15).
 - name: Clear the docker group's administrators

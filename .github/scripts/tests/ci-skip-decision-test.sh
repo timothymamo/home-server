@@ -56,7 +56,7 @@ write_file() {
   printf '%s' "${content}" > "${repo}/${path}"
 }
 
-commit_pr() {
+commit_staged() {
   local msg="$1"
   git -C "${repo}" add -A
   commit_all "${repo}" "${msg}"
@@ -100,7 +100,7 @@ skip_single_change() {
   local name="$1" path="$2"
   new_case "${name}"
   write_file "${path}" $'changed\n'
-  commit_pr "change ${path}"
+  commit_staged "change ${path}"
   run_decision "${name}" skip main pr
 }
 
@@ -108,7 +108,7 @@ run_unlisted_single() {
   local name="$1" path="$2"
   new_case "${name}"
   write_file "${path}" $'changed\n'
-  commit_pr "change ${path}"
+  commit_staged "change ${path}"
   run_decision "${name}" run main pr
 }
 
@@ -141,48 +141,48 @@ write_file prds/one.md $'one\n'
 write_file .claude/settings.json $'{}\n'
 write_file .github/CODEOWNERS $'* @example\n'
 write_file inventories/home/host_vars/homeserver/secrets.sops.yaml $'encrypted: fixture\n'
-commit_pr "change allowed paths together"
+commit_staged "change allowed paths together"
 run_decision several-allowlisted skip main pr
 
 # 3. A deletion of an allowlisted file skips.
 new_case delete-allowlisted
 git -C "${repo}" rm -q docs/a.md
-commit_pr "delete docs/a.md"
+commit_staged "delete docs/a.md"
 run_decision delete-allowlisted skip main pr
 
 # 4. A rename from one allowlisted path to another skips.
 new_case rename-allowlisted-to-allowlisted
 mkdir -p "${repo}/prds"
 git -C "${repo}" mv docs/a.md prds/a.md
-commit_pr "rename docs/a.md to prds/a.md"
+commit_staged "rename docs/a.md to prds/a.md"
 run_decision rename-allowlisted-to-allowlisted skip main pr
 
 # 5. Allowlisted files whose names hold a space or a newline still skip.
 new_case docs-file-with-space
 write_file 'docs/a file.md' $'changed\n'
-commit_pr "change a docs file with a space"
+commit_staged "change a docs file with a space"
 run_decision docs-file-with-space skip main pr
 
 new_case docs-file-with-newline
 write_file $'docs/a\nb.md' $'changed\n'
-commit_pr "change a docs file with a newline"
+commit_staged "change a docs file with a newline"
 run_decision docs-file-with-newline skip main pr
 
 # 6. Three-dot semantics: the base branch's own commit after the fork does not count.
 new_case three-dot-base-advances
 git -C "${repo}" checkout -q main
 write_file roles/x.yml $'x\n'
-commit_pr "base changes roles/x.yml"
+commit_staged "base changes roles/x.yml"
 git -C "${repo}" checkout -q pr
 write_file docs/a.md $'changed\n'
-commit_pr "pr changes docs/a.md"
+commit_staged "pr changes docs/a.md"
 run_decision three-dot-base-advances skip main pr
 
 # 7. One allowlisted path plus one unlisted path runs.
 new_case mixed-allowlisted-and-unlisted
 write_file docs/a.md $'changed\n'
 write_file roles/users/tasks/main.yml $'- name: fixture\n'
-commit_pr "change allowed and unlisted paths"
+commit_staged "change allowed and unlisted paths"
 run_decision mixed-allowlisted-and-unlisted run main pr
 
 # 8. An unlisted path alone, and a new unknown top-level file, run.
@@ -193,18 +193,18 @@ run_unlisted_single new-top-level-file newthing.txt
 # path, so the diff holds both the deletion and the addition).
 new_case rename-unlisted-to-allowlisted
 git -C "${repo}" mv roles/a.yml docs/new.yml
-commit_pr "rename roles/a.yml to docs/new.yml"
+commit_staged "rename roles/a.yml to docs/new.yml"
 run_decision rename-unlisted-to-allowlisted run main pr
 
 new_case rename-allowlisted-to-unlisted
 git -C "${repo}" mv docs/a.md roles/new.md
-commit_pr "rename docs/a.md to roles/new.md"
+commit_staged "rename docs/a.md to roles/new.md"
 run_decision rename-allowlisted-to-unlisted run main pr
 
 # 10. A deletion of an unlisted file runs.
 new_case delete-unlisted
 git -C "${repo}" rm -q roles/a.yml
-commit_pr "delete roles/a.yml"
+commit_staged "delete roles/a.yml"
 run_decision delete-unlisted run main pr
 
 # 11. Look-alike paths that must not match the allowlist run.
@@ -227,7 +227,7 @@ run_unlisted_single lookalike-molecule-converge molecule/site/converge.yml
 # 12. A file whose name contains a newline outside the allowlist runs.
 new_case newline-unlisted
 write_file $'roles/a\ndocs/b.md' $'changed\n'
-commit_pr "change a file with a newline outside the allowlist"
+commit_staged "change a file with a newline outside the allowlist"
 run_decision newline-unlisted run main pr
 
 # 13. An empty change runs.
@@ -261,14 +261,15 @@ run_decision error-not-a-git-repository error main pr
 new_case merge-main-into-branch
 git -C "${repo}" checkout -q main
 write_file roles/x.yml $'x\n'
-commit_pr "base changes roles/x.yml"
+commit_staged "base changes roles/x.yml"
 git -C "${repo}" checkout -q pr
 write_file docs/a.md $'changed\n'
-commit_pr "pr changes docs/a.md"
+commit_staged "pr changes docs/a.md"
 git -C "${repo}" -c user.name="Fixture Author" -c user.email="fixture@example.com" merge -q --no-ff -m "merge main into pr" main
 git -C "${repo}" checkout -q main
 write_file roles/y.yml $'y\n'
-commit_pr "base changes roles/y.yml after the merge"
+commit_staged "base changes roles/y.yml after the merge"
+git -C "${repo}" diff --name-only main pr | grep -x 'roles/y.yml' >/dev/null || record merge-main-into-branch-fixture 0 "git diff --name-only main pr must list roles/y.yml"
 run_decision merge-main-into-branch skip main pr
 
 # 18. An evil merge: the merge commit itself changes a tested path (roles/x.yml to content different from
@@ -276,13 +277,13 @@ run_decision merge-main-into-branch skip main pr
 new_case merge-commit-changes-tested-path
 git -C "${repo}" checkout -q main
 write_file roles/x.yml $'x\n'
-commit_pr "base changes roles/x.yml"
+commit_staged "base changes roles/x.yml"
 git -C "${repo}" checkout -q pr
 write_file docs/a.md $'changed\n'
-commit_pr "pr changes docs/a.md"
-git -C "${repo}" -c user.name="Fixture Author" -c user.email="fixture@example.com" merge -q --no-ff --no-commit main
+commit_staged "pr changes docs/a.md"
+git -C "${repo}" -c user.name="Fixture Author" -c user.email="fixture@example.com" merge -q --no-ff --no-commit main >/dev/null 2>&1
 write_file roles/x.yml $'edited during the merge\n'
-commit_pr "merge main into pr, editing roles/x.yml"
+commit_staged "merge main into pr, editing roles/x.yml"
 run_decision merge-commit-changes-tested-path run main pr
 
 # 19. A head with no common history with the base (an orphan branch) fails with non-zero exit and empty stdout.
@@ -290,7 +291,7 @@ new_case no-merge-base
 git -C "${repo}" checkout -q --orphan orphan
 git -C "${repo}" rm -q -rf .
 write_file docs/a.md $'orphan\n'
-commit_pr "orphan commit"
+commit_staged "orphan commit"
 run_decision no-merge-base error main orphan
 
 printf 'ci-skip-decision-test: %d passed, %d failed\n' "${passed}" "${failed}"

@@ -165,7 +165,8 @@ if [ "${name}" = "curl" ] || [ "${name}" = "wget" ]; then
 fi
 
 # sha256sum -c: accept the script's pinned checksum, unless BOOTSTRAP_TEST_BAD_CHECKSUM=1, which simulates a
-# download whose checksum does not match; a plain hash prints zeros (or a mismatch with that setting).
+# download whose checksum does not match; a plain hash runs the real sha256sum so the requirements stamp
+# holds the fixture's actual hash.
 if [ "${name}" = "sha256sum" ]; then
   bad_checksum="${BOOTSTRAP_TEST_BAD_CHECKSUM:-0}"
   check=0
@@ -183,19 +184,7 @@ if [ "${name}" = "sha256sum" ]; then
     printf '%s\n' "stub: OK"
     exit 0
   fi
-  for arg in "$@"; do
-    case "${arg}" in
-      -*) ;;
-      *)
-        if [ "${bad_checksum}" = "1" ]; then
-          printf '%064d  %s\n' 1 "${arg}"
-        else
-          printf '%064d  %s\n' 0 "${arg}"
-        fi
-        ;;
-    esac
-  done
-  exit 0
+  exec /usr/bin/sha256sum "$@"
 fi
 
 # age-keygen: writes a made-up identity to -o's path (with the caller's umask, as the real tool does) and prints

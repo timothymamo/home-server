@@ -31,6 +31,35 @@
       {%- endfor -%}
       {{ files }}
 
+- name: Find any privileged service outside the D14(a) accepted debt in any stack's Compose file
+  ansible.builtin.set_fact:
+    verify_all_stack_unexpected_privileged_services: >-
+      {%- set allowed = ['home_automation/homeassistant', 'home_automation/esphome'] -%}
+      {%- set found = [] -%}
+      {%- for path, content in verify_proxy_all_compose_raw.items() -%}
+      {%- set stack = path | regex_replace('^.*/stacks/([^/]+)/compose\\.yaml$', '\\1') -%}
+      {%- set parsed = content | from_yaml -%}
+      {%- set services = parsed.get('services', {}) if parsed is mapping else {} -%}
+      {%- for svc_name, svc in services.items() if svc is mapping -%}
+      {%- if (svc.get('privileged', false) | string | lower) == 'true'
+            and (stack ~ '/' ~ svc_name) not in allowed -%}
+      {%- set _ = found.append(stack ~ '/' ~ svc_name ~ ' (' ~ path ~ ')') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ found }}
+
+- name: No service in any stack's Compose file is privileged outside the D14(a) accepted debt
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_all_compose_paths | length > 0
+      - verify_all_stack_unexpected_privileged_services | length == 0
+    fail_msg: >-
+      no service in any stacks/*/compose.yaml may set privileged: true outside the D14(a) accepted debt,
+      which is home_automation's homeassistant and esphome keyed by stack and service
+      (home_automation/homeassistant, home_automation/esphome); unexpected privileged services found:
+      {{ verify_all_stack_unexpected_privileged_services }}
+
 # The check over every stack's Compose file: each traefik.http.routers.<name> has exactly one
 # traefik.http.routers.<name>.entrypoints label, whose value is web or websecure.
 - name: Check every router label in every stack for exactly one entrypoint
@@ -101,7 +130,9 @@
   ansible.builtin.set_fact:
     verify_all_stack_secret_reference_violations: >-
       {%- set bad = [] -%}
-      {%- set secret_pattern = '(?i)\$\{[^}]*(TOKEN|PASSWORD|SECRET|KEY|PASS)[^}]*\}' -%}
+      {%- set var_pattern = '\$\{([A-Za-z_][A-Za-z0-9_]*)(?:[:?!+=-][^}$]*)?\}|\$([A-Za-z_][A-Za-z0-9_]*)' -%}
+      {%- set secret_name_pattern = '(?i)(password|passwd|passphrase|secret|token|credential|'
+            ~ 'private_key|api_key|apikey|hash|(^|[_.-])pass([_.-]|$)|(^|_)key($|_))' -%}
       {%- for path, content in verify_proxy_all_compose_raw.items() -%}
       {%- set parsed = content | from_yaml -%}
       {%- set services = parsed.get('services', {}) if parsed is mapping else {} -%}
@@ -109,8 +140,11 @@
       {%- set command = svc.get('command', []) -%}
       {%- set command_items = command if (command is sequence and command is not string) else [command] -%}
       {%- for item in command_items if item is not none -%}
-      {%- for match in (item | string) | regex_findall(secret_pattern) -%}
-      {%- set _ = bad.append(path ~ ' (' ~ svc_name ~ ') command references ' ~ match) -%}
+      {%- for var_match in (item | string) | regex_findall(var_pattern) -%}
+      {%- set var_name = var_match[0] if var_match[0] else var_match[1] -%}
+      {%- if var_name is search(secret_name_pattern) -%}
+      {%- set _ = bad.append(path ~ ' (' ~ svc_name ~ ') command references ${' ~ var_name ~ '}') -%}
+      {%- endif -%}
       {%- endfor -%}
       {%- endfor -%}
       {%- set raw_labels = svc.get('labels', {}) -%}
@@ -127,8 +161,11 @@
       {%- endfor -%}
       {%- endif -%}
       {%- for value in label_values -%}
-      {%- for match in value | regex_findall(secret_pattern) -%}
-      {%- set _ = bad.append(path ~ ' (' ~ svc_name ~ ') label value references ' ~ match) -%}
+      {%- for var_match in value | regex_findall(var_pattern) -%}
+      {%- set var_name = var_match[0] if var_match[0] else var_match[1] -%}
+      {%- if var_name is search(secret_name_pattern) -%}
+      {%- set _ = bad.append(path ~ ' (' ~ svc_name ~ ') label value references ${' ~ var_name ~ '}') -%}
+      {%- endif -%}
       {%- endfor -%}
       {%- endfor -%}
       {%- endfor -%}
@@ -141,9 +178,11 @@
       - verify_proxy_all_compose_paths | length > 0
       - verify_all_stack_secret_reference_violations | length == 0
     fail_msg: >-
-      no stacks/*/compose.yaml command: item or label value may reference a variable whose name matches TOKEN,
-      PASSWORD, SECRET, KEY or PASS (a secret belongs in a secret file, not in the command line or a label
-      docker inspect shows); found {{ verify_all_stack_secret_reference_violations }}
+      no stacks/*/compose.yaml command: item or label value may reference a variable whose name matches
+      PASSWORD, PASSWD, PASSPHRASE, SECRET, TOKEN, CREDENTIAL, PRIVATE_KEY, API_KEY or APIKEY, a name
+      containing HASH, KEY as a whole _ component, or PASS as a whole component (a secret belongs in a
+      secret file, not in the command line or a label docker inspect shows); found
+      {{ verify_all_stack_secret_reference_violations }}
 
 - name: Read and parse the proxy stack's raw compose.yaml
   ansible.builtin.set_fact:

@@ -105,7 +105,8 @@
 # refused run's failure message (naming the stack and key, never the value) and the paths it must not create
 # are both checkable. The cases are rescued on every converge so molecule's idempotence run covers them too and
 # reports no change once the role refuses them in validation. The network cases set deploy true and a subnet so
-# the shared-network validation is reached without running Docker.
+# the shared-network validation is reached without running Docker; the HOME_SUBNETS cases need no deploy because
+# the variable check already reads the shared networks' subnets from compose_stacks_networks.
 - name: Refuse invalid variables and secret files before changing anything
   hosts: compose_refusals
   gather_facts: false
@@ -277,6 +278,140 @@
           - subnet
         forbidden_values:
           - "198.51.100.1/24"
+      - name: home-subnets-not-a-cidr-v4
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: changeme-not-a-cidr
+        expect_patterns:
+          - hello
+          - HOME_SUBNETS
+        forbidden_values:
+          - changeme-not-a-cidr
+      - name: home-subnets-not-a-cidr-v6
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: "2001:db8::/129"
+        expect_patterns:
+          - hello
+          - HOME_SUBNETS
+        forbidden_values:
+          - "2001:db8::/129"
+      - name: home-subnets-zero-prefix-v4
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: "0.0.0.0/0"
+        expect_patterns:
+          - hello
+          - HOME_SUBNETS
+        forbidden_values:
+          - "0.0.0.0/0"
+      - name: home-subnets-zero-prefix-v6
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: "::/0"
+        expect_patterns:
+          - hello
+          - HOME_SUBNETS
+        forbidden_values:
+          - "::/0"
+      - name: home-subnets-docker-pool-overlap
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: "192.0.2.0/24,172.20.0.0/16"
+        expect_patterns:
+          - hello
+          - HOME_SUBNETS
+        forbidden_values:
+          - "172.20.0.0/16"
+      - name: home-subnets-shared-v4-overlap
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: "198.51.100.0/25"
+        media_net_subnet: "198.51.100.0/24"
+        expect_patterns:
+          - hello
+          - HOME_SUBNETS
+        forbidden_values:
+          - "198.51.100.0/25"
+      - name: home-subnets-shared-v6-supernet
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: "2001:db8:1::/48"
+        media_net_subnet: "198.51.100.0/24"
+        networks:
+          - name: proxy-net
+          - name: media-net
+            subnet: "198.51.100.0/24"
+          - name: monitoring-net
+            subnet: "2001:db8:1::/64"
+        expect_patterns:
+          - hello
+          - HOME_SUBNETS
+        forbidden_values:
+          - "2001:db8:1::/48"
+      - name: home-subnets-shared-v6-subnet
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: "2001:db8:1:0:2::/80"
+        media_net_subnet: "198.51.100.0/24"
+        networks:
+          - name: proxy-net
+          - name: media-net
+            subnet: "198.51.100.0/24"
+          - name: monitoring-net
+            subnet: "2001:db8:1::/64"
+        expect_patterns:
+          - hello
+          - HOME_SUBNETS
+        forbidden_values:
+          - "2001:db8:1:0:2::/80"
+      - name: home-subnets-space-after-comma
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: "192.0.2.0/24, 198.51.100.0/24"
+        expect_patterns:
+          - hello
+          - HOME_SUBNETS
+          - empty entry or one with whitespace
+        forbidden_values:
+          - "198.51.100.0/24"
+      - name: home-subnets-trailing-comma
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: "192.0.2.0/24,"
+        expect_patterns:
+          - hello
+          - HOME_SUBNETS
+          - empty entry or one with whitespace
+        forbidden_values:
+          - "192.0.2.0/24,"
+      - name: home-subnets-mapped-v6-prefix
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: "::ffff:0:0/96"
+        expect_patterns:
+          - hello
+          - HOME_SUBNETS
+        forbidden_values:
+          - "::ffff:0:0/96"
+      - name: home-subnets-mapped-v6-docker-pool
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: "::ffff:ac10:0/108"
+        expect_patterns:
+          - hello
+          - HOME_SUBNETS
+        forbidden_values:
+          - "::ffff:ac10:0/108"
+      - name: home-subnets-mapped-v6-home-subnet
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: "::ffff:c000:200/120"
+        expect_patterns:
+          - hello
+          - HOME_SUBNETS
+        forbidden_values:
+          - "::ffff:c000:200/120"
   tasks:
     - name: Run each compose_stacks refusal case
       ansible.builtin.include_tasks: tasks/refuse_case.yml

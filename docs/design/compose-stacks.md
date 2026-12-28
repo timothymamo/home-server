@@ -36,7 +36,9 @@ Rules that follow from splitting one Compose file into four projects:
   variables of the [host-path allowlist](#host-path-allowlist), set in `.env` by the role and mounted
   read-only (one writable exception, named there). A path relative to the stack's folder (`./fail2ban/...`)
   is the stack's own file, not a host path.
-- **No time zone in each service.** `TZ=${TZ}` from `.env`, set from `packages_timezone`.
+- **No time zone in each service.** `TZ=${TZ}` from `.env`, set from the inventory's
+  `compose_stacks_env.<stack>.TZ` (a literal or a host variable), not from `packages_timezone`: the services
+  play does not load the `packages` role.
 - **Files a service mounts from the repository** (fail2ban's `seed-config.sh`, jails and filters,
   `telegraf.conf`) live beside the stack's `compose.yaml` and are mounted by relative path, as today.
 - **IDs from the host.** Telegraf's hard-coded Docker group ID goes (it reaches Docker through its socket

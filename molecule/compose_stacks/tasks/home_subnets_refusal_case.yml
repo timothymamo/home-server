@@ -1,0 +1,35 @@
+---
+# One HOME_SUBNETS refusal case for the reusable overlap check: runs check_home_subnets.yml with the case's
+# value and reserved subnets, rescues the failure and records its message, then asserts that the failure names
+# the offending entry and the reserved subnet it overlaps.
+- name: Run the HOME_SUBNETS check for the refusal case
+  block:
+    - name: Include the HOME_SUBNETS check with the case's value and reserved subnets
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/check_home_subnets.yml"
+      vars:
+        check_home_subnets_value: "{{ home_subnets_case.value }}"
+        check_home_subnets_reserved: "{{ home_subnets_case.reserved }}"
+
+    - name: Record that the HOME_SUBNETS check accepted the overlapping value
+      ansible.builtin.set_fact:
+        home_subnets_case_rejected: false
+        home_subnets_case_error: ''
+  rescue:
+    - name: Record that the HOME_SUBNETS check rejected the overlapping value
+      ansible.builtin.set_fact:
+        home_subnets_case_rejected: true
+        home_subnets_case_error: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: The HOME_SUBNETS check fails on the case naming the entry and the reserved subnet
+  ansible.builtin.assert:
+    that:
+      - home_subnets_case_rejected | default(false) | bool
+      - home_subnets_case.expected_subnet in (home_subnets_case_error | default(''))
+      - home_subnets_case.expected_reserved in (home_subnets_case_error | default(''))
+      - (home_subnets_case_error | default('')) is search('overlap')
+      - "'was not found' not in (home_subnets_case_error | default(''))"
+    fail_msg: >-
+      the HOME_SUBNETS overlap check must compare IPv6 prefixes numerically and fail when the
+      {{ home_subnets_case.name }} entry {{ home_subnets_case.expected_subnet }} overlaps reserved
+      {{ home_subnets_case.expected_reserved }}; rejected {{ home_subnets_case_rejected | default(false) }}
+      with {{ home_subnets_case_error | default('<no error>') }}

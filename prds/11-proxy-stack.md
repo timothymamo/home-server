@@ -66,7 +66,18 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
   (`media-net`'s pinned `198.51.100.0/24` among them) or the stacks' internal networks'. The check skips the
   `wg` network, whose subnets are by design the WireGuard ones in `HOME_SUBNETS`; a negative test gives
   `HOME_SUBNETS` a sub-range (`172.17.0.0/16`) and the check fails.
-- [ ] Then `stacks/proxy/authelia/access-control.yml` parses as YAML as it is (its template action is a
+- [x] Then the deployer refuses, on the host and before it changes anything, a `HOME_SUBNETS` entry that is not
+  an IPv4 or IPv6 CIDR (an empty entry or one with whitespace included), is a `/0`, or overlaps the
+  IPv4-mapped IPv6 range `::ffff:0:0/96`, `172.16.0.0/12` or a shared network's subnet (numeric prefix
+  comparison, IPv4 and IPv6), with a message that names the stack and `HOME_SUBNETS` and never the value
+  (#78).
+- [x] Then Traefik's command makes the HTTP entrypoint the default (`--entrypoints.web.asDefault=true`), so a
+  router without an entrypoints label is never on HTTPS (#78).
+- [x] Then Traefik drops every capability but `NET_BIND_SERVICE` (`cap_drop: [ALL]`,
+  `cap_add: [NET_BIND_SERVICE]`) (#78).
+- [x] Then wg-easy is on `wg-net`, a network of its own that only it and Traefik join (`traefik.docker.network=wg-net`),
+  and not on `proxy-net` (#78).
+- [x] Then `stacks/proxy/authelia/access-control.yml` parses as YAML as it is (its template action is a
   quoted string), and, rendered with the example values (a check in `make test` that replaces each
   `{{ env "NAME" }}` with the example value of `NAME`, as Authelia's `template` filter does with its
   environment, fails on any other template action or on a leftover `{{`, and parses the result), has
@@ -80,9 +91,11 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
   `./authelia/access-control.yml:/policy/access-control.yml:ro`.
 - [x] Then the `authelia` service's `user:` is `${PUID}:${PGID}` (never `1000:1000`, the admin user's uid on
   the new host).
-- [x] Then the Traefik dashboard is off (`api.dashboard=false`, no dashboard router) unless
-  `TRAEFIK_DASHBOARD` is `true`, which `docker compose config` shows for both values; with `true`, its router
-  is on the HTTP entrypoint only, on a name under `${HOME_DOMAIN}`, with `home-only` and without Authelia
+- [x] Then the Traefik dashboard is off unless `TRAEFIK_DASHBOARD` is `true`: with `false`, `--api=false` turns
+  off the whole API, so the dashboard router's labels stay but the router is inert (its service,
+  `api@internal`, does not exist) and no dashboard router answers; `docker compose config` shows both
+  values. With `true`, its router is on the HTTP entrypoint only,
+  on a name under `${HOME_DOMAIN}`, with `home-only` and without Authelia
   (A3: on during the migration, off a week after the cut-over, [#16](16-cut-over-and-decommission.md)). If
   the dashboard's `api.dashboard` lives in the static configuration in `${APPDATA}/traefik` rather than in
   the service's command, the first milestone records it, and turning the dashboard off also changes that
@@ -101,12 +114,14 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
   socket. The PRD's last section records that the proxy still lets Traefik read every container's
   environment (`GET /containers/{id}/json`).
 - [x] Then every secret whose image reads it from a file is passed as a file, not an environment variable.
-- [ ] Then each service that keeps `privileged`, host networking or an added capability (`fail2ban`: host
+- [x] Then each service that keeps `privileged`, host networking or an added capability (`fail2ban`: host
   network, `NET_ADMIN`, `NET_RAW`; `wg-easy`: `NET_ADMIN`, `SYS_MODULE`) is listed in this PRD as kept,
   accepted debt per D14(a).
 - [x] Then `proxy-net`, `media-net` and `monitoring-net` are `external: true`.
 - [x] Given the `compose_stacks` scenario with the proxy stack enabled, then its `.env` holds exactly the
-  variables above, mode `0600`.
+  variables above, mode `0600`; the check also allows `F2B_PUID`, `FAIL2BAN_PUID`, `F2B_UID` and
+  `FAIL2BAN_UID` (names for the dedicated uid for the `fail2ban` service's `PUID`, if a milestone chooses one), and no
+  other key.
 - [ ] The maintainer's apply: from outside the home network without the VPN, wg-easy's public name gets a
   valid certificate and shows Authelia's login, a WireGuard client connects on `${WG_PORT}`, and no other
   name answers (a home-only name sent to 443 finds no router); at home and over the VPN, fail2ban-ui answers
@@ -121,7 +136,17 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
   confirms, from Traefik's access log, the source address Traefik sees for a request from a VPN client (the
   client's WireGuard address, not a Docker bridge or gateway address) and that `HOME_SUBNETS` matches it
   without any Docker bridge subnet; if Traefik sees a bridge address, the allowlist is fixed before the
-  cut-over, never widened to that subnet.
+  cut-over, never widened to that subnet. With Traefik's capabilities dropped (#78) the maintainer checks that
+  it binds 80 and 443, renews the certificate and writes `acme.json` in `${APPDATA}/traefik` and its access log
+  in `${APPDATA}/traefik-logs` (root without `CAP_DAC_OVERRIDE` or `CAP_CHOWN` writes only where root's own
+  mode allows: if a write fails, the folder's owner or mode is fixed, never a capability added), and that
+  `docker inspect web` shows `CapDrop` `ALL` and `CapAdd` `NET_BIND_SERVICE` alone. With wg-easy on `wg-net`
+  (#78) the maintainer checks that wg-easy's public name still reaches its UI through Authelia, that
+  `docker network inspect wg-net` lists only `web` and `wg-easy`, and that from another container on
+  `proxy-net` (fail2ban-ui's, with `wget` or `curl` if it has one) `wg-easy:51821` does not answer.
+  fail2ban-ui has no login of its own (only OIDC with an external provider, none configured: the
+  [security model](../docs/design/security-model.md#exposure)): the maintainer checks that its port is
+  published on `127.0.0.1:8095` alone (`ss -ltnp`).
 
 ## Milestones
 

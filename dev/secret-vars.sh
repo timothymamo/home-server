@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Refuses a secret-named variable set where it would override a value the secrets backend decrypts
 # (issue #52, item 12; issue #59, item 1; prds/8-secrets-backend.md): a variable whose name contains password,
-# passwd, passphrase, secret, token, private_key, api_key or apikey, or has pass as a whole component
+# passwd, passphrase, secret, token, credential, private_key, api_key or apikey, or has pass as a whole component
 # (db_pass), in any case, in
 #   - roles/*/vars/** (role vars outrank the inventory's, so they would win over the decrypted value);
 #   - playbooks/** (a play's vars: or a set_fact; playbooks hold no task logic, so any such key is one);
 #   - inventories/<name>/** for every inventory but example, outside *.sops.yaml, *.sops.yml and *.sops.json
 #     (group_vars and host_vars of inventories/home are where only the encrypted files may name one), INI
-#     inventories (*.ini and files without an extension) included.
+#     inventories (*.ini and files without an extension outside group_vars/ and host_vars/, where a file
+#     without an extension is YAML) included.
 # A secret's name belongs in role defaults (with no real value), inventories/example/ (with a made-up one),
 # molecule/ (made-up test values) and the encrypted files. Comments and values are never matched: a variable is
 # a mapping key, plain or quoted, at any depth or list item; a key of a flow mapping ({x_password: ...}); or the
@@ -33,12 +34,13 @@ cd "${root}"
 
 # A key at the start of a line, after any indentation and list dashes: a quoted key followed by a colon, with or
 # without a space after it ("x_password":"changeme", as JSON writes it), or a plain key followed by a colon and a
-# space or the end of the line. Both may have spaces or tabs before the colon (x_password : changeme); they are
-# outside the captured key, so the name printed is x_password.
+# space, a tab (x_password:<tab>changeme, which Ansible's libyaml loader accepts) or the end of the line.
+# Both may have spaces or tabs before the colon (x_password : changeme); they are outside the captured key, so
+# the name printed is x_password.
 # A plain key starts with no indicator (#, quote, brace, bracket, comma, colon, dash, space), holds no colon and
 # ends with no space or tab.
 readonly plain_key='[^]#"'"'"'{}[,: -]([^:]*[^:[:blank:]])?'
-readonly key_re='^[ ]*(-[ ]+)*("([^"]*)"[[:blank:]]*:|'"'"'([^'"'"']*)'"'"'[[:blank:]]*:|('"${plain_key}"')[[:blank:]]*:([ ]|$))'
+readonly key_re='^[ ]*(-[ ]+)*("([^"]*)"[[:blank:]]*:|'"'"'([^'"'"']*)'"'"'[[:blank:]]*:|('"${plain_key}"')[[:blank:]]*:([[:blank:]]|$))'
 # A key of a flow mapping: after its opening brace or a comma, plain or quoted, followed by a colon. Spaces or
 # tabs may come after the brace or comma, before the colon (outside the captured key) and after it, for a plain
 # key and a quoted one alike ({x_password:changeme}, {x_password : changeme}, {"x_password":"changeme"}).
@@ -73,14 +75,20 @@ check_key() {
 }
 
 check_file() {
-  local file="$1" line n=0 rest match key shown eq_re="${equals_key_re}"
+  local file="$1" line n=0 rest match key shown eq_re="${equals_key_re}" ini=0
   shown="$(shown_name "${file}")"
-  # An INI inventory (list_files lists *.ini and files with no extension) has no comparisons to leave alone.
-  [[ "${file}" == *.ini || "${file##*/}" != *.* ]] && eq_re="${ini_equals_key_re}"
+  # An INI inventory (list_files lists *.ini and files with no extension) has no comparisons to leave alone. A
+  # file with no extension in group_vars/ or host_vars/ is YAML (Ansible reads it as such), never INI.
+  if [[ "${file}" == *.ini || "${file##*/}" != *.* ]] &&
+    [[ "/${file}" != */group_vars/* && "/${file}" != */host_vars/* ]]; then
+    ini=1
+    eq_re="${ini_equals_key_re}"
+  fi
   while IFS= read -r line || [ -n "${line}" ]; do
     n=$((n + 1))
-    # A comment line is never matched.
+    # A comment line is never matched: # in any file, and ; in an INI inventory too.
     [[ "${line}" =~ ^[[:space:]]*# ]] && continue
+    [[ "${ini}" -eq 1 && "${line}" =~ ^[[:space:]]*\; ]] && continue
     if [[ "${line}" =~ ${key_re} ]]; then
       check_key "${shown}" "${n}" "${BASH_REMATCH[3]}${BASH_REMATCH[4]}${BASH_REMATCH[5]}"
     fi

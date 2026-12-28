@@ -13,6 +13,12 @@ services:
     image: traefik:v3.8.3@sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09
     container_name: web
     hostname: web
+    # Root in the container (it reads the root-only token file), with no capability but the one that binds 80
+    # and 443.
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
     security_opt:
       - no-new-privileges:true
     # Traefik's static configuration is this command alone: with command-line flags Traefik reads no static
@@ -25,6 +31,9 @@ services:
       - --providers.file.directory=/etc/traefik/dynamic
       - --providers.file.watch=true
       - --entrypoints.web.address=:80
+      # A router with no entrypoints label is on the HTTP entrypoint alone, behind home-only, never on every
+      # entrypoint (websecure included).
+      - --entrypoints.web.asDefault=true
       # Every HTTP router gets the home-only allowlist, with or without a label of its own.
       - --entrypoints.web.http.middlewares=home-only@docker
       - --entrypoints.websecure.address=:443
@@ -77,6 +86,7 @@ services:
       - proxy-net
       - media-net
       - monitoring-net
+      - wg-net
     # Lets Traefik reach the services on the host network (homeassistant, esphome, plex).
     extra_hosts:
       - host.docker.internal:host-gateway
@@ -219,7 +229,9 @@ services:
 
   # wg-easy 15 keeps its host, port, DNS, allowed IPs and login in its own database (${APPDATA}/wireguard), so
   # it reads none of the old WG_* variables. Its UI is plain HTTP behind Traefik (INSECURE) and publishes no
-  # port: Traefik reaches it on proxy-net.
+  # port: Traefik reaches it on wg-net, a network of their own, never proxy-net, whose other containers would
+  # reach the UI without Authelia. An empty ${APPDATA}/wireguard opens the UI's setup wizard: the cut-over
+  # restores the database before the first up (PRD #16).
   wg-easy:
     image: ghcr.io/wg-easy/wg-easy:15.5.0@sha256:071f79a639e9361123a5e57733107320207b844ddbbd92dfa6962f541fe8aac8
     container_name: wg-easy
@@ -236,7 +248,7 @@ services:
       wg:
         ipv4_address: ${WG_ADDRESS_V4}
         ipv6_address: ${WG_ADDRESS_V6}
-      proxy-net: {}
+      wg-net: {}
     cap_add:
       - NET_ADMIN
       - SYS_MODULE
@@ -250,8 +262,8 @@ services:
       - net.ipv6.conf.default.forwarding=1
     labels:
       - traefik.enable=true
-      # wg-easy joins two networks: Traefik reaches it on proxy-net.
-      - traefik.docker.network=proxy-net
+      # wg-easy joins two networks: Traefik reaches it on wg-net, which no other container joins.
+      - traefik.docker.network=wg-net
       - traefik.http.routers.wg-easy.rule=Host(`${WG_UI_HOST}`)
       - traefik.http.routers.wg-easy.entrypoints=websecure
       - traefik.http.routers.wg-easy.tls=true
@@ -272,6 +284,10 @@ networks:
     external: true
   monitoring-net:
     external: true
+  # wg-easy's UI network: only wg-easy and Traefik join it, so no other container reaches the UI past Authelia.
+  # Named, so traefik.docker.network names it without the project's prefix.
+  wg-net:
+    name: wg-net
   # The stack's own network for wg-easy, with its IPv4 and IPv6 subnets (part of HOME_SUBNETS).
   wg:
     enable_ipv6: true

@@ -31,8 +31,9 @@ fast-forward once `main` moves on, so every run would fail.
 `bootstrap.sh` installs the collections of `requirements.yml` into `/opt/home-server/collections` once, and
 records the SHA-256 of the file it installed from in `/var/lib/home-server/requirements.sha256` (root, mode
 `0644`). From then on the `pull` role, first in the play, compares the checkout's `requirements.yml` with that
-stamp on every run: when they differ it runs `ansible-galaxy collection install -r requirements.yml -p
-/opt/home-server/collections` (with `LC_ALL=C.UTF-8`, the venv's `ansible-galaxy`) and, once that succeeds,
+stamp on every run: when they differ it runs `ansible-galaxy collection install --force -r requirements.yml -p
+/opt/home-server/collections` (`--force`, so a collection already installed at another version is replaced by
+the one the file now pins; with `LC_ALL=C.UTF-8`, the venv's `ansible-galaxy`) and, once that succeeds,
 writes the new stamp. A run where the file did not change installs nothing and reports no change. A host
 bootstrapped before the stamp existed has none, so its next run installs the collections once and writes it.
 

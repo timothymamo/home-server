@@ -56,9 +56,14 @@ with a root-only credentials file, and the units are what the `docker` role (#10
 - Built: a mount point is created (root, `0755`) only when it is missing, and an existing one is never chowned
   or chmodded, since once its automount is active a change on the path would reach the share.
 - Built: the role refuses, besides a missing ownership key, a malformed `remote`, `path`, `uid`, `gid` or mode
-  (modes are quoted four-digit strings), two shares on one path, and an option it writes itself or one that
-  would put a credential in the world-readable unit: any key that starts with `pass`, `cred` or `user`, in
-  any case (`username=`, `password2=`), showing only the key, never its value. A share without a path is
+  (modes are quoted four-digit strings), two shares on one path, an option it writes itself (`uid`, `gid`,
+  `file_mode`, `dir_mode`, `forceuid`, `forcegid`, `nosuid`, `nodev`, `_netdev`), one that would undo those
+  (`suid`, `dev`, `noperm`, `guest`, `posix`, `unix`, `cifsacl`, `modefromsid`, `idsfromsid`), `sec=none`
+  (refused by its value, so `sec=krb5` and the other `sec=` values stay allowed), `vers=1.0` and `vers=1` in
+  any case (SMB1 is obsolete and negotiates the CIFS Unix Extensions, which bring back the server's modes
+  `unix` is refused for; `vers=2.0`, `vers=3.0` and the others stay allowed), and one that would put a
+  credential in the world-readable unit: any key that starts with `pass`, `cred` or `user`, in any case
+  (`username=`, `password2=`), showing only the key, never its value. A share without a path is
   named by its index (`mounts_shares[0]`), never by its `remote`, which is real data. A share removed from
   `mounts_shares` keeps its unit files: removing them is the maintainer's.
 - Built (issue #58): every share's `Options=` also holds `nosuid` and `nodev` (defence in depth; `suid` and

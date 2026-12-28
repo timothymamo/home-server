@@ -479,6 +479,32 @@
       {{ verify_proxy_norm_configs.base.services
          .get(verify_proxy_socket_services[0] | default(''), {}).get('networks', {}).keys() | list }}
 
+- name: Check the services joining the wg-net network in the proxy config
+  ansible.builtin.set_fact:
+    verify_proxy_config_wg_net_joiners: >-
+      {%- set joiners = [] -%}
+      {%- for name, svc in verify_proxy_norm_configs.base.services.items() -%}
+      {%- if 'wg-net' in svc.networks.keys() -%}
+      {%- set _ = joiners.append(name) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ joiners | sort }}
+
+- name: The wg-easy service joins its own wg-net network shared only with Traefik and is not on proxy-net
+  ansible.builtin.assert:
+    that:
+      - "'wg-net' in (verify_proxy_norm_configs.base.networks | default({})).keys()"
+      - "'wg-net' in verify_proxy_norm_configs.base.services.get('wg-easy', {}).get('networks', {}).keys()"
+      - "'wg-net' in verify_proxy_norm_configs.base.services.get('web', {}).get('networks', {}).keys()"
+      - verify_proxy_config_wg_net_joiners == ['web', 'wg-easy']
+      - >-
+        'proxy-net' not in verify_proxy_norm_configs.base.services
+        .get('wg-easy', {}).get('networks', {}).keys()
+    fail_msg: >-
+      wg-easy must be on a network of its own, wg-net, shared only with Traefik (web), and must not be on
+      proxy-net; wg-net joiners {{ verify_proxy_config_wg_net_joiners }}, wg-easy networks
+      {{ verify_proxy_norm_configs.base.services.get('wg-easy', {}).get('networks', {}).keys() | list }}
+
 - name: Check every resolved volume source in the proxy config against appdata, allowlist and stack paths
   ansible.builtin.set_fact:
     verify_proxy_config_volume_violations: >-
@@ -798,7 +824,7 @@
       - verify_proxy_home_only_source | length > 0
       - >-
         verify_proxy_home_only_tokens | sort
-        == verify_proxy_env_map.HOME_SUBNETS.split(',') | map('trim') | sort
+        == verify_proxy_env_map.HOME_SUBNETS.split(',') | sort
     fail_msg: >-
       the proxy stack's Traefik labels must define middleware home-only as an ipallowlist whose source range
       is HOME_SUBNETS ({{ verify_proxy_env_map.HOME_SUBNETS }}); found middleware labels
@@ -918,6 +944,110 @@
     fail_msg: >-
       with TRAEFIK_DASHBOARD=true the web (Traefik) service's command must contain --api=true and never
       --api.insecure; true command {{ verify_proxy_web_commands_by_mode.true }}
+
+- name: Every compose config mode makes the HTTP entrypoint the default (asDefault=true)
+  ansible.builtin.assert:
+    that:
+      - "'--entrypoints.web.asDefault=true' in item.value"
+    fail_msg: >-
+      the web (Traefik) service's command must contain --entrypoints.web.asDefault=true so a router without
+      an entrypoints label (and the Docker provider's default) uses the HTTP entrypoint, not a missing one;
+      mode {{ item.key }} command {{ item.value }}
+  loop: "{{ verify_proxy_web_commands_by_mode | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: Normalize each proxy service's capability drop and add lists
+  ansible.builtin.set_fact:
+    verify_proxy_config_cap_drop: >-
+      {%- set out = {} -%}
+      {%- for name, svc in verify_proxy_norm_configs.base.services.items() -%}
+      {%- set raw = svc.get('raw', {}).get('cap_drop', []) -%}
+      {%- if raw is sequence and raw is not string -%}
+      {%- set caps = raw | map('string') | list -%}
+      {%- elif raw is string -%}
+      {%- set caps = [raw] -%}
+      {%- else -%}
+      {%- set caps = [] -%}
+      {%- endif -%}
+      {%- set _ = out.update({name: caps | map('upper') | list}) -%}
+      {%- endfor -%}
+      {{ out }}
+    verify_proxy_config_cap_add: >-
+      {%- set out = {} -%}
+      {%- for name, svc in verify_proxy_norm_configs.base.services.items() -%}
+      {%- set raw = svc.get('raw', {}).get('cap_add', []) -%}
+      {%- if raw is sequence and raw is not string -%}
+      {%- set caps = raw | map('string') | list -%}
+      {%- elif raw is string -%}
+      {%- set caps = [raw] -%}
+      {%- else -%}
+      {%- set caps = [] -%}
+      {%- endif -%}
+      {%- set _ = out.update({name: caps | map('upper') | list}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: The web service drops ALL capabilities and adds only NET_BIND_SERVICE
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_config_cap_drop.get('web', []) | sort == ['ALL']
+      - verify_proxy_config_cap_add.get('web', []) | sort == ['NET_BIND_SERVICE']
+    fail_msg: >-
+      the web (Traefik) service must drop ALL capabilities and add only NET_BIND_SERVICE, so it binds ports 80
+      and 443 with no other capability; found cap_drop {{ verify_proxy_config_cap_drop.get('web', []) }} and
+      cap_add {{ verify_proxy_config_cap_add.get('web', []) }}
+
+- name: The web command sets home-only on the HTTP entrypoint and uses the socket proxy endpoint
+  ansible.builtin.assert:
+    that:
+      - >-
+        '--entrypoints.web.http.middlewares=home-only@docker'
+        in verify_proxy_web_commands_by_mode.base
+      - >-
+        ('--providers.docker.endpoint=' ~ verify_proxy_expected_socket_proxy_host)
+        in verify_proxy_web_commands_by_mode.base
+    fail_msg: >-
+      Traefik's web command must set home-only on the HTTP entrypoint
+      (--entrypoints.web.http.middlewares=home-only@docker) so every HTTP router gets the allowlist, and must
+      set --providers.docker.endpoint={{ verify_proxy_expected_socket_proxy_host }} (SOCKET_PROXY_HOST); found
+      {{ verify_proxy_web_commands_by_mode.base }}
+
+- name: Fail2ban keeps the host network and its accepted-debt capabilities, and wg-easy its capabilities
+  ansible.builtin.assert:
+    that:
+      - >-
+        (verify_proxy_norm_configs.base.services.get('fail2ban', {}).get('raw', {})
+         .get('network_mode', '') | string) == 'host'
+      - "'NET_ADMIN' in verify_proxy_config_cap_add.get('fail2ban', [])"
+      - "'NET_RAW' in verify_proxy_config_cap_add.get('fail2ban', [])"
+      - "'NET_ADMIN' in verify_proxy_config_cap_add.get('wg-easy', [])"
+      - "'SYS_MODULE' in verify_proxy_config_cap_add.get('wg-easy', [])"
+    fail_msg: >-
+      accepted debt D14(a): fail2ban must keep network_mode: host and add NET_ADMIN and NET_RAW, and wg-easy
+      must add NET_ADMIN and SYS_MODULE; found fail2ban network_mode
+      {{ verify_proxy_norm_configs.base.services.get('fail2ban', {}).get('raw', {}).get('network_mode', '<missing>') }},
+      fail2ban cap_add {{ verify_proxy_config_cap_add.get('fail2ban', []) }}, wg-easy cap_add
+      {{ verify_proxy_config_cap_add.get('wg-easy', []) }}
+
+- name: Check that no proxy service in the rendered config is privileged
+  ansible.builtin.set_fact:
+    verify_proxy_config_privileged_services: >-
+      {%- set found = [] -%}
+      {%- for name, svc in verify_proxy_norm_configs.base.services.items() -%}
+      {%- if (svc.get('raw', {}).get('privileged', false) | string | lower) == 'true' -%}
+      {%- set _ = found.append(name) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found }}
+
+- name: No proxy service in the rendered config is privileged
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_config_privileged_services | length == 0
+    fail_msg: >-
+      no proxy service may be privileged (D14(a) keeps only fail2ban's host network and capabilities and
+      wg-easy's capabilities); privileged services: {{ verify_proxy_config_privileged_services }}
 
 - name: With TRAEFIK_DASHBOARD true exactly one home-only web router serves the API dashboard
   ansible.builtin.assert:
@@ -1118,6 +1248,24 @@
       {%- endif -%}
       {%- endfor -%}
       {{ found }}
+    verify_proxy_socket_listen_ip: >-
+      {%- set found = [] -%}
+      {%- for flag in verify_proxy_socket_command -%}
+      {%- set token = flag | string -%}
+      {%- if token is match('^-listenip=(.+)$') -%}
+      {%- set _ = found.append(token.split('=', 1)[1]) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found }}
+    verify_proxy_socket_proxy_port: >-
+      {%- set found = [] -%}
+      {%- for flag in verify_proxy_socket_command -%}
+      {%- set token = flag | string -%}
+      {%- if token is match('^-proxyport=(.+)$') -%}
+      {%- set _ = found.append(token.split('=', 1)[1]) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found }}
 
 - name: Anchor the socket proxy's allowGET regex as the proxy does
   ansible.builtin.set_fact:
@@ -1151,6 +1299,50 @@
       {%- endfor -%}
       {{ bad }}
 
+- name: Anchor the socket proxy's allowHEAD regex as the proxy does
+  ansible.builtin.set_fact:
+    verify_proxy_socket_head_pattern: >-
+      {%- if verify_proxy_socket_allow_head | length == 1 -%}
+      {{ '^(?:' ~ verify_proxy_socket_allow_head[0] ~ ')$' }}
+      {%- else -%}
+      {{ '' }}
+      {%- endif -%}
+
+- name: Match the socket proxy path table against the anchored allowHEAD regex
+  ansible.builtin.set_fact:
+    verify_proxy_socket_head_allow_violations: >-
+      {%- set bad = [] -%}
+      {%- for case in ['/_ping', '/v1.47/_ping'] -%}
+      {%- set path = (case | string).split('?', 1)[0] -%}
+      {%- if verify_proxy_socket_head_pattern | length == 0
+            or path is not match(verify_proxy_socket_head_pattern) -%}
+      {%- set _ = bad.append(case | string) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+    verify_proxy_socket_head_forbid_violations: >-
+      {%- set bad = [] -%}
+      {%- for case in ['/version', '/info', '/containers/json', '/containers/x/archive',
+                       '/_ping/extra', '//_ping', '/v1.47/_ping/extra', '/v1.47/containers/x/archive'] -%}
+      {%- set path = (case | string).split('?', 1)[0] -%}
+      {%- if verify_proxy_socket_head_pattern | length > 0
+            and path is match(verify_proxy_socket_head_pattern) -%}
+      {%- set _ = bad.append(case | string) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: The socket proxy listens on 0.0.0.0:2375 and admits only web
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_socket_listen_ip | sort == ['0.0.0.0']
+      - verify_proxy_socket_proxy_port | sort == ['2375']
+      - verify_proxy_socket_allow_from | map('lower') | sort == ['web']
+    fail_msg: >-
+      the socket proxy must listen on IPv4 0.0.0.0 (docker-api has no IPv6) on port 2375 and admit only
+      web (Traefik) with -allowfrom; found -listenip {{ verify_proxy_socket_listen_ip }}, -proxyport
+      {{ verify_proxy_socket_proxy_port }}, -allowfrom {{ verify_proxy_socket_allow_from }}
+
 - name: The socket proxy runs as wollomatic/socket-proxy with one allowGET regex, no write method and allowfrom
   ansible.builtin.assert:
     that:
@@ -1158,13 +1350,13 @@
       - verify_proxy_socket_command | length > 0
       - verify_proxy_socket_allow_get | length == 1
       - verify_proxy_socket_allow_get | reject('equalto', '') | list | length == 1
-      - verify_proxy_socket_allow_head | length <= 1
+      - verify_proxy_socket_allow_head | length == 1
       - verify_proxy_socket_other_allow_flags | length == 0
       - verify_proxy_socket_allow_from | length > 0
       - verify_proxy_socket_allow_from | reject('equalto', '') | list | length > 0
     fail_msg: >-
       the socket proxy (wollomatic/socket-proxy) is configured by command flags, not a file: its command
-      must have exactly one -allowGET=<regex> item, at most one -allowHEAD=<regex>, neither an empty allowGET
+      must have exactly one -allowGET=<regex> item, exactly one -allowHEAD=<regex>, neither an empty allowGET
       nor empty allowfrom, at least one -allowfrom=, and no other -allow<METHOD>= item (POST, PUT, DELETE,
       PATCH...) so writes are refused; found command {{ verify_proxy_socket_command }}, allowGET
       {{ verify_proxy_socket_allow_get }}, allowHEAD {{ verify_proxy_socket_allow_head }}, other allow flags
@@ -1215,3 +1407,16 @@
       the socket proxy's -allowGET regex must refuse archive (including ?path=/ and /v1.47/...), export,
       logs, attach, attach/ws, top, changes, stats, /containers/../containers/x/archive and //containers/json;
       wrongly allowed: {{ verify_proxy_socket_get_forbid_violations }}
+
+- name: The socket proxy's allowHEAD regex allows only /_ping and /v1.NN/_ping
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_socket_head_pattern | length > 0
+      - verify_proxy_socket_head_allow_violations | length == 0
+      - verify_proxy_socket_head_forbid_violations | length == 0
+    fail_msg: >-
+      the socket proxy's -allowHEAD regex (anchored as ^(?:REGEX)$ and matched on the path without the query
+      string) must allow only /_ping and /v1.NN/_ping, and refuse /version, /info, /containers/json,
+      archive, trailing segments and //_ping; not matched:
+      {{ verify_proxy_socket_head_allow_violations }}, wrongly allowed:
+      {{ verify_proxy_socket_head_forbid_violations }}

@@ -1,0 +1,7 @@
+---
+services:
+  fixture:
+    image: example.com/fixture:1.0
+    environment:
+      LITERAL_UID: $${TELEGRAF_UID}
+      LITERAL_GID: $${TELEGRAF_GID}

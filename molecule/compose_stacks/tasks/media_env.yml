@@ -184,21 +184,25 @@
   ansible.builtin.assert:
     that:
       - >-
-        ((item.get('mode', '') | string == '0600'
-          and item.get('group', '') | string in ['root', '0'])
-         or (item.get('mode', '') | string == '0640'
-             and item.get('group', '') | string
-                 in [verify_users_service_name, verify_users_service_gid | string]))
+        (verify_media_notifiarr_secret.get('mode', '') | string == '0600'
+         and verify_media_notifiarr_secret.get('group', '') | string in ['root', '0'])
+        or (verify_media_notifiarr_secret.get('mode', '') | string == '0640'
+            and verify_media_notifiarr_secret.get('group', '') | string
+                in [verify_users_service_name, verify_users_service_gid | string])
     fail_msg: >-
       each Notifiarr secret file must be either mode 0600 with group root or mode 0640 with the service
       account's group ({{ verify_users_service_name }} or {{ verify_users_service_gid }});
-      {{ item.get('name', '<missing>') }} has mode {{ item.get('mode', '<missing>') }} and group
-      {{ item.get('group', '<missing>') }}
+      {{ item }} has mode {{ verify_media_notifiarr_secret.get('mode', '<missing>') }} and group
+      {{ verify_media_notifiarr_secret.get('group', '<missing>') }}
   loop:
-    - "{{ verify_media_notifiarr_api_key_secret }}"
-    - "{{ verify_media_notifiarr_ui_password_secret }}"
+    - notifiarr_api_key
+    - notifiarr_ui_password
   loop_control:
-    label: "{{ item.get('name', '<missing>') }}"
+    label: "{{ item }}"
+  vars:
+    verify_media_notifiarr_secret: >-
+      {{ verify_media_notifiarr_api_key_secret
+         if item == 'notifiarr_api_key' else verify_media_notifiarr_ui_password_secret }}
 
 - name: Stat the media stack's secrets folder
   ansible.builtin.stat:
@@ -235,48 +239,87 @@
   failed_when: false
   no_log: true
 
+- name: Compute the media secret files' declared metadata and content hashes
+  ansible.builtin.set_fact:
+    verify_media_secret_declared_meta: >-
+      {%- set out = {} -%}
+      {%- for secret in verify_media_example_secret_files -%}
+      {%- set _ = out.update({secret.name: {
+            'mode': (secret.mode | default('') | string),
+            'group': (secret.group | default('') | string),
+            'sha256': ((secret.content | default('')) | string) | hash('sha256')}}) -%}
+      {%- endfor -%}
+      {{ out }}
+  no_log: true
+
+- name: Index the media secret file stats and slurped content hashes by name
+  ansible.builtin.set_fact:
+    verify_media_secret_installed_meta: >-
+      {%- set stats = {} -%}
+      {%- for entry in verify_media_secret_file_stats.results -%}
+      {%- set _ = stats.update({entry.item.name: entry.stat}) -%}
+      {%- endfor -%}
+      {%- set out = {} -%}
+      {%- for entry in verify_media_secret_file_slurps.results -%}
+      {%- set content = entry.content | default(none) -%}
+      {%- set _ = out.update({entry.item.name: {
+            'stat': stats.get(entry.item.name, {}),
+            'content_defined': content is not none,
+            'sha256': ((content | b64decode) | hash('sha256')) if content is not none else ''}}) -%}
+      {%- endfor -%}
+      {{ out }}
+  no_log: true
+
 - name: The declared media secret files exist root-owned with their declared mode and content
   ansible.builtin.assert:
     that:
-      - item.0.stat.exists
-      - item.0.stat.isreg
-      - item.0.stat.uid == 0
-      - item.0.stat.mode == (item.2.mode | string)
+      - verify_media_secret_installed_meta[item].stat.exists
+      - verify_media_secret_installed_meta[item].stat.isreg
+      - verify_media_secret_installed_meta[item].stat.uid == 0
       - >-
-        item.0.stat.gid == (0 if (item.2.group | string) in ['root', '0']
-        else verify_users_service_gid | int)
-      - item.1.content is defined
-      - (item.1.content | default('')) | b64decode == item.2.content
+        verify_media_secret_installed_meta[item].stat.mode
+        == verify_media_secret_declared_meta[item].mode
+      - >-
+        verify_media_secret_installed_meta[item].stat.gid
+        == (0 if verify_media_secret_declared_meta[item].group in ['root', '0']
+            else verify_users_service_gid | int)
+      - verify_media_secret_installed_meta[item].content_defined | bool
+      - >-
+        verify_media_secret_installed_meta[item].sha256
+        == verify_media_secret_declared_meta[item].sha256
     fail_msg: >-
       every secret in compose_stacks_secret_files.media must be rendered under the media stack's secrets/
       folder as a root-owned regular file with the mode and group its inventory entry declares and its
-      declared content (PRD #13: secrets read from files are files, not .env variables); {{ item.2.name }} has
-      stat {{ item.0.stat | default({}) }} (expected mode {{ item.2.mode }} and group {{ item.2.group }}) and
-      {{ (item.1.content | default('')) | b64decode | length }} bytes (expected {{ item.2.content | length }})
-  loop: >-
-    {{ verify_media_secret_file_stats.results
-       | zip(verify_media_secret_file_slurps.results, verify_media_example_secret_files) | list }}
+      declared content (PRD #13: secrets read from files are files, not .env variables); {{ item }} has stat
+      {{ verify_media_secret_installed_meta[item].stat | default({}) }} (expected mode
+      {{ verify_media_secret_declared_meta[item].mode }} and group
+      {{ verify_media_secret_declared_meta[item].group }}), content present
+      {{ verify_media_secret_installed_meta[item].content_defined }} and content hash equal
+      {{ verify_media_secret_installed_meta[item].sha256 == verify_media_secret_declared_meta[item].sha256 }}
+  loop: "{{ verify_media_example_secret_files | map(attribute='name') | list }}"
   loop_control:
-    label: "{{ item.2.name }}"
+    label: "{{ item }}"
 
 - name: The file-passed media secrets are absent from the media .env
   ansible.builtin.assert:
     that:
-      - item.key not in verify_media_env_map.keys()
+      - item not in verify_media_env_map.keys()
       - >-
-        (item.secret.content | default('') | string | length) == 0
-        or ((item.secret.content | default('') | string) not in verify_media_env_content)
+        (verify_media_absent_secret.content | default('') | string | length) == 0
+        or ((verify_media_absent_secret.content | default('') | string) not in verify_media_env_content)
     fail_msg: >-
-      the media secrets passed as files must not be in the media .env: {{ item.key }} is a key in .env or its
+      the media secrets passed as files must not be in the media .env: {{ item }} is a key in .env or its
       value appears in .env
   loop:
-    - key: VPN_WIREGUARD_PRIVATE_KEY
-      secret: "{{ verify_media_wireguard_secret }}"
-    - key: TRANSMISSION_PASSWORD
-      secret: "{{ verify_media_transmission_secret }}"
-    - key: NOTIFIARR_API_KEY
-      secret: "{{ verify_media_notifiarr_api_key_secret }}"
-    - key: NOTIFIARR_UI_PASSWORD
-      secret: "{{ verify_media_notifiarr_ui_password_secret }}"
+    - VPN_WIREGUARD_PRIVATE_KEY
+    - TRANSMISSION_PASSWORD
+    - NOTIFIARR_API_KEY
+    - NOTIFIARR_UI_PASSWORD
   loop_control:
-    label: "{{ item.key }}"
+    label: "{{ item }}"
+  vars:
+    verify_media_absent_secret: >-
+      {{ {'VPN_WIREGUARD_PRIVATE_KEY': verify_media_wireguard_secret,
+          'TRANSMISSION_PASSWORD': verify_media_transmission_secret,
+          'NOTIFIARR_API_KEY': verify_media_notifiarr_api_key_secret,
+          'NOTIFIARR_UI_PASSWORD': verify_media_notifiarr_ui_password_secret}[item] }}

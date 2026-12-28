@@ -223,29 +223,72 @@
       {{ verify_monitoring_secret_stats.stat | default({}) }} and secret file stats
       {{ verify_monitoring_secret_file_stats.results | map(attribute='stat') | list }}
 
+- name: Compute the monitoring secret files' declared modes and content hashes
+  ansible.builtin.set_fact:
+    verify_monitoring_secret_declared_meta: >-
+      {%- set out = {} -%}
+      {%- for secret in verify_monitoring_example_secret_files -%}
+      {%- set _ = out.update({secret.name: {
+            'mode': (secret.mode | default('') | string),
+            'sha256': ((secret.content | default('')) | string) | hash('sha256')}}) -%}
+      {%- endfor -%}
+      {{ out }}
+  no_log: true
+
+- name: Index the monitoring secret file stats and slurped content hashes by name
+  ansible.builtin.set_fact:
+    verify_monitoring_secret_installed_meta: >-
+      {%- set out = {} -%}
+      {%- for entry in verify_monitoring_secret_slurps.results -%}
+      {%- set content = entry.content | default(none) -%}
+      {%- set _ = out.update({entry.item.name: {
+            'content_defined': content is not none,
+            'sha256': ((content | b64decode) | hash('sha256')) if content is not none else ''}}) -%}
+      {%- endfor -%}
+      {{ out }}
+  no_log: true
+
+- name: Record whether each monitoring secret file's name or content is in the .env
+  ansible.builtin.set_fact:
+    verify_monitoring_secret_in_env_meta: >-
+      {%- set out = {} -%}
+      {%- for secret in verify_monitoring_example_secret_files -%}
+      {%- set content = (secret.content | default('')) | string -%}
+      {%- set _ = out.update({secret.name: {
+            'name_in_env': secret.name in verify_monitoring_env_map.keys(),
+            'content_in_env': (content | length > 0) and (content in verify_monitoring_env_content)}}) -%}
+      {%- endfor -%}
+      {{ out }}
+  no_log: true
+
 - name: The declared monitoring secret files hold their declared content, group and mode
   ansible.builtin.assert:
     that:
-      - item.0.stat.exists
-      - item.0.stat.isreg
-      - item.0.stat.uid == 0
-      - item.0.stat.gid == (verify_monitoring_secret_declared_gids | default({})).get(item.2.name)
-      - item.0.stat.mode == (item.2.mode | string)
-      - item.1.content is defined
-      - (item.1.content | default('')) | b64decode == item.2.content
+      - verify_monitoring_secret_file_stats_by_name[item].exists
+      - verify_monitoring_secret_file_stats_by_name[item].isreg
+      - verify_monitoring_secret_file_stats_by_name[item].uid == 0
+      - >-
+        verify_monitoring_secret_file_stats_by_name[item].gid
+        == (verify_monitoring_secret_declared_gids | default({})).get(item)
+      - >-
+        verify_monitoring_secret_file_stats_by_name[item].mode
+        == verify_monitoring_secret_declared_meta[item].mode
+      - verify_monitoring_secret_installed_meta[item].content_defined | bool
+      - >-
+        verify_monitoring_secret_installed_meta[item].sha256
+        == verify_monitoring_secret_declared_meta[item].sha256
     fail_msg: >-
       every secret in compose_stacks_secret_files.monitoring must be rendered under the deployed monitoring
       secrets/ folder as a root-owned regular file with the group and mode its inventory entry declares and
-      its declared content (PRD #12: secrets passed as files are files, not .env variables); {{ item.2.name }}
-      has stat {{ item.0.stat | default({}) }} (expected gid
-      {{ (verify_monitoring_secret_declared_gids | default({})).get(item.2.name) }}, mode {{ item.2.mode }}) and
-      {{ (item.1.content | default('')) | b64decode | length }} bytes (expected
-      {{ item.2.content | length }})
-  loop: >-
-    {{ verify_monitoring_secret_file_stats.results
-       | zip(verify_monitoring_secret_slurps.results, verify_monitoring_example_secret_files) | list }}
+      its declared content (PRD #12: secrets passed as files are files, not .env variables); {{ item }} has
+      stat {{ verify_monitoring_secret_file_stats_by_name[item] | default({}) }} (expected gid
+      {{ (verify_monitoring_secret_declared_gids | default({})).get(item) }}, mode
+      {{ verify_monitoring_secret_declared_meta[item].mode }}), content present
+      {{ verify_monitoring_secret_installed_meta[item].content_defined }} and content hash equal
+      {{ verify_monitoring_secret_installed_meta[item].sha256 == verify_monitoring_secret_declared_meta[item].sha256 }}
+  loop: "{{ verify_monitoring_example_secret_files | map(attribute='name') | list }}"
   loop_control:
-    label: "{{ item.2.name }}"
+    label: "{{ item }}"
 
 - name: The monitoring Telegraf token file has group TELEGRAF_GID and the InfluxDB password its declared group
   ansible.builtin.assert:
@@ -303,11 +346,11 @@
 - name: The secret-named monitoring variables are absent from the .env and its content
   ansible.builtin.assert:
     that:
-      - item.name not in verify_monitoring_env_map.keys()
-      - item.content not in verify_monitoring_env_content
+      - not (verify_monitoring_secret_in_env_meta[item].name_in_env | bool)
+      - not (verify_monitoring_secret_in_env_meta[item].content_in_env | bool)
     fail_msg: >-
-      a secret passed as a file must not also be in the monitoring .env: {{ item.name }} is a key in .env or
-      its example value appears in .env
-  loop: "{{ verify_monitoring_example_secret_files }}"
+      a secret passed as a file must not also be in the monitoring .env: {{ item }} is a key in .env or its
+      example value appears in .env
+  loop: "{{ verify_monitoring_example_secret_files | map(attribute='name') | list }}"
   loop_control:
-    label: "{{ item.name }}"
+    label: "{{ item }}"

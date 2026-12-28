@@ -1,0 +1,9 @@
+---
+services:
+  fixture:
+    image: example.com/fixture:1.0
+    # The dedicated ids are only mentioned in this comment:
+    # TELEGRAF_UID: ${TELEGRAF_UID}
+    # TELEGRAF_GID: ${TELEGRAF_GID}
+    environment:
+      GREETING: ${GREETING}

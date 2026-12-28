@@ -205,33 +205,72 @@
   failed_when: false
   no_log: true
 
+- name: Compute the home_automation secret files' declared metadata and content hashes
+  ansible.builtin.set_fact:
+    verify_home_automation_secret_declared_meta: >-
+      {%- set out = {} -%}
+      {%- for secret in verify_home_automation_example_secret_files -%}
+      {%- set _ = out.update({secret.name: {
+            'mode': (secret.mode | default('') | string),
+            'group': (secret.group | default('') | string),
+            'sha256': ((secret.content | default('')) | string) | hash('sha256')}}) -%}
+      {%- endfor -%}
+      {{ out }}
+  no_log: true
+
+- name: Index the home_automation secret file stats and slurped content hashes by name
+  ansible.builtin.set_fact:
+    verify_home_automation_secret_installed_meta: >-
+      {%- set stats = {} -%}
+      {%- for entry in verify_home_automation_secret_file_stats.results -%}
+      {%- set _ = stats.update({entry.item.name: entry.stat}) -%}
+      {%- endfor -%}
+      {%- set out = {} -%}
+      {%- for entry in verify_home_automation_secret_file_slurps.results -%}
+      {%- set content = entry.content | default(none) -%}
+      {%- set _ = out.update({entry.item.name: {
+            'stat': stats.get(entry.item.name, {}),
+            'content_defined': content is not none,
+            'sha256': ((content | b64decode) | hash('sha256')) if content is not none else ''}}) -%}
+      {%- endfor -%}
+      {{ out }}
+  no_log: true
+
 - name: The declared home_automation secret files exist root-owned with their declared mode, group and content
   ansible.builtin.assert:
     that:
       - verify_home_automation_esphome_secrets | length == 1
-      - item.0.stat.exists
-      - item.0.stat.isreg
-      - item.0.stat.uid == 0
-      - item.0.stat.mode == (item.2.mode | string)
+      - verify_home_automation_secret_installed_meta[item].stat.exists
+      - verify_home_automation_secret_installed_meta[item].stat.isreg
+      - verify_home_automation_secret_installed_meta[item].stat.uid == 0
       - >-
-        item.0.stat.gid == (0 if (item.2.group | string) in ['root', '0']
-        else verify_users_service_gid | int)
+        verify_home_automation_secret_installed_meta[item].stat.mode
+        == verify_home_automation_secret_declared_meta[item].mode
       - >-
-        ((item.2.mode | string) == '0600' and (item.2.group | string) in ['root', '0'])
-        or ((item.2.mode | string) == '0640'
-            and (item.2.group | string) in [verify_users_service_name, verify_users_service_gid | string])
-      - item.1.content is defined
-      - (item.1.content | default('')) | b64decode == item.2.content
+        verify_home_automation_secret_installed_meta[item].stat.gid
+        == (0 if verify_home_automation_secret_declared_meta[item].group in ['root', '0']
+            else verify_users_service_gid | int)
+      - >-
+        (verify_home_automation_secret_declared_meta[item].mode == '0600'
+         and verify_home_automation_secret_declared_meta[item].group in ['root', '0'])
+        or (verify_home_automation_secret_declared_meta[item].mode == '0640'
+            and verify_home_automation_secret_declared_meta[item].group
+                in [verify_users_service_name, verify_users_service_gid | string])
+      - verify_home_automation_secret_installed_meta[item].content_defined | bool
+      - >-
+        verify_home_automation_secret_installed_meta[item].sha256
+        == verify_home_automation_secret_declared_meta[item].sha256
     fail_msg: >-
       every secret in compose_stacks_secret_files.home_automation must be rendered under the home_automation
       stack's secrets/ folder as a root-owned regular file with the mode and group its inventory entry declares
       (0600 root or 0640 the service account's group) and its declared content, never .env variables (issue
-      #81); {{ item.2.name }} has stat {{ item.0.stat | default({}) }} (expected mode {{ item.2.mode }} and
-      group {{ item.2.group }}) and {{ (item.1.content | default('')) | b64decode | length }} bytes (expected
-      {{ item.2.content | length }})
-  loop: >-
-    {{ verify_home_automation_secret_file_stats.results
-       | zip(verify_home_automation_secret_file_slurps.results,
-             verify_home_automation_example_secret_files) | list }}
+      #81); {{ item }} has stat
+      {{ verify_home_automation_secret_installed_meta[item].stat | default({}) }} (expected mode
+      {{ verify_home_automation_secret_declared_meta[item].mode }} and group
+      {{ verify_home_automation_secret_declared_meta[item].group }}), content present
+      {{ verify_home_automation_secret_installed_meta[item].content_defined }} and content hash equal
+      {{ verify_home_automation_secret_installed_meta[item].sha256
+         == verify_home_automation_secret_declared_meta[item].sha256 }}
+  loop: "{{ verify_home_automation_example_secret_files | map(attribute='name') | list }}"
   loop_control:
-    label: "{{ item.2.name }}"
+    label: "{{ item }}"

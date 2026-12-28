@@ -1,0 +1,10 @@
+---
+services:
+  fixture:
+    image: example.com/fixture:1.0
+    environment:
+      GREETING: ${GREETING}
+      REQUIRED_VALUE: ${REQUIRED_VALUE:?REQUIRED_VALUE must be set}
+      ESCAPED_LITERAL: $${GREETING}
+    labels:
+      - "fixture.url=http://fixture:8080"

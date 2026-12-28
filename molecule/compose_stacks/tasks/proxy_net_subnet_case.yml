@@ -1,10 +1,11 @@
 ---
 # One compose_stacks refusal case for a missing proxy-net subnet, following refuse_case.yml's pattern: applies
 # the role with compose_stacks_deploy true, the role's default compose_stacks_networks (which pins proxy-net to
-# compose_stacks_proxy_net_subnet), compose_stacks_media_net_subnet set, and no compose_stacks_proxy_net_subnet;
-# asserts the failure comes from the "Check proxy-net's subnet" task's own message rather than an undefined
-# variable earlier in the media-net check, and that the refused run created none of its paths. The block is
-# rescued on every converge so molecule's idempotence run covers it too.
+# compose_stacks_proxy_net_subnet), compose_stacks_media_net_subnet set, an ip_range, and no
+# compose_stacks_proxy_net_subnet; also leaves a checked env value undefined. It asserts the failure comes from
+# the "Check proxy-net's subnet" task's own message rather than an undefined variable in the media-net or
+# variable check, so the subnet checks run before the variable check, and that the refused run created none of
+# its paths. The block is rescued on every converge so molecule's idempotence run covers it too.
 - name: Set the proxy-net subnet refusal case's unique paths
   ansible.builtin.set_fact:
     compose_proxy_subnet_dir: /opt/home-server/refuse-proxy-net-subnet/stacks
@@ -25,8 +26,11 @@
         compose_stacks_absent: []
         compose_stacks_deploy: true
         compose_stacks_media_net_subnet: "198.51.100.0/24"
+        compose_stacks_proxy_net_ip_range: "198.18.0.0/25"
+        # The checked env values are undefined too: the subnet check must run before the variable check, so the
+        # failure still names the missing proxy-net subnet rather than the undefined env value.
         compose_stacks_env: >-
-          {{ {'hello': {'GREETING': 'hello-example'}} }}
+          {{ {'hello': {'GREETING': compose_proxy_subnet_undefined_env_value}} }}
         compose_stacks_secret_files: {}
 
     - name: Record that the compose_stacks role accepted the missing proxy-net subnet

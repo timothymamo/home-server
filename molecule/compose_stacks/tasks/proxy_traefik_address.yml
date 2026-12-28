@@ -51,6 +51,61 @@
       TRAEFIK_PROXY_NET_ADDRESS
       {{ verify_proxy_env_map.TRAEFIK_PROXY_NET_ADDRESS | default('<missing>') }}
 
+- name: Check the example proxy-net IP range against the subnet and Traefik's fixed address
+  ansible.builtin.set_fact:
+    verify_proxy_ip_range_check: >-
+      {%- set cidr_re = '^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}'
+                     ~ '(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/(3[0-2]|[12]?[0-9])$' -%}
+      {%- set ip_re = '^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}'
+                   ~ '(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$' -%}
+      {%- set subnet_text = compose_stacks_proxy_net_subnet | default('') | string -%}
+      {%- set range_text = compose_stacks_proxy_net_ip_range | default('') | string -%}
+      {%- set address_text = verify_proxy_example_env.get('TRAEFIK_PROXY_NET_ADDRESS', '') | string -%}
+      {%- set out = {'subnet': subnet_text, 'ip_range': range_text, 'address': address_text,
+            'subnet_valid': false, 'range_valid': false, 'address_valid': false,
+            'inside': false, 'contains_address': true} -%}
+      {%- if subnet_text is match(cidr_re) and range_text is match(cidr_re) -%}
+      {%- set sparts = subnet_text.split('/') -%}
+      {%- set so = sparts[0].split('.') | map('int') | list -%}
+      {%- set snum = ((so[0] * 256 + so[1]) * 256 + so[2]) * 256 + so[3] -%}
+      {%- set sprefix = sparts[1] | int -%}
+      {%- set rparts = range_text.split('/') -%}
+      {%- set ro = rparts[0].split('.') | map('int') | list -%}
+      {%- set rnum = ((ro[0] * 256 + ro[1]) * 256 + ro[2]) * 256 + ro[3] -%}
+      {%- set rprefix = rparts[1] | int -%}
+      {%- set sblock = 2 ** (32 - sprefix) -%}
+      {%- set rblock = 2 ** (32 - rprefix) -%}
+      {%- set out = out | combine({'subnet_valid': true, 'range_valid': true,
+            'inside': (rprefix >= sprefix) and ((rnum // sblock) == (snum // sblock))}) -%}
+      {%- if address_text is match(ip_re) -%}
+      {%- set a = address_text.split('.') | map('int') | list -%}
+      {%- set anum = ((a[0] * 256 + a[1]) * 256 + a[2]) * 256 + a[3] -%}
+      {%- set out = out | combine({'address_valid': true,
+            'contains_address': (anum // rblock) == (rnum // rblock)}) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {{ out }}
+
+- name: The example inventory pins a proxy-net IP range inside its subnet and outside Traefik's fixed address
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_ip_range_check.subnet_valid | bool
+      - verify_proxy_ip_range_check.range_valid | bool
+      - verify_proxy_ip_range_check.address_valid | bool
+      - verify_proxy_ip_range_check.inside | bool
+      - not (verify_proxy_ip_range_check.contains_address | bool)
+    fail_msg: >-
+      the example inventory must define compose_stacks_proxy_net_ip_range as an IPv4 CIDR inside
+      compose_stacks_proxy_net_subnet that does not contain TRAEFIK_PROXY_NET_ADDRESS, so Docker's dynamic
+      address allocation never hands out Traefik's fixed address; found subnet
+      {{ verify_proxy_ip_range_check.subnet | default('<missing>') }} (valid
+      {{ verify_proxy_ip_range_check.subnet_valid }}), ip_range
+      {{ verify_proxy_ip_range_check.ip_range | default('<missing>') }} (valid
+      {{ verify_proxy_ip_range_check.range_valid }}, inside {{ verify_proxy_ip_range_check.inside }}),
+      address {{ verify_proxy_ip_range_check.address | default('<missing>') }} (valid
+      {{ verify_proxy_ip_range_check.address_valid }}, contained
+      {{ verify_proxy_ip_range_check.contains_address }})
+
 - name: Read the compose_stacks role defaults for the shared networks
   ansible.builtin.set_fact:
     verify_proxy_role_defaults: >-
@@ -70,13 +125,16 @@
       {%- endfor -%}
       {{ found }}
 
-- name: Find the proxy-net subnet in the role's compose_stacks_networks defaults
+- name: Find the proxy-net subnet and ip_range in the role's compose_stacks_networks defaults
   ansible.builtin.set_fact:
     verify_proxy_net_default_subnet: >-
       {{ (verify_proxy_net_defaults[0].get('subnet', '') | string)
          if verify_proxy_net_defaults | length > 0 else '' }}
+    verify_proxy_net_default_ip_range: >-
+      {{ (verify_proxy_net_defaults[0].get('ip_range', '') | string)
+         if verify_proxy_net_defaults | length > 0 else '' }}
 
-- name: The compose_stacks role pins proxy-net's subnet from compose_stacks_proxy_net_subnet
+- name: The compose_stacks role pins proxy-net's subnet and ip_range from the inventory variables
   ansible.builtin.assert:
     that:
       - verify_proxy_net_defaults | length == 1
@@ -84,10 +142,48 @@
       - >-
         'compose_stacks_proxy_net_subnet'
         in verify_proxy_net_default_subnet
+      - verify_proxy_net_default_ip_range | length > 0
+      - >-
+        'compose_stacks_proxy_net_ip_range'
+        in verify_proxy_net_default_ip_range
     fail_msg: >-
       the compose_stacks role's compose_stacks_networks default must pin proxy-net with subnet
-      compose_stacks_proxy_net_subnet (issue #81: proxy-net's subnet is pinned so Traefik's fixed address is
-      inside it); found proxy-net defaults {{ verify_proxy_net_defaults }}
+      compose_stacks_proxy_net_subnet and ip_range compose_stacks_proxy_net_ip_range (issues #81 and #91:
+      proxy-net's subnet is pinned and its IPAM range excludes Traefik's fixed address); found proxy-net
+      defaults {{ verify_proxy_net_defaults }}
+
+- name: Read the compose_stacks deploy tasks for the shared-network create command
+  ansible.builtin.set_fact:
+    verify_proxy_net_deploy_tasks: >-
+      {{ lookup('ansible.builtin.file',
+               verify_proxy_repo_root ~ '/roles/compose_stacks/tasks/deploy.yml') | from_yaml }}
+
+- name: Find the shared-network create task's docker network create argv
+  ansible.builtin.set_fact:
+    verify_proxy_net_create_argv: >-
+      {%- set found = namespace(argv='') -%}
+      {%- for task in verify_proxy_net_deploy_tasks if verify_proxy_net_deploy_tasks is sequence -%}
+      {%- if task is mapping
+            and (task.name | default('') | string) is search('Create the shared networks') -%}
+      {%- set command = task.get('ansible.builtin.command', task.get('command', {})) -%}
+      {%- if command is mapping and command.get('argv') is defined -%}
+      {%- set found.argv = command.get('argv') | to_json -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found.argv }}
+
+- name: The shared-network create task passes each network's ip_range to docker network create
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_net_create_argv | length > 0
+      - "'--ip-range' in verify_proxy_net_create_argv"
+      - "'ip_range' in verify_proxy_net_create_argv"
+      - "'compose_stacks_network_missing' in verify_proxy_net_create_argv"
+    fail_msg: >-
+      roles/compose_stacks/tasks/deploy.yml's shared-network create task must pass the network entry's ip_range
+      to docker network create (--ip-range ...), so the created proxy-net network gets the IPAM range that
+      excludes Traefik's fixed address; found argv {{ verify_proxy_net_create_argv }}
 
 - name: Check Traefik's proxy-net address and gateway priority in the raw and resolved proxy configs
   ansible.builtin.assert:

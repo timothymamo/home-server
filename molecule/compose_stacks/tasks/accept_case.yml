@@ -1,0 +1,70 @@
+---
+# One compose_stacks acceptance case: applies the role to the case's stack with unique stacks, appdata and cache
+# paths, captures a failure as well as success, and asserts that the role accepted the case and created the
+# stack's folder and .env. The accepted case's paths are stable across molecule's two converges, so the
+# idempotence run reports no change.
+- name: Set the acceptance case's unique paths and stack
+  ansible.builtin.set_fact:
+    compose_accept_stack: "{{ compose_accept_case.stack | default('hello') }}"
+    compose_accept_dir: "/opt/home-server/accept-{{ compose_accept_case.name }}/stacks"
+    compose_accept_appdata: "/opt/home-server/accept-{{ compose_accept_case.name }}/appdata"
+    compose_accept_cache: "/var/cache/home-server-accept-{{ compose_accept_case.name }}"
+    compose_accept_stacks_src: >-
+      {{ (playbook_dir ~ '/../../stacks') if (compose_accept_case.src | default('scenario')) == 'repository'
+         else (playbook_dir ~ '/stacks') }}
+
+- name: Check the compose_stacks role accepts the case
+  block:
+    - name: Apply the compose_stacks role for the acceptance case
+      ansible.builtin.include_role:
+        name: compose_stacks
+      vars:
+        compose_stacks_src: "{{ compose_accept_stacks_src }}"
+        compose_stacks_dir: "{{ compose_accept_dir }}"
+        compose_stacks_appdata_root: "{{ compose_accept_appdata }}"
+        compose_stacks_cache_dir: "{{ compose_accept_cache }}"
+        compose_stacks_enabled:
+          - "{{ compose_accept_stack }}"
+        compose_stacks_absent: []
+        compose_stacks_deploy: "{{ compose_accept_case.deploy | default(false) }}"
+        compose_stacks_env: >-
+          {{ {compose_accept_stack: (compose_accept_case.env | default({}))} }}
+        compose_stacks_secret_files: "{{ compose_accept_case.secret_files | default({}) }}"
+        compose_stacks_secret_file_groups: >-
+          {{ compose_accept_case.secret_file_groups | default({}) }}
+
+    - name: Record that the compose_stacks role accepted the acceptance case
+      ansible.builtin.set_fact:
+        compose_accept_rejected: false
+        compose_accept_error: ''
+        compose_accept_task: ''
+  rescue:
+    - name: Record that the compose_stacks role rejected the acceptance case
+      ansible.builtin.set_fact:
+        compose_accept_rejected: true
+        compose_accept_error: "{{ ansible_failed_result.msg | default('') }}"
+        compose_accept_task: "{{ ansible_failed_task.name | default('') }}"
+
+- name: Stat the paths the accepted run must create
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ compose_accept_dir }}"
+    - "{{ compose_accept_dir }}/{{ compose_accept_stack }}"
+    - "{{ compose_accept_dir }}/{{ compose_accept_stack }}/.env"
+    - "{{ compose_accept_appdata }}"
+  register: compose_accept_stats
+  loop_control:
+    label: "{{ item }}"
+
+- name: The compose_stacks role accepts the case and writes the stack's folder and .env
+  ansible.builtin.assert:
+    that:
+      - not (compose_accept_rejected | default(false) | bool)
+      - compose_accept_stats.results | selectattr('stat.exists') | list | length == 4
+    fail_msg: >-
+      the compose_stacks role must accept the {{ compose_accept_case.name }} case and create the stack's folder
+      and .env; rejected {{ compose_accept_rejected | default(false) }}, failed task
+      {{ compose_accept_task | default('<none>') }}, error
+      {{ compose_accept_error | default('') }}, existing paths
+      {{ compose_accept_stats.results | selectattr('stat.exists') | map(attribute='item') | list }}

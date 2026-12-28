@@ -110,19 +110,21 @@
       {%- set volumes = [] -%}
       {%- for vol in (svc.get('volumes', []) if svc is mapping else []) -%}
       {%- if vol is mapping -%}
+      {%- set raw_bind = vol.get('bind', {}) -%}
       {%- set _ = volumes.append({'source': (vol.get('source', '') | string),
             'target': (vol.get('target', '') | string),
             'read_only': (vol.get('read_only', false) | bool),
-            'type': (vol.get('type', '') | string)}) -%}
+            'type': (vol.get('type', '') | string),
+            'bind': (raw_bind if raw_bind is mapping else {})}) -%}
       {%- elif vol is string -%}
       {%- set vparts = vol.split(':') -%}
       {%- if vparts | length >= 2 -%}
       {%- set vrest = vparts[2:] | join(':') -%}
       {%- set _ = volumes.append({'source': vparts[0], 'target': vparts[1],
-            'read_only': ('ro' in vrest.split(',')), 'type': ''}) -%}
+            'read_only': ('ro' in vrest.split(',')), 'type': '', 'bind': {}}) -%}
       {%- else -%}
       {%- set _ = volumes.append({'source': '__anonymous__', 'target': vparts[0],
-            'read_only': false, 'type': 'anonymous'}) -%}
+            'read_only': false, 'type': 'anonymous', 'bind': {}}) -%}
       {%- endif -%}
       {%- endif -%}
       {%- endfor -%}
@@ -324,6 +326,30 @@
       in the file; problems {{ verify_monitoring_raw_volume_violations }}, allowlist services
       {{ verify_monitoring_raw_allowlist_services }}, .sock literals
       {{ check_compose_socket_literals_violations | default([]) }}
+
+- name: The monitoring raw compose.yaml mounts ${HOST_ROOTFS} on /hostfs as a non-recursive long-form bind
+  ansible.builtin.assert:
+    that:
+      - verify_monitoring_raw_hostfs_binds | length == 1
+      - verify_monitoring_raw_hostfs_binds[0].type == 'bind'
+      - verify_monitoring_raw_hostfs_binds[0].source == '${HOST_ROOTFS}'
+      - verify_monitoring_raw_hostfs_binds[0].read_only | bool
+      - >-
+        (verify_monitoring_raw_hostfs_binds[0].bind.get('recursive', '') | string) == 'disabled'
+    fail_msg: >-
+      stacks/monitoring/compose.yaml must mount ${HOST_ROOTFS} on /hostfs as a long-form bind (type: bind,
+      source: ${HOST_ROOTFS}, target: /hostfs, read_only: true) with bind.recursive: disabled, so the bind is
+      not recursive and the NAS data share mounted under / is not visible in the container; found
+      {{ verify_monitoring_raw_hostfs_binds }}
+  vars:
+    verify_monitoring_raw_hostfs_binds: >-
+      {%- set found = [] -%}
+      {%- for vol in verify_monitoring_raw_services.get('telegraf', {}).get('volumes', []) -%}
+      {%- if vol.target == '/hostfs' -%}
+      {%- set _ = found.append(vol) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found }}
 
 - name: The monitoring raw compose.yaml gives telegraf DOCKER_HOST=${SOCKET_PROXY_HOST} and no literal value
   ansible.builtin.assert:

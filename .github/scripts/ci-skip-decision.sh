@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Decides whether a pull request's CI run may skip the molecule jobs (issue #65): it may when every path the pull
 # request changes is on the allowlist below, paths no molecule scenario reads. The allowlist is never a denylist:
-# a new or unknown path, an empty change or any error runs every scenario.
+# a new or unknown path or an empty change runs every scenario, and an error prints nothing and exits non-zero,
+# which fails the decision job and with it make check: it fails closed, never a skip.
 #
 # Usage: .github/scripts/ci-skip-decision.sh <base> <head>
 # Run in the repository, with both revisions fetched. The changed paths are those of

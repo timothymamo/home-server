@@ -106,9 +106,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      # Only a pull request may skip; any other event (a push to main, a schedule, a manual run) runs every
+      # Only a pull request may skip; any event other than pull_request (today only a push to main) runs every
       # scenario. The revisions reach the script through the environment, never through the run text. A failing
       # script fails the job, and with it make check.
+      # If the base or head commit cannot be resolved (a base that moved or was force-pushed while queued), the
+      # job fails and make check goes red rather than skipping; re-running the workflow picks up the new SHAs.
       - name: Decide
         id: decide
         env:

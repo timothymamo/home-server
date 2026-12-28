@@ -69,17 +69,21 @@
           | selectattr('compose_stacks_network_name', 'equalto', compose_stacks_network_checked) | first).stdout
          | from_json | first }}
 
-# A pinned network that already exists with another subnet (or none) is never left as it is: Compose would run
-# the stacks on it, and the firewall and the services' allow lists name the pinned subnet. Docker cannot change a
-# network's subnet in place, so the maintainer removes the network (and the containers on it) by hand. The
-# message names the network, never a subnet.
-- name: Check the subnet of each existing pinned network
+# A pinned network that already exists with another subnet (or none), or without its pinned ip_range, is never
+# left as it is: Compose would run the stacks on it, the firewall and the services' allow lists name the pinned
+# subnet, and outside the ip_range Docker could hand Traefik's fixed address to another container. Docker cannot
+# change a network's subnet or range in place, so the maintainer removes the network (and the containers on it)
+# by hand. The message names the network, never a subnet.
+- name: Check the subnet and IP range of each existing pinned network
   ansible.builtin.assert:
     that:
-      - compose_stacks_network_subnets is contains(compose_stacks_network_pinned_subnet)
+      - compose_stacks_network_configs | selectattr('Subnet', 'equalto', compose_stacks_network_pinned.subnet)
+        | map(attribute='IPRange', default='')
+        | select('equalto', compose_stacks_network_pinned.ip_range | default('')) | list | length > 0
     fail_msg: >-
-      compose_stacks: the network {{ compose_stacks_network_checked }} exists without its pinned subnet (the
-      subnets are not shown); remove it (docker network rm, after taking down the stacks on it) and apply again
+      compose_stacks: the network {{ compose_stacks_network_checked }} exists without its pinned subnet or IP
+      range (the subnets are not shown); remove it (docker network rm, after taking down the stacks on it) and
+      apply again
     quiet: true
   loop: >-
     {{ compose_stacks_networks_found.results | selectattr('rc', 'equalto', 0)
@@ -89,10 +93,11 @@
   loop_control:
     loop_var: compose_stacks_network_checked
   vars:
-    compose_stacks_network_pinned_subnet: >-
-      {{ (compose_stacks_networks | selectattr('name', 'equalto', compose_stacks_network_checked) | first).subnet }}
-    compose_stacks_network_subnets: >-
+    compose_stacks_network_pinned: >-
+      {{ compose_stacks_networks | selectattr('name', 'equalto', compose_stacks_network_checked) | first }}
+    # Each of the network's IPAM entries, its subnet and its ip_range (IPRange, empty or absent without one).
+    compose_stacks_network_configs: >-
       {{ ((compose_stacks_networks_found.results
            | selectattr('compose_stacks_network_name', 'equalto', compose_stacks_network_checked) | first).stdout
           | from_json | first).IPAM.Config | default([], true)
-         | selectattr('Subnet', 'defined') | map(attribute='Subnet') | list }}
+         | selectattr('Subnet', 'defined') | list }}

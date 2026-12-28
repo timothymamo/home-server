@@ -46,6 +46,16 @@ compose_stacks_env_dedicated_gid_keys: [TELEGRAF_GID]
 # The highest dedicated id: below nobody and nogroup (65534) and well below (uid_t)-1, within the range the design
 # reasons about (docs/design/compose-stacks.md).
 compose_stacks_dedicated_id_max: 65533
+# The start of a Compose reference to a variable, $NAME or ${NAME...: a $ that an odd run of $ ends ($$ is
+# Compose's literal $, never a reference).
+compose_stacks_compose_reference_prefix: '(?<![$])(?:[$][$])*[$][{]?'
+# A braced reference with a modifier, anywhere in an enabled stack's compose.yaml (read as YAML, so no comment
+# counts): ${NAME:-default}, ${NAME-default}, ${NAME:+other}, ${NAME?msg} and any other form but ${NAME} and
+# ${NAME:?message}, the required form every stack uses: a default hides a value the inventory lost.
+compose_stacks_compose_modifier_pattern: '(?<![$])(?:[$][$])*[$][{][A-Za-z_][A-Za-z0-9_]*(?![A-Za-z0-9_}]|:[?])'
+# A URI with an empty authority, scheme:///path, anywhere in an enabled stack's compose.yaml (environment, labels,
+# command): a literal host path (file:///etc/passwd, unix:///var/run/docker.sock) the allowlist never sees.
+compose_stacks_compose_uri_pattern: '[A-Za-z][A-Za-z0-9+.-]*:///'
 compose_stacks_dedicated_gids_refused: >-
   {{ [0, compose_stacks_service_gid | int, compose_stacks_appdata_gid | int]
      + ([compose_stacks_docker_gid | int] if compose_stacks_docker_gid | length > 0 else [])
@@ -72,13 +82,16 @@ compose_stacks_network_name_pattern: '^[a-z0-9][a-z0-9_.-]*\Z'
 # otherwise read as another subnet than the one written.
 compose_stacks_cidr_pattern: >-
   ^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/(3[0-2]|[12]?[0-9])\Z
-# Every subnet the role is given (media-net's and the shared networks'), and those of them that are valid CIDRs
-# with host bits set, each between | marks: |198.51.100.1/24|.
+# Every subnet the role is given (media-net's and the shared networks') and every shared network's ip_range, and
+# those of them that are valid CIDRs with host bits set, each between | marks: |198.51.100.1/24|.
 compose_stacks_subnets_given: >-
   {{ ([compose_stacks_media_net_subnet] if compose_stacks_media_net_subnet is defined else [])
      + ((compose_stacks_networks | select('mapping') | selectattr('subnet', 'defined') | map(attribute='subnet')
          | list) if compose_stacks_networks is sequence and compose_stacks_networks is not string
-         and compose_stacks_networks is not mapping else []) }}
+         and compose_stacks_networks is not mapping else [])
+     + ((compose_stacks_networks | select('mapping') | selectattr('ip_range', 'defined')
+         | map(attribute='ip_range') | list) if compose_stacks_networks is sequence
+         and compose_stacks_networks is not string and compose_stacks_networks is not mapping else []) }}
 compose_stacks_subnets_with_host_bits: >-
   {%- for compose_stacks_subnet in compose_stacks_subnets_given | map('string')
         if compose_stacks_subnet is match(compose_stacks_cidr_pattern) -%}
@@ -98,30 +111,158 @@ compose_stacks_subnets_with_host_bits: >-
 # An IPv6 CIDR: up to eight groups of one to four hex digits, at most one ::, the prefix 0 to 128 (no embedded
 # IPv4); compose_stacks_variable_problems checks the groups.
 compose_stacks_cidr6_pattern: '^[0-9A-Fa-f:]+/(12[0-8]|1[01][0-9]|[1-9]?[0-9])\Z'
-compose_stacks_docker_pool: 172.16.0.0/12
+# Docker's address pool is compose_stacks_docker_pool (defaults/main.yml), which matches the docker role's.
 # The IPv4-mapped IPv6 range: Traefik reads an address inside it as the IPv4 address it maps, so a network in
 # it stands for an IPv4 network (::ffff:0:0/96 for every IPv4 address, in effect a /0).
 compose_stacks_ipv4_mapped_range: '::ffff:0:0/96'
 # The ranges HOME_SUBNETS may not overlap, each with the name the refusal shows (never the subnet): the
-# IPv4-mapped IPv6 range, Docker's address pool, media-net's subnet and every pinned shared network's. One that
-# is not a valid CIDR is skipped here (the shared networks' check refuses it with compose_stacks_deploy on).
-compose_stacks_home_subnets_reserved: >-
-  {%- set compose_stacks_found = [
-        {'label': 'the IPv4-mapped IPv6 range', 'subnet': compose_stacks_ipv4_mapped_range},
-        {'label': "Docker's address pool " ~ compose_stacks_docker_pool, 'subnet': compose_stacks_docker_pool}] -%}
+# IPv4-mapped IPv6 range and Docker's address pool, which make the entry wrong; and media-net's subnet and every
+# pinned shared network's, which a pinned subnet must keep clear of (the refusal names the subnet's variable).
+# One that is not a valid CIDR is skipped here (the shared networks' check refuses it with compose_stacks_deploy
+# on). WG_SUBNET_V4 is not among them: it is an entry of HOME_SUBNETS by design.
+compose_stacks_home_subnets_reserved:
+  - label: the IPv4-mapped IPv6 range
+    subnet: "{{ compose_stacks_ipv4_mapped_range }}"
+  - label: "Docker's address pool {{ compose_stacks_docker_pool }}"
+    subnet: "{{ compose_stacks_docker_pool }}"
+compose_stacks_home_subnets_networks: >-
+  {%- set compose_stacks_labels = {
+        'media-net': "compose_stacks_media_net_subnet (the shared network media-net's subnet)",
+        'proxy-net': "compose_stacks_proxy_net_subnet (the shared network proxy-net's subnet)"} -%}
+  {%- set compose_stacks_found = [] -%}
   {%- if compose_stacks_media_net_subnet is defined -%}
-  {%- set _ = compose_stacks_found.append({'label': "the shared network media-net's subnet",
+  {%- set _ = compose_stacks_found.append({'label': compose_stacks_labels['media-net'],
         'subnet': compose_stacks_media_net_subnet | string}) -%}
   {%- endif -%}
   {%- if compose_stacks_networks is sequence and compose_stacks_networks is not string
         and compose_stacks_networks is not mapping -%}
   {%- for compose_stacks_network in compose_stacks_networks | select('mapping') | selectattr('name', 'defined')
         | selectattr('subnet', 'defined') -%}
-  {%- set _ = compose_stacks_found.append({'label': 'the shared network ' ~ compose_stacks_network.name
-        ~ "'s subnet", 'subnet': compose_stacks_network.subnet | string}) -%}
+  {%- set _ = compose_stacks_found.append({'label': compose_stacks_labels.get(compose_stacks_network.name | string,
+        'the shared network ' ~ compose_stacks_network.name ~ "'s subnet"),
+        'subnet': compose_stacks_network.subnet | string}) -%}
   {%- endfor -%}
   {%- endif -%}
   {{ compose_stacks_found }}
+# An IPv4 address: compose_stacks_cidr_pattern's address part.
+compose_stacks_ipv4_pattern: >-
+  ^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\Z
+# Where the pinned subnets and the fixed addresses lie, checked with compose_stacks_deploy on after the shared
+# networks' own check (every entry a mapping with a name, each subnet and ip_range an IPv4 CIDR naming its
+# network's own address) and the variables' check. The pinned subnets are every shared network's subnet
+# (media-net's and proxy-net's named after their variables) and each enabled stack's WG_SUBNET_V4 (wg-easy's
+# network, the proxy stack's): none may overlap Docker's address pool, from which Docker gives each network it
+# creates itself a /24 (one could take a pinned subnet while its own network is down), nor another of them. A
+# shared network's ip_range lies inside its subnet. Each enabled stack's TRAEFIK_PROXY_NET_ADDRESS lies inside
+# proxy-net's pinned subnet and outside its ip_range (the addresses Docker hands out to the other containers), and
+# WG_ADDRESS_V4 inside WG_SUBNET_V4; neither is its subnet's network address, first host address (Docker's
+# gateway) or broadcast address. HOME_SUBNETS holds WG_SUBNET_V4 by design: nothing here compares the two (the
+# shared networks' subnets against HOME_SUBNETS are compose_stacks_variable_problems'). Each problem names the
+# variables, never a value.
+compose_stacks_subnet_placement_problems: >-
+  {%- macro compose_stacks_ipv4_number(compose_stacks_text) -%}
+  {%- set compose_stacks_octets = compose_stacks_text.split('/')[0].split('.') | map('int') | list -%}
+  {{ ((compose_stacks_octets[0] * 256 + compose_stacks_octets[1]) * 256 + compose_stacks_octets[2]) * 256
+     + compose_stacks_octets[3] }}
+  {%- endmacro -%}
+  {%- macro compose_stacks_overlaps(compose_stacks_one, compose_stacks_other) -%}
+  {%- set compose_stacks_block = 2 ** (32 - [compose_stacks_one.split('/')[1] | int,
+        compose_stacks_other.split('/')[1] | int] | min) -%}
+  {{ 'yes' if compose_stacks_ipv4_number(compose_stacks_one) | int // compose_stacks_block
+     == compose_stacks_ipv4_number(compose_stacks_other) | int // compose_stacks_block else 'no' }}
+  {%- endmacro -%}
+  {%- macro compose_stacks_address_problem(compose_stacks_address, compose_stacks_subnet, compose_stacks_label) -%}
+  {%- if compose_stacks_address is not match(compose_stacks_ipv4_pattern) -%}
+  is not an IPv4 address
+  {%- else -%}
+  {%- set compose_stacks_number = compose_stacks_ipv4_number(compose_stacks_address) | int -%}
+  {%- set compose_stacks_network = compose_stacks_ipv4_number(compose_stacks_subnet) | int -%}
+  {%- set compose_stacks_size = 2 ** (32 - compose_stacks_subnet.split('/')[1] | int) -%}
+  {%- if compose_stacks_number // compose_stacks_size != compose_stacks_network // compose_stacks_size -%}
+  is outside {{ compose_stacks_label }}
+  {%- elif compose_stacks_number == compose_stacks_network -%}
+  is the network address of {{ compose_stacks_label }}
+  {%- elif compose_stacks_number == compose_stacks_network + 1 -%}
+  is the first host address of {{ compose_stacks_label }}, Docker's gateway
+  {%- elif compose_stacks_number == compose_stacks_network + compose_stacks_size - 1 -%}
+  is the broadcast address of {{ compose_stacks_label }}
+  {%- endif -%}
+  {%- endif -%}
+  {%- endmacro -%}
+  {%- set compose_stacks_reasons = [] -%}
+  {%- set compose_stacks_pinned = [] -%}
+  {%- set compose_stacks_labels = {'media-net': 'compose_stacks_media_net_subnet',
+        'proxy-net': 'compose_stacks_proxy_net_subnet'} -%}
+  {%- for compose_stacks_network in compose_stacks_networks if compose_stacks_network.subnet is defined -%}
+  {%- set compose_stacks_label = compose_stacks_labels.get(compose_stacks_network.name | string,
+        'the shared network ' ~ compose_stacks_network.name ~ "'s subnet") -%}
+  {%- set _ = compose_stacks_pinned.append({'label': compose_stacks_label,
+        'subnet': compose_stacks_network.subnet | string}) -%}
+  {%- if compose_stacks_network.ip_range is defined
+        and ((compose_stacks_network.ip_range | string).split('/')[1] | int
+             < (compose_stacks_network.subnet | string).split('/')[1] | int
+             or compose_stacks_overlaps(compose_stacks_network.ip_range | string,
+                  compose_stacks_network.subnet | string) | string != 'yes') -%}
+  {%- set _ = compose_stacks_reasons.append(('compose_stacks_proxy_net_ip_range'
+        if compose_stacks_network.name == 'proxy-net'
+        else 'the shared network ' ~ compose_stacks_network.name ~ "'s ip_range") ~ ' is not inside '
+        ~ compose_stacks_label) -%}
+  {%- endif -%}
+  {%- endfor -%}
+  {%- set compose_stacks_proxy_net = (compose_stacks_networks | selectattr('name', 'equalto', 'proxy-net')
+        | selectattr('subnet', 'defined') | list + [{}]) | first -%}
+  {%- for compose_stacks_stack, compose_stacks_vars in compose_stacks_env.items()
+        if compose_stacks_stack in compose_stacks_enabled and compose_stacks_vars is mapping -%}
+  {%- if compose_stacks_vars.WG_SUBNET_V4 is defined -%}
+  {%- set compose_stacks_wg_subnet = compose_stacks_vars.WG_SUBNET_V4 | string -%}
+  {%- set compose_stacks_wg_label = 'the stack ' ~ compose_stacks_stack ~ "'s WG_SUBNET_V4" -%}
+  {%- if compose_stacks_wg_subnet is not match(compose_stacks_cidr_pattern)
+        or compose_stacks_ipv4_number(compose_stacks_wg_subnet) | int
+           % (2 ** (32 - compose_stacks_wg_subnet.split('/')[1] | int)) != 0 -%}
+  {%- set _ = compose_stacks_reasons.append(compose_stacks_wg_label
+        ~ " is not an IPv4 CIDR naming its network's own address") -%}
+  {%- else -%}
+  {%- set _ = compose_stacks_pinned.append({'label': compose_stacks_wg_label, 'subnet': compose_stacks_wg_subnet}) -%}
+  {%- if compose_stacks_vars.WG_ADDRESS_V4 is defined -%}
+  {%- set compose_stacks_problem = compose_stacks_address_problem(compose_stacks_vars.WG_ADDRESS_V4 | string,
+        compose_stacks_wg_subnet, 'WG_SUBNET_V4') or '' -%}
+  {%- if compose_stacks_problem | length > 0 -%}
+  {%- set _ = compose_stacks_reasons.append('the stack ' ~ compose_stacks_stack ~ "'s WG_ADDRESS_V4 "
+        ~ compose_stacks_problem) -%}
+  {%- endif -%}
+  {%- endif -%}
+  {%- endif -%}
+  {%- endif -%}
+  {%- if compose_stacks_vars.TRAEFIK_PROXY_NET_ADDRESS is defined and compose_stacks_proxy_net.subnet is defined -%}
+  {%- set compose_stacks_problem = compose_stacks_address_problem(
+        compose_stacks_vars.TRAEFIK_PROXY_NET_ADDRESS | string, compose_stacks_proxy_net.subnet | string,
+        'compose_stacks_proxy_net_subnet') or '' -%}
+  {%- if compose_stacks_problem | length > 0 -%}
+  {%- set _ = compose_stacks_reasons.append('the stack ' ~ compose_stacks_stack ~ "'s TRAEFIK_PROXY_NET_ADDRESS "
+        ~ compose_stacks_problem) -%}
+  {%- elif compose_stacks_proxy_net.ip_range is defined
+        and compose_stacks_overlaps(compose_stacks_vars.TRAEFIK_PROXY_NET_ADDRESS ~ '/32',
+              compose_stacks_proxy_net.ip_range | string) | string == 'yes' -%}
+  {%- set _ = compose_stacks_reasons.append('the stack ' ~ compose_stacks_stack
+        ~ "'s TRAEFIK_PROXY_NET_ADDRESS is inside compose_stacks_proxy_net_ip_range, the addresses Docker hands"
+        ~ ' out to the other containers') -%}
+  {%- endif -%}
+  {%- endif -%}
+  {%- endfor -%}
+  {%- for compose_stacks_range in compose_stacks_pinned -%}
+  {%- if compose_stacks_overlaps(compose_stacks_range.subnet, compose_stacks_docker_pool) | string == 'yes' -%}
+  {%- set _ = compose_stacks_reasons.append(compose_stacks_range.label ~ " must not overlap Docker's address pool "
+        ~ compose_stacks_docker_pool) -%}
+  {%- endif -%}
+  {%- for compose_stacks_other in compose_stacks_pinned[loop.index:]
+        if compose_stacks_overlaps(compose_stacks_range.subnet, compose_stacks_other.subnet) | string == 'yes' -%}
+  {%- set _ = compose_stacks_reasons.append(compose_stacks_range.label ~ ' and ' ~ compose_stacks_other.label
+        ~ ' must not overlap each other') -%}
+  {%- endfor -%}
+  {%- endfor -%}
+  {%- for compose_stacks_reason in compose_stacks_reasons | unique -%}
+  {{ compose_stacks_reason }};{{ ' ' }}
+  {%- endfor -%}
 # The allowlist's writable folder: a folder directly under compose_stacks_cache_dir.
 compose_stacks_transcode_pattern: >-
   {{ '^' ~ (compose_stacks_cache_dir | regex_escape) ~ '/[A-Za-z0-9_][A-Za-z0-9_.-]*\Z' }}
@@ -181,6 +322,24 @@ compose_stacks_variable_problems: >-
   {%- endfor -%}
   {{ compose_stacks_reasons | unique | join(', ') }}
   {%- endmacro -%}
+  {%- macro compose_stacks_home_subnets_overlaps(compose_stacks_text) -%}
+  {%- set compose_stacks_found = [] -%}
+  {%- for compose_stacks_entry in compose_stacks_text.split(',') -%}
+  {%- set compose_stacks_cidr = (compose_stacks_cidr_number(compose_stacks_entry) | string).split('/') -%}
+  {%- for compose_stacks_range in compose_stacks_home_subnets_networks if compose_stacks_cidr | length == 3 -%}
+  {%- set compose_stacks_held = (compose_stacks_cidr_number(compose_stacks_range.subnet) | string).split('/') -%}
+  {%- if compose_stacks_held | length == 3 and compose_stacks_held[0] == compose_stacks_cidr[0] -%}
+  {%- set compose_stacks_block = 2 ** ((32 if compose_stacks_cidr[0] == '4' else 128)
+        - [compose_stacks_cidr[2] | int, compose_stacks_held[2] | int] | min) -%}
+  {%- if compose_stacks_cidr[1] | int // compose_stacks_block
+        == compose_stacks_held[1] | int // compose_stacks_block -%}
+  {%- set _ = compose_stacks_found.append(compose_stacks_range.label) -%}
+  {%- endif -%}
+  {%- endif -%}
+  {%- endfor -%}
+  {%- endfor -%}
+  {{ compose_stacks_found | unique | join('|') }}
+  {%- endmacro -%}
   {%- if compose_stacks_env is not mapping -%}
   compose_stacks_env is not a mapping of stacks;{{ ' ' }}
   {%- else -%}
@@ -199,9 +358,18 @@ compose_stacks_variable_problems: >-
   the stack {{ compose_stacks_stack }}'s DOCKER_SOCKET is not {{ compose_stacks_docker_socket }}, the allowlist's
   only value;{{ ' ' }}
   {%- elif compose_stacks_key == 'HOME_SUBNETS'
-        and compose_stacks_home_subnets_problem(compose_stacks_value | string) | length > 0 -%}
+        and (compose_stacks_home_subnets_problem(compose_stacks_value | string) | length > 0
+             or compose_stacks_home_subnets_overlaps(compose_stacks_value | string) | length > 0) -%}
+  {%- if compose_stacks_home_subnets_problem(compose_stacks_value | string) | length > 0 -%}
   the stack {{ compose_stacks_stack }}'s HOME_SUBNETS, a comma-separated list of IPv4 and IPv6 CIDRs, has
   {{ compose_stacks_home_subnets_problem(compose_stacks_value | string) }};{{ ' ' }}
+  {%- endif -%}
+  {%- set compose_stacks_overlapping = compose_stacks_home_subnets_overlaps(compose_stacks_value | string) or '' -%}
+  {%- for compose_stacks_label in (compose_stacks_overlapping | string).split('|')
+        if compose_stacks_label | length > 0 -%}
+  {{ compose_stacks_label }} must not overlap any entry of HOME_SUBNETS (the stack {{ compose_stacks_stack }}'s);
+  {{- ' ' }}
+  {%- endfor -%}
   {%- elif compose_stacks_key in compose_stacks_env_dedicated_uid_keys
         and (compose_stacks_value is boolean or compose_stacks_value | string is not match('^[1-9][0-9]*\Z')
              or compose_stacks_value | int > compose_stacks_dedicated_id_max | int
@@ -231,7 +399,9 @@ compose_stacks_variable_problems: >-
   {%- endfor -%}
   {%- endif -%}
   {#- The dedicated ids' keys: a stack that sets one of a pair sets the other, and an enabled stack whose source
-      compose.yaml (read on the controller, its existence checked above) reads ${<key> sets that key. -#}
+      compose.yaml (read on the controller, its existence checked above) reads $<key> or ${<key> sets that key.
+      The file is read as YAML and scanned as JSON: its comments are gone, and $$ (Compose's literal $) is never
+      the start of a reference. -#}
   {%- set compose_stacks_env_map = compose_stacks_env if compose_stacks_env is mapping else {} -%}
   {%- set compose_stacks_enabled_names = compose_stacks_enabled | map('string') | list -%}
   {%- for compose_stacks_stack in (compose_stacks_enabled_names
@@ -239,7 +409,7 @@ compose_stacks_variable_problems: >-
   {%- set compose_stacks_vars = compose_stacks_env_map.get(compose_stacks_stack, {}) -%}
   {%- set compose_stacks_vars = compose_stacks_vars if compose_stacks_vars is mapping else {} -%}
   {%- set compose_stacks_source = compose_stacks_src ~ '/' ~ compose_stacks_stack ~ '/compose.yaml' -%}
-  {%- set compose_stacks_source_text = lookup('ansible.builtin.file', compose_stacks_source)
+  {%- set compose_stacks_source_text = (lookup('ansible.builtin.file', compose_stacks_source) | from_yaml | to_json)
         if compose_stacks_stack in compose_stacks_enabled_names and compose_stacks_source is file else '' -%}
   {%- for compose_stacks_pair in compose_stacks_env_dedicated_uid_keys
         | zip(compose_stacks_env_dedicated_gid_keys) -%}
@@ -247,11 +417,20 @@ compose_stacks_variable_problems: >-
   {%- for compose_stacks_key in compose_stacks_pair
         if compose_stacks_key not in compose_stacks_vars
         and (compose_stacks_pair_set
-             or compose_stacks_source_text is search('[$][{]' ~ compose_stacks_key ~ '(?![A-Za-z0-9_])')) -%}
+             or compose_stacks_source_text is search(compose_stacks_compose_reference_prefix ~ compose_stacks_key
+                  ~ '(?![A-Za-z0-9_])')) -%}
   the stack {{ compose_stacks_stack }} sets no {{ compose_stacks_key }}, a dedicated service's own id, which its
   Compose file or the other id of its pair ({{ compose_stacks_pair | join(', ') }}) needs;{{ ' ' }}
   {%- endfor -%}
   {%- endfor -%}
+  {%- if compose_stacks_source_text is search(compose_stacks_compose_modifier_pattern) -%}
+  the stack {{ compose_stacks_stack }}'s compose.yaml uses a variable modifier (${NAME:-...}, ${NAME-...},
+  ${NAME:+...} and the like), which hides a missing value: only ${NAME} and ${NAME:?message};{{ ' ' }}
+  {%- endif -%}
+  {%- if compose_stacks_source_text is search(compose_stacks_compose_uri_pattern) -%}
+  the stack {{ compose_stacks_stack }}'s compose.yaml holds a scheme:/// URI (file:///..., unix:///...), a literal
+  host path outside the host-path allowlist;{{ ' ' }}
+  {%- endif -%}
   {%- endfor -%}
 
 compose_stacks_mounted_file_problems: >-
@@ -260,13 +439,15 @@ compose_stacks_mounted_file_problems: >-
   {%- else -%}
   {%- for compose_stacks_stack, compose_stacks_gids in compose_stacks_secret_file_groups.items() -%}
   {%- if compose_stacks_gids is string or compose_stacks_gids is mapping or compose_stacks_gids is not sequence
-        or compose_stacks_gids | map('string') | reject('match', '^[0-9]+\Z') | list | length > 0
+        or compose_stacks_gids | map('string') | reject('match', '^[1-9][0-9]*\Z') | list | length > 0
+        or compose_stacks_gids | map('int') | select('gt', compose_stacks_dedicated_id_max | int) | list | length > 0
         or compose_stacks_gids | map('int') | select('in', [0, compose_stacks_appdata_gid | int]
              + ([compose_stacks_docker_gid | int] if compose_stacks_docker_gid | length > 0 else [])
              + compose_stacks_host_gids) | list
            | length > 0 -%}
-  the stack {{ compose_stacks_stack }}'s compose_stacks_secret_file_groups is not a list of gids other than 0,
-  the appdata group's, the docker group's and every gid a group of the host holds;{{ ' ' }}
+  the stack {{ compose_stacks_stack }}'s compose_stacks_secret_file_groups is not a list of gids from 1 to
+  {{ compose_stacks_dedicated_id_max }} other than 0, the appdata group's, the docker group's and every gid a group
+  of the host holds;{{ ' ' }}
   {%- endif -%}
   {%- endfor -%}
   {%- endif -%}
@@ -335,6 +516,21 @@ compose_stacks_source_mounted_dirs: >-
   {%- if compose_stacks_entry is exists or compose_stacks_entry is link -%}
   {%- set _ = compose_stacks_found.append(compose_stacks_stack) -%}
   {%- endif -%}
+  {%- endfor -%}
+  {{ compose_stacks_found }}
+# The other Compose files of each enabled stack's source folder, read on the controller, as <stack>/<file>:
+# compose.override.yaml (and .yml) is one Compose merges into compose.yaml by itself, and compose.<name>.yaml or
+# docker-compose*.yaml is one a later change could reach with -f; a stack is its compose.yaml alone, the one
+# file every check of the role reads.
+compose_stacks_compose_file_pattern: '^(docker-)?compose(\.[^/]*)?\.ya?ml\Z'
+compose_stacks_source_other_compose_files: >-
+  {%- set compose_stacks_found = [] -%}
+  {%- for compose_stacks_stack in compose_stacks_enabled | map('string') -%}
+  {%- for compose_stacks_file in query('ansible.builtin.fileglob', compose_stacks_src ~ '/' ~ compose_stacks_stack
+        ~ '/*') | map('basename') | select('match', compose_stacks_compose_file_pattern)
+        | reject('equalto', 'compose.yaml') | sort -%}
+  {%- set _ = compose_stacks_found.append(compose_stacks_stack ~ '/' ~ compose_stacks_file) -%}
+  {%- endfor -%}
   {%- endfor -%}
   {{ compose_stacks_found }}
 # The path of every secret file the role writes, under each enabled stack's secrets/ folder: names only, never

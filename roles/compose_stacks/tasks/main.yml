@@ -7,15 +7,17 @@
 # with community.docker. It creates the appdata root and the allowlist's writable folder (PLEX_TRANSCODE_DIR),
 # takes the stacks of compose_stacks_absent down and removes their folders, and leaves every other stack alone.
 #
-# Every check of a variable runs before anything changes: the stacks, each stack's variables and secret files,
-# and, with compose_stacks_deploy on, the shared networks, compose_stacks_media_net_subnet and
-# compose_stacks_proxy_net_subnet; so do the source
-# folders' check for a secrets entry, the symlink checks on the writable folder, compose_stacks_dir and each
-# enabled stack's folders, the owner and mode check on an existing compose_stacks_cache_dir and, with
-# compose_stacks_deploy on, the check that each existing shared network is
-# the one asked for and on its pinned subnet (networks.yml, which reads the daemon). A task that handles a value
-# of compose_stacks_env or compose_stacks_secret_files sets no_log: true. The host's groups and accounts are read
-# (getent, nothing changes) before the variables' check, which refuses a dedicated service's id
+# Every check of a variable runs before anything changes: the stacks; with compose_stacks_deploy on,
+# compose_stacks_media_net_subnet, compose_stacks_proxy_net_subnet, compose_stacks_proxy_net_ip_range and the
+# shared networks; each stack's variables and secret files (failing on an undefined value); and, with
+# compose_stacks_deploy on, where the pinned subnets and the fixed addresses lie (Docker's address pool, one
+# another, the ip_range, no network, gateway or broadcast address); so do the source folders' checks for a
+# secrets entry and for another Compose file than compose.yaml, the symlink checks on the writable folder,
+# compose_stacks_dir and each enabled stack's folders, the owner and mode check on an existing
+# compose_stacks_cache_dir and, with compose_stacks_deploy on, the check that each existing shared network is
+# the one asked for, on its pinned subnet and ip_range (networks.yml, which reads the daemon). A task that
+# handles a value of compose_stacks_env or compose_stacks_secret_files sets no_log: true. The host's groups and
+# accounts are read (getent, nothing changes) before the variables' check, which refuses a dedicated service's id
 # (TELEGRAF_UID, TELEGRAF_GID) or a stack's extra secret-file group that one of them holds, a dedicated id above
 # 65533, and a stack that sets one of the pair without the other or whose compose.yaml reads one it does not set.
 
@@ -57,12 +59,15 @@
       - compose_stacks_appdata_root is match('^(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+\Z')
       - compose_stacks_cache_dir is match('^(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+\Z')
       - compose_stacks_deploy is boolean
+      - compose_stacks_docker_pool is string
+      - compose_stacks_docker_pool is match(compose_stacks_cidr_pattern)
     fail_msg: >-
       compose_stacks: compose_stacks_enabled and compose_stacks_absent must be lists of stack names (lower-case
       letters, digits, _ and -), with no stack twice or in both, and every enabled stack a folder of
       compose_stacks_src holding compose.yaml ({{ compose_stacks_src }}); compose_stacks_dir,
-      compose_stacks_appdata_root and compose_stacks_cache_dir absolute paths, and compose_stacks_deploy a
-      boolean. Enabled: {{ compose_stacks_enabled }}, absent: {{ compose_stacks_absent }}, without compose.yaml:
+      compose_stacks_appdata_root and compose_stacks_cache_dir absolute paths, compose_stacks_deploy a
+      boolean and compose_stacks_docker_pool an IPv4 CIDR (the docker role's default-address-pools base).
+      Enabled: {{ compose_stacks_enabled }}, absent: {{ compose_stacks_absent }}, without compose.yaml:
       {{ compose_stacks_missing }}
     quiet: true
   vars:
@@ -84,6 +89,18 @@
       entry in the repository
     quiet: true
 
+# A stack is its compose.yaml alone: Compose merges compose.override.yaml into it by itself, out of every check
+# here. File names only, never their content.
+- name: Check that no enabled stack's source folder holds another Compose file
+  ansible.builtin.assert:
+    that:
+      - compose_stacks_source_other_compose_files | length == 0
+    fail_msg: >-
+      compose_stacks: the source folders of the enabled stacks hold other Compose files than compose.yaml
+      ({{ compose_stacks_source_other_compose_files | join(', ') }}); Compose would merge an override into
+      the stack unchecked: fold it into the stack's compose.yaml in the repository
+    quiet: true
+
 # The host's groups and accounts, read before the checks below: the docker group's gid is DOCKER_GID in each
 # stack's .env (a socket proxy reads the Docker socket as that group, D13(a)), and neither it nor any id a group
 # or account of the host holds may be a dedicated service's own id (TELEGRAF_UID, TELEGRAF_GID) or, for the
@@ -99,17 +116,6 @@
   register: compose_stacks_host_accounts
   # Each entry carries the account's password field.
   no_log: true
-
-# The messages name the stack and the key, never a value (vars/main.yml).
-- name: Check each stack's variables and secret files
-  ansible.builtin.assert:
-    that:
-      - compose_stacks_variable_problems | default('', true) | length == 0
-      - compose_stacks_mounted_file_problems | default('', true) | length == 0
-    fail_msg: >-
-      compose_stacks: {{ compose_stacks_variable_problems | default('', true) }}
-      {{ compose_stacks_mounted_file_problems | default('', true) }}(the values are not shown)
-    quiet: true
 
 # The shared networks matter only where Docker runs, and media-net's default subnet is
 # compose_stacks_media_net_subnet, which has no default: checked on its own first, so the message names it.
@@ -151,6 +157,33 @@
       | selectattr('name', 'equalto', 'proxy-net') | map('list') | flatten | select('equalto', 'subnet')
       | list | length > 0
 
+# proxy-net's ip_range is compose_stacks_proxy_net_ip_range, which has no default either: checked on its own, the
+# same way, wherever compose_stacks_networks gives proxy-net an ip_range. That it lies inside the subnet and
+# leaves Traefik's fixed address out is checked with the other addresses below.
+- name: Check proxy-net's IP range
+  ansible.builtin.assert:
+    that:
+      - compose_stacks_proxy_net_ip_range is defined
+      - compose_stacks_proxy_net_ip_range is string
+      - compose_stacks_proxy_net_ip_range is match(compose_stacks_cidr_pattern)
+      - >-
+        ('|' ~ compose_stacks_proxy_net_ip_range ~ '|')
+        not in compose_stacks_subnets_with_host_bits | default('', true)
+    fail_msg: >-
+      compose_stacks: compose_stacks_proxy_net_ip_range, the part of proxy-net's subnet Docker hands out to the
+      containers without a fixed address (leaving TRAEFIK_PROXY_NET_ADDRESS out), is required as an IPv4 CIDR
+      (octets 0 to 255, prefix 0 to 32) naming its range's own address, with no host bit set, with
+      compose_stacks_deploy on (the maintainer's, from the secrets backend; the value is not shown)
+    quiet: true
+  when:
+    - compose_stacks_deploy
+    - compose_stacks_networks is sequence and compose_stacks_networks is not string
+    - compose_stacks_networks is not mapping
+    - >-
+      compose_stacks_networks | select('mapping') | selectattr('name', 'defined')
+      | selectattr('name', 'equalto', 'proxy-net') | map('list') | flatten | select('equalto', 'ip_range')
+      | list | length > 0
+
 - name: Check the shared networks
   ansible.builtin.assert:
     that:
@@ -163,10 +196,40 @@
       - compose_stacks_networks | map(attribute='name') | unique | list | length == compose_stacks_networks | length
       - compose_stacks_networks | selectattr('subnet', 'defined') | map(attribute='subnet') | map('string')
         | reject('match', compose_stacks_cidr_pattern) | list | length == 0
+      - compose_stacks_networks | selectattr('ip_range', 'defined') | map(attribute='ip_range') | map('string')
+        | reject('match', compose_stacks_cidr_pattern) | list | length == 0
+      - compose_stacks_networks | selectattr('ip_range', 'defined') | rejectattr('subnet', 'defined') | list
+        | length == 0
       - compose_stacks_subnets_with_host_bits | default('', true) | length == 0
     fail_msg: >-
       compose_stacks: compose_stacks_networks must be a list of networks, each with a distinct name (lower-case
-      letters, digits and _ . -) and, for a pinned one, subnet an IPv4 CIDR naming its network's own address
+      letters, digits and _ . -) and, for a pinned one, subnet an IPv4 CIDR naming its network's own address,
+      and for one with an ip_range, a subnet and that ip_range an IPv4 CIDR naming its range's own address
+    quiet: true
+  when: compose_stacks_deploy
+
+# The messages name the stack and the key, never a value (vars/main.yml). Fail closed: a value that is undefined
+# (an inventory naming a variable it does not set) fails here, with a message saying so, never passes as empty:
+# no default(), which would take it for no problem; "or ''" only turns an empty list of problems (rendered as
+# None) into ''. After the subnets' checks, whose own message names a missing subnet first.
+- name: Check each stack's variables and secret files
+  ansible.builtin.assert:
+    that:
+      - (compose_stacks_variable_problems or '') | length == 0
+      - (compose_stacks_mounted_file_problems or '') | length == 0
+    fail_msg: >-
+      compose_stacks: {{ compose_stacks_variable_problems or '' }}
+      {{ compose_stacks_mounted_file_problems or '' }}(the values are not shown)
+    quiet: true
+
+# After the shared networks' and the variables' checks, whose values it reads (vars/main.yml says what it
+# refuses); before the daemon is read and before anything changes. Names, never values.
+- name: Check where the pinned subnets and the fixed addresses lie
+  ansible.builtin.assert:
+    that:
+      - (compose_stacks_subnet_placement_problems or '') | length == 0
+    fail_msg: >-
+      compose_stacks: {{ compose_stacks_subnet_placement_problems or '' }}(the values are not shown)
     quiet: true
   when: compose_stacks_deploy
 

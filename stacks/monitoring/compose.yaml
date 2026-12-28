@@ -54,7 +54,7 @@ services:
 
   # Unprivileged, as its own uid:gid, with no capability and no socket: the host's /proc, /sys and os-release
   # for its system inputs; the host's / on /hostfs for the disk input, which reads the host's mount table from
-  # /proc/1/mountinfo and statfs's each filesystem through /hostfs (HOST_MOUNT_PREFIX); the success stamps'
+  # /proc/1/mountinfo and statfs's each filesystem through /hostfs (HOST_MOUNT_PREFIX; / alone, below); the success stamps'
   # folder for the full run's stamp; and Docker through the stack's socket proxy (DOCKER_HOST).
   telegraf:
     image: telegraf:1.41.0@sha256:ee9a722c3624091e0cd106ebcd3197924d5f54c329f9011c3a392abf96790c6e
@@ -85,7 +85,15 @@ services:
       - ${HOST_PROC}:/host/proc:ro
       - ${HOST_SYS}:/host/sys:ro
       - ${HOST_OS_RELEASE}:/host/etc/os-release:ro
-      - ${HOST_ROOTFS}:/hostfs:ro
+      # Not recursive (#89): the filesystems mounted under the host's / (the NAS's shares) stay out of the
+      # container. Their mount points are then empty folders of / in /hostfs, so the disk input reports /'s
+      # figures for them, not the shares' (ignore_mount_points or ignore_fs in telegraf.conf leaves them out).
+      - type: bind
+        source: ${HOST_ROOTFS}
+        target: /hostfs
+        read_only: true
+        bind:
+          recursive: disabled
       # The folder, not the stamp: the pull role replaces last-full-success with mv -f, and a single-file bind
       # would keep showing the old file. The checkout inside it is root's, 0700.
       - ${HOME_SERVER_STATE_DIR}:/var/lib/home-server:ro

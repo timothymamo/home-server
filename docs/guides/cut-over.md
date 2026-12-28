@@ -56,6 +56,7 @@ own, through a PR you merge once its checks pass ([Add a secret](add-a-secret.md
 | `HA_SERIAL_DEVICE` (`compose_stacks_env.home_automation`) | The Zigbee stick's `/dev/serial/by-id/` link (`ls -l /dev/serial/by-id/` on the old host) | Encrypted |
 | `MEDIA_ROOT` (`compose_stacks_env.media`) | The media folder inside the data share: `/mnt/nas/data/<folder>`, the folder the old host mounts as its `nas/data` | Encrypted |
 | `backup_destination` | A **new** folder for the new host inside `/mnt/nas/backup/<host folder>`, never the old backup folder, which keeps the [unmapped folders](../design/ownership.md#unmapped-folders) | Encrypted |
+| `compose_stacks_proxy_net_ip_range` | The part of `compose_stacks_proxy_net_subnet` Docker hands out to the containers without a fixed address, leaving `TRAEFIK_PROXY_NET_ADDRESS` out: for a `/24` with Traefik near its top, the lower `/25` (`inventories/example/` has `198.18.0.0/25` in `198.18.0.0/24`, Traefik at `198.18.0.254`) | Encrypted, beside the subnet |
 
 Check too, in your clone:
 
@@ -64,6 +65,19 @@ Check too, in your clone:
 - Every stack's values are in the encrypted file: each key `inventories/example/` sets for a stack under
   `compose_stacks_env` and `compose_stacks_secret_files` has its real value (the `compose_stacks` role refuses a
   missing one, before it changes anything).
+- The pinned subnets and fixed addresses lie where the `compose_stacks` role requires (it refuses anything
+  else before it changes anything, naming the variable, never the value):
+  - `compose_stacks_media_net_subnet`, `compose_stacks_proxy_net_subnet` and the proxy stack's
+    `WG_SUBNET_V4` lie **outside `172.16.0.0/12`**, Docker's address pool (the docker role's
+    `default-address-pools`). If yours are in it, move them out now, to a private range your home network
+    does not use (for example a `/24` of `10.0.0.0/8` or `192.168.0.0/16` the router hands out nowhere), and
+    change every value that names them: `TRAEFIK_PROXY_NET_ADDRESS`, `compose_stacks_proxy_net_ip_range`,
+    `WG_ADDRESS_V4` and the `HOME_SUBNETS` entry for the WireGuard subnet.
+  - None of the three overlaps another, and neither shared network's subnet overlaps an entry of
+    `HOME_SUBNETS` (the WireGuard subnet is one by design).
+  - `TRAEFIK_PROXY_NET_ADDRESS` lies inside `compose_stacks_proxy_net_subnet` and outside
+    `compose_stacks_proxy_net_ip_range`, and `WG_ADDRESS_V4` inside `WG_SUBNET_V4`; neither is its subnet's
+    network address, first host address (Docker's gateway, `.1` of a `/24`) or broadcast address.
 - `compose_stacks_enabled` is **not** set yet in the home inventory (the role's default, `[]`): step 17 sets it.
 - `backup_max_delete` keeps the role's default, `1000`.
 
@@ -408,15 +422,16 @@ check the next backup's log, and set it back to `1000`.
 ## 16. Shared networks
 
 Docker is not installed yet, so no shared network exists and the full run creates `proxy-net` and `media-net`
-on their pinned subnets (`compose_stacks_proxy_net_subnet`, `compose_stacks_media_net_subnet`). Only where
-Docker ran before (a full run started earlier, then rolled back, or a later version of this guide) can a
-`proxy-net` exist without its pinned subnet; the `compose_stacks` role then stops the run, naming the
+on their pinned subnets (`compose_stacks_proxy_net_subnet`, `compose_stacks_media_net_subnet`), `proxy-net`
+with its IP range (`compose_stacks_proxy_net_ip_range`). Only where Docker ran before (a full run started
+earlier, then rolled back, or a later version of this guide) can a `proxy-net` exist without its pinned subnet
+or IP range (one created before #91 has no range); the `compose_stacks` role then stops the run, naming the
 network. Docker cannot change a network in place: take down the stacks that use it and remove it, so the next
 run creates it as the role pins it:
 
 ```
-sudo docker network inspect proxy-net --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}'
-# only if it exists and does not show compose_stacks_proxy_net_subnet's value:
+sudo docker network inspect proxy-net --format '{{range .IPAM.Config}}{{.Subnet}} {{.IPRange}} {{end}}'
+# only if it exists and does not show compose_stacks_proxy_net_subnet's and compose_stacks_proxy_net_ip_range's values:
 cd /opt/home-server/stacks/proxy && sudo docker compose down
 cd /opt/home-server/stacks/monitoring && sudo docker compose down
 sudo docker network inspect proxy-net --format '{{range .Containers}}{{.Name}} {{end}}'   # nothing left
@@ -495,8 +510,8 @@ sudo docker network ls -q | xargs sudo docker network inspect --format '{{.Name}
 ```
 
 `media-net` and `proxy-net` show their pinned subnets, no two networks share or overlap a range, and none
-overlaps `HOME_SUBNETS` or the WireGuard subnet. If `media-net`'s or `proxy-net`'s pinned subnet lies inside
-`172.16.0.0/12`, it is safe only because the role creates it before any stack's own network: a clash shows here.
+overlaps `HOME_SUBNETS` or the WireGuard subnet. The role refuses a pinned subnet inside `172.16.0.0/12`
+(step 1), so a clash here means a network the role did not create: find what created it.
 
 **The backup.** Start one by hand, and check it wrote into the new folder and deleted nothing outside it:
 

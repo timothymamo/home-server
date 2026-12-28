@@ -30,8 +30,15 @@ Rules that follow from splitting one Compose file into four projects:
   `proxy-net` and the highest `gw_priority` of its networks, so its default route is always `proxy-net`.
   Traefik reaches the host-network services (Home Assistant, ESPHome, Plex) through the host gateway, and
   they see that address as Traefik's: it is the one address Home Assistant's `http.trusted_proxies` lists.
-  The address is one near the top of the subnet, which Docker's sequential allocation of the other
-  containers' addresses reaches last.
+  The address lies outside `proxy-net`'s `ip_range` (`compose_stacks_proxy_net_ip_range`, #91), the part of
+  the subnet Docker hands out to the other containers, so none of them takes it while Traefik is recreated;
+  the role refuses an address outside the subnet, inside the range, or the subnet's network, first host
+  (Docker's gateway) or broadcast address, and does the same for wg-easy's `WG_ADDRESS_V4` in `WG_SUBNET_V4`.
+- **Pinned subnets stay clear of one another** (#89). `media-net`'s and `proxy-net`'s subnets and the proxy
+  stack's `WG_SUBNET_V4` lie outside Docker's address pool (`compose_stacks_docker_pool`, which matches the
+  docker role's `default-address-pools`, `172.16.0.0/12`: Docker could hand a pinned subnet to another network
+  while its own is down), overlap none of the others, and the two shared networks' overlap no `HOME_SUBNETS`
+  entry (`WG_SUBNET_V4` is one by design). The role refuses any other placement, naming the variables only.
 - **No `depends_on` across stacks.** Compose cannot express it. Home Assistant's dependencies on InfluxDB,
   Grafana and Transmission, and every service's dependency on Traefik, become the deployment order in
   `compose_stacks_enabled` (proxy, monitoring, media, home automation) plus the services' own retries.
@@ -150,21 +157,29 @@ plan now mounts so the backup holds it (a gap found with the
 `flaresolverr` and `telegraf` have no config data. `${APPDATA}` is `/srv/appdata` on the host.
 
 Deployment: the role checks every variable (with `compose_stacks_deploy` on, the shared networks,
-`compose_stacks_media_net_subnet` and `compose_stacks_proxy_net_subnet` included, each pinned subnet a strict IPv4 CIDR naming its network's own
-address; each `.env` value on one line, no CR, LF, NUL, vertical tab, form feed, U+001C to U+001E, NEL, U+2028
+`compose_stacks_media_net_subnet`, `compose_stacks_proxy_net_subnet` and `compose_stacks_proxy_net_ip_range`
+included, each pinned subnet and ip_range a strict IPv4 CIDR naming its network's own address, the ip_range
+inside its subnet, and, after the variables, where the pinned subnets and the fixed addresses lie (the rules
+above: outside Docker's pool and one another, Traefik's address outside the ip_range, no network, gateway or
+broadcast address); a value that is undefined fails the check, never passes as empty; each `.env` value on one line, no CR, LF, NUL, vertical tab, form feed, U+001C to U+001E, NEL, U+2028
 or U+2029; each
 secret file owned by root, its group root, the service account's or one of its stack's
 `compose_stacks_secret_file_groups` (never `0`, the appdata group's, the docker group's or any gid a group of the
 host holds), its content neither empty nor only whitespace; `TELEGRAF_UID` and `TELEGRAF_GID` set together, and
-set by an enabled stack whose Compose file reads them, each a decimal number from 1 to 65533, the uid not `PUID`
+set by an enabled stack whose Compose file reads them (`$NAME` or `${NAME...`, outside comments, never after
+an escaping `$$`), each a decimal number from 1 to 65533 (as is each `compose_stacks_secret_file_groups` gid), the uid not `PUID`
 and held by no account of the host, the gid not `PGID`, the appdata gid or the docker group's gid and held by no
 group of the host (read with `getent`); `DOCKER_SOCKET`, when set, exactly
-`/var/run/docker.sock`; no enabled stack's source folder holding a `secrets` entry), that `PLEX_TRANSCODE_DIR`
+`/var/run/docker.sock`; no enabled stack's source folder holding a `secrets` entry or another Compose file
+than `compose.yaml` (`compose.override.yaml`, which Compose would merge by itself, `compose.<name>.yaml` or
+`docker-compose*.yaml`); no enabled stack's `compose.yaml` using a variable modifier (`${NAME:-default}`,
+`${NAME-default}`, `${NAME:+...}`: only `${NAME}` and `${NAME:?message}`) or holding a `scheme:///` URI
+(`file:///...`), anywhere in the document), that `PLEX_TRANSCODE_DIR`
 and its parent are no symlink, that `compose_stacks_cache_dir`, when it exists, is owned by root and not
 world-writable, and that neither `compose_stacks_dir` nor an enabled stack's folder in it is a symlink (each
 read with `stat`, `follow: false`), before it changes anything; so, with `compose_stacks_deploy` on, does the check that reads the shared networks from
-Docker and fails when an existing one is not the network asked for or not on its pinned subnet (the message
-names the network, never a subnet). It creates `${APPDATA}` (root, the appdata group, `0750`) and `/opt/home-server/stacks`
+Docker and fails when an existing one is not the network asked for or not on its pinned subnet and ip_range
+(the message names the network, never a subnet); it creates a missing one with `--subnet` and `--ip-range`. It creates `${APPDATA}` (root, the appdata group, `0750`) and `/opt/home-server/stacks`
 (root, `0755`); for each enabled stack, in order, it copies the folder verbatim (`copy`, never `template`; files
 root `0644`, folders `0755`, so a script a service runs is started through its interpreter), renders `.env`
 (root, `0600`: `PUID`, `PGID` and `APPDATA` from the role, then `compose_stacks_env.<stack>`, a value that needs

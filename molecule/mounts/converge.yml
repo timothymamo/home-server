@@ -3,8 +3,9 @@
 # dir_mode, a share without that key must make the role fail with an assert message naming the share and the
 # missing key; a share without path is named by its real index in mounts_shares, never its remote, even after
 # a non-mapping entry; and an option whose leading key is reserved or starts with pass, cred or user (in any
-# case) is refused, naming the key in parentheses but never its value. The container has no systemd, so the
-# role writes the unit files and the credentials file and installs cifs-utils; mounting itself is not tested
+# case) is refused, naming the key in parentheses but never its value; reserved options include noperm, guest,
+# posix, unix, cifsacl, modefromsid and idsfromsid, and sec=none is refused too. The container has no systemd, so
+# the role writes the unit files and the credentials file and installs cifs-utils; mounting itself is not tested
 # (ADR 0013).
 - name: Converge
   hosts: all
@@ -107,6 +108,21 @@
       - name: guest
         option: guest
         option_key: guest
+      - name: posix
+        option: posix
+        option_key: posix
+      - name: unix
+        option: unix
+        option_key: unix
+      - name: cifsacl
+        option: cifsacl
+        option_key: cifsacl
+      - name: modefromsid
+        option: modefromsid
+        option_key: modefromsid
+      - name: idsfromsid
+        option: idsfromsid
+        option_key: idsfromsid
       - name: sec-none
         option: "sec=none"
         option_key: sec

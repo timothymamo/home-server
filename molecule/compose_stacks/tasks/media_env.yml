@@ -144,7 +144,8 @@
       TUN_DEVICE={{ verify_media_env_map.TUN_DEVICE | default('<missing>') }},
       VPN_SERVER_COUNTRIES={{ verify_media_env_map.VPN_SERVER_COUNTRIES | default('<missing>') }},
       VPN_SERVER_CITIES={{ verify_media_env_map.VPN_SERVER_CITIES | default('<missing>') }},
-      TRANSMISSION_USERNAME={{ verify_media_env_map.TRANSMISSION_USERNAME | default('<missing>') }},
+      TRANSMISSION_USERNAME matches the example inventory:
+      {{ verify_media_env_map.TRANSMISSION_USERNAME == verify_media_example_env.get('TRANSMISSION_USERNAME', '') }},
       PLEX_TRANSCODE_DIR={{ verify_media_env_map.PLEX_TRANSCODE_DIR | default('<missing>') }}
 
 - name: The media stack declares the WireGuard and Transmission secrets as files

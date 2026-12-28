@@ -485,7 +485,7 @@
     verify_media_raw_no_new_privileges_missing: >-
       {%- set bad = [] -%}
       {%- for name, svc in verify_media_services.items() -%}
-      {%- if 'no-new-privileges:true' not in svc.security_opt -%}
+      {%- if 'no-new-privileges:true' not in (svc.security_opt | default([])) -%}
       {%- set _ = bad.append(name) -%}
       {%- endif -%}
       {%- endfor -%}

@@ -1098,10 +1098,10 @@
     - name: Check the home_automation stack's docker compose config output
       ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/home_automation_config.yml"
 
-    # Fail closed: with the required ${ESPHOME_PASSWORD:?...} form in the raw compose file, docker compose
-    # config must reject a .env that lacks the key or leaves it empty, naming it, rather than starting
-    # esphome with a blank dashboard login.
-    - name: Check docker compose config fails without the required ESPHome password
+    # Fail closed: with the required ${NAME:?...} form in the raw compose file, docker compose config must
+    # reject a .env that lacks the key or leaves it empty, naming it and saying it is missing a value, rather
+    # than starting esphome with a blank dashboard login.
+    - name: Check docker compose config fails without the required ESPHome login
       ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/required_env_case.yml"
       loop:
         - name: password-missing
@@ -1110,6 +1110,9 @@
         - name: password-empty
           mode: empty
           variable: ESPHOME_PASSWORD
+        - name: esphome-username-missing
+          mode: missing
+          variable: ESPHOME_USERNAME
       loop_control:
         loop_var: required_env_case
         label: "{{ required_env_case.name }}"
@@ -1128,15 +1131,24 @@
     - name: Check the media stack's docker compose config output
       ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/media_config.yml"
 
-    # Fail closed: with the required ${TRANSMISSION_USERNAME:?...} form in the raw compose file, docker compose
-    # config must reject a .env that lacks the key, naming it, rather than starting Transmission with a blank
-    # login.
-    - name: Check docker compose config fails without the required Transmission username
+    # Fail closed: with the required ${NAME:?...} form in the raw compose file, docker compose config must
+    # reject a .env that lacks the key or leaves it empty, naming it and saying it is missing a value, rather
+    # than starting Transmission or Notifiarr with a blank login.
+    - name: Check docker compose config fails without the required Transmission and Notifiarr logins
       ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/required_env_case.yml"
       loop:
         - name: transmission-username-missing
           mode: missing
           variable: TRANSMISSION_USERNAME
+        - name: transmission-username-empty
+          mode: empty
+          variable: TRANSMISSION_USERNAME
+        - name: notifiarr-ui-password-missing
+          mode: missing
+          variable: NOTIFIARR_UI_PASSWORD
+        - name: notifiarr-ui-password-empty
+          mode: empty
+          variable: NOTIFIARR_UI_PASSWORD
       loop_control:
         loop_var: required_env_case
         label: "{{ required_env_case.name }}"

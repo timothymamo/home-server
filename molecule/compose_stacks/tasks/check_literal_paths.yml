@@ -146,6 +146,23 @@
               env_file:
                 - path: "/etc/passwd"
                   required: false
+      - label: "bad env_file named volume data"
+        group: bad
+        compose:
+          services:
+            svc:
+              env_file: data
+          volumes:
+            data: {}
+      - label: "bad secret file named volume data"
+        group: bad
+        compose:
+          services: {}
+          secrets:
+            x:
+              file: data
+          volumes:
+            data: {}
       - label: "good ${APPDATA}/x"
         group: good
         compose:
@@ -306,7 +323,7 @@
       {%- set top_secrets = raw_secrets if raw_secrets is mapping else {} -%}
       {%- for secret_name, secret_cfg in top_secrets.items() -%}
       {%- if secret_cfg is mapping and secret_cfg.get('file') is defined -%}
-      {%- set found = check_path(named, 'secrets.' ~ secret_name, secret_cfg.get('file'), 'secret file') | from_json -%}
+      {%- set found = check_path({}, 'secrets.' ~ secret_name, secret_cfg.get('file'), 'secret file') | from_json -%}
       {%- set _ = bad.extend(found) -%}
       {%- endif -%}
       {%- endfor -%}
@@ -314,7 +331,7 @@
       {%- set top_configs = raw_configs if raw_configs is mapping else {} -%}
       {%- for config_name, config_cfg in top_configs.items() -%}
       {%- if config_cfg is mapping and config_cfg.get('file') is defined -%}
-      {%- set found = check_path(named, 'configs.' ~ config_name, config_cfg.get('file'), 'config file') | from_json -%}
+      {%- set found = check_path({}, 'configs.' ~ config_name, config_cfg.get('file'), 'config file') | from_json -%}
       {%- set _ = bad.extend(found) -%}
       {%- endif -%}
       {%- endfor -%}
@@ -344,20 +361,20 @@
       {%- endfor -%}
       {%- set raw_env_file = svc.get('env_file') -%}
       {%- if raw_env_file is string -%}
-      {%- set found = check_path(named, svc_name ~ '.env_file', raw_env_file, 'env_file') | from_json -%}
+      {%- set found = check_path({}, svc_name ~ '.env_file', raw_env_file, 'env_file') | from_json -%}
       {%- set _ = bad.extend(found) -%}
       {%- elif raw_env_file is sequence and raw_env_file is not string -%}
       {%- for env_entry in raw_env_file -%}
       {%- if env_entry is string -%}
-      {%- set found = check_path(named, svc_name ~ '.env_file', env_entry, 'env_file') | from_json -%}
+      {%- set found = check_path({}, svc_name ~ '.env_file', env_entry, 'env_file') | from_json -%}
       {%- set _ = bad.extend(found) -%}
       {%- elif env_entry is mapping and env_entry.get('path') is defined -%}
-      {%- set found = check_path(named, svc_name ~ '.env_file', env_entry.get('path'), 'env_file') | from_json -%}
+      {%- set found = check_path({}, svc_name ~ '.env_file', env_entry.get('path'), 'env_file') | from_json -%}
       {%- set _ = bad.extend(found) -%}
       {%- endif -%}
       {%- endfor -%}
       {%- elif raw_env_file is mapping and raw_env_file.get('path') is defined -%}
-      {%- set found = check_path(named, svc_name ~ '.env_file', raw_env_file.get('path'), 'env_file') | from_json -%}
+      {%- set found = check_path({}, svc_name ~ '.env_file', raw_env_file.get('path'), 'env_file') | from_json -%}
       {%- set _ = bad.extend(found) -%}
       {%- endif -%}
       {%- endfor -%}
@@ -407,7 +424,7 @@
         literal_path_case_results | selectattr('group', 'equalto', 'stack') | list | length
         == verify_literal_path_actual_labels | length
       - >-
-        literal_path_case_results | selectattr('group', 'equalto', 'bad') | list | length == 14
+        literal_path_case_results | selectattr('group', 'equalto', 'bad') | list | length == 16
       - >-
         literal_path_case_results | selectattr('group', 'equalto', 'good') | list | length == 11
       - verify_literal_path_stack_problems | length == 0

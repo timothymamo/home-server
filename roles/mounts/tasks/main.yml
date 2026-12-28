@@ -52,7 +52,8 @@
       used by no other share, uid and gid numbers, file_mode and dir_mode quoted four-digit octal strings
       ("0664"), and options a list of single CIFS options (letters, digits and . _ : = -), none of uid, gid,
       file_mode, dir_mode, forceuid, forcegid, nosuid, nodev, suid, dev or _netdev, which the role writes or
-      keeps itself, none of noperm, guest or sec=none, which would undo its owner, modes or account, and none
+      keeps itself, none of noperm, guest, posix, unix, cifsacl, modefromsid, idsfromsid or sec=none, which
+      would undo its owner, modes or account (other sec= values are allowed), and none
       whose key starts with pass, cred or user, in any case (an account or a password in
       a unit file would be world-readable); only an option's key is shown;
       {{ mounts_shares_invalid | default('', true) }} paths: {{ mounts_shares | map(attribute='path') | list }}
@@ -67,9 +68,11 @@
     mounts_option_pattern: '^[A-Za-z0-9_.:=-]+\Z'
     # The options the role writes itself, those that would undo nosuid and nodev, and those that would undo the
     # owner, modes and account the role sets: noperm (the client skips the permission check, so every local
-    # user reaches every file), guest (no account: the credentials file is not used).
+    # user reaches every file), guest (no account: the credentials file is not used), and posix, unix, cifsacl,
+    # modefromsid and idsfromsid (the server's owners, modes or ACLs replace file_mode, dir_mode, uid and gid).
     mounts_option_reserved:
-      [uid, gid, file_mode, dir_mode, forceuid, forcegid, nosuid, nodev, suid, dev, _netdev, noperm, guest]
+      [uid, gid, file_mode, dir_mode, forceuid, forcegid, nosuid, nodev, suid, dev, _netdev, noperm, guest,
+       posix, unix, cifsacl, modefromsid, idsfromsid]
     # sec=none (in any case) mounts with no authentication, as guest does; other sec= values stay allowed.
     mounts_option_unsafe_pattern: '^sec[=:]none\Z'
     # Any key that starts with pass, cred or user, in any case (password2=, Cred=, user2=): an account's name

@@ -116,8 +116,9 @@ Rules that follow:
   static configuration sets it on the entrypoint (`entryPoints.web.http.middlewares=home-only@docker`), so
   every HTTP router gets it by default and none can forget it, and makes the HTTP entrypoint the default one
   (`entryPoints.web.asDefault=true`), so a router without an entrypoints label is never on HTTPS. The
-  deployer (`compose_stacks`) refuses a `HOME_SUBNETS` entry that is not a CIDR, is a `/0`, or overlaps
-  Docker's address pool (`172.16.0.0/12`) or a shared network's subnet, before it changes anything (#78).
+  deployer (`compose_stacks`) refuses a `HOME_SUBNETS` entry that is empty, has whitespace, is not a CIDR,
+  is a `/0`, or overlaps the IPv4-mapped IPv6 range (`::ffff:0:0/96`, which Traefik reads as IPv4), Docker's
+  address pool (`172.16.0.0/12`) or a shared network's subnet, before it changes anything (#78).
   `make test` checks that every router names
   exactly one entrypoint; the static configuration lives in `${APPDATA}/traefik`, out of the stack's files, so
   the entrypoint middleware is set and verified on the maintainer's apply of #11, as is which source address

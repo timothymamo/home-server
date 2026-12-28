@@ -65,18 +65,24 @@ compose_stacks_subnets_with_host_bits: >-
   {%- endif -%}
   {%- endfor -%}
 # HOME_SUBNETS, the home-only middleware's allowlist (docs/design/security-model.md#exposure): a comma-separated
-# list of IPv4 and IPv6 CIDRs, each with a prefix of at least 1, none overlapping (holding or held by) Docker's
-# address pool or a shared network's subnet: a Docker bridge's address in it would let every container through.
+# list of IPv4 and IPv6 CIDRs, with nothing but a comma between them (no space, no empty entry: the role trims
+# nothing), each with a prefix of at least 1, none overlapping (holding or held by) the IPv4-mapped IPv6 range,
+# Docker's address pool or a shared network's subnet: a Docker bridge's address in it would let every container
+# through.
 # An IPv6 CIDR: up to eight groups of one to four hex digits, at most one ::, the prefix 0 to 128 (no embedded
 # IPv4); compose_stacks_variable_problems checks the groups.
 compose_stacks_cidr6_pattern: '^[0-9A-Fa-f:]+/(12[0-8]|1[01][0-9]|[1-9]?[0-9])\Z'
 compose_stacks_docker_pool: 172.16.0.0/12
-# The ranges HOME_SUBNETS may not overlap, each with the name the refusal shows (never the subnet): Docker's
-# address pool, media-net's subnet and every pinned shared network's. One that is not a valid CIDR is skipped
-# here (the shared networks' check refuses it with compose_stacks_deploy on).
+# The IPv4-mapped IPv6 range: Traefik reads an address inside it as the IPv4 address it maps, so a network in
+# it stands for an IPv4 network (::ffff:0:0/96 for every IPv4 address, in effect a /0).
+compose_stacks_ipv4_mapped_range: '::ffff:0:0/96'
+# The ranges HOME_SUBNETS may not overlap, each with the name the refusal shows (never the subnet): the
+# IPv4-mapped IPv6 range, Docker's address pool, media-net's subnet and every pinned shared network's. One that
+# is not a valid CIDR is skipped here (the shared networks' check refuses it with compose_stacks_deploy on).
 compose_stacks_home_subnets_reserved: >-
-  {%- set compose_stacks_found = [{'label': "Docker's address pool " ~ compose_stacks_docker_pool,
-        'subnet': compose_stacks_docker_pool}] -%}
+  {%- set compose_stacks_found = [
+        {'label': 'the IPv4-mapped IPv6 range', 'subnet': compose_stacks_ipv4_mapped_range},
+        {'label': "Docker's address pool " ~ compose_stacks_docker_pool, 'subnet': compose_stacks_docker_pool}] -%}
   {%- if compose_stacks_media_net_subnet is defined -%}
   {%- set _ = compose_stacks_found.append({'label': "the shared network media-net's subnet",
         'subnet': compose_stacks_media_net_subnet | string}) -%}
@@ -127,7 +133,9 @@ compose_stacks_variable_problems: >-
   {%- set compose_stacks_reasons = [] -%}
   {%- for compose_stacks_entry in compose_stacks_text.split(',') -%}
   {%- set compose_stacks_cidr = (compose_stacks_cidr_number(compose_stacks_entry) | string).split('/') -%}
-  {%- if compose_stacks_cidr | length != 3 -%}
+  {%- if compose_stacks_entry | length == 0 or compose_stacks_entry != compose_stacks_entry | trim -%}
+  {%- set _ = compose_stacks_reasons.append('an empty entry or one with whitespace') -%}
+  {%- elif compose_stacks_cidr | length != 3 -%}
   {%- set _ = compose_stacks_reasons.append('an entry that is not an IPv4 or IPv6 CIDR') -%}
   {%- elif compose_stacks_cidr[2] | int == 0 -%}
   {%- set _ = compose_stacks_reasons.append('a /0 entry, which allows every address') -%}

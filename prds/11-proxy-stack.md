@@ -67,7 +67,8 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
   `wg` network, whose subnets are by design the WireGuard ones in `HOME_SUBNETS`; a negative test gives
   `HOME_SUBNETS` a sub-range (`172.17.0.0/16`) and the check fails.
 - [x] Then the deployer refuses, on the host and before it changes anything, a `HOME_SUBNETS` entry that is not
-  an IPv4 or IPv6 CIDR, is a `/0`, or overlaps `172.16.0.0/12` or a shared network's subnet (numeric prefix
+  an IPv4 or IPv6 CIDR (an empty entry or one with whitespace included), is a `/0`, or overlaps the
+  IPv4-mapped IPv6 range `::ffff:0:0/96`, `172.16.0.0/12` or a shared network's subnet (numeric prefix
   comparison, IPv4 and IPv6), with a message that names the stack and `HOME_SUBNETS` and never the value
   (#78).
 - [x] Then Traefik's command makes the HTTP entrypoint the default (`--entrypoints.web.asDefault=true`), so a
@@ -92,9 +93,8 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
   the new host).
 - [x] Then the Traefik dashboard is off unless `TRAEFIK_DASHBOARD` is `true`: with `false`, `--api=false` turns
   off the whole API, so the dashboard router's labels stay but the router is inert (its service,
-  `api@internal`, does not exist) and no dashboard router answers. `docker compose config` shows both values,
-  and with `true`, which `docker compose config` shows for both values; with `true`, its router
-  is on the HTTP entrypoint only, on a name under `${HOME_DOMAIN}`, with `home-only` and without Authelia
+  `api@internal`, does not exist) and no dashboard router answers; `docker compose config` shows both
+  values. With `true`, its router is on the HTTP entrypoint only, on a name under `${HOME_DOMAIN}`, with `home-only` and without Authelia
   (A3: on during the migration, off a week after the cut-over, [#16](16-cut-over-and-decommission.md)). If
   the dashboard's `api.dashboard` lives in the static configuration in `${APPDATA}/traefik` rather than in
   the service's command, the first milestone records it, and turning the dashboard off also changes that

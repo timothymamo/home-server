@@ -34,8 +34,9 @@ cd "${root}"
 
 # A key at the start of a line, after any indentation and list dashes: a quoted key followed by a colon, with or
 # without a space after it ("x_password":"changeme", as JSON writes it), or a plain key followed by a colon and a
-# space, a tab (x_password:<tab>changeme, which Ansible's libyaml loader accepts) or the end of the line. Both may have spaces or tabs before the colon (x_password : changeme); they are
-# outside the captured key, so the name printed is x_password.
+# space, a tab (x_password:<tab>changeme, which Ansible's libyaml loader accepts) or the end of the line.
+# Both may have spaces or tabs before the colon (x_password : changeme); they are outside the captured key, so
+# the name printed is x_password.
 # A plain key starts with no indicator (#, quote, brace, bracket, comma, colon, dash, space), holds no colon and
 # ends with no space or tab.
 readonly plain_key='[^]#"'"'"'{}[,: -]([^:]*[^:[:blank:]])?'

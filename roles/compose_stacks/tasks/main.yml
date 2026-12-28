@@ -15,7 +15,8 @@
 # the one asked for and on its pinned subnet (networks.yml, which reads the daemon). A task that handles a value
 # of compose_stacks_env or compose_stacks_secret_files sets no_log: true. The host's groups and accounts are read
 # (getent, nothing changes) before the variables' check, which refuses a dedicated service's id
-# (TELEGRAF_UID, TELEGRAF_GID) that one of them holds.
+# (TELEGRAF_UID, TELEGRAF_GID) or a stack's extra secret-file group that one of them holds, a dedicated id above
+# 65533, and a stack that sets one of the pair without the other or whose compose.yaml reads one it does not set.
 
 - name: Check the ids the role sets
   ansible.builtin.assert:
@@ -95,6 +96,8 @@
   ansible.builtin.getent:
     database: passwd
   register: compose_stacks_host_accounts
+  # Each entry carries the account's password field.
+  no_log: true
 
 # The messages name the stack and the key, never a value (vars/main.yml).
 - name: Check each stack's variables and secret files

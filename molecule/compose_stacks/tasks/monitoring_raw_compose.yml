@@ -6,7 +6,8 @@
 # with the socket mounted only by socket-proxy and the host paths only by telegraf; no .sock literal; Telegraf's
 # DOCKER_HOST is ${SOCKET_PROXY_HOST}; no secret-named variable is referenced; every secret file is referenced
 # under ./secrets/; telegraf.conf points at http://influxdb:8086, reads
-# /var/lib/home-server/last-full-success with an inputs.filestat, uses inputs.docker without unix:// and never a
+# /var/lib/home-server/last-full-success with an inputs.filestat, ignores cifs on inputs.disk so the NAS shares'
+# mount points report no figures, uses inputs.docker without unix:// and never a
 # literal token; Grafana's provisioning files hold the alert rule on filestat modification_time older than 26
 # hours (noDataState Alerting) and an InfluxDB datasource with a fixed uid and a $__file token.
 - name: Stat the monitoring stack's raw compose.yaml on the controller
@@ -624,6 +625,34 @@
       ["com.docker.compose.project", "com.docker.compose.service"], never an empty list (every container label,
       including Traefik rules with the home domain, would land in InfluxDB as tags); found
       {{ verify_monitoring_telegraf_docker_label_includes }}
+
+- name: The monitoring telegraf.conf disk input ignores the NAS shares' cifs filesystem type
+  ansible.builtin.assert:
+    that:
+      - verify_monitoring_telegraf_disk_blocks | length > 0
+      - "'cifs' in verify_monitoring_telegraf_disk_ignore_fs"
+    fail_msg: >-
+      stacks/monitoring/telegraf/telegraf.conf's [[inputs.disk]] must include cifs in ignore_fs: with the
+      non-recursive /hostfs bind, the NAS shares' mount points are empty folders of /, and Telegraf's disk input
+      reports /'s figures for them under the shares' tags unless their cifs filesystem is ignored; disk blocks
+      {{ verify_monitoring_telegraf_disk_blocks | length }}, ignore_fs
+      {{ verify_monitoring_telegraf_disk_ignore_fs }}
+  vars:
+    verify_monitoring_telegraf_disk_blocks: >-
+      {{ verify_monitoring_telegraf_blocks | selectattr('name', 'equalto', 'inputs.disk') | list }}
+    verify_monitoring_telegraf_disk_ignore_fs: >-
+      {%- set found = [] -%}
+      {%- for block in verify_monitoring_telegraf_disk_blocks -%}
+      {%- for arr in block.body | regex_findall('(?s)\\bignore_fs\\s*=\\s*\\[([^\\]]*)\\]') -%}
+      {%- for value in arr | regex_findall('"([^"]*)"') -%}
+      {%- set _ = found.append(value) -%}
+      {%- endfor -%}
+      {%- for value in arr | regex_findall("'([^']*)'") -%}
+      {%- set _ = found.append(value) -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ found }}
 
 - name: Find the monitoring Grafana provisioning files on the controller
   ansible.builtin.find:

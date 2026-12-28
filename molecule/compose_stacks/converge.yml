@@ -424,6 +424,7 @@
         secret_files_undefined: true
         expect_patterns:
           - undefined
+        expected_failed_task: "Check each stack's variables and secret files"
         forbidden_values: []
       - name: modifier-default-in-environment
         stack: with_modifier_default_env
@@ -456,6 +457,30 @@
         expect_patterns:
           - with_uri_labels
         expected_violation: "scheme:/// URI"
+        forbidden_values: []
+      - name: single-slash-file-uri-in-environment
+        stack: with_uri_file_single_slash
+        env:
+          GREETING: hello-example
+        expect_patterns:
+          - with_uri_file_single_slash
+        expected_violation: "host-path URI"
+        forbidden_values: []
+      - name: file-uri-with-host-authority-in-labels
+        stack: with_uri_file_host
+        env:
+          GREETING: hello-example
+        expect_patterns:
+          - with_uri_file_host
+        expected_violation: "host-path URI"
+        forbidden_values: []
+      - name: single-slash-unix-uri-in-environment
+        stack: with_uri_unix_single_slash
+        env:
+          GREETING: hello-example
+        expect_patterns:
+          - with_uri_unix_single_slash
+        expected_violation: "host-path URI"
         forbidden_values: []
       - name: monitoring-telegraf-missing-uid
         stack: monitoring
@@ -547,6 +572,9 @@
         expect_patterns:
           - monitoring
           - TELEGRAF_UID
+        expected_violation: >-
+          TELEGRAF_UID, a dedicated service's own uid, must be a decimal number from 1 to 65533 other than PUID
+          and every uid an account of the host holds
         forbidden_values: []
       - name: monitoring-telegraf-gid-empty
         stack: monitoring
@@ -556,6 +584,9 @@
         expect_patterns:
           - monitoring
           - TELEGRAF_GID
+        expected_violation: >-
+          TELEGRAF_GID, a dedicated service's own gid, must be a decimal number from 1 to 65533 other than PGID,
+          the appdata gid, the docker group's gid and every gid a group of the host holds
         forbidden_values: []
       - name: monitoring-telegraf-uid-puid
         stack: monitoring
@@ -818,6 +849,7 @@
         expect_patterns:
           - compose_stacks_media_net_subnet
         expected_violation: "must not overlap Docker's address pool"
+        expected_failed_task: "Check where the pinned subnets and the fixed addresses lie"
         forbidden_values:
           - "172.20.0.0/24"
       - name: proxy-net-subnet-in-docker-pool
@@ -837,6 +869,7 @@
         expect_patterns:
           - compose_stacks_proxy_net_subnet
         expected_violation: "must not overlap Docker's address pool"
+        expected_failed_task: "Check where the pinned subnets and the fixed addresses lie"
         forbidden_values:
           - "172.20.0.0/24"
       - name: wg-subnet-v4-in-docker-pool
@@ -859,6 +892,7 @@
           - hello
           - WG_SUBNET_V4
         expected_violation: "must not overlap Docker's address pool"
+        expected_failed_task: "Check where the pinned subnets and the fixed addresses lie"
         forbidden_values:
           - "172.20.0.0/24"
           - "172.20.0.10"
@@ -880,6 +914,7 @@
           - compose_stacks_media_net_subnet
           - compose_stacks_proxy_net_subnet
         expected_violation: "must not overlap each other"
+        expected_failed_task: "Check where the pinned subnets and the fixed addresses lie"
         forbidden_values:
           - "198.51.100.0/24"
           - "198.51.100.0/25"
@@ -904,6 +939,7 @@
           - compose_stacks_media_net_subnet
           - WG_SUBNET_V4
         expected_violation: "must not overlap each other"
+        expected_failed_task: "Check where the pinned subnets and the fixed addresses lie"
         forbidden_values:
           - "198.51.100.0/24"
           - "198.51.100.0/25"
@@ -929,6 +965,7 @@
           - compose_stacks_proxy_net_subnet
           - WG_SUBNET_V4
         expected_violation: "must not overlap each other"
+        expected_failed_task: "Check where the pinned subnets and the fixed addresses lie"
         forbidden_values:
           - "198.51.100.0/24"
           - "198.51.100.0/25"
@@ -953,6 +990,7 @@
           - HOME_SUBNETS
           - compose_stacks_media_net_subnet
         expected_violation: "must not overlap any entry of HOME_SUBNETS"
+        expected_failed_task: "Check each stack's variables and secret files"
         forbidden_values:
           - "198.51.100.0/24"
       - name: proxy-net-subnet-overlaps-home-subnets
@@ -975,6 +1013,7 @@
           - HOME_SUBNETS
           - compose_stacks_proxy_net_subnet
         expected_violation: "must not overlap any entry of HOME_SUBNETS"
+        expected_failed_task: "Check each stack's variables and secret files"
         forbidden_values:
           - "198.18.0.0/24"
           - "198.18.0.128/25"
@@ -999,6 +1038,7 @@
           - hello
           - TRAEFIK_PROXY_NET_ADDRESS
         expected_violation: "outside compose_stacks_proxy_net_subnet"
+        expected_failed_task: "Check where the pinned subnets and the fixed addresses lie"
         forbidden_values:
           - "203.0.113.10"
           - "198.51.100.0/24"
@@ -1021,6 +1061,7 @@
           - hello
           - TRAEFIK_PROXY_NET_ADDRESS
         expected_violation: "network address of compose_stacks_proxy_net_subnet"
+        expected_failed_task: "Check where the pinned subnets and the fixed addresses lie"
         forbidden_values:
           - "198.51.100.0"
           - "198.51.100.0/24"
@@ -1043,6 +1084,7 @@
           - hello
           - TRAEFIK_PROXY_NET_ADDRESS
         expected_violation: "first host address of compose_stacks_proxy_net_subnet"
+        expected_failed_task: "Check where the pinned subnets and the fixed addresses lie"
         forbidden_values:
           - "198.51.100.1"
           - "198.51.100.0/24"
@@ -1065,6 +1107,7 @@
           - hello
           - TRAEFIK_PROXY_NET_ADDRESS
         expected_violation: "broadcast address of compose_stacks_proxy_net_subnet"
+        expected_failed_task: "Check where the pinned subnets and the fixed addresses lie"
         forbidden_values:
           - "198.51.100.255"
           - "198.51.100.0/24"
@@ -1090,6 +1133,7 @@
           - hello
           - WG_ADDRESS_V4
         expected_violation: "outside WG_SUBNET_V4"
+        expected_failed_task: "Check where the pinned subnets and the fixed addresses lie"
         forbidden_values:
           - "198.51.100.10"
           - "203.0.113.0/24"
@@ -1113,6 +1157,7 @@
           - hello
           - WG_ADDRESS_V4
         expected_violation: "network address of WG_SUBNET_V4"
+        expected_failed_task: "Check where the pinned subnets and the fixed addresses lie"
         forbidden_values:
           - "203.0.113.0"
           - "203.0.113.0/24"
@@ -1136,6 +1181,7 @@
           - hello
           - WG_ADDRESS_V4
         expected_violation: "first host address of WG_SUBNET_V4"
+        expected_failed_task: "Check where the pinned subnets and the fixed addresses lie"
         forbidden_values:
           - "203.0.113.1"
           - "203.0.113.0/24"
@@ -1159,9 +1205,130 @@
           - hello
           - WG_ADDRESS_V4
         expected_violation: "broadcast address of WG_SUBNET_V4"
+        expected_failed_task: "Check where the pinned subnets and the fixed addresses lie"
         forbidden_values:
           - "203.0.113.255"
           - "203.0.113.0/24"
+      # proxy-net's ip_range must name its own network's address, lie inside its subnet and leave out
+      # TRAEFIK_PROXY_NET_ADDRESS; WG_SUBNET_V4 must name its own network's address and WG_ADDRESS_V4 be an IPv4
+      # address inside it.
+      - name: proxy-net-ip-range-not-network-aligned
+        env:
+          GREETING: hello-example
+        deploy: true
+        media_net_subnet: "192.0.2.0/24"
+        proxy_net_subnet: "198.51.100.0/24"
+        proxy_net_ip_range: "198.51.100.1/24"
+        networks:
+          - name: proxy-net
+            subnet: "198.51.100.0/24"
+            ip_range: "198.51.100.1/24"
+          - name: media-net
+            subnet: "192.0.2.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - compose_stacks_proxy_net_ip_range
+        expected_violation: >-
+          compose_stacks_proxy_net_ip_range, the part of proxy-net's subnet Docker hands out to the containers
+          without a fixed address (leaving TRAEFIK_PROXY_NET_ADDRESS out), is required as an IPv4 CIDR (octets 0
+          to 255, prefix 0 to 32) naming its range's own address, with no host bit set
+        expected_failed_task: "Check proxy-net's IP range"
+        forbidden_values:
+          - "198.51.100.1/24"
+      - name: proxy-net-ip-range-outside-subnet
+        env:
+          GREETING: hello-example
+        deploy: true
+        media_net_subnet: "192.0.2.0/24"
+        proxy_net_subnet: "198.51.100.0/24"
+        proxy_net_ip_range: "198.51.100.0/23"
+        networks:
+          - name: proxy-net
+            subnet: "198.51.100.0/24"
+            ip_range: "198.51.100.0/23"
+          - name: media-net
+            subnet: "192.0.2.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - compose_stacks_proxy_net_ip_range
+        expected_violation: >-
+          compose_stacks_proxy_net_ip_range is not inside compose_stacks_proxy_net_subnet
+        expected_failed_task: "Check where the pinned subnets and the fixed addresses lie"
+        forbidden_values:
+          - "198.51.100.0/23"
+      - name: traefik-address-inside-ip-range
+        env:
+          GREETING: hello-example
+          TRAEFIK_PROXY_NET_ADDRESS: "198.51.100.200"
+        deploy: true
+        media_net_subnet: "192.0.2.0/24"
+        proxy_net_subnet: "198.51.100.0/24"
+        proxy_net_ip_range: "198.51.100.128/25"
+        networks:
+          - name: proxy-net
+            subnet: "198.51.100.0/24"
+            ip_range: "198.51.100.128/25"
+          - name: media-net
+            subnet: "192.0.2.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - hello
+          - TRAEFIK_PROXY_NET_ADDRESS
+        expected_violation: >-
+          the stack hello's TRAEFIK_PROXY_NET_ADDRESS is inside compose_stacks_proxy_net_ip_range, the addresses
+          Docker hands out to the other containers
+        expected_failed_task: "Check where the pinned subnets and the fixed addresses lie"
+        forbidden_values:
+          - "198.51.100.200"
+      - name: wg-subnet-v4-host-bits
+        env:
+          GREETING: hello-example
+          WG_SUBNET_V4: "203.0.113.4/24"
+          WG_ADDRESS_V4: "203.0.113.42"
+        deploy: true
+        media_net_subnet: "192.0.2.0/24"
+        proxy_net_subnet: "198.51.100.0/24"
+        proxy_net_ip_range: "198.51.100.128/25"
+        networks:
+          - name: proxy-net
+            subnet: "198.51.100.0/24"
+            ip_range: "198.51.100.128/25"
+          - name: media-net
+            subnet: "192.0.2.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - hello
+          - WG_SUBNET_V4
+        expected_violation: >-
+          the stack hello's WG_SUBNET_V4 is not an IPv4 CIDR naming its network's own address
+        expected_failed_task: "Check where the pinned subnets and the fixed addresses lie"
+        forbidden_values:
+          - "203.0.113.4/24"
+          - "203.0.113.42"
+      - name: wg-address-not-an-ipv4-address
+        env:
+          GREETING: hello-example
+          WG_SUBNET_V4: "203.0.113.0/24"
+          WG_ADDRESS_V4: not-an-ip
+        deploy: true
+        media_net_subnet: "192.0.2.0/24"
+        proxy_net_subnet: "198.51.100.0/24"
+        proxy_net_ip_range: "198.51.100.128/25"
+        networks:
+          - name: proxy-net
+            subnet: "198.51.100.0/24"
+            ip_range: "198.51.100.128/25"
+          - name: media-net
+            subnet: "192.0.2.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - hello
+          - WG_ADDRESS_V4
+        expected_violation: >-
+          the stack hello's WG_ADDRESS_V4 is not an IPv4 address
+        expected_failed_task: "Check where the pinned subnets and the fixed addresses lie"
+        forbidden_values:
+          - not-an-ip
   tasks:
     - name: Run each compose_stacks refusal case
       ansible.builtin.include_tasks: tasks/refuse_case.yml
@@ -1179,6 +1346,9 @@
 
     - name: Check the compose_stacks role refuses a missing proxy-net subnet in its own check
       ansible.builtin.include_tasks: tasks/proxy_net_subnet_case.yml
+
+    - name: Check the compose_stacks role refuses a missing proxy-net ip_range in its own check
+      ansible.builtin.include_tasks: tasks/proxy_net_ip_range_case.yml
 
     - name: Run each compose_stacks pre-existing-path stat case
       ansible.builtin.include_tasks: tasks/stat_case.yml

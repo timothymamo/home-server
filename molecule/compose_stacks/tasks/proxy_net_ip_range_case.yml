@@ -1,0 +1,88 @@
+---
+# One compose_stacks refusal case for a missing proxy-net ip_range, following proxy_net_subnet_case.yml's
+# pattern: applies the role with compose_stacks_deploy true, explicit compose_stacks_networks naming proxy-net
+# with a subnet and an ip_range (so the ip_range check's key-only condition is reached), the valid subnets and
+# no compose_stacks_proxy_net_ip_range at all. It asserts the failure comes from the "Check proxy-net's IP range"
+# task's own message rather than an undefined variable elsewhere, and that the refused run created none of its
+# paths. The block is rescued on every converge so molecule's idempotence run covers it too.
+- name: Set the proxy-net ip_range refusal case's unique paths
+  ansible.builtin.set_fact:
+    compose_proxy_ip_range_dir: /opt/home-server/refuse-proxy-net-ip-range/stacks
+    compose_proxy_ip_range_appdata: /opt/home-server/refuse-proxy-net-ip-range/appdata
+    compose_proxy_ip_range_cache: /var/cache/home-server-refuse-proxy-net-ip-range
+
+- name: Check the compose_stacks role refuses a missing proxy-net ip_range with its own message
+  block:
+    - name: Apply the compose_stacks role without compose_stacks_proxy_net_ip_range
+      ansible.builtin.include_role:
+        name: compose_stacks
+      vars:
+        compose_stacks_dir: "{{ compose_proxy_ip_range_dir }}"
+        compose_stacks_appdata_root: "{{ compose_proxy_ip_range_appdata }}"
+        compose_stacks_cache_dir: "{{ compose_proxy_ip_range_cache }}"
+        compose_stacks_enabled:
+          - hello
+        compose_stacks_absent: []
+        compose_stacks_deploy: true
+        compose_stacks_networks:
+          - name: proxy-net
+            subnet: "198.51.100.0/24"
+            ip_range: "198.51.100.128/25"
+          - name: media-net
+            subnet: "192.0.2.0/24"
+          - name: monitoring-net
+        compose_stacks_media_net_subnet: "192.0.2.0/24"
+        compose_stacks_proxy_net_subnet: "198.51.100.0/24"
+        compose_stacks_env:
+          hello:
+            GREETING: hello-example
+        compose_stacks_secret_files: {}
+
+    - name: Record that the compose_stacks role accepted the missing proxy-net ip_range
+      ansible.builtin.set_fact:
+        compose_proxy_ip_range_rejected: false
+        compose_proxy_ip_range_error: ''
+        compose_proxy_ip_range_task: ''
+  rescue:
+    - name: Record that the compose_stacks role rejected the missing proxy-net ip_range
+      ansible.builtin.set_fact:
+        compose_proxy_ip_range_rejected: true
+        compose_proxy_ip_range_error: "{{ ansible_failed_result.msg | default('') }}"
+        compose_proxy_ip_range_task: "{{ ansible_failed_task.name | default('') }}"
+
+- name: Stat the paths the refused missing proxy-net ip_range run must not create
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ compose_proxy_ip_range_dir }}"
+    - "{{ compose_proxy_ip_range_dir }}/hello"
+    - "{{ compose_proxy_ip_range_dir }}/hello/.env"
+    - "{{ compose_proxy_ip_range_appdata }}"
+    - "{{ compose_proxy_ip_range_cache }}"
+  register: compose_proxy_ip_range_stats
+  loop_control:
+    label: "{{ item }}"
+
+- name: The compose_stacks role refuses a missing proxy-net ip_range in its own check and changes nothing
+  ansible.builtin.assert:
+    that:
+      - compose_proxy_ip_range_rejected | default(false) | bool
+      - compose_proxy_ip_range_task == "Check proxy-net's IP range"
+      - >-
+        "compose_stacks_proxy_net_ip_range, the part of proxy-net's subnet Docker hands out to the containers
+        without a fixed address (leaving TRAEFIK_PROXY_NET_ADDRESS out), is required as an IPv4 CIDR (octets 0
+        to 255, prefix 0 to 32) naming its range's own address, with no host bit set"
+        in (compose_proxy_ip_range_error | default(''))
+      - >-
+        "'compose_stacks_proxy_net_ip_range' is undefined" not in
+        (compose_proxy_ip_range_error | default(''))
+      - "'was not found' not in (compose_proxy_ip_range_error | default(''))"
+      - compose_proxy_ip_range_stats.results | selectattr('stat.exists') | list | length == 0
+    fail_msg: >-
+      with compose_stacks_deploy true, explicit compose_stacks_networks naming proxy-net with an ip_range and no
+      compose_stacks_proxy_net_ip_range, the compose_stacks role must fail in the "Check proxy-net's IP range"
+      task with that task's own message naming compose_stacks_proxy_net_ip_range, not earlier with an undefined
+      variable elsewhere, and must create nothing; failed task
+      {{ compose_proxy_ip_range_task | default('<none>') }}, error
+      {{ compose_proxy_ip_range_error | default('<none>') }}, existing paths
+      {{ compose_proxy_ip_range_stats.results | selectattr('stat.exists') | map(attribute='item') | list }}

@@ -396,15 +396,31 @@
     verify_monitoring_grafana_provisioning_mounts: >-
       {%- set found = [] -%}
       {%- for vol in verify_monitoring_config_services.get('grafana', {}).get('volumes', []) -%}
-      {%- if vol.read_only | bool
-            and (vol.target == '/etc/grafana/provisioning/alerting'
-                 or vol.target.startswith('/etc/grafana/provisioning/alerting/')
-                 or vol.target in ['/etc/grafana/provisioning', '/etc/grafana'])
-            and vol.source.startswith(verify_monitoring_deploy_dir ~ '/') -%}
+      {%- if vol.target in ['/etc/grafana/provisioning', '/etc/grafana']
+            or vol.target.startswith('/etc/grafana/provisioning/') -%}
       {%- set _ = found.append(vol) -%}
       {%- endif -%}
       {%- endfor -%}
       {{ found }}
+    verify_monitoring_grafana_provisioning_uncovered: >-
+      {%- set bad = [] -%}
+      {%- set mounts = verify_monitoring_config_services.get('grafana', {}).get('volumes', []) -%}
+      {%- for target in ['/etc/grafana/provisioning/datasources',
+            '/etc/grafana/provisioning/alerting'] -%}
+      {%- set covered = namespace(value=false) -%}
+      {%- for vol in mounts -%}
+      {%- if (vol.read_only | bool)
+            and vol.source.startswith(verify_monitoring_deploy_dir ~ '/')
+            and (vol.target == target
+                 or vol.target in ['/etc/grafana/provisioning', '/etc/grafana']) -%}
+      {%- set covered.value = true -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- if not covered.value -%}
+      {%- set _ = bad.append(target) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
     verify_monitoring_config_volume_violations: >-
       {%- set bad = [] -%}
       {%- set appdata = verify_monitoring_env_map.APPDATA | default('/srv/appdata') -%}
@@ -475,13 +491,17 @@
       - verify_monitoring_telegraf_conf_mounts | length == 1
       - verify_monitoring_telegraf_conf_mounts[0].read_only | bool
       - verify_monitoring_grafana_provisioning_mounts | length > 0
+      - verify_monitoring_grafana_provisioning_uncovered | length == 0
     fail_msg: >-
       the resolved monitoring mounts must keep every allowlist path read-only, with ${DOCKER_SOCKET} on
       socket-proxy alone, ${HOST_PROC}, ${HOST_SYS}, ${HOST_OS_RELEASE}, ${HOST_ROOTFS} (on /hostfs) and
       ${HOME_SERVER_STATE_DIR} (on /var/lib/home-server) on telegraf alone, telegraf with no .sock source and
-      ./telegraf/telegraf.conf mounted read-only, and grafana's provisioning files mounted read-only at
-      /etc/grafana/provisioning/alerting; problems {{ verify_monitoring_config_volume_violations }}, allowlist
-      mounts {{ verify_monitoring_allowlist_mounts }}, telegraf .sock sources
+      ./telegraf/telegraf.conf mounted read-only, and grafana's provisioning mounted read-only from the
+      deployed stack folder at both /etc/grafana/provisioning/datasources and
+      /etc/grafana/provisioning/alerting (or one parent covering both); uncovered grafana provisioning
+      targets {{ verify_monitoring_grafana_provisioning_uncovered }}, problems
+      {{ verify_monitoring_config_volume_violations }}, allowlist mounts
+      {{ verify_monitoring_allowlist_mounts }}, telegraf .sock sources
       {{ verify_monitoring_telegraf_sock_sources }}, telegraf.conf mounts
       {{ verify_monitoring_telegraf_conf_mounts }}, grafana provisioning mounts
       {{ verify_monitoring_grafana_provisioning_mounts }}

@@ -39,21 +39,21 @@
     verify_all_stack_static_compose_accumulated: []
 
 - name: Check every stack's Compose file for file inclusion and unexpected privileged services
-  ansible.builtin.include_tasks: tasks/check_compose_static.yml
+  ansible.builtin.include_tasks: tasks/check_compose_static_accumulate.yml
   loop: "{{ verify_proxy_all_compose_raw | dict2items }}"
   loop_control:
     label: "{{ item.key }}"
   vars:
-    check_compose_static_label: "{{ item.key }}"
-    check_compose_static_text: "{{ item.value }}"
-    check_compose_static_allowed_privileged: >-
+    check_compose_static_entry_label: "{{ item.key }}"
+    check_compose_static_entry_text: "{{ item.value }}"
+    check_compose_static_entry_allowed_privileged: >-
       {{ ['homeassistant', 'esphome']
          if item.key is search('/stacks/home_automation/compose\.yaml$') else [] }}
-    check_compose_static_violations_base: "{{ verify_all_stack_static_compose_accumulated }}"
 
 - name: Collect the static Compose violations across every stack
   ansible.builtin.set_fact:
-    verify_all_stack_static_compose_violations: "{{ check_compose_static_accumulated | default([]) }}"
+    verify_all_stack_static_compose_violations: >-
+      {{ verify_all_stack_static_compose_accumulated | default([]) }}
 
 - name: No stack's Compose file uses include or extends.file, and no service is privileged outside the debt
   ansible.builtin.assert:
@@ -97,6 +97,42 @@
   loop_control:
     loop_var: compose_static_fixture
     label: "{{ compose_static_fixture.name }}"
+
+- name: Reset the static Compose violations for the accumulation fixture
+  ansible.builtin.set_fact:
+    verify_all_stack_static_compose_accumulated: []
+
+- name: Run the static Compose accumulation fixture with only the first of two texts bad
+  ansible.builtin.include_tasks: tasks/check_compose_static_accumulate.yml
+  loop:
+    - label: accumulation-first-bad
+      text: |
+        include:
+          - other.yaml
+        services: {}
+    - label: accumulation-second-clean
+      text: |
+        services:
+          fixture:
+            image: example.com/fixture:1.0
+  loop_control:
+    loop_var: compose_static_accumulation_fixture
+    label: "{{ compose_static_accumulation_fixture.label }}"
+  vars:
+    check_compose_static_entry_label: "{{ compose_static_accumulation_fixture.label }}"
+    check_compose_static_entry_text: "{{ compose_static_accumulation_fixture.text }}"
+    check_compose_static_entry_allowed_privileged: []
+
+- name: The static Compose accumulation keeps the first file's violation after a clean second text
+  ansible.builtin.assert:
+    that:
+      - verify_all_stack_static_compose_accumulated | default([]) | length > 0
+      - "'accumulation-first-bad' in (verify_all_stack_static_compose_accumulated | join(' '))"
+      - "'include' in (verify_all_stack_static_compose_accumulated | join(' '))"
+    fail_msg: >-
+      the static Compose check must accumulate violations across every Compose file, so a violation in the
+      first file survives a clean second file; found
+      {{ verify_all_stack_static_compose_accumulated | default([]) }}
 
 # The check over every stack's Compose file: each traefik.http.routers.<name> has exactly one
 # traefik.http.routers.<name>.entrypoints label, whose value is web or websecure.
@@ -169,18 +205,18 @@
     verify_all_stack_secret_reference_accumulated: []
 
 - name: Check every stack's Compose file for secret-named variable references
-  ansible.builtin.include_tasks: tasks/check_secret_references.yml
+  ansible.builtin.include_tasks: tasks/check_secret_references_accumulate.yml
   loop: "{{ verify_proxy_all_compose_raw | dict2items }}"
   loop_control:
     label: "{{ item.key }}"
   vars:
-    check_secret_references_label: "{{ item.key }}"
-    check_secret_references_text: "{{ item.value }}"
-    check_secret_references_violations_base: "{{ verify_all_stack_secret_reference_accumulated }}"
+    check_secret_references_entry_label: "{{ item.key }}"
+    check_secret_references_entry_text: "{{ item.value }}"
 
 - name: Collect the secret-reference violations across every stack
   ansible.builtin.set_fact:
-    verify_all_stack_secret_reference_violations: "{{ check_secret_references_accumulated | default([]) }}"
+    verify_all_stack_secret_reference_violations: >-
+      {{ verify_all_stack_secret_reference_accumulated | default([]) }}
 
 - name: No stack's Compose file references a secret-named variable
   ansible.builtin.assert:
@@ -239,6 +275,13 @@
             fixture:
               command:
                 - echo $${DUCKDNS_TOKEN}
+      - name: escaped-dollar-then-secret-reference
+        expected_variable: DUCKDNS_TOKEN
+        text: |
+          services:
+            fixture:
+              command:
+                - echo $$${DUCKDNS_TOKEN}
 
 - name: Run the secret-reference check on the fixture strings
   ansible.builtin.include_tasks: tasks/secret_reference_fixture_case.yml
@@ -246,6 +289,43 @@
   loop_control:
     loop_var: secret_reference_fixture
     label: "{{ secret_reference_fixture.name }}"
+
+- name: Reset the secret-reference violations for the accumulation fixture
+  ansible.builtin.set_fact:
+    verify_all_stack_secret_reference_accumulated: []
+
+- name: Run the secret-reference accumulation fixture with only the first of two texts bad
+  ansible.builtin.include_tasks: tasks/check_secret_references_accumulate.yml
+  loop:
+    - label: accumulation-first-bad
+      text: |
+        services:
+          fixture:
+            command:
+              - echo ${DUCKDNS_TOKEN}
+    - label: accumulation-second-clean
+      text: |
+        services:
+          fixture:
+            command:
+              - echo ${GREETING}
+  loop_control:
+    loop_var: secret_reference_accumulation_fixture
+    label: "{{ secret_reference_accumulation_fixture.label }}"
+  vars:
+    check_secret_references_entry_label: "{{ secret_reference_accumulation_fixture.label }}"
+    check_secret_references_entry_text: "{{ secret_reference_accumulation_fixture.text }}"
+
+- name: The secret-reference accumulation keeps the first file's violation after a clean second text
+  ansible.builtin.assert:
+    that:
+      - verify_all_stack_secret_reference_accumulated | default([]) | length > 0
+      - "'accumulation-first-bad' in (verify_all_stack_secret_reference_accumulated | join(' '))"
+      - "'DUCKDNS_TOKEN' in (verify_all_stack_secret_reference_accumulated | join(' '))"
+    fail_msg: >-
+      the secret-reference check must accumulate violations across every Compose file, so a violation in the
+      first file survives a clean second file; found
+      {{ verify_all_stack_secret_reference_accumulated | default([]) }}
 
 - name: Read and parse the proxy stack's raw compose.yaml
   ansible.builtin.set_fact:

@@ -1,0 +1,22 @@
+---
+# Run the reusable static Compose check on one Compose text and carry its violations into
+# verify_all_stack_static_compose_accumulated, so a loop over every stack keeps the violations of every file.
+# Inputs:
+#   check_compose_static_entry_label:                the path or fixture name shown in a violation
+#   check_compose_static_entry_text:                 the raw Compose YAML text
+#   check_compose_static_entry_allowed_privileged:   service names allowed privileged: true (default [])
+# Uses and updates:
+#   verify_all_stack_static_compose_accumulated:     every violation found so far (default [])
+- name: Run the static Compose check on one Compose text
+  ansible.builtin.include_tasks: tasks/check_compose_static.yml
+  vars:
+    check_compose_static_label: "{{ check_compose_static_entry_label }}"
+    check_compose_static_text: "{{ check_compose_static_entry_text }}"
+    check_compose_static_allowed_privileged: "{{ check_compose_static_entry_allowed_privileged | default([]) }}"
+    check_compose_static_violations_base: "{{ verify_all_stack_static_compose_accumulated | default([]) }}"
+
+- name: Carry the static Compose check's violations into the accumulated list
+  ansible.builtin.set_fact:
+    verify_all_stack_static_compose_accumulated: >-
+      {{ (verify_all_stack_static_compose_accumulated | default([]))
+         + (check_compose_static_violations | default([])) }}

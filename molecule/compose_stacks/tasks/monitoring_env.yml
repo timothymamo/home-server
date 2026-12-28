@@ -75,8 +75,8 @@
       - >-
         verify_monitoring_fixed_env_keys
         | reject('in', verify_monitoring_env_map.keys() | list) | list | length == 0
-      - >-
-        verify_monitoring_env_map.keys() | select('match', '^SPEEDTEST_MAIL_') | list | length > 0
+      - verify_monitoring_missing_mail_keys | length == 0
+      - verify_monitoring_unexpected_mail_keys | length == 0
       - verify_monitoring_unexpected_env_keys | length == 0
       - "'DOCKER_HOST' not in verify_monitoring_env_map.keys()"
       - "'LAST_SUCCESS_FILE' not in verify_monitoring_env_map.keys()"
@@ -84,20 +84,32 @@
     fail_msg: >-
       the monitoring .env must hold exactly TZ, APPDATA, PUID, PGID, DOCKER_GID, TELEGRAF_UID, TELEGRAF_GID,
       HOME_DOMAIN, HOST_PROC, HOST_SYS, HOST_OS_RELEASE, HOST_ROOTFS, HOME_SERVER_STATE_DIR, DOCKER_SOCKET,
-      SOCKET_PROXY_HOST, INFLUXDB_USER, TELEGRAF_INFLUXDB_ORG, TELEGRAF_INFLUXDB_BUCKET and non-secret
-      SPEEDTEST_MAIL_* keys (PRD #12), with no DOCKER_HOST, no LAST_SUCCESS_FILE and no secret-named key; missing
+      SOCKET_PROXY_HOST, INFLUXDB_USER, TELEGRAF_INFLUXDB_ORG, TELEGRAF_INFLUXDB_BUCKET and the five non-secret
+      SPEEDTEST_MAIL_* keys SPEEDTEST_MAIL_HOST, SPEEDTEST_MAIL_PORT, SPEEDTEST_MAIL_USERNAME,
+      SPEEDTEST_MAIL_ENCRYPTION and SPEEDTEST_MAIL_FROM_ADDRESS (PRD #12), with no DOCKER_HOST, no
+      LAST_SUCCESS_FILE and no secret-named key; missing fixed
       {{ verify_monitoring_fixed_env_keys | reject('in', verify_monitoring_env_map.keys() | list) | list }},
-      unexpected {{ verify_monitoring_unexpected_env_keys }},
+      missing mail {{ verify_monitoring_missing_mail_keys }}, unexpected mail
+      {{ verify_monitoring_unexpected_mail_keys }}, unexpected {{ verify_monitoring_unexpected_env_keys }},
       secret-named {{ verify_monitoring_secret_named_env_keys }}, present keys
       {{ verify_monitoring_env_map.keys() | list | sort }}
   vars:
-    verify_monitoring_allowed_mail_keys: >-
+    verify_monitoring_expected_mail_keys:
+      - SPEEDTEST_MAIL_HOST
+      - SPEEDTEST_MAIL_PORT
+      - SPEEDTEST_MAIL_USERNAME
+      - SPEEDTEST_MAIL_ENCRYPTION
+      - SPEEDTEST_MAIL_FROM_ADDRESS
+    verify_monitoring_missing_mail_keys: >-
+      {{ verify_monitoring_expected_mail_keys
+         | reject('in', verify_monitoring_env_map.keys() | list) | list }}
+    verify_monitoring_unexpected_mail_keys: >-
       {{ verify_monitoring_env_map.keys() | select('match', '^SPEEDTEST_MAIL_')
-         | reject('search', '(?i)pass') | list }}
+         | reject('in', verify_monitoring_expected_mail_keys) | list }}
     verify_monitoring_unexpected_env_keys: >-
       {{ verify_monitoring_env_map.keys()
          | reject('in', verify_monitoring_fixed_env_keys)
-         | reject('in', verify_monitoring_allowed_mail_keys) | list }}
+         | reject('in', verify_monitoring_expected_mail_keys) | list }}
     verify_monitoring_secret_named_env_keys: >-
       {{ verify_monitoring_env_map.keys()
          | select('search', '(?i)(password|passwd|passphrase|secret|token|credential|'
@@ -167,6 +179,28 @@
   failed_when: false
   no_log: true
 
+- name: Resolve the declared group gid of each monitoring secret file and index the file stats
+  ansible.builtin.set_fact:
+    verify_monitoring_secret_declared_gids: >-
+      {%- set out = {} -%}
+      {%- for secret in verify_monitoring_example_secret_files -%}
+      {%- set declared = (secret.group | default('root')) | string | trim -%}
+      {%- if declared in ['root', '0'] -%}
+      {%- set _ = out.update({secret.name: 0}) -%}
+      {%- elif declared is match('^[0-9]+$') -%}
+      {%- set _ = out.update({secret.name: declared | int}) -%}
+      {%- else -%}
+      {%- set _ = out.update({secret.name: declared}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ out }}
+    verify_monitoring_secret_file_stats_by_name: >-
+      {%- set out = {} -%}
+      {%- for entry in verify_monitoring_secret_file_stats.results -%}
+      {%- set _ = out.update({entry.item.name: entry.stat}) -%}
+      {%- endfor -%}
+      {{ out }}
+
 - name: The declared monitoring secret files exist root-owned under the root-owned 0700 secrets folder
   ansible.builtin.assert:
     that:
@@ -189,20 +223,22 @@
       {{ verify_monitoring_secret_stats.stat | default({}) }} and secret file stats
       {{ verify_monitoring_secret_file_stats.results | map(attribute='stat') | list }}
 
-- name: The declared monitoring secret files hold their declared content and mode
+- name: The declared monitoring secret files hold their declared content, group and mode
   ansible.builtin.assert:
     that:
       - item.0.stat.exists
       - item.0.stat.isreg
       - item.0.stat.uid == 0
+      - item.0.stat.gid == (verify_monitoring_secret_declared_gids | default({})).get(item.2.name)
       - item.0.stat.mode == (item.2.mode | string)
       - item.1.content is defined
       - (item.1.content | default('')) | b64decode == item.2.content
     fail_msg: >-
       every secret in compose_stacks_secret_files.monitoring must be rendered under the deployed monitoring
-      secrets/ folder as a root-owned regular file with the mode its inventory entry declares and its declared
-      content (PRD #12: secrets passed as files are files, not .env variables); {{ item.2.name }} has stat
-      {{ item.0.stat | default({}) }} (expected mode {{ item.2.mode }}) and
+      secrets/ folder as a root-owned regular file with the group and mode its inventory entry declares and
+      its declared content (PRD #12: secrets passed as files are files, not .env variables); {{ item.2.name }}
+      has stat {{ item.0.stat | default({}) }} (expected gid
+      {{ (verify_monitoring_secret_declared_gids | default({})).get(item.2.name) }}, mode {{ item.2.mode }}) and
       {{ (item.1.content | default('')) | b64decode | length }} bytes (expected
       {{ item.2.content | length }})
   loop: >-
@@ -210,6 +246,33 @@
        | zip(verify_monitoring_secret_slurps.results, verify_monitoring_example_secret_files) | list }}
   loop_control:
     label: "{{ item.2.name }}"
+
+- name: The monitoring Telegraf token file has group TELEGRAF_GID and the InfluxDB password its declared group
+  ansible.builtin.assert:
+    that:
+      - "'telegraf_influxdb_token' in verify_monitoring_secret_file_stats_by_name"
+      - >-
+        verify_monitoring_secret_file_stats_by_name['telegraf_influxdb_token'].gid
+        == (verify_monitoring_env_map.TELEGRAF_GID | default('-1') | int)
+      - (verify_monitoring_env_map.TELEGRAF_GID | default('') | int) == 65530
+      - "'influxdb_password' in verify_monitoring_secret_file_stats_by_name"
+      - >-
+        verify_monitoring_secret_file_stats_by_name['influxdb_password'].gid
+        == verify_monitoring_secret_declared_gids.get('influxdb_password', -1)
+      - >-
+        verify_monitoring_secret_declared_gids.get('influxdb_password', -1)
+        == (verify_users_service_gid | int)
+      - verify_monitoring_secret_declared_gids.get('influxdb_password', -1) != 0
+    fail_msg: >-
+      the monitoring secret files must carry the group their compose_stacks_secret_files.monitoring entry
+      declares: telegraf_influxdb_token must be group TELEGRAF_GID
+      ({{ verify_monitoring_env_map.TELEGRAF_GID | default('<missing>') }}, 65530 in the example inventory) and
+      influxdb_password the declared group
+      {{ verify_monitoring_secret_declared_gids.get('influxdb_password', '<missing>') }} (the service account's
+      gid {{ verify_users_service_gid }}); found telegraf_influxdb_token gid
+      {{ verify_monitoring_secret_file_stats_by_name.get('telegraf_influxdb_token', {}).get('gid', '<missing>') }},
+      influxdb_password gid
+      {{ verify_monitoring_secret_file_stats_by_name.get('influxdb_password', {}).get('gid', '<missing>') }}
 
 - name: The monitoring secret files cover the password, token and app-key secrets the PRD names
   ansible.builtin.assert:

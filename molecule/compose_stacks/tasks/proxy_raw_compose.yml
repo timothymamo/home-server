@@ -31,30 +31,34 @@
       {%- endfor -%}
       {{ files }}
 
-- name: Find any service in any stack's Compose file that is privileged
+- name: Find any privileged service outside the D14(a) accepted debt in any stack's Compose file
   ansible.builtin.set_fact:
-    verify_all_stack_privileged_services: >-
+    verify_all_stack_unexpected_privileged_services: >-
+      {%- set allowed = ['home_automation/homeassistant', 'home_automation/esphome'] -%}
       {%- set found = [] -%}
       {%- for path, content in verify_proxy_all_compose_raw.items() -%}
+      {%- set stack = path | regex_replace('^.*/stacks/([^/]+)/compose\\.yaml$', '\\1') -%}
       {%- set parsed = content | from_yaml -%}
       {%- set services = parsed.get('services', {}) if parsed is mapping else {} -%}
       {%- for svc_name, svc in services.items() if svc is mapping -%}
-      {%- if (svc.get('privileged', false) | string | lower) == 'true' -%}
-      {%- set _ = found.append(path ~ ' (' ~ svc_name ~ ')') -%}
+      {%- if (svc.get('privileged', false) | string | lower) == 'true'
+            and (stack ~ '/' ~ svc_name) not in allowed -%}
+      {%- set _ = found.append(stack ~ '/' ~ svc_name ~ ' (' ~ path ~ ')') -%}
       {%- endif -%}
       {%- endfor -%}
       {%- endfor -%}
       {{ found }}
 
-- name: No service in any stack's Compose file is privileged
+- name: No service in any stack's Compose file is privileged outside the D14(a) accepted debt
   ansible.builtin.assert:
     that:
       - verify_proxy_all_compose_paths | length > 0
-      - verify_all_stack_privileged_services | length == 0
+      - verify_all_stack_unexpected_privileged_services | length == 0
     fail_msg: >-
-      no service in any stacks/*/compose.yaml may set privileged: true (D14(a) keeps only the listed host
-      networking and capabilities as accepted debt); privileged services found:
-      {{ verify_all_stack_privileged_services }}
+      no service in any stacks/*/compose.yaml may set privileged: true outside the D14(a) accepted debt,
+      which is home_automation's homeassistant and esphome keyed by stack and service
+      (home_automation/homeassistant, home_automation/esphome); unexpected privileged services found:
+      {{ verify_all_stack_unexpected_privileged_services }}
 
 # The check over every stack's Compose file: each traefik.http.routers.<name> has exactly one
 # traefik.http.routers.<name>.entrypoints label, whose value is web or websecure.

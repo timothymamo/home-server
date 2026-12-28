@@ -256,7 +256,7 @@
       {{ [] }}
       {%- endif -%}
 
-- name: The resolved home_automation esphome entrypoint unescapes its guard script and passes its arguments
+- name: The resolved home_automation esphome entrypoint keeps its escaped guard script and passes its arguments
   ansible.builtin.assert:
     that:
       - verify_home_automation_config_esphome_entrypoint | length == 4
@@ -268,15 +268,15 @@
         verify_home_automation_config_esphome_entrypoint_script
         is search('\\[ -s /run/secrets/esphome_password \\]')
       - >-
-        'PASSWORD="$(cat /run/secrets/esphome_password)"'
+        'PASSWORD="$$(cat /run/secrets/esphome_password)"'
         in verify_home_automation_config_esphome_entrypoint_script
       - >-
-        'exec /entrypoint.sh "$@"'
+        'exec /entrypoint.sh "$$@"'
         in verify_home_automation_config_esphome_entrypoint_script
     fail_msg: >-
       the resolved home_automation esphome entrypoint must keep the fail-closed
       /run/secrets/esphome_password guard and the default command dashboard /config after Compose
-      interpolation, with $$ unescaped to $ so the shell reads the secret file and forwards its arguments;
+      config re-escapes its output, so the shell still reads the secret file and forwards its arguments;
       found entrypoint {{ verify_home_automation_config_esphome_entrypoint }} and command
       {{ verify_home_automation_config_esphome_command }}
   vars:

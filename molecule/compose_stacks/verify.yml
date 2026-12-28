@@ -687,7 +687,7 @@
           {%- for stack in env_group.keys() -%}
           {%- for key in env_group[stack].keys()
                 | select('search', '(?i)(password|passwd|passphrase|secret|token|credential|'
-                  ~ 'private_key|api_key|apikey|(^|[_.-])pass([_.-]|$))') | list -%}
+                  ~ 'private_key|api_key|apikey|hash|(^|[_.-])pass([_.-]|$)|(^|_)key($|_))') | list -%}
           {%- set _ = values.append((env_group[stack][key] | default('')) | string) -%}
           {%- endfor -%}
           {%- endfor -%}
@@ -875,7 +875,7 @@
     verify_proxy_secret_named_env_keys: >-
       {{ verify_proxy_env_map.keys()
          | select('search', '(?i)(password|passwd|passphrase|secret|token|credential|'
-           ~ 'private_key|api_key|apikey|(^|[_.-])pass([_.-]|$))') | list }}
+           ~ 'private_key|api_key|apikey|hash|(^|[_.-])pass([_.-]|$)|(^|_)key($|_))') | list }}
   tasks:
     - name: Load the example inventory's host values
       ansible.builtin.include_vars:

@@ -126,9 +126,9 @@
   ansible.builtin.set_fact:
     verify_all_stack_secret_reference_violations: >-
       {%- set bad = [] -%}
-      {%- set var_pattern = '\$\{([A-Za-z_][A-Za-z0-9_]*)\}' -%}
+      {%- set var_pattern = '\$\{([A-Za-z_][A-Za-z0-9_]*)(?:[:?!+=-][^}]*)?\}|\$([A-Za-z_][A-Za-z0-9_]*)' -%}
       {%- set secret_name_pattern = '(?i)(password|passwd|passphrase|secret|token|credential|'
-            ~ 'private_key|api_key|apikey|(^|[_.-])pass([_.-]|$))' -%}
+            ~ 'private_key|api_key|apikey|hash|(^|[_.-])pass([_.-]|$)|(^|_)key($|_))' -%}
       {%- for path, content in verify_proxy_all_compose_raw.items() -%}
       {%- set parsed = content | from_yaml -%}
       {%- set services = parsed.get('services', {}) if parsed is mapping else {} -%}
@@ -136,7 +136,8 @@
       {%- set command = svc.get('command', []) -%}
       {%- set command_items = command if (command is sequence and command is not string) else [command] -%}
       {%- for item in command_items if item is not none -%}
-      {%- for var_name in (item | string) | regex_findall(var_pattern) -%}
+      {%- for var_match in (item | string) | regex_findall(var_pattern) -%}
+      {%- set var_name = var_match[0] if var_match[0] else var_match[1] -%}
       {%- if var_name is search(secret_name_pattern) -%}
       {%- set _ = bad.append(path ~ ' (' ~ svc_name ~ ') command references ${' ~ var_name ~ '}') -%}
       {%- endif -%}
@@ -156,7 +157,8 @@
       {%- endfor -%}
       {%- endif -%}
       {%- for value in label_values -%}
-      {%- for var_name in value | regex_findall(var_pattern) -%}
+      {%- for var_match in value | regex_findall(var_pattern) -%}
+      {%- set var_name = var_match[0] if var_match[0] else var_match[1] -%}
       {%- if var_name is search(secret_name_pattern) -%}
       {%- set _ = bad.append(path ~ ' (' ~ svc_name ~ ') label value references ${' ~ var_name ~ '}') -%}
       {%- endif -%}
@@ -173,9 +175,9 @@
       - verify_all_stack_secret_reference_violations | length == 0
     fail_msg: >-
       no stacks/*/compose.yaml command: item or label value may reference a variable whose name matches
-      PASSWORD, PASSWD, PASSPHRASE, SECRET, TOKEN, CREDENTIAL, PRIVATE_KEY, API_KEY, APIKEY or PASS as a whole
-      component (a secret belongs in a secret file, not in the command line or a label docker inspect shows);
-      found {{ verify_all_stack_secret_reference_violations }}
+      PASSWORD, PASSWD, PASSPHRASE, SECRET, TOKEN, CREDENTIAL, PRIVATE_KEY, API_KEY, APIKEY, HASH or KEY as a
+      whole _ component, or PASS as a whole component (a secret belongs in a secret file, not in the command
+      line or a label docker inspect shows); found {{ verify_all_stack_secret_reference_violations }}
 
 - name: Read and parse the proxy stack's raw compose.yaml
   ansible.builtin.set_fact:

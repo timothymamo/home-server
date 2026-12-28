@@ -11,8 +11,9 @@
     msg: "compose_stacks: creating the shared networks {{ compose_stacks_missing_networks }}"
   when: compose_stacks_missing_networks | length > 0
 
-# The docker CLI, not community.docker.docker_network (networks.yml says why). no_log: a pinned subnet,
-# compose_stacks_media_net_subnet, is real data, and the command line would show it.
+# The docker CLI, not community.docker.docker_network (networks.yml says why). no_log: a pinned subnet
+# (compose_stacks_media_net_subnet, compose_stacks_proxy_net_subnet) is real data, and the command line would
+# show it.
 - name: Create the shared networks that do not exist
   ansible.builtin.command:
     argv: >-

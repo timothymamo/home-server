@@ -14,7 +14,7 @@ never reaches the host without a PR: Renovate's Compose manager finds `stacks/*/
 
 | Stack | Services (from the old Compose file) | Networks |
 |---|---|---|
-| `proxy` | `web` (Traefik), `authelia`, `fail2ban`, `fail2ban-ui`, `wg-easy` | `proxy-net`; Traefik also joins `media-net` and `monitoring-net`; `wg` is the stack's own |
+| `proxy` | `web` (Traefik), `authelia`, `fail2ban`, `fail2ban-ui`, `wg-easy` | `proxy-net`; Traefik also joins `media-net` and `monitoring-net`; the stack's own: `wg` (wg-easy's, with its subnets), `wg-net` (wg-easy's UI, only wg-easy and Traefik), `docker-api` (`internal: true`, only the socket proxy and Traefik) and `fail2ban-ui` (fail2ban-ui's alone); `fail2ban` on the host network |
 | `monitoring` | `influxdb`, `telegraf`, `grafana`, `speedtest-tracker` | `monitoring-net`, `proxy-net` (speedtest-tracker) |
 | `media` | `gluetun`, `transmission`, `sabnzbd`, `sonarr`, `sonarr-4k`, `radarr`, `radarr-4k`, `lidarr`, `chaptarr`, `prowlarr`, `flaresolverr`, `bazarr`, `plex`, `tautulli`, `audiobookshelf`, `notifiarr` | `media-net`, `monitoring-net` (tautulli) |
 | `home_automation` | `homeassistant`, `esphome` | host network |
@@ -22,9 +22,16 @@ never reaches the host without a PR: Renovate's Compose manager finds `stacks/*/
 Rules that follow from splitting one Compose file into four projects:
 
 - **Shared networks are external.** `proxy-net`, `media-net` and `monitoring-net` are created by the
-  `compose_stacks` role (with `media-net`'s pinned subnet, which SABnzbd's trusted-proxy setting relies on),
-  and every stack declares the ones it joins as `external: true`. No stack owns a network another stack
-  uses, so taking a stack down never breaks another.
+  `compose_stacks` role (with `media-net`'s pinned subnet, which SABnzbd's trusted-proxy setting relies on,
+  and `proxy-net`'s, `compose_stacks_proxy_net_subnet`, which holds Traefik's fixed address), and every stack
+  declares the ones it joins as `external: true`. No stack owns a network another stack uses, so taking a
+  stack down never breaks another.
+- **Traefik's address is fixed** (#81). The proxy stack gives Traefik `TRAEFIK_PROXY_NET_ADDRESS` on
+  `proxy-net` and the highest `gw_priority` of its networks, so its default route is always `proxy-net`.
+  Traefik reaches the host-network services (Home Assistant, ESPHome, Plex) through the host gateway, and
+  they see that address as Traefik's: it is the one address Home Assistant's `http.trusted_proxies` lists.
+  The address is one near the top of the subnet, which Docker's sequential allocation of the other
+  containers' addresses reaches last.
 - **No `depends_on` across stacks.** Compose cannot express it. Home Assistant's dependencies on InfluxDB,
   Grafana and Transmission, and every service's dependency on Traefik, become the deployment order in
   `compose_stacks_enabled` (proxy, monitoring, media, home automation) plus the services' own retries.
@@ -87,7 +94,7 @@ here in the same PR. Device paths under `devices:` are variables in the same way
 | `HOME_SERVER_STATE_DIR` | `/var/lib/home-server` | monitoring: `telegraf` | read-only | The age of the last good full ansible-pull run (#28), from the stamp `last-full-success` inside it. The folder, not the file: the pull role replaces the stamp with `mv -f`, and a single-file bind mount keeps the old inode. The pull role makes the folder `0755` and the stamps `0644`; the checkout inside is root's, `0700`, so Telegraf's uid reads the stamps alone |
 | `HOST_MACHINE_ID` | `/etc/machine-id` | media: `notifiarr` | read-only (read-write today) | Notifiarr's stable client ID |
 | `TUN_DEVICE` | `/dev/net/tun` | media: `gluetun` (device) | device | The VPN tunnel |
-| `PLEX_TRANSCODE_DIR` | `/var/cache/home-server/plex-transcode` | media: `plex` | **read-write**, the one writable exception. `compose_stacks` creates it (parent `/var/cache/home-server` root, `0755`) owned by the media stack's `PUID`:`PGID`, mode `0700`, and fails if the path is a symlink; never under a sticky world-writable folder (`/tmp`, `/var/tmp`), where another local user could create it first. A `tmpfs` mount with no host path is the alternative #13 may choose | Scratch space for transcoding (`/tmp/transcoding` today); not appdata, not backed up |
+| `PLEX_TRANSCODE_DIR` | `/var/cache/home-server/plex-transcode` | media: `plex` | **read-write**, the one writable exception. `compose_stacks` creates it (parent `/var/cache/home-server` root, `0755`) owned by the media stack's `PUID`:`PGID`, mode `0700`, and fails if the path is a symlink; never under a sticky world-writable folder (`/tmp`, `/var/tmp`), where another local user could create it first. #13 keeps this folder rather than a `tmpfs` mount: the role creates it whenever an enabled stack sets `PLEX_TRANSCODE_DIR`, so the role names no stack | Scratch space for transcoding (`/tmp/transcoding` today); not appdata, not backed up |
 | `HOST_DBUS_DIR` | `/run/dbus` | home_automation: `homeassistant` | read-only | Bluetooth, as today |
 | `HA_SERIAL_DEVICE` | `/dev/serial/by-id/usb-EXAMPLE-if00` (the real stick's `by-id` name is a value of the inventory) | home_automation: `homeassistant` (device) | device | The Zigbee stick, a USB ACM serial device (group `dialout`). The old file names `/dev/ttyACM0`, which another USB serial device can take after a reboot; the `by-id` link always names this stick |
 
@@ -142,14 +149,15 @@ plan now mounts so the backup holds it (a gap found with the
 
 `flaresolverr` and `telegraf` have no config data. `${APPDATA}` is `/srv/appdata` on the host.
 
-Deployment: the role checks every variable (with `compose_stacks_deploy` on, the shared networks and
-`compose_stacks_media_net_subnet` included, each pinned subnet a strict IPv4 CIDR naming its network's own
+Deployment: the role checks every variable (with `compose_stacks_deploy` on, the shared networks,
+`compose_stacks_media_net_subnet` and `compose_stacks_proxy_net_subnet` included, each pinned subnet a strict IPv4 CIDR naming its network's own
 address; each `.env` value on one line, no CR, LF, NUL, vertical tab, form feed, U+001C to U+001E, NEL, U+2028
 or U+2029; each
 secret file owned by root, its group root, the service account's or one of its stack's
 `compose_stacks_secret_file_groups` (never `0`, the appdata group's, the docker group's or any gid a group of the
-host holds); `TELEGRAF_UID` and `TELEGRAF_GID` set together, and set by an enabled stack whose Compose file
-reads them, each a decimal number from 1 to 65533 that no account or group of the host holds; `DOCKER_SOCKET`, when set, exactly
+host holds), its content neither empty nor only whitespace; `TELEGRAF_UID` and `TELEGRAF_GID` set together, and
+set by an enabled stack whose Compose file reads them, each a decimal number from 1 to 65533 that no account or
+group of the host holds; `DOCKER_SOCKET`, when set, exactly
 `/var/run/docker.sock`; no enabled stack's source folder holding a `secrets` entry), that `PLEX_TRANSCODE_DIR`
 and its parent are no symlink, that `compose_stacks_cache_dir`, when it exists, is owned by root and not
 world-writable, and that neither `compose_stacks_dir` nor an enabled stack's folder in it is a symlink (each

@@ -1,0 +1,282 @@
+---
+# The deployed media stack's folder, .env and secret files (PRD #13 Variables and secrets): the role copies
+# stacks/media to /opt/home-server/stacks/media and renders its .env from the example inventory's
+# compose_stacks_env.media plus the keys the role adds for every stack (PUID, PGID, APPDATA and DOCKER_GID),
+# root-owned 0600. The PRD lists exactly TZ, APPDATA, MEDIA_ROOT, HOME_DOMAIN, PUID, PGID, HOST_MACHINE_ID,
+# PLEX_TRANSCODE_DIR, TUN_DEVICE, VPN_SERVER_COUNTRIES, VPN_SERVER_CITIES and TRANSMISSION_USERNAME; the four
+# secrets are secret files under secrets/ (gluetun's WireGuard private key, Transmission's password and
+# Notifiarr's API key and UI password), never .env keys. Secret files are rendered root-owned: 0600 for gluetun
+# (it runs as root) and 0640 root:<PGID> for linuxserver's Transmission; Notifiarr's two are either 0600 root
+# or 0640 with the service group.
+- name: Stat the deployed media stack's folder and .env
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ verify_media_deploy_dir }}"
+    - "{{ verify_media_deploy_dir }}/.env"
+  register: verify_media_env_stats
+  loop_control:
+    label: "{{ item }}"
+
+- name: The deployed media stack folder exists and its .env is root-owned 0600
+  ansible.builtin.assert:
+    that:
+      - verify_media_env_stats.results[0].stat.exists
+      - verify_media_env_stats.results[0].stat.isdir
+      - verify_media_env_stats.results[1].stat.exists
+      - verify_media_env_stats.results[1].stat.isreg
+      - verify_media_env_stats.results[1].stat.uid == 0
+      - verify_media_env_stats.results[1].stat.mode == '0600'
+    fail_msg: >-
+      the compose_stacks role must copy the media stack to {{ verify_media_deploy_dir }} and render its .env
+      as a root-owned file with mode 0600; found {{ verify_media_env_stats.results[1].stat | default({}) }}
+
+- name: Read the deployed media stack's .env
+  ansible.builtin.slurp:
+    src: "{{ verify_media_deploy_dir }}/.env"
+  register: verify_media_env_slurp
+  no_log: true
+
+- name: Decode the media .env into lines and a key/value mapping
+  ansible.builtin.set_fact:
+    verify_media_env_content: "{{ verify_media_env_slurp.content | b64decode }}"
+    verify_media_env_lines: "{{ (verify_media_env_slurp.content | b64decode).splitlines() }}"
+  no_log: true
+
+- name: Map the media .env values by key (unquoting single-quoted values)
+  ansible.builtin.set_fact:
+    verify_media_env_map: >-
+      {%- set mapping = {} -%}
+      {%- for line in verify_media_env_lines -%}
+      {%- if '=' in line and not line.startswith('#') -%}
+      {%- set key = line.split('=', 1)[0] -%}
+      {%- set raw = line.split('=', 1)[1] -%}
+      {%- if raw.startswith("'") and raw.endswith("'") and raw | length >= 2 -%}
+      {%- set value = raw[1:-1] -%}
+      {%- else -%}
+      {%- set value = raw -%}
+      {%- endif -%}
+      {%- set _ = mapping.update({key: value}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ mapping }}
+  no_log: true
+
+- name: The media .env holds exactly the PRD 13 variables and the role's keys, with no secret-file keys
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_media_fixed_env_keys
+        | reject('in', verify_media_env_map.keys() | list) | list | length == 0
+      - verify_media_unexpected_env_keys | length == 0
+      - >-
+        verify_media_absent_env_keys
+        | select('in', verify_media_env_map.keys() | list) | list | length == 0
+    fail_msg: >-
+      the media .env must hold exactly TZ, APPDATA, PUID, PGID, DOCKER_GID, MEDIA_ROOT, HOME_DOMAIN,
+      HOST_MACHINE_ID, PLEX_TRANSCODE_DIR, TUN_DEVICE, VPN_SERVER_COUNTRIES, VPN_SERVER_CITIES and
+      TRANSMISSION_USERNAME (PRD #13; VPN_WIREGUARD_PRIVATE_KEY, TRANSMISSION_PASSWORD, NOTIFIARR_API_KEY and
+      NOTIFIARR_UI_PASSWORD are passed as secret files and must not be .env keys); missing
+      {{ verify_media_fixed_env_keys | reject('in', verify_media_env_map.keys() | list) | list }},
+      unexpected {{ verify_media_unexpected_env_keys }}, present secret-file keys
+      {{ verify_media_absent_env_keys | select('in', verify_media_env_map.keys() | list) | list }}, present keys
+      {{ verify_media_env_map.keys() | list | sort }}
+
+- name: The media .env has a non-empty value for every variable
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_media_env_map | dict2items | selectattr('value', 'equalto', '') | list | length == 0
+    fail_msg: >-
+      the media .env must set a value for every variable; empty values:
+      {{ verify_media_env_map | dict2items | selectattr('value', 'equalto', '')
+         | map(attribute='key') | list }}
+
+- name: The media .env APPDATA, PUID, PGID and DOCKER_GID are the role's service and appdata values
+  ansible.builtin.assert:
+    that:
+      - verify_media_env_map.APPDATA == verify_media_appdata
+      - verify_media_env_map.PUID == verify_users_service_uid | string
+      - verify_media_env_map.PGID == verify_users_service_gid | string
+      - verify_media_env_map.DOCKER_GID is defined
+      - verify_media_env_map.DOCKER_GID is match('^[0-9]+$')
+      - (verify_media_env_map.DOCKER_GID | int) > 0
+    fail_msg: >-
+      the media .env must carry the role-added APPDATA={{ verify_media_appdata }},
+      PUID={{ verify_users_service_uid }}, PGID={{ verify_users_service_gid }} and a numeric DOCKER_GID above 0;
+      found APPDATA={{ verify_media_env_map.APPDATA | default('<missing>') }},
+      PUID={{ verify_media_env_map.PUID | default('<missing>') }},
+      PGID={{ verify_media_env_map.PGID | default('<missing>') }},
+      DOCKER_GID={{ verify_media_env_map.DOCKER_GID | default('<missing>') }}
+
+- name: The media .env holds the example inventory's values and the default PLEX_TRANSCODE_DIR
+  ansible.builtin.assert:
+    that:
+      - verify_media_env_map.TZ == verify_media_expected_tz
+      - verify_media_env_map.HOME_DOMAIN == verify_media_example_env.get('HOME_DOMAIN', '')
+      - verify_media_env_map.HOME_DOMAIN | length > 0
+      - verify_media_env_map.MEDIA_ROOT == verify_media_example_env.get('MEDIA_ROOT', '')
+      - verify_media_env_map.MEDIA_ROOT | length > 0
+      - verify_media_env_map.HOST_MACHINE_ID == verify_media_example_env.get('HOST_MACHINE_ID', '')
+      - verify_media_env_map.TUN_DEVICE == verify_media_example_env.get('TUN_DEVICE', '')
+      - >-
+        verify_media_env_map.VPN_SERVER_COUNTRIES
+        == verify_media_example_env.get('VPN_SERVER_COUNTRIES', '')
+      - verify_media_env_map.VPN_SERVER_COUNTRIES | length > 0
+      - >-
+        verify_media_env_map.VPN_SERVER_CITIES
+        == verify_media_example_env.get('VPN_SERVER_CITIES', '')
+      - verify_media_env_map.TRANSMISSION_USERNAME
+        == verify_media_example_env.get('TRANSMISSION_USERNAME', '')
+      - verify_media_env_map.TRANSMISSION_USERNAME | length > 0
+      - verify_media_env_map.PLEX_TRANSCODE_DIR == '/var/cache/home-server/plex-transcode'
+    fail_msg: >-
+      the media .env must hold the example inventory's TZ ({{ verify_media_expected_tz }}), HOME_DOMAIN,
+      MEDIA_ROOT, HOST_MACHINE_ID, TUN_DEVICE, VPN_SERVER_COUNTRIES, VPN_SERVER_CITIES,
+      TRANSMISSION_USERNAME and PLEX_TRANSCODE_DIR defaulting to
+      /var/cache/home-server/plex-transcode; found TZ={{ verify_media_env_map.TZ | default('<missing>') }},
+      HOME_DOMAIN={{ verify_media_env_map.HOME_DOMAIN | default('<missing>') }},
+      MEDIA_ROOT={{ verify_media_env_map.MEDIA_ROOT | default('<missing>') }},
+      HOST_MACHINE_ID={{ verify_media_env_map.HOST_MACHINE_ID | default('<missing>') }},
+      TUN_DEVICE={{ verify_media_env_map.TUN_DEVICE | default('<missing>') }},
+      VPN_SERVER_COUNTRIES={{ verify_media_env_map.VPN_SERVER_COUNTRIES | default('<missing>') }},
+      VPN_SERVER_CITIES={{ verify_media_env_map.VPN_SERVER_CITIES | default('<missing>') }},
+      TRANSMISSION_USERNAME matches the example inventory:
+      {{ verify_media_env_map.TRANSMISSION_USERNAME == verify_media_example_env.get('TRANSMISSION_USERNAME', '') }},
+      PLEX_TRANSCODE_DIR={{ verify_media_env_map.PLEX_TRANSCODE_DIR | default('<missing>') }}
+
+- name: The media stack declares the WireGuard, Transmission and Notifiarr secrets as files
+  ansible.builtin.assert:
+    that:
+      - verify_media_wireguard_secrets | length == 1
+      - verify_media_transmission_secrets | length == 1
+      - verify_media_notifiarr_api_key_secrets | length == 1
+      - verify_media_notifiarr_ui_password_secrets | length == 1
+    fail_msg: >-
+      compose_stacks_secret_files.media must declare one secret file for gluetun's WireGuard private key
+      (WIREGUARD_PRIVATE_KEY_SECRETFILE), one for Transmission's password (linuxserver FILE__PASS), one named
+      notifiarr_api_key for Notifiarr's DN_API_KEY and one named notifiarr_ui_password for its
+      DN_UI_PASSWORD, never as .env variables; found secret files
+      {{ verify_media_example_secret_files | map(attribute='name') | list }}
+
+- name: The WireGuard secret file is 0600 root and the Transmission secret file is 0640 root:PGID
+  ansible.builtin.assert:
+    that:
+      - verify_media_wireguard_secret.get('mode', '') | string == '0600'
+      - >-
+        verify_media_wireguard_secret.get('group', '') | string in ['root', '0']
+      - verify_media_transmission_secret.get('mode', '') | string == '0640'
+      - >-
+        verify_media_transmission_secret.get('group', '') | string
+        in [verify_users_service_name, verify_users_service_gid | string]
+    fail_msg: >-
+      gluetun runs as root so its WireGuard private-key secret file must be mode 0600 with group root;
+      linuxserver's Transmission runs as the service account so its password secret file must be mode 0640
+      with the service account's group ({{ verify_users_service_name }} or {{ verify_users_service_gid }});
+      wireguard name {{ verify_media_wireguard_secret.get('name', '<missing>') }} mode
+      {{ verify_media_wireguard_secret.get('mode', '<missing>') }} group
+      {{ verify_media_wireguard_secret.get('group', '<missing>') }}, transmission name
+      {{ verify_media_transmission_secret.get('name', '<missing>') }} mode
+      {{ verify_media_transmission_secret.get('mode', '<missing>') }} group
+      {{ verify_media_transmission_secret.get('group', '<missing>') }}
+
+- name: The Notifiarr secret files are each 0600 root or 0640 with the service group
+  ansible.builtin.assert:
+    that:
+      - >-
+        ((item.get('mode', '') | string == '0600'
+          and item.get('group', '') | string in ['root', '0'])
+         or (item.get('mode', '') | string == '0640'
+             and item.get('group', '') | string
+                 in [verify_users_service_name, verify_users_service_gid | string]))
+    fail_msg: >-
+      each Notifiarr secret file must be either mode 0600 with group root or mode 0640 with the service
+      account's group ({{ verify_users_service_name }} or {{ verify_users_service_gid }});
+      {{ item.get('name', '<missing>') }} has mode {{ item.get('mode', '<missing>') }} and group
+      {{ item.get('group', '<missing>') }}
+  loop:
+    - "{{ verify_media_notifiarr_api_key_secret }}"
+    - "{{ verify_media_notifiarr_ui_password_secret }}"
+  loop_control:
+    label: "{{ item.get('name', '<missing>') }}"
+
+- name: Stat the media stack's secrets folder
+  ansible.builtin.stat:
+    path: "{{ verify_media_deploy_dir }}/secrets"
+  register: verify_media_secrets_dir_stat
+
+- name: The media stack's secrets folder is root-owned with mode 0700
+  ansible.builtin.assert:
+    that:
+      - verify_media_secrets_dir_stat.stat.exists
+      - verify_media_secrets_dir_stat.stat.isdir
+      - verify_media_secrets_dir_stat.stat.uid == 0
+      - verify_media_secrets_dir_stat.stat.gid == 0
+      - verify_media_secrets_dir_stat.stat.mode == '0700'
+    fail_msg: >-
+      the compose_stacks role must create the media stack's secrets folder as root:root 0700; found
+      {{ verify_media_secrets_dir_stat.stat | default({}) }}
+
+- name: Stat the declared media secret files under secrets/
+  ansible.builtin.stat:
+    path: "{{ verify_media_deploy_dir }}/secrets/{{ item.name }}"
+  loop: "{{ verify_media_example_secret_files }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: verify_media_secret_file_stats
+
+- name: Read the declared media secret files under secrets/
+  ansible.builtin.slurp:
+    src: "{{ verify_media_deploy_dir }}/secrets/{{ item.name }}"
+  loop: "{{ verify_media_example_secret_files }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: verify_media_secret_file_slurps
+  failed_when: false
+  no_log: true
+
+- name: The declared media secret files exist root-owned with their declared mode and content
+  ansible.builtin.assert:
+    that:
+      - item.0.stat.exists
+      - item.0.stat.isreg
+      - item.0.stat.uid == 0
+      - item.0.stat.mode == (item.2.mode | string)
+      - >-
+        item.0.stat.gid == (0 if (item.2.group | string) in ['root', '0']
+        else verify_users_service_gid | int)
+      - item.1.content is defined
+      - (item.1.content | default('')) | b64decode == item.2.content
+    fail_msg: >-
+      every secret in compose_stacks_secret_files.media must be rendered under the media stack's secrets/
+      folder as a root-owned regular file with the mode and group its inventory entry declares and its
+      declared content (PRD #13: secrets read from files are files, not .env variables); {{ item.2.name }} has
+      stat {{ item.0.stat | default({}) }} (expected mode {{ item.2.mode }} and group {{ item.2.group }}) and
+      {{ (item.1.content | default('')) | b64decode | length }} bytes (expected {{ item.2.content | length }})
+  loop: >-
+    {{ verify_media_secret_file_stats.results
+       | zip(verify_media_secret_file_slurps.results, verify_media_example_secret_files) | list }}
+  loop_control:
+    label: "{{ item.2.name }}"
+
+- name: The file-passed media secrets are absent from the media .env
+  ansible.builtin.assert:
+    that:
+      - item.key not in verify_media_env_map.keys()
+      - >-
+        (item.secret.content | default('') | string | length) == 0
+        or ((item.secret.content | default('') | string) not in verify_media_env_content)
+    fail_msg: >-
+      the media secrets passed as files must not be in the media .env: {{ item.key }} is a key in .env or its
+      value appears in .env
+  loop:
+    - key: VPN_WIREGUARD_PRIVATE_KEY
+      secret: "{{ verify_media_wireguard_secret }}"
+    - key: TRANSMISSION_PASSWORD
+      secret: "{{ verify_media_transmission_secret }}"
+    - key: NOTIFIARR_API_KEY
+      secret: "{{ verify_media_notifiarr_api_key_secret }}"
+    - key: NOTIFIARR_UI_PASSWORD
+      secret: "{{ verify_media_notifiarr_ui_password_secret }}"
+  loop_control:
+    label: "{{ item.key }}"

@@ -79,8 +79,10 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
   on (the default). The scenarios, and the example inventory's site scenario, set it off, so molecule never
   loads `community.docker`, which is not installed for the tests (the tools pin ansible-core alone); those tasks
   are proved by the maintainer's apply.
-- New real value for the secrets backend: `compose_stacks_media_net_subnet`, `media-net`'s pinned subnet
-  (`198.51.100.0/24` in `inventories/example/`), required with `compose_stacks_deploy` on. The stack PRDs
+- New real values for the secrets backend: `compose_stacks_media_net_subnet`, `media-net`'s pinned subnet
+  (`198.51.100.0/24` in `inventories/example/`), and `compose_stacks_proxy_net_subnet`, `proxy-net`'s pinned
+  subnet (`198.18.0.0/24`; #81, so Traefik's fixed address lies inside it), both required with
+  `compose_stacks_deploy` on. The stack PRDs
   (#11 to #14) add each stack's `compose_stacks_env` and `compose_stacks_secret_files`. The `docker` role adds
   none.
 - `community.docker` is installed by `bootstrap.sh` with the other collections of `requirements.yml`. The
@@ -93,7 +95,7 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
   `docker network create` (`ansible.builtin.command`), not `docker_network`, which needs Python's `requests`.
   The networks are read (`roles/compose_stacks/tasks/networks.yml`) after the variable and symlink checks,
   before anything changes; `deploy.yml` creates the missing ones once the files are written. A pinned network
-  (`media-net`) that already exists with another subnet, or a network `docker network inspect` found by its id
+  (`media-net` or `proxy-net`) that already exists with another subnet, or a network `docker network inspect` found by its id
   under another name, fails the run with a message naming the network but no subnet (the pinned one is real
   data; the read and create tasks are `no_log` for the same reason, and the checks loop over network names
   only, since `loop_control.label` does not keep a failed item's value out of the output): Docker cannot change a subnet in place, so the
@@ -119,11 +121,13 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
   `root:<service gid>` `0640`). The role takes only owner root (or `0`) and group root (or `0`) or the
   service account's group (`compose_stacks_service_gid`, or by name `compose_stacks_service_name`, which
   `playbooks/services.yml` passes from `users_service_name`): another group's members would read the secret.
+  It refuses a secret file whose content is empty or only whitespace (#13), naming the stack and the secret,
+  never the value: a service reading it would start with a blank login.
 - A `.env` value must be on one line: the role refuses one holding CR, LF, NUL, a vertical tab, a form feed,
   the file, group or record separator (U+001C to U+001E), NEL (U+0085) or the Unicode line and paragraph
   separators (U+2028, U+2029), which a reader may take for the
   end of a line; a value that needs quoting may not hold a single quote or a backslash.
-- A pinned subnet (`compose_stacks_media_net_subnet`, a `subnet` of `compose_stacks_networks`) is a strict IPv4
+- A pinned subnet (`compose_stacks_media_net_subnet`, `compose_stacks_proxy_net_subnet`, a `subnet` of `compose_stacks_networks`) is a strict IPv4
   CIDR: octets 0 to 255, prefix 0 to 32, and its network's own address with no host bit set (`198.51.100.1/24`
   is refused for `198.51.100.0/24`); the message never shows the value. The check uses Jinja alone
   (`ansible.utils` is not a dependency).
@@ -136,10 +140,12 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
   `docker_daemon_options` defaults to the `journald` driver with the `warn` level, as today: journald
   rotates the logs itself, so the role's "log rotation" is journald's own limits. Decided by the maintainer
   ([A14](../docs/design/decisions.md#answers-to-the-plans-open-points)): journald, not `json-file`.
-- The shared networks keep today's names and `media-net`'s pinned subnet, the one subnet SABnzbd's
-  trusted-proxy setting relies on. The other networks take Docker's automatic subnets, as today. In
-  `inventories/example/` that pinned subnet is `198.51.100.0/24`, a documentation range other than the home
-  network's `192.0.2.0/24` and the example WireGuard subnet's `203.0.113.0/24`, so the example values pass
-  #11's check that no `HOME_SUBNETS` CIDR overlaps a shared network or a stack's internal network (the check
-  skips the `wg` network, whose subnets are the WireGuard ones in `HOME_SUBNETS` by design); the real subnet
-  is the maintainer's.
+- The shared networks keep today's names. Two keep pinned subnets: `media-net`'s
+  (`compose_stacks_media_net_subnet`), the subnet SABnzbd's trusted-proxy setting relies on, and `proxy-net`'s
+  (`compose_stacks_proxy_net_subnet`, #81), so Traefik's fixed address lies inside it. `monitoring-net` and the
+  stacks' own networks take Docker's automatic subnets, as today. In `inventories/example/` `media-net`'s
+  pinned subnet is `198.51.100.0/24` and `proxy-net`'s `198.18.0.0/24`, both outside the home network's
+  `192.0.2.0/24` and the example WireGuard subnet's `203.0.113.0/24`, so the example values pass #11's check
+  that no `HOME_SUBNETS` CIDR overlaps a shared network or a stack's internal network (the check skips the `wg`
+  network, whose subnets are the WireGuard ones in `HOME_SUBNETS` by design); the real subnets are the
+  maintainer's.

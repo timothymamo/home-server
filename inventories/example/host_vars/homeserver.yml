@@ -115,15 +115,17 @@ backup_restore_ownership_exceptions:
 # docker (#10). None is real data: not encrypted. The versions, daemon.json and docker_users: [] (D15) keep the
 # role's defaults; docker_requires_mounts comes from mounts_shares in playbooks/services.yml.
 
-# compose_stacks (#10). Encrypted: compose_stacks_media_net_subnet, the home network's pinned media-net subnet
-# (real data); the example's is a documentation range other than the home network's (192.0.2.0/24) and the
-# example WireGuard subnet's (203.0.113.0/24). The stack PRDs (#11 to #14) add each stack's compose_stacks_env and
-# compose_stacks_secret_files, whose secrets and real data are encrypted. The role's ids come from the users
+# compose_stacks (#10). Encrypted: compose_stacks_media_net_subnet and compose_stacks_proxy_net_subnet, the
+# host's pinned media-net and proxy-net subnets (real data); the example's are documentation and benchmarking
+# ranges other than the home network's (192.0.2.0/24) and the example WireGuard subnet's (203.0.113.0/24), and
+# never in Docker's address pool (172.16.0.0/12). The stack PRDs (#11 to #14) add each stack's compose_stacks_env
+# and compose_stacks_secret_files, whose secrets and real data are encrypted. The role's ids come from the users
 # values above (playbooks/services.yml). compose_stacks_deploy is off here only because the site scenario's
 # container runs no Docker daemon (ADR 0013), as packages_uplink_interface above is set for its container: the
 # host keeps the role's default, on. The site scenario enables no stack; the compose_stacks scenario deploys the
-# proxy, monitoring and home_automation stacks with the values below.
+# proxy, media, monitoring and home_automation stacks with the values below.
 compose_stacks_media_net_subnet: 198.51.100.0/24
+compose_stacks_proxy_net_subnet: 198.18.0.0/24
 compose_stacks_enabled: []
 compose_stacks_deploy: false
 
@@ -131,7 +133,10 @@ compose_stacks_deploy: false
 # itself. Encrypted, as real data: DOMAIN (the DuckDNS domain), WG_UI_HOST and AUTHELIA_HOST (names under it),
 # ACME_EMAIL, and HOME_SUBNETS, WG_SUBNET_V4, WG_SUBNET_V6, WG_ADDRESS_V4 and WG_ADDRESS_V6 (the home network's
 # and the WireGuard addresses). The example's are documentation ranges: the home network 192.0.2.0/24 and the
-# WireGuard subnets 203.0.113.0/24 and 2001:db8::/64, never media-net's 198.51.100.0/24. Not encrypted: TZ (a
+# WireGuard subnets 203.0.113.0/24 and 2001:db8::/64, never media-net's 198.51.100.0/24. Encrypted with them:
+# TRAEFIK_PROXY_NET_ADDRESS, Traefik's fixed address on proxy-net, inside compose_stacks_proxy_net_subnet (the
+# address Home Assistant's http.trusted_proxies lists; one near the top of the subnet, which Docker's sequential
+# allocation reaches last, so no other container takes it while Traefik is recreated). Not encrypted: TZ (a
 # literal, as packages_timezone), APPDATA_GID (the appdata group, A17), HOME_DOMAIN (the suffix of the home-only names),
 # TRAEFIK_DASHBOARD (true in the home inventory until a week after the cut-over, A3), WG_PORT and the
 # allowlist's paths and SOCKET_PROXY_HOST, which keep these values on the host.
@@ -158,11 +163,31 @@ compose_stacks_env:
     HOST_MODULES_DIR: /lib/modules
     DOCKER_SOCKET: /var/run/docker.sock
     SOCKET_PROXY_HOST: tcp://socket-proxy:2375
+    TRAEFIK_PROXY_NET_ADDRESS: 198.18.0.254
+  # The media stack's .env (PRD #13). The role adds PUID, PGID, APPDATA and DOCKER_GID itself. Encrypted, as real
+  # data: MEDIA_ROOT (the media folder inside the data share), VPN_SERVER_COUNTRIES and VPN_SERVER_CITIES (the
+  # VPN's location, the maintainer's choice) and TRANSMISSION_USERNAME. Not encrypted: TZ (a literal, as
+  # packages_timezone), HOME_DOMAIN (as the proxy stack's) and the allowlist's HOST_MACHINE_ID, TUN_DEVICE and
+  # PLEX_TRANSCODE_DIR, which keep these values on the host. gluetun's WireGuard private key, Transmission's
+  # password and Notifiarr's API key and UI password are secret files below, never .env variables.
+  media:
+    # A literal, not "{{ packages_timezone }}", for the proxy stack's reason above. Keep it the same as
+    # packages_timezone.
+    TZ: Europe/Amsterdam
+    HOME_DOMAIN: home.arpa
+    MEDIA_ROOT: /mnt/nas/data/media-example
+    HOST_MACHINE_ID: /etc/machine-id
+    TUN_DEVICE: /dev/net/tun
+    PLEX_TRANSCODE_DIR: /var/cache/home-server/plex-transcode
+    VPN_SERVER_COUNTRIES: Exampleland
+    VPN_SERVER_CITIES: Example City
+    TRANSMISSION_USERNAME: example
   # The home automation stack's .env (PRD #14). The role adds PUID, PGID, APPDATA and DOCKER_GID itself.
   # Encrypted, as real data: HA_SERIAL_DEVICE, the Zigbee stick's /dev/serial/by-id/ link, which holds its serial
-  # number. Not encrypted: TZ (a literal, as packages_timezone), HOME_DOMAIN (the suffix of the home-only names,
-  # as the proxy stack's) and the allowlist's HOST_DBUS_DIR, which keeps this value on the host. No secret files:
-  # Home Assistant's secrets are in its config data.
+  # number, and ESPHOME_USERNAME, the ESPHome dashboard's login name (issue #81). Not encrypted: TZ (a literal, as
+  # packages_timezone), HOME_DOMAIN (the suffix of the home-only names, as the proxy stack's) and the allowlist's
+  # HOST_DBUS_DIR, which keeps this value on the host. The dashboard's password is a secret file below; Home
+  # Assistant's secrets are in its config data.
   home_automation:
     # A literal, not "{{ packages_timezone }}", for the proxy stack's reason above. Keep it the same as
     # packages_timezone.
@@ -170,6 +195,7 @@ compose_stacks_env:
     HOME_DOMAIN: home.arpa
     HA_SERIAL_DEVICE: /dev/serial/by-id/usb-EXAMPLE-if00
     HOST_DBUS_DIR: /run/dbus
+    ESPHOME_USERNAME: admin
   # The monitoring stack's .env (PRD #12). The role adds PUID, PGID, APPDATA and DOCKER_GID itself. Encrypted, as
   # real data: INFLUXDB_USER (InfluxDB's admin user name), SPEEDTEST_MAIL_HOST, SPEEDTEST_MAIL_USERNAME and
   # SPEEDTEST_MAIL_FROM_ADDRESS (the mail account's server and addresses). Not encrypted: TZ (a literal, as
@@ -205,12 +231,50 @@ compose_stacks_env:
     SPEEDTEST_MAIL_ENCRYPTION: tls
     SPEEDTEST_MAIL_FROM_ADDRESS: speedtest@example.com
 
-# The proxy stack's secret files. Encrypted: the content, DuckDNS's token for the DNS challenge (a secret), which
-# Traefik, running as root, reads from /run/secrets/duckdns_token (DUCKDNS_TOKEN_FILE).
+# Each stack's secret files: encrypted, every content a secret.
 compose_stacks_secret_files:
+  # The proxy stack's: DuckDNS's token for the DNS challenge, which Traefik, running as root, reads from
+  # /run/secrets/duckdns_token (DUCKDNS_TOKEN_FILE).
   proxy:
     - name: duckdns_token
       content: changeme
+      owner: root
+      group: root
+      mode: "0600"
+  # The media stack's (PRD #13): gluetun's WireGuard private key (VPN_WIREGUARD_PRIVATE_KEY in the PRD), which
+  # gluetun, running as root, reads from /run/secrets/wireguard_private_key (WIREGUARD_PRIVATE_KEY_SECRETFILE);
+  # and Transmission's password (TRANSMISSION_PASSWORD in the PRD), which linuxserver's image reads from
+  # /run/secrets/transmission_password (FILE__PASS) into the service account's process: its group's, 0640; and
+  # Notifiarr's API key and web UI password (NOTIFIARR_API_KEY and NOTIFIARR_UI_PASSWORD in the PRD), which
+  # Notifiarr reads from /run/secrets/notifiarr_api_key and /run/secrets/notifiarr_ui_password through its
+  # filepath: values: its image runs as root (no USER, and the stack sets none), so root's alone, 0600.
+  media:
+    - name: wireguard_private_key
+      content: changeme-wireguard-private-key
+      owner: root
+      group: root
+      mode: "0600"
+    - name: transmission_password
+      content: changeme-transmission-password
+      owner: root
+      group: "{{ users_service_gid }}"
+      mode: "0640"
+    - name: notifiarr_api_key
+      content: changeme-notifiarr-api-key
+      owner: root
+      group: root
+      mode: "0600"
+    - name: notifiarr_ui_password
+      content: changeme-notifiarr-ui-password
+      owner: root
+      group: root
+      mode: "0600"
+  # The home automation stack's (PRD #14): ESPHome's dashboard password (ESPHOME_PASSWORD in the PRD, issue #81),
+  # which the stack's entrypoint reads from /run/secrets/esphome_password into PASSWORD inside the process: the
+  # image runs as root (no USER, and the stack sets none), so root's alone, 0600.
+  home_automation:
+    - name: esphome_password
+      content: changeme-esphome-password
       owner: root
       group: root
       mode: "0600"

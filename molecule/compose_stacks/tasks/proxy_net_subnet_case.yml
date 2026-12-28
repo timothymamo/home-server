@@ -1,0 +1,78 @@
+---
+# One compose_stacks refusal case for a missing proxy-net subnet, following refuse_case.yml's pattern: applies
+# the role with compose_stacks_deploy true, the role's default compose_stacks_networks (which pins proxy-net to
+# compose_stacks_proxy_net_subnet), compose_stacks_media_net_subnet set, and no compose_stacks_proxy_net_subnet;
+# asserts the failure comes from the "Check proxy-net's subnet" task's own message rather than an undefined
+# variable earlier in the media-net check, and that the refused run created none of its paths. The block is
+# rescued on every converge so molecule's idempotence run covers it too.
+- name: Set the proxy-net subnet refusal case's unique paths
+  ansible.builtin.set_fact:
+    compose_proxy_subnet_dir: /opt/home-server/refuse-proxy-net-subnet/stacks
+    compose_proxy_subnet_appdata: /opt/home-server/refuse-proxy-net-subnet/appdata
+    compose_proxy_subnet_cache: /var/cache/home-server-refuse-proxy-net-subnet
+
+- name: Check the compose_stacks role refuses a missing proxy-net subnet with its own message
+  block:
+    - name: Apply the compose_stacks role without compose_stacks_proxy_net_subnet
+      ansible.builtin.include_role:
+        name: compose_stacks
+      vars:
+        compose_stacks_dir: "{{ compose_proxy_subnet_dir }}"
+        compose_stacks_appdata_root: "{{ compose_proxy_subnet_appdata }}"
+        compose_stacks_cache_dir: "{{ compose_proxy_subnet_cache }}"
+        compose_stacks_enabled:
+          - hello
+        compose_stacks_absent: []
+        compose_stacks_deploy: true
+        compose_stacks_media_net_subnet: "198.51.100.0/24"
+        compose_stacks_env: >-
+          {{ {'hello': {'GREETING': 'hello-example'}} }}
+        compose_stacks_secret_files: {}
+
+    - name: Record that the compose_stacks role accepted the missing proxy-net subnet
+      ansible.builtin.set_fact:
+        compose_proxy_subnet_rejected: false
+        compose_proxy_subnet_error: ''
+        compose_proxy_subnet_task: ''
+  rescue:
+    - name: Record that the compose_stacks role rejected the missing proxy-net subnet
+      ansible.builtin.set_fact:
+        compose_proxy_subnet_rejected: true
+        compose_proxy_subnet_error: "{{ ansible_failed_result.msg | default('') }}"
+        compose_proxy_subnet_task: "{{ ansible_failed_task.name | default('') }}"
+
+- name: Stat the paths the refused missing proxy-net subnet run must not create
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ compose_proxy_subnet_dir }}"
+    - "{{ compose_proxy_subnet_dir }}/hello"
+    - "{{ compose_proxy_subnet_dir }}/hello/.env"
+    - "{{ compose_proxy_subnet_appdata }}"
+    - "{{ compose_proxy_subnet_cache }}"
+  register: compose_proxy_subnet_stats
+  loop_control:
+    label: "{{ item }}"
+
+- name: The compose_stacks role refuses a missing proxy-net subnet in its own check and changes nothing
+  ansible.builtin.assert:
+    that:
+      - compose_proxy_subnet_rejected | default(false) | bool
+      - compose_proxy_subnet_task == "Check proxy-net's subnet"
+      - >-
+        "compose_stacks_proxy_net_subnet, proxy-net's pinned subnet, is required as an IPv4 CIDR"
+        in (compose_proxy_subnet_error | default(''))
+      - >-
+        "'compose_stacks_proxy_net_subnet' is undefined" not in
+        (compose_proxy_subnet_error | default(''))
+      - >-
+        'was not found' not in (compose_proxy_subnet_error | default(''))
+      - compose_proxy_subnet_stats.results | selectattr('stat.exists') | list | length == 0
+    fail_msg: >-
+      with compose_stacks_deploy true, the role's default compose_stacks_networks and no
+      compose_stacks_proxy_net_subnet, the compose_stacks role must fail in the "Check proxy-net's subnet" task
+      with that task's own message naming compose_stacks_proxy_net_subnet, not earlier with an undefined
+      variable in the media-net check, and must create nothing; failed task
+      {{ compose_proxy_subnet_task | default('<none>') }}, error
+      {{ compose_proxy_subnet_error | default('<none>') }}, existing paths
+      {{ compose_proxy_subnet_stats.results | selectattr('stat.exists') | map(attribute='item') | list }}

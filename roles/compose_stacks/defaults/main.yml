@@ -36,7 +36,8 @@ compose_stacks_env: {}
 #   name:    the file name in the stack's secrets/ folder (root, 0700), which the stack's Compose file names as
 #            ./secrets/<name>, and from which the role removes every other file (letters, digits and _ . -, not
 #            starting with a dot, not compose.yaml);
-#   content: the secret; owner: root (or 0); group: root (or 0) or the service account's
+#   content: the secret, never empty or only whitespace (refused: a service would start with a blank
+#            login); owner: root (or 0); group: root (or 0) or the service account's
 #            group (compose_stacks_service_gid, or compose_stacks_service_name when set); mode: a quoted
 #            string, "0400", "0440", "0600" or "0640". Compose outside Swarm bind-mounts the file with its host
 #            owner and mode, so these are what the service sees: root and the service's own group, 0640.
@@ -74,14 +75,18 @@ compose_stacks_service_name: ""
 # files alone.
 compose_stacks_deploy: true
 
-# The shared networks every stack that joins one declares external: name, and subnet for a pinned one. media-net
-# keeps its pinned subnet, which SABnzbd's trusted-proxy setting relies on; the others take Docker's.
+# The shared networks every stack that joins one declares external: name, and subnet for a pinned one. proxy-net
+# is pinned so Traefik's fixed address on it (the proxy stack's TRAEFIK_PROXY_NET_ADDRESS, which Home Assistant's
+# trusted proxies list) lies inside it; media-net keeps its pinned subnet, which SABnzbd's trusted-proxy setting
+# relies on; monitoring-net takes Docker's.
 compose_stacks_networks:
   - name: proxy-net
+    subnet: "{{ compose_stacks_proxy_net_subnet }}"
   - name: media-net
     subnet: "{{ compose_stacks_media_net_subnet }}"
   - name: monitoring-net
 
-# media-net's subnet, a CIDR, required when compose_stacks_deploy is on: the maintainer's, real data, from the
-# secrets backend (inventories/example/ has 198.51.100.0/24).
+# proxy-net's and media-net's subnets, each a CIDR, required when compose_stacks_deploy is on: the maintainer's,
+# real data, from the secrets backend (inventories/example/ has 198.18.0.0/24 and 198.51.100.0/24).
+# compose_stacks_proxy_net_subnet:
 # compose_stacks_media_net_subnet:

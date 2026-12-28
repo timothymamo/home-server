@@ -1,0 +1,100 @@
+---
+# One negative docker compose config case over a temporary copy of a deployed stack folder: runs docker compose
+# config on the unmodified copy as a positive control (it must exit 0), removes the case's key from the copy's
+# .env or leaves it empty, runs docker compose config there again, and asserts that it fails with Compose's
+# required-variable error naming that key and saying it is missing a value, so a service whose Compose file
+# uses the required ${NAME:?...} form cannot start with a blank login (issue #81/#85). The .env content is
+# handled with no_log throughout.
+- name: Create a temporary folder for the required-variable case
+  ansible.builtin.tempfile:
+    state: directory
+    suffix: "-required-env"
+  register: required_env_case_temp
+
+- name: Copy the deployed stack folder into the temporary folder
+  ansible.builtin.copy:
+    src: "{{ required_env_case_dir }}/"
+    dest: "{{ required_env_case_temp.path }}/"
+    remote_src: true
+  no_log: true
+
+- name: Run docker compose config on the unmodified temporary stack copy as a positive control
+  ansible.builtin.command:
+    argv:
+      - docker
+      - compose
+      - config
+    chdir: "{{ required_env_case_temp.path }}"
+  register: required_env_case_positive
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Read the deployed stack's .env for the required-variable case
+  ansible.builtin.slurp:
+    src: "{{ required_env_case_dir }}/.env"
+  register: required_env_case_slurp
+  no_log: true
+
+- name: Build the modified .env content for the required-variable case
+  ansible.builtin.set_fact:
+    required_env_case_content: >-
+      {%- set lines = [] -%}
+      {%- for line in (required_env_case_slurp.content | b64decode).splitlines() -%}
+      {%- set key = line.split('=', 1)[0] -%}
+      {%- if key != required_env_case.variable -%}
+      {%- set _ = lines.append(line) -%}
+      {%- elif required_env_case.mode == 'empty' -%}
+      {%- set _ = lines.append(required_env_case.variable ~ '=') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ lines | join('\n') ~ '\n' }}
+  no_log: true
+
+- name: Write the modified .env into the temporary stack copy
+  ansible.builtin.copy:
+    content: "{{ required_env_case_content }}"
+    dest: "{{ required_env_case_temp.path }}/.env"
+    mode: "0600"
+  no_log: true
+
+- name: Run docker compose config in the temporary stack copy
+  ansible.builtin.command:
+    argv:
+      - docker
+      - compose
+      - config
+    chdir: "{{ required_env_case_temp.path }}"
+  register: required_env_case_compose
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Remove the temporary stack copy for the required-variable case
+  ansible.builtin.file:
+    path: "{{ required_env_case_temp.path }}"
+    state: absent
+
+- name: Docker compose config succeeds on the unmodified copy and fails closed for a missing or empty login variable
+  ansible.builtin.assert:
+    that:
+      - required_env_case_positive.rc == 0
+      - required_env_case_compose.rc != 0
+      - required_env_case.variable in required_env_case_error
+      - required_env_case_error is search('is missing a value')
+    fail_msg: >-
+      docker compose config must exit 0 on the unmodified stack copy and must fail when
+      {{ required_env_case.variable }} is
+      {{ 'missing' if required_env_case.mode == 'missing' else 'empty' }} in the stack copy's .env, with
+      Compose's required-variable error naming {{ required_env_case.variable }} and saying it is missing a
+      value, so the service cannot start with a blank login: the Compose file must use the required
+      ${NAME:?...} form for that variable; positive control exit {{ required_env_case_positive.rc }}, negative
+      exit {{ required_env_case_compose.rc }}; the error
+      {{ 'names' if required_env_case.variable in required_env_case_error else 'does not name' }}
+      {{ required_env_case.variable }} and
+      {{ 'says' if required_env_case_error is search('is missing a value') else 'does not say' }}
+      is missing a value
+  vars:
+    required_env_case_error: >-
+      {{ (required_env_case_compose.stderr | default(''))
+         ~ (required_env_case_compose.stdout | default('')) }}

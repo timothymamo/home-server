@@ -1,0 +1,163 @@
+---
+# Traefik's fixed address on proxy-net and gateway priority (issue #81): proxy-net's subnet is pinned in the
+# example inventory as compose_stacks_proxy_net_subnet (and by the role's compose_stacks_networks defaults),
+# Traefik's web service takes a fixed ipv4_address from TRAEFIK_PROXY_NET_ADDRESS inside that subnet, and
+# gw_priority is set on proxy-net higher than on its other networks, so Traefik's default gateway and its
+# source address as Home Assistant sees it stay fixed.
+- name: Check the example proxy-net subnet and Traefik address
+  ansible.builtin.set_fact:
+    verify_proxy_net_check: >-
+      {%- set cidr_re = '^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}'
+                     ~ '(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/(3[0-2]|[12]?[0-9])$' -%}
+      {%- set ip_re = '^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}'
+                   ~ '(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$' -%}
+      {%- set subnet_text = compose_stacks_proxy_net_subnet | default('') | string -%}
+      {%- set address_text = verify_proxy_example_env.get('TRAEFIK_PROXY_NET_ADDRESS', '') | string -%}
+      {%- set out = {'subnet': subnet_text, 'address': address_text,
+            'subnet_valid': false, 'address_valid': false, 'inside': false} -%}
+      {%- if subnet_text is match(cidr_re) -%}
+      {%- set parts = subnet_text.split('/') -%}
+      {%- set octets = parts[0].split('.') | map('int') | list -%}
+      {%- set subnet_number = ((octets[0] * 256 + octets[1]) * 256 + octets[2]) * 256 + octets[3] -%}
+      {%- set prefix = parts[1] | int -%}
+      {%- set out = out | combine({'subnet_valid': true}) -%}
+      {%- if address_text is match(ip_re) -%}
+      {%- set a = address_text.split('.') | map('int') | list -%}
+      {%- set address_number = ((a[0] * 256 + a[1]) * 256 + a[2]) * 256 + a[3] -%}
+      {%- set block = 2 ** (32 - prefix) -%}
+      {%- set out = out | combine({'address_valid': true,
+            'inside': (address_number // block) == (subnet_number // block)}) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {{ out }}
+
+- name: The example inventory pins proxy-net's subnet and Traefik's address inside it
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_net_check.subnet_valid | bool
+      - verify_proxy_net_check.address_valid | bool
+      - verify_proxy_net_check.inside | bool
+      - verify_proxy_env_map.TRAEFIK_PROXY_NET_ADDRESS
+        == verify_proxy_example_env.get('TRAEFIK_PROXY_NET_ADDRESS', '')
+      - verify_proxy_env_map.TRAEFIK_PROXY_NET_ADDRESS | length > 0
+    fail_msg: >-
+      the example inventory must pin proxy-net's subnet as compose_stacks_proxy_net_subnet (an IPv4 CIDR) and
+      set compose_stacks_env.proxy.TRAEFIK_PROXY_NET_ADDRESS to an IPv4 address inside that subnet; the proxy
+      .env must carry it as TRAEFIK_PROXY_NET_ADDRESS; found subnet
+      {{ verify_proxy_net_check.subnet | default('<missing>') }} (valid
+      {{ verify_proxy_net_check.subnet_valid }}), address
+      {{ verify_proxy_net_check.address | default('<missing>') }} (valid
+      {{ verify_proxy_net_check.address_valid }}, inside {{ verify_proxy_net_check.inside }}), .env
+      TRAEFIK_PROXY_NET_ADDRESS
+      {{ verify_proxy_env_map.TRAEFIK_PROXY_NET_ADDRESS | default('<missing>') }}
+
+- name: Read the compose_stacks role defaults for the shared networks
+  ansible.builtin.set_fact:
+    verify_proxy_role_defaults: >-
+      {{ lookup('ansible.builtin.file',
+               verify_proxy_repo_root ~ '/roles/compose_stacks/defaults/main.yml') | from_yaml }}
+
+- name: Find the proxy-net entry in the role's compose_stacks_networks defaults
+  ansible.builtin.set_fact:
+    verify_proxy_net_defaults: >-
+      {%- set found = [] -%}
+      {%- set networks = verify_proxy_role_defaults.get('compose_stacks_networks', [])
+            if verify_proxy_role_defaults is mapping else [] -%}
+      {%- for net in networks if net is mapping -%}
+      {%- if net.get('name') == 'proxy-net' -%}
+      {%- set _ = found.append(net) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found }}
+
+- name: Find the proxy-net subnet in the role's compose_stacks_networks defaults
+  ansible.builtin.set_fact:
+    verify_proxy_net_default_subnet: >-
+      {{ (verify_proxy_net_defaults[0].get('subnet', '') | string)
+         if verify_proxy_net_defaults | length > 0 else '' }}
+
+- name: The compose_stacks role pins proxy-net's subnet from compose_stacks_proxy_net_subnet
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_net_defaults | length == 1
+      - verify_proxy_net_default_subnet | length > 0
+      - >-
+        'compose_stacks_proxy_net_subnet'
+        in verify_proxy_net_default_subnet
+    fail_msg: >-
+      the compose_stacks role's compose_stacks_networks default must pin proxy-net with subnet
+      compose_stacks_proxy_net_subnet (issue #81: proxy-net's subnet is pinned so Traefik's fixed address is
+      inside it); found proxy-net defaults {{ verify_proxy_net_defaults }}
+
+- name: Check Traefik's proxy-net address and gateway priority in the raw and resolved proxy configs
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_traefik_raw_violations | length == 0
+      - verify_proxy_traefik_config_violations | length == 0
+    fail_msg: >-
+      Traefik (web) must take its proxy-net ipv4_address from ${TRAEFIK_PROXY_NET_ADDRESS} (resolved to
+      {{ verify_proxy_env_map.TRAEFIK_PROXY_NET_ADDRESS | default('<missing>') }}) and set gw_priority on
+      proxy-net higher than on its other networks (issue #81); raw problems
+      {{ verify_proxy_traefik_raw_violations }}, resolved problems
+      {{ verify_proxy_traefik_config_violations }}
+  vars:
+    verify_proxy_traefik_raw_violations: >-
+      {%- set bad = [] -%}
+      {%- set nets = verify_proxy_raw_services.get('web', {}).get('networks', {}) -%}
+      {%- set p = nets.get('proxy-net', {}) -%}
+      {%- if (p.get('ipv4_address', '') | string) != '${TRAEFIK_PROXY_NET_ADDRESS}' -%}
+      {%- set _ = bad.append('raw web proxy-net ipv4_address is '
+            ~ (p.get('ipv4_address', '<missing>') | string)
+            ~ ', not ${TRAEFIK_PROXY_NET_ADDRESS}') -%}
+      {%- endif -%}
+      {%- if p.get('gw_priority') is not defined -%}
+      {%- set _ = bad.append('raw web proxy-net has no gw_priority') -%}
+      {%- elif (p.get('gw_priority') | string) is not match('^-?[0-9]+$') -%}
+      {%- set _ = bad.append('raw web proxy-net gw_priority is not a number') -%}
+      {%- else -%}
+      {%- set priority = p.get('gw_priority') | int -%}
+      {%- if priority <= 0 -%}
+      {%- set _ = bad.append('raw web proxy-net gw_priority must be above 0') -%}
+      {%- endif -%}
+      {%- for n, cfg in nets.items() if n != 'proxy-net' -%}
+      {%- if cfg is mapping and cfg.get('gw_priority') is not none -%}
+      {%- if (cfg.get('gw_priority') | string) is not match('^-?[0-9]+$') -%}
+      {%- set _ = bad.append('raw web ' ~ n ~ ' gw_priority is not a number') -%}
+      {%- elif (cfg.get('gw_priority') | int) >= priority -%}
+      {%- set _ = bad.append('raw web proxy-net gw_priority ' ~ priority
+            ~ ' is not higher than ' ~ n ~ ' ' ~ (cfg.get('gw_priority') | int)) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {{ bad }}
+    verify_proxy_traefik_config_violations: >-
+      {%- set bad = [] -%}
+      {%- set nets = verify_proxy_norm_configs.base.services.get('web', {}).get('networks', {}) -%}
+      {%- set p = nets.get('proxy-net', {}) -%}
+      {%- if (p.get('ipv4_address', '') | string) != verify_proxy_env_map.TRAEFIK_PROXY_NET_ADDRESS -%}
+      {%- set _ = bad.append('resolved web proxy-net ipv4_address is '
+            ~ (p.get('ipv4_address', '<missing>') | string) ~ ', not '
+            ~ verify_proxy_env_map.TRAEFIK_PROXY_NET_ADDRESS) -%}
+      {%- endif -%}
+      {%- if p.get('gw_priority') is not defined -%}
+      {%- set _ = bad.append('resolved web proxy-net has no gw_priority') -%}
+      {%- elif (p.get('gw_priority') | string) is not match('^-?[0-9]+$') -%}
+      {%- set _ = bad.append('resolved web proxy-net gw_priority is not a number') -%}
+      {%- else -%}
+      {%- set priority = p.get('gw_priority') | int -%}
+      {%- if priority <= 0 -%}
+      {%- set _ = bad.append('resolved web proxy-net gw_priority must be above 0') -%}
+      {%- endif -%}
+      {%- for n, cfg in nets.items() if n != 'proxy-net' -%}
+      {%- if cfg is mapping and cfg.get('gw_priority') is not none -%}
+      {%- if (cfg.get('gw_priority') | string) is not match('^-?[0-9]+$') -%}
+      {%- set _ = bad.append('resolved web ' ~ n ~ ' gw_priority is not a number') -%}
+      {%- elif (cfg.get('gw_priority') | int) >= priority -%}
+      {%- set _ = bad.append('resolved web proxy-net gw_priority ' ~ priority
+            ~ ' is not higher than ' ~ n ~ ' ' ~ (cfg.get('gw_priority') | int)) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {{ bad }}

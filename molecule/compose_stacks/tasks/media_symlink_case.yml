@@ -1,0 +1,42 @@
+---
+# The negative case of media PLEX_TRANSCODE_DIR (PRD #13): a symlink pre-placed at
+# /var/cache/home-server/plex-transcode makes the compose_stacks role fail before following it or creating
+# anything. prepare.yml builds the symlink and its target for the symlink instance.
+- name: Check the compose_stacks role refuses a symlinked media PLEX_TRANSCODE_DIR
+  block:
+    - name: Apply the compose_stacks role with the media stack enabled and PLEX_TRANSCODE_DIR a symlink
+      ansible.builtin.include_role:
+        name: compose_stacks
+      vars:
+        compose_stacks_src: "{{ playbook_dir }}/../../stacks"
+        compose_stacks_enabled:
+          - media
+        compose_stacks_absent: []
+        compose_stacks_deploy: false
+        compose_stacks_service_name: "{{ users_service_name }}"
+        compose_stacks_service_uid: "{{ users_service_uid }}"
+        compose_stacks_service_gid: "{{ users_service_gid }}"
+        compose_stacks_appdata_gid: "{{ users_appdata_gid }}"
+
+    - name: Record that the compose_stacks role accepted a symlinked media PLEX_TRANSCODE_DIR
+      ansible.builtin.set_fact:
+        media_symlink_rejected: false
+        media_symlink_error: ''
+  rescue:
+    - name: Record that the compose_stacks role rejected a symlinked media PLEX_TRANSCODE_DIR
+      ansible.builtin.set_fact:
+        media_symlink_rejected: true
+        media_symlink_error: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: The compose_stacks role rejects a symlinked media PLEX_TRANSCODE_DIR with a message naming it
+  ansible.builtin.assert:
+    that:
+      - media_symlink_rejected | default(false) | bool
+      - >-
+        (media_symlink_error | default(''))
+        is search('symlink|PLEX_TRANSCODE_DIR|/var/cache/home-server/plex-transcode')
+      - "'was not found' not in (media_symlink_error | default(''))"
+    fail_msg: >-
+      the compose_stacks role must fail with a message naming the symlink, PLEX_TRANSCODE_DIR or
+      /var/cache/home-server/plex-transcode when the media stack's PLEX_TRANSCODE_DIR is a symlink; error:
+      {{ media_symlink_error | default('') }}

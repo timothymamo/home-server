@@ -8,7 +8,8 @@
 # takes the stacks of compose_stacks_absent down and removes their folders, and leaves every other stack alone.
 #
 # Every check of a variable runs before anything changes: the stacks, each stack's variables and secret files,
-# and, with compose_stacks_deploy on, the shared networks and compose_stacks_media_net_subnet; so do the source
+# and, with compose_stacks_deploy on, the shared networks, compose_stacks_media_net_subnet and
+# compose_stacks_proxy_net_subnet; so do the source
 # folders' check for a secrets entry, the symlink checks on the writable folder, compose_stacks_dir and each
 # enabled stack's folders, the owner and mode check on an existing compose_stacks_cache_dir and, with
 # compose_stacks_deploy on, the check that each existing shared network is
@@ -125,6 +126,30 @@
       compose_stacks_deploy on (the maintainer's, from the secrets backend; the value is not shown)
     quiet: true
   when: compose_stacks_deploy
+
+# proxy-net's default subnet is compose_stacks_proxy_net_subnet, which has no default either: checked on its own
+# for the same reason, wherever compose_stacks_networks pins proxy-net (the test reads the entry's keys only,
+# never the subnet's value, which would name the variable before it is checked).
+- name: Check proxy-net's subnet
+  ansible.builtin.assert:
+    that:
+      - compose_stacks_proxy_net_subnet is defined
+      - compose_stacks_proxy_net_subnet is string
+      - compose_stacks_proxy_net_subnet is match(compose_stacks_cidr_pattern)
+      - ('|' ~ compose_stacks_proxy_net_subnet ~ '|') not in compose_stacks_subnets_with_host_bits | default('', true)
+    fail_msg: >-
+      compose_stacks: compose_stacks_proxy_net_subnet, proxy-net's pinned subnet, is required as an IPv4 CIDR
+      (octets 0 to 255, prefix 0 to 32) naming its network's own address, with no host bit set, with
+      compose_stacks_deploy on (the maintainer's, from the secrets backend; the value is not shown)
+    quiet: true
+  when:
+    - compose_stacks_deploy
+    - compose_stacks_networks is sequence and compose_stacks_networks is not string
+    - compose_stacks_networks is not mapping
+    - >-
+      compose_stacks_networks | select('mapping') | selectattr('name', 'defined')
+      | selectattr('name', 'equalto', 'proxy-net') | map('list') | flatten | select('equalto', 'subnet')
+      | list | length > 0
 
 - name: Check the shared networks
   ansible.builtin.assert:

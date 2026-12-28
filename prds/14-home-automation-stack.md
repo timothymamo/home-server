@@ -25,7 +25,7 @@ outside, Home Assistant is reached through Nabu Casa's cloud relay, with no port
 | Mounts | `${APPDATA}/homeassistant` and `${APPDATA}/esphome/config` per the design's [appdata layout](../docs/design/compose-stacks.md#appdata-layout); host paths only from the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist): `HOST_DBUS_DIR` (read-only, as the old `/run/dbus` mount) | |
 | Devices | `HA_SERIAL_DEVICE`, the Zigbee stick by its `/dev/serial/by-id/` link (example `/dev/serial/by-id/usb-EXAMPLE-if00`; the old file names `/dev/ttyACM0`) | Bluetooth beyond the old `dbus` mount; a Z-Wave stick (none attached); the GPU |
 | Exposure | Traefik's routers to both services on the HTTP entrypoint only, on names under `${HOME_DOMAIN}`, with the proxy stack's `home-only` middleware; Nabu Casa's cloud relay from outside (configured in Home Assistant's config data) | A port forward; Authelia |
-| Variables | `.env`: `TZ`, `APPDATA`, `HOME_DOMAIN`, `HA_SERIAL_DEVICE`, `HOST_DBUS_DIR`, beside the `PUID`, `PGID` and `DOCKER_GID` the deployer adds to every stack | Home Assistant's own secrets (its `secrets.yaml`, in its config data) |
+| Variables | `.env`: `TZ`, `APPDATA`, `HOME_DOMAIN`, `HA_SERIAL_DEVICE`, `HOST_DBUS_DIR`, `ESPHOME_USERNAME` (real data, #81), beside the `PUID`, `PGID` and `DOCKER_GID` the deployer adds to every stack. Secret file (`compose_stacks_secret_files.home_automation`), never a `.env` key: `ESPHOME_PASSWORD` (`esphome_password`, #81) | Home Assistant's own secrets (its `secrets.yaml`, in its config data) |
 
 ## Acceptance criteria
 
@@ -34,15 +34,19 @@ outside, Home Assistant is reached through Nabu Casa's cloud relay, with no port
 - [x] Then the device line reads `${HA_SERIAL_DEVICE}`, and the only host path outside `${APPDATA}` is
   `${HOST_DBUS_DIR}`, mounted `:ro`; each `${APPDATA}` source is a row of the appdata layout.
 - [x] Then every image is pinned by tag and digest.
+- [x] Then ESPHome's dashboard password is passed as the secret file `esphome_password`, not an environment
+  variable: no service's environment holds it or references `ESPHOME_PASSWORD`, and the `compose_stacks` role
+  refuses the file when its content is empty or only whitespace.
 - [x] Then each service's `privileged`, host networking and added capabilities (`homeassistant`:
   `NET_ADMIN`, `NET_RAW`) are listed in this PRD as kept, accepted debt per D14(a).
 - [x] Then the stack's Traefik routers are on the HTTP entrypoint only, on names under `${HOME_DOMAIN}`, with
   the `home-only` middleware and without Authelia; none is on the HTTPS entrypoint (D12(a)).
-- [ ] Given the `compose_stacks` scenario with all four stacks enabled, then they deploy in the order proxy,
+- [x] Given the `compose_stacks` scenario with all four stacks enabled, then they deploy in the order proxy,
   monitoring, media, home automation.
 - [ ] The maintainer's apply: Home Assistant starts, sees the Zigbee stick, and is reachable through Traefik
   at home and over the VPN; from outside without the VPN it is reachable through Nabu Casa's relay, while the
-  router forwards no port for it.
+  router forwards no port for it. ESPHome's dashboard asks for its login on its home-only name and on port
+  6052 alike (#81).
 
 ## Milestones
 
@@ -55,11 +59,24 @@ outside, Home Assistant is reached through Nabu Casa's cloud relay, with no port
   `NET_ADMIN` and `NET_RAW` (`esphome` adds none), as accepted debt, narrowed to the device and capabilities
   needed in a later hardening PRD. A privileged container on the host network is as good as root on the host
   ([security model](../docs/design/security-model.md#containers-with-host-access)).
-- Carried over from the old setup as the same accepted debt: ESPHome's dashboard has no login at all (no
-  `USERNAME` or `PASSWORD`) and listens on all addresses, port 6052, on the host network. It compiles and runs
-  code (external components, PlatformIO scripts) in a privileged container, so any device at home is root on
-  the host, without any session ([security model](../docs/design/security-model.md)). The later hardening PRD
-  narrows its privileges and may enable the login.
+- ESPHome's dashboard login (#81, decided): the old setup's dashboard had no login at all and listens on all
+  addresses, port 6052, on the host network, and it compiles and runs code (external components, PlatformIO
+  scripts) in a privileged container, so any device at home was root on the host. The stack now passes
+  `USERNAME` from `.env` (`ESPHOME_USERNAME`, real data) in Compose's required form
+  (`${ESPHOME_USERNAME:?...}`), and the password (`ESPHOME_PASSWORD`, a secret) as the secret file
+  `secrets/esphome_password` (root, `0600`; ESPHome's image runs as root), both in the secrets backend.
+  ESPHome reads `PASSWORD` from its environment alone, so the service's entrypoint (`/bin/sh -c`) sets it
+  from `/run/secrets/esphome_password` inside the process, exits when the file is missing or empty, and then
+  execs the image's own entrypoint and command (`/entrypoint.sh dashboard /config`); the role also refuses an
+  empty or whitespace-only secret file. So the login fails closed, and the password is not in the container's
+  environment as Compose sets it, which Traefik can read through the socket proxy
+  (`GET containers/<id>/json`): the maintainer's choice, as for Notifiarr's secrets in PRD #13. The
+  entrypoint and command restate the image's, so a Renovate bump that changes them needs this wrapper
+  changed too; the maintainer's apply confirms the dashboard asks for this login. The login, not Authelia on the
+  router, because it also covers the direct port 6052 on the host network, which a router's middleware would
+  not, and needs no HTTPS name. Left as accepted debt: whoever is logged in is root on the host, and the login
+  travels over plain HTTP at home ([security model](../docs/design/security-model.md#accepted-risk-plain-http-at-home-and-over-the-vpn));
+  the later hardening PRD narrows its privileges.
 - Home Assistant's port (8123) and ESPHome's are open on the host network to the home network and the VPN,
   as today; the router forwards neither. Home Assistant's `http:` settings (`use_x_forwarded_for`,
   `trusted_proxies`) and its Nabu Casa link are its config data, restored as they are.
@@ -67,12 +84,12 @@ outside, Home Assistant is reached through Nabu Casa's cloud relay, with no port
   whole subnet and never the home subnets, and `use_x_forwarded_for` is on only with that: widened, it would
   let a device at home that reaches 8123 directly, or a co-tenant of a trusted subnet (authelia, fail2ban-ui,
   wg-easy, ...), forge `X-Forwarded-For` and get past `ip_ban_enabled`. Traefik reaches Home Assistant through
-  `host.docker.internal`, so Home Assistant sees the source address of Traefik's interface on whichever network
-  carries Traefik's default route (proxy-net, media-net or monitoring-net; Docker picks one unless
-  `gw_priority` is set); proxy-net's subnet is not pinned and the proxy stack gives Traefik no fixed address.
-  The maintainer reads that address from Home Assistant's log at the apply and checks it in the restored config
-  data. It can change when the networks are recreated, until the proxy stack pins Traefik's address (a
-  follow-up).
+  `host.docker.internal`, so Home Assistant sees the source address of Traefik's interface on the network that
+  carries Traefik's default route. Pinned since #81: `compose_stacks` creates proxy-net on its pinned subnet
+  (`compose_stacks_proxy_net_subnet`), and the proxy stack gives Traefik the fixed address
+  `TRAEFIK_PROXY_NET_ADDRESS` on it, with `gw_priority` so proxy-net carries its default route; both are real
+  data in the secrets backend. `http.trusted_proxies` lists that one address. The maintainer checks at the
+  apply, in Home Assistant's log, that requests through Traefik come from it.
 - Home Assistant and ESPHome run as root in their images, so their appdata is on the ownership plan's
   [exception list](../docs/design/ownership.md#ownership-exceptions): owner root, the appdata group reading,
   never the service account's, because write access to either configuration is root on the host. The

@@ -3,15 +3,18 @@
 # test stack hello (with two secret files and a file holding {{ env "..." }} syntax) and checks the stacks
 # directory, the rendered .env, the secret files, the appdata root, the allowlist's PLEX_TRANSCODE_DIR folder,
 # verbatim copying, the untouched other stack and the removed old stack. The symlink instance starts with
-# PLEX_TRANSCODE_DIR a symlink and checks that the role fails and changes nothing. The proxy instance deploys
-# the repository's proxy, monitoring and home_automation stacks with
-# inventories/example/host_vars/homeserver.yml loaded into the play and checks PRD #11's proxy stack (its .env and
-# secret files, docker compose config with TRAEFIK_DASHBOARD true and false, routers, volumes, networks, the
-# socket proxy's command allowlist, Authelia policy and fail2ban files, and the HOME_SUBNETS check), PRD #12's
-# monitoring stack (its .env and secret files, raw compose checks, telegraf.conf and Grafana provisioning, docker
-# compose config output, socket proxy allowlist, routing and mounts) and PRD #14's home_automation stack (its
-# .env, raw compose checks, docker compose config output and deploy order). The refusals instance runs the role against
-# each invalid case (quoted backslash or
+# PLEX_TRANSCODE_DIR a symlink (both the test stack's and the media stack's paths) and checks that the role
+# fails and changes nothing. The proxy instance deploys the repository's proxy, media, monitoring and
+# home_automation stacks with inventories/example/host_vars/homeserver.yml loaded into the play and checks PRD
+# #11's proxy stack (its .env and secret files, docker compose config with TRAEFIK_DASHBOARD true and false,
+# routers, volumes, networks, the socket proxy's command allowlist, Authelia policy and fail2ban files, Traefik's
+# fixed proxy-net address and gateway priority, fail2ban-ui's loopback-only port, and the HOME_SUBNETS check),
+# PRD #13's media stack (its .env, secret files, raw and docker compose config checks, and transcode folder),
+# PRD #12's monitoring stack (its .env and secret files, raw compose checks, telegraf.conf and Grafana
+# provisioning, docker compose config output, socket proxy allowlist, routing and mounts) and PRD #14's
+# home_automation stack (its .env including the ESPHome login, raw compose checks, docker compose config output
+# and deploy order), plus the literal host-path scan over every stack and its fixtures. The refusals instance
+# runs the role against each invalid case (quoted backslash or
 # apostrophe, reserved COMPOSE_/DOCKER_ keys, PUID, secret file mode, owner and group, Unicode line separator,
 # deploy without the media-net subnet, duplicate network names, invalid or non-canonical subnet) and checks
 # that each fails before writing anything.

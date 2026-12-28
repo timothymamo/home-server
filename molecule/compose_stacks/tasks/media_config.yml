@@ -1,0 +1,759 @@
+---
+# Assertions over the deployed media stack's docker compose config output with the example .env (PRD #13):
+# config passes; exactly the sixteen services; every image pinned; no ports and no privileged service;
+# transmission network_mode service:gluetun and plex network_mode: host; gluetun's cap_add is only NET_ADMIN
+# and its only device resolves to ${TUN_DEVICE}; media-net and monitoring-net are external, gluetun and the
+# *arr services are on media-net and tautulli on monitoring-net; volumes resolve ${APPDATA}/<row>,
+# ${MEDIA_ROOT}, notifiarr's read-only ${HOST_MACHINE_ID} and plex's ${PLEX_TRANSCODE_DIR}, with no
+# /var/run/utmp; every router is on web only under HOME_DOMAIN with home-only@docker and no Authelia; and the
+# secrets are files for gluetun, Transmission and notifiarr (absent from the environment as values or keys).
+- name: Run docker compose config in the deployed media stack folder
+  ansible.builtin.command:
+    argv:
+      - docker
+      - compose
+      - config
+    chdir: "{{ verify_media_deploy_dir }}"
+  register: verify_media_compose_plain
+  changed_when: false
+  failed_when: false
+
+- name: Render docker compose config as JSON in the deployed media stack folder
+  ansible.builtin.command:
+    argv:
+      - docker
+      - compose
+      - config
+      - --format
+      - json
+    chdir: "{{ verify_media_deploy_dir }}"
+  register: verify_media_compose_json
+  changed_when: false
+  failed_when: false
+
+- name: Docker compose config passes on the deployed media stack with the example .env
+  ansible.builtin.assert:
+    that:
+      - verify_media_compose_plain.rc == 0
+      - verify_media_compose_json.rc == 0
+    fail_msg: >-
+      docker compose config must exit 0 in {{ verify_media_deploy_dir }} with the media stack and the example
+      .env; exit {{ verify_media_compose_plain.rc }}, stderr
+      {{ verify_media_compose_plain.stderr | default('') }}
+
+- name: Parse the media docker compose config JSON
+  ansible.builtin.set_fact:
+    verify_media_config: >-
+      {{ (verify_media_compose_json.stdout | from_json)
+         if (verify_media_compose_json.rc | default(1) == 0
+             and (verify_media_compose_json.stdout | default('') | trim | length > 0))
+         else {} }}
+
+- name: Normalize the media compose config services, labels, environment, mounts and networks
+  ansible.builtin.set_fact:
+    verify_media_config_services: >-
+      {%- set out = {} -%}
+      {%- for svc_name, svc in (verify_media_config.get('services', {})
+            if verify_media_config is mapping else {}).items() -%}
+      {%- if svc is not mapping -%}
+      {%- set svc = {} -%}
+      {%- endif -%}
+      {%- set labels = {} -%}
+      {%- set raw_labels = svc.get('labels', {}) -%}
+      {%- if raw_labels is mapping -%}
+      {%- for key, value in raw_labels.items() -%}
+      {%- set _ = labels.update({key: ('' if value is none else value | string)}) -%}
+      {%- endfor -%}
+      {%- elif raw_labels is sequence and raw_labels is not string -%}
+      {%- for line in raw_labels -%}
+      {%- if line is string and '=' in line -%}
+      {%- set _ = labels.update({line.split('=', 1)[0]: line.split('=', 1)[1]}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- set environment = {} -%}
+      {%- set raw_env = svc.get('environment', {}) -%}
+      {%- if raw_env is mapping -%}
+      {%- for key, value in raw_env.items() -%}
+      {%- set _ = environment.update({key: ('' if value is none else value | string)}) -%}
+      {%- endfor -%}
+      {%- elif raw_env is sequence and raw_env is not string -%}
+      {%- for line in raw_env -%}
+      {%- if line is string and '=' in line -%}
+      {%- set _ = environment.update({line.split('=', 1)[0]: line.split('=', 1)[1]}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- set networks = {} -%}
+      {%- set raw_nets = svc.get('networks', {}) -%}
+      {%- if raw_nets is mapping -%}
+      {%- for nname, ncfg in raw_nets.items() -%}
+      {%- set _ = networks.update({nname: (ncfg if ncfg is mapping else {})}) -%}
+      {%- endfor -%}
+      {%- elif raw_nets is sequence and raw_nets is not string -%}
+      {%- for nname in raw_nets -%}
+      {%- set _ = networks.update({nname: {}}) -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- set volumes = [] -%}
+      {%- for vol in svc.get('volumes', []) -%}
+      {%- if vol is mapping -%}
+      {%- set _ = volumes.append({'type': (vol.get('type', '') | string),
+            'source': (vol.get('source', '') | string),
+            'target': (vol.get('target', '') | string),
+            'read_only': (vol.get('read_only', false) | bool)}) -%}
+      {%- elif vol is string -%}
+      {%- set vparts = vol.split(':') -%}
+      {%- if vparts | length >= 2 -%}
+      {%- set vrest = vparts[2:] | join(':') -%}
+      {%- set _ = volumes.append({'type': '', 'source': vparts[0], 'target': vparts[1],
+            'read_only': ('ro' in vrest.split(','))}) -%}
+      {%- else -%}
+      {%- set _ = volumes.append({'type': 'volume', 'source': '', 'target': vparts[0],
+            'read_only': false}) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set devices = [] -%}
+      {%- for dev in svc.get('devices', []) -%}
+      {%- if dev is mapping -%}
+      {%- set _ = devices.append({'source': (dev.get('source', '') | string),
+            'target': (dev.get('target', '') | string),
+            'permissions': (dev.get('permissions', '') | string)}) -%}
+      {%- elif dev is string -%}
+      {%- set dparts = dev.split(':') -%}
+      {%- set _ = devices.append({'source': dparts[0],
+            'target': (dparts[1] if dparts | length > 1 else ''),
+            'permissions': (dparts[2] if dparts | length > 2 else '')}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set ports = [] -%}
+      {%- for port in svc.get('ports', []) -%}
+      {%- if port is mapping -%}
+      {%- set _ = ports.append({'published': (port.get('published', '') | string),
+            'target': (port.get('target', '') | string),
+            'protocol': (port.get('protocol', 'tcp') | string),
+            'host_ip': (port.get('host_ip', '') | string)}) -%}
+      {%- elif port is string -%}
+      {%- set protocol = (port.split('/')[1] if '/' in port else 'tcp') -%}
+      {%- set main = port.split('/')[0] -%}
+      {%- set pparts = main.split(':') -%}
+      {%- if pparts | length >= 3 -%}
+      {%- set _ = ports.append({'host_ip': pparts[0], 'published': pparts[1],
+            'target': pparts[2], 'protocol': protocol}) -%}
+      {%- elif pparts | length == 2 -%}
+      {%- set _ = ports.append({'host_ip': '', 'published': pparts[0],
+            'target': pparts[1], 'protocol': protocol}) -%}
+      {%- else -%}
+      {%- set _ = ports.append({'host_ip': '', 'published': '',
+            'target': pparts[0], 'protocol': protocol}) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set cap_add = [] -%}
+      {%- set raw_cap = svc.get('cap_add', []) -%}
+      {%- if raw_cap is sequence and raw_cap is not string -%}
+      {%- set cap_add = raw_cap | map('string') | list -%}
+      {%- elif raw_cap is string -%}
+      {%- set cap_add = [raw_cap] -%}
+      {%- endif -%}
+      {%- set security_opt = [] -%}
+      {%- set raw_sec = svc.get('security_opt', []) -%}
+      {%- set raw_sec = [] if raw_sec is none else raw_sec -%}
+      {%- if raw_sec is sequence and raw_sec is not string -%}
+      {%- set security_opt = raw_sec | map('string') | list -%}
+      {%- elif raw_sec is string -%}
+      {%- set security_opt = [raw_sec] -%}
+      {%- endif -%}
+      {%- set depends = [] -%}
+      {%- set raw_dep = svc.get('depends_on', none) -%}
+      {%- if raw_dep is mapping -%}
+      {%- set depends = raw_dep.keys() | list -%}
+      {%- elif raw_dep is sequence and raw_dep is not string -%}
+      {%- set depends = raw_dep | list -%}
+      {%- elif raw_dep is string -%}
+      {%- set depends = [raw_dep] -%}
+      {%- endif -%}
+      {%- set secrets = [] -%}
+      {%- set raw_secrets = svc.get('secrets', []) -%}
+      {%- if raw_secrets is mapping -%}
+      {%- set secrets = raw_secrets.keys() | list -%}
+      {%- elif raw_secrets is sequence and raw_secrets is not string -%}
+      {%- for secret in raw_secrets -%}
+      {%- if secret is string -%}
+      {%- set _ = secrets.append(secret) -%}
+      {%- elif secret is mapping and secret.get('source') is defined -%}
+      {%- set _ = secrets.append(secret.get('source') | string) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- set _ = out.update({svc_name: {
+            'labels': labels, 'environment': environment, 'networks': networks,
+            'volumes': volumes, 'devices': devices, 'ports': ports, 'cap_add': cap_add,
+            'security_opt': security_opt, 'depends_on': depends, 'secrets': secrets,
+            'image': (svc.get('image', '') | string),
+            'network_mode': (svc.get('network_mode', '') | string),
+            'privileged': (svc.get('privileged', false) | bool), 'raw': svc}}) -%}
+      {%- endfor -%}
+      {{ out }}
+    verify_media_config_networks: >-
+      {{ (verify_media_config.get('networks', {}) if verify_media_config is mapping else {}) }}
+    verify_media_config_top_secrets: >-
+      {%- set out = {} -%}
+      {%- set raw_top = verify_media_config.get('secrets', {}) if verify_media_config is mapping else {} -%}
+      {%- if raw_top is mapping -%}
+      {%- for sname, scfg in raw_top.items() -%}
+      {%- set file = (scfg.get('file', '') if scfg is mapping else '') | string -%}
+      {%- set _ = out.update({sname: file}) -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {{ out }}
+
+- name: The media config defines exactly the sixteen services and pins every image
+  ansible.builtin.assert:
+    that:
+      - verify_media_config_services.keys() | list | sort == verify_media_expected_services | sort
+      - verify_media_config_image_violations | length == 0
+    fail_msg: >-
+      the media compose config must define exactly {{ verify_media_expected_services | sort }} and pin every
+      image as <name>:<tag>@sha256:<64 hex> with no latest tag; found services
+      {{ verify_media_config_services.keys() | list | sort }}, image problems
+      {{ verify_media_config_image_violations }}
+  vars:
+    verify_media_config_image_violations: >-
+      {%- set bad = [] -%}
+      {%- set pinned = '^.+:[^:@/]+@sha256:[0-9a-f]{64}$' -%}
+      {%- for name, svc in verify_media_config_services.items() -%}
+      {%- if svc.image is not match(pinned) -%}
+      {%- set _ = bad.append(name ~ ' image ' ~ svc.image ~ ' is not <name>:<tag>@sha256:<64 hex>') -%}
+      {%- elif svc.image is search(':latest@') -%}
+      {%- set _ = bad.append(name ~ ' image uses the latest tag') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: The media config has no ports, no privileged service, no cross-stack depends_on and its network modes
+  ansible.builtin.assert:
+    that:
+      - verify_media_config_port_services | length == 0
+      - verify_media_config_privileged_services | length == 0
+      - verify_media_config_depends_violations | length == 0
+      - >-
+        verify_media_config_services.get('transmission', {}).get('network_mode', '')
+        == 'service:gluetun'
+      - verify_media_config_services.get('plex', {}).get('network_mode', '') == 'host'
+      - verify_media_config_transmission_depends | length == 0
+    fail_msg: >-
+      the media compose config must have no published ports, no privileged service, no depends_on outside the
+      stack, transmission network_mode service:gluetun, plex network_mode host, and sonarr, sonarr-4k, radarr
+      and radarr-4k depending on transmission (PRD #13, A9); services with ports
+      {{ verify_media_config_port_services }}, privileged services
+      {{ verify_media_config_privileged_services }}, depends_on problems
+      {{ verify_media_config_depends_violations }}, services missing transmission in depends_on
+      {{ verify_media_config_transmission_depends }}, transmission network_mode
+      {{ verify_media_config_services.get('transmission', {}).get('network_mode', '<missing>') }}, plex
+      network_mode {{ verify_media_config_services.get('plex', {}).get('network_mode', '<missing>') }}
+  vars:
+    verify_media_config_port_services: >-
+      {%- set found = [] -%}
+      {%- for name, svc in verify_media_config_services.items() -%}
+      {%- if svc.ports | length > 0 -%}
+      {%- set _ = found.append(name) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found }}
+    verify_media_config_privileged_services: >-
+      {%- set found = [] -%}
+      {%- for name, svc in verify_media_config_services.items() -%}
+      {%- if svc.privileged -%}
+      {%- set _ = found.append(name) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found }}
+    verify_media_config_depends_violations: >-
+      {%- set bad = [] -%}
+      {%- set services = verify_media_config_services.keys() | list -%}
+      {%- for name, svc in verify_media_config_services.items() -%}
+      {%- for dep in svc.depends_on -%}
+      {%- if dep not in services -%}
+      {%- set _ = bad.append(name ~ ' depends_on ' ~ dep) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ bad }}
+    verify_media_config_transmission_depends: >-
+      {%- set bad = [] -%}
+      {%- for name in ['sonarr', 'sonarr-4k', 'radarr', 'radarr-4k'] -%}
+      {%- if 'transmission' not in verify_media_config_services.get(name, {}).get('depends_on', []) -%}
+      {%- set _ = bad.append(name) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: The media config gives every service no-new-privileges and binds gluetun's control server
+  ansible.builtin.assert:
+    that:
+      - verify_media_config_no_new_privileges_missing | length == 0
+      - >-
+        verify_media_config_services.get('gluetun', {}).get('environment', {})
+        .get('HTTP_CONTROL_SERVER_ADDRESS', '') == '127.0.0.1:8000'
+    fail_msg: >-
+      every service in the media compose config must have security_opt: [no-new-privileges:true], including
+      transmission and plex, and gluetun's environment must bind its control server to the loopback with
+      HTTP_CONTROL_SERVER_ADDRESS=127.0.0.1:8000 (issue #81); services missing no-new-privileges
+      {{ verify_media_config_no_new_privileges_missing }}, gluetun HTTP_CONTROL_SERVER_ADDRESS is
+      {{ verify_media_config_services.get('gluetun', {})
+         .get('environment', {}).get('HTTP_CONTROL_SERVER_ADDRESS', '<missing>') }}
+  vars:
+    verify_media_config_no_new_privileges_missing: >-
+      {%- set bad = [] -%}
+      {%- for name, svc in verify_media_config_services.items() -%}
+      {%- if 'no-new-privileges:true' not in (svc.security_opt | default([])) -%}
+      {%- set _ = bad.append(name) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: The media config gives only gluetun NET_ADMIN and the only device resolves to TUN_DEVICE
+  ansible.builtin.assert:
+    that:
+      - verify_media_config_cap_violations | length == 0
+      - verify_media_config_device_violations | length == 0
+    fail_msg: >-
+      the media compose config must give gluetun cap_add only NET_ADMIN and every other service none, and
+      gluetun's only device must resolve to TUN_DEVICE ({{ verify_media_env_map.TUN_DEVICE | default('<missing>') }});
+      capability problems {{ verify_media_config_cap_violations }}, device problems
+      {{ verify_media_config_device_violations }}
+  vars:
+    verify_media_config_cap_violations: >-
+      {%- set bad = [] -%}
+      {%- for name, svc in verify_media_config_services.items() -%}
+      {%- if name == 'gluetun' -%}
+      {%- if svc.cap_add | map('upper') | sort != ['NET_ADMIN'] -%}
+      {%- set _ = bad.append('gluetun cap_add is ' ~ svc.cap_add ~ ', not only NET_ADMIN') -%}
+      {%- endif -%}
+      {%- elif svc.cap_add | length > 0 -%}
+      {%- set _ = bad.append(name ~ ' adds capabilities ' ~ svc.cap_add) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+    verify_media_config_device_violations: >-
+      {%- set bad = [] -%}
+      {%- set expected = verify_media_env_map.TUN_DEVICE | default('') -%}
+      {%- for name, svc in verify_media_config_services.items() -%}
+      {%- if name == 'gluetun' -%}
+      {%- if svc.devices | length != 1 -%}
+      {%- set _ = bad.append('gluetun must have exactly one device; found '
+            ~ (svc.devices | length)) -%}
+      {%- elif expected | length == 0 or svc.devices[0].source != expected -%}
+      {%- set _ = bad.append('gluetun device source is ' ~ svc.devices[0].source
+            ~ ', not TUN_DEVICE ' ~ expected) -%}
+      {%- endif -%}
+      {%- elif svc.devices | length != 0 -%}
+      {%- set _ = bad.append(name ~ ' declares devices, but only gluetun gets TUN_DEVICE') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: The media config declares media-net and monitoring-net external and joins its services to them
+  ansible.builtin.assert:
+    that:
+      - verify_media_config_network_violations | length == 0
+      - >-
+        ['gluetun', 'sonarr', 'sonarr-4k', 'radarr', 'radarr-4k']
+        | reject('in', verify_media_config_media_net_services) | list | length == 0
+    fail_msg: >-
+      the media compose config must declare media-net and monitoring-net external: true, put gluetun, sonarr,
+      sonarr-4k, radarr and radarr-4k on media-net, and put tautulli on monitoring-net; shared network
+      problems {{ verify_media_config_network_violations }}, media-net services
+      {{ verify_media_config_media_net_services }}, tautulli networks
+      {{ verify_media_config_services.get('tautulli', {}).get('networks', {}).keys() | list }}
+  vars:
+    verify_media_config_network_violations: >-
+      {%- set bad = [] -%}
+      {%- for shared in ['media-net', 'monitoring-net'] -%}
+      {%- set ncfg = verify_media_config_networks.get(shared, {}) -%}
+      {%- if not (ncfg is mapping and (ncfg.get('external', false) | bool)) -%}
+      {%- set _ = bad.append(shared ~ ' is not external: true') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- for svc_name in ['gluetun', 'sonarr', 'sonarr-4k', 'radarr', 'radarr-4k'] -%}
+      {%- if 'media-net' not in verify_media_config_services.get(svc_name, {})
+            .get('networks', {}).keys() -%}
+      {%- set _ = bad.append(svc_name ~ ' is not on media-net') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- if 'monitoring-net' not in verify_media_config_services.get('tautulli', {})
+            .get('networks', {}).keys() -%}
+      {%- set _ = bad.append('tautulli is not on monitoring-net') -%}
+      {%- endif -%}
+      {{ bad }}
+    verify_media_config_media_net_services: >-
+      {%- set found = [] -%}
+      {%- for name, svc in verify_media_config_services.items() -%}
+      {%- if 'media-net' in svc.networks.keys() -%}
+      {%- set _ = found.append(name) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found }}
+
+- name: The media config resolves its appdata rows, MEDIA_ROOT and the two allowlist paths
+  ansible.builtin.assert:
+    that:
+      - verify_media_config_volume_violations | length == 0
+      - verify_media_config_appdata_paths | sort == verify_media_appdata_rows | sort
+      - verify_media_config_host_machine_mounts | length == 1
+      - verify_media_config_host_machine_mounts | map(attribute='service') | list == ['notifiarr']
+      - verify_media_config_host_machine_mounts | map(attribute='read_only') | map('bool') | list == [true]
+      - verify_media_config_transcode_mounts | length == 1
+      - verify_media_config_transcode_mounts | map(attribute='service') | list == ['plex']
+      - verify_media_config_transcode_mounts | map(attribute='read_only') | map('bool') | list == [false]
+    fail_msg: >-
+      the media compose config must resolve only ${APPDATA}/<media appdata row>, ${MEDIA_ROOT}, notifiarr's
+      read-only ${HOST_MACHINE_ID} and plex's writable ${PLEX_TRANSCODE_DIR}, with no /var/run/utmp; problems
+      {{ verify_media_config_volume_violations }}, appdata paths
+      {{ verify_media_config_appdata_paths }}, HOST_MACHINE_ID mounts
+      {{ verify_media_config_host_machine_mounts }}, PLEX_TRANSCODE_DIR mounts
+      {{ verify_media_config_transcode_mounts }}
+  vars:
+    verify_media_config_volume_violations: >-
+      {%- set bad = [] -%}
+      {%- set appdata = verify_media_env_map.APPDATA | default('/srv/appdata') -%}
+      {%- set media_root = verify_media_env_map.MEDIA_ROOT | default('') -%}
+      {%- set host_machine = verify_media_env_map.HOST_MACHINE_ID | default('') -%}
+      {%- set transcode = verify_media_env_map.PLEX_TRANSCODE_DIR | default('') -%}
+      {%- for name, svc in verify_media_config_services.items() -%}
+      {%- for vol in svc.volumes -%}
+      {%- set source = vol.source -%}
+      {%- set target = vol.target -%}
+      {%- if '/var/run/utmp' in source or '/var/run/utmp' in target -%}
+      {%- set _ = bad.append(name ~ ' mounts /var/run/utmp, which PRD #13 drops') -%}
+      {%- endif -%}
+      {%- if source.startswith(appdata ~ '/') -%}
+      {%- set path = source[appdata | length + 1:] -%}
+      {%- if path not in verify_media_appdata_rows
+            or path.split('/') | select('in', ['.', '..', '']) | list | length > 0 -%}
+      {%- set _ = bad.append(name ~ ' ' ~ source ~ ' is not a media row of the appdata layout') -%}
+      {%- endif -%}
+      {%- elif media_root | length > 0
+            and (source == media_root or source.startswith(media_root ~ '/')) -%}
+      {%- if '/' in source[media_root | length:] -%}
+      {%- set pieces = source[media_root | length:][1:].split('/') -%}
+      {%- if pieces | select('in', ['.', '..', '']) | list | length > 0 -%}
+      {%- set _ = bad.append(name ~ ' ' ~ source ~ ' has an invalid MEDIA_ROOT subpath') -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- elif host_machine | length > 0 and source == host_machine -%}
+      {%- if name != 'notifiarr' or not vol.read_only -%}
+      {%- set _ = bad.append(name ~ ' mounts HOST_MACHINE_ID outside notifiarr or not read-only') -%}
+      {%- endif -%}
+      {%- elif transcode | length > 0 and source == transcode -%}
+      {%- if name != 'plex' or vol.read_only -%}
+      {%- set _ = bad.append(name ~ ' mounts PLEX_TRANSCODE_DIR outside plex or read-only') -%}
+      {%- endif -%}
+      {%- else -%}
+      {%- set _ = bad.append(name ~ ' volume source ' ~ source
+            ~ ' is not ${APPDATA}/<media row>, ${MEDIA_ROOT}, ${HOST_MACHINE_ID} or ${PLEX_TRANSCODE_DIR}') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ bad }}
+    verify_media_config_appdata_paths: >-
+      {%- set paths = [] -%}
+      {%- set appdata = verify_media_env_map.APPDATA | default('/srv/appdata') -%}
+      {%- for name, svc in verify_media_config_services.items() -%}
+      {%- for vol in svc.volumes -%}
+      {%- if vol.source.startswith(appdata ~ '/') -%}
+      {%- set _ = paths.append(vol.source[appdata | length + 1:]) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ paths | unique }}
+    verify_media_config_host_machine_mounts: >-
+      {%- set found = [] -%}
+      {%- set host_machine = verify_media_env_map.HOST_MACHINE_ID | default('') -%}
+      {%- for name, svc in verify_media_config_services.items() -%}
+      {%- for vol in svc.volumes -%}
+      {%- if host_machine | length > 0 and vol.source == host_machine -%}
+      {%- set _ = found.append({'service': name, 'read_only': vol.read_only,
+            'target': vol.target}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ found }}
+    verify_media_config_transcode_mounts: >-
+      {%- set found = [] -%}
+      {%- set transcode = verify_media_env_map.PLEX_TRANSCODE_DIR | default('') -%}
+      {%- for name, svc in verify_media_config_services.items() -%}
+      {%- for vol in svc.volumes -%}
+      {%- if transcode | length > 0 and vol.source == transcode -%}
+      {%- set _ = found.append({'service': name, 'read_only': vol.read_only,
+            'target': vol.target}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ found }}
+
+- name: Extract the resolved media Traefik routers
+  ansible.builtin.set_fact:
+    verify_media_config_routers: >-
+      {%- set out = {} -%}
+      {%- for svc_name, svc in verify_media_config_services.items() -%}
+      {%- set routers = {} -%}
+      {%- for key, value in svc.labels.items() -%}
+      {%- if key is match('^traefik\\.http\\.routers\\.[^.]+\\..+$') -%}
+      {%- set rest = key | regex_replace('^traefik\\.http\\.routers\\.', '') -%}
+      {%- set rname = rest.split('.', 1)[0] -%}
+      {%- set attr = rest.split('.', 1)[1] -%}
+      {%- if rname not in routers -%}
+      {%- set _ = routers.update({rname: {}}) -%}
+      {%- endif -%}
+      {%- set _ = routers[rname].update({attr: value | string}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set _ = out.update({svc_name: routers}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: Every media config router is on web only under HOME_DOMAIN with home-only@docker and no Authelia
+  ansible.builtin.assert:
+    that:
+      - verify_media_config_router_count | int > 0
+      - verify_media_config_router_names | sort == verify_media_expected_routers | sort
+      - verify_media_config_router_violations | length == 0
+    fail_msg: >-
+      every resolved media Traefik router must be on the web entrypoint explicitly and only web without TLS,
+      on a Host under HOME_DOMAIN ({{ verify_media_env_map.HOME_DOMAIN | default('<missing>') }}), with
+      home-only@docker and no Authelia middleware, and the stack's exact router set must be
+      {{ verify_media_expected_routers | sort }}; router names {{ verify_media_config_router_names }}, router
+      count {{ verify_media_config_router_count }}, problems {{ verify_media_config_router_violations }}
+  vars:
+    verify_media_config_router_names: >-
+      {%- set names = [] -%}
+      {%- for svc_name, routers in verify_media_config_routers.items() -%}
+      {%- for rname in routers.keys() -%}
+      {%- if rname not in names -%}
+      {%- set _ = names.append(rname) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ names | sort }}
+    verify_media_config_router_count: >-
+      {%- set count = namespace(value=0) -%}
+      {%- for svc_name, routers in verify_media_config_routers.items() -%}
+      {%- set count.value = count.value + (routers | length) -%}
+      {%- endfor -%}
+      {{ count.value }}
+    verify_media_config_router_violations: >-
+      {%- set bad = [] -%}
+      {%- set home_domain = verify_media_env_map.HOME_DOMAIN | default('') -%}
+      {%- for svc_name, svc in verify_media_config_services.items() -%}
+      {%- set routers = verify_media_config_routers.get(svc_name, {}) -%}
+      {%- if routers | length > 0
+            and (svc.labels.get('traefik.enable', '') | lower) != 'true' -%}
+      {%- set _ = bad.append(svc_name ~ ' has routers without traefik.enable=true') -%}
+      {%- endif -%}
+      {%- for rname, rlabels in routers.items() -%}
+      {%- set label = svc_name ~ ' router ' ~ rname -%}
+      {%- set ep = (rlabels.get('entrypoints', '') | string) -%}
+      {%- if ep != 'web' -%}
+      {%- set _ = bad.append(label ~ ' entrypoints is ' ~ (ep | default('<missing>', true))
+            ~ ', not web only') -%}
+      {%- endif -%}
+      {%- for attr in rlabels.keys() -%}
+      {%- if attr == 'tls' or attr.startswith('tls.') -%}
+      {%- set _ = bad.append(label ~ ' has TLS label ' ~ attr) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set rule = (rlabels.get('rule', '') | trim) -%}
+      {%- set hosts = [] -%}
+      {%- for argument in rule | regex_findall('Host\\(([^)]*)\\)') -%}
+      {%- for token in argument.split(',') -%}
+      {%- set host = token | trim
+            | regex_replace('^[`]+', '') | regex_replace('[`]+$', '')
+            | regex_replace('^"+', '') | regex_replace('"+$', '')
+            | regex_replace("^'+", '') | regex_replace("'+$", '') -%}
+      {%- if host | length > 0 -%}
+      {%- set _ = hosts.append(host) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- if hosts | length == 0 -%}
+      {%- set _ = bad.append(label ~ ' rule ' ~ rule ~ ' has no Host(...)') -%}
+      {%- endif -%}
+      {%- for host in hosts -%}
+      {%- if home_domain | length == 0 or not host.endswith('.' ~ home_domain) -%}
+      {%- set _ = bad.append(label ~ ' host ' ~ host ~ ' is not under HOME_DOMAIN ' ~ home_domain) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set raw_mw = (rlabels.get('middlewares', '') | string) -%}
+      {%- set tokens = raw_mw.split(',') | map('trim') | reject('equalto', '') | list -%}
+      {%- if 'home-only@docker' not in tokens -%}
+      {%- set _ = bad.append(label ~ ' middlewares ' ~ raw_mw ~ ' lacks home-only@docker') -%}
+      {%- endif -%}
+      {%- for token in tokens -%}
+      {%- if token | lower is search('authelia') -%}
+      {%- set _ = bad.append(label ~ ' uses the Authelia middleware ' ~ token) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: The media config routes Transmission through gluetun's router with its exact labels
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_media_config_services.get('gluetun', {}).get('labels', {})
+        .get('traefik.http.routers.transmission.rule', '')
+        == 'Host(`transmission.' ~ (verify_media_env_map.HOME_DOMAIN | default('')) ~ '`)'
+      - >-
+        verify_media_config_services.get('gluetun', {}).get('labels', {})
+        .get('traefik.http.routers.transmission.entrypoints', '') == 'web'
+      - >-
+        verify_media_config_services.get('gluetun', {}).get('labels', {})
+        .get('traefik.http.routers.transmission.middlewares', '') == 'home-only@docker'
+      - >-
+        verify_media_config_services.get('gluetun', {}).get('labels', {})
+        .get('traefik.http.routers.transmission.service', '') == 'transmission'
+      - >-
+        verify_media_config_services.get('gluetun', {}).get('labels', {})
+        .get('traefik.http.services.transmission.loadbalancer.server.port', '') == '9091'
+    fail_msg: >-
+      gluetun must carry the Transmission router (transmission runs in gluetun's network namespace) with rule
+      Host(`transmission.{{ verify_media_env_map.HOME_DOMAIN | default('') }}`), entrypoints=web,
+      middlewares=home-only@docker, service=transmission, and
+      traefik.http.services.transmission.loadbalancer.server.port=9091 (PRD #13); found gluetun router labels
+      {{ verify_media_config_services.get('gluetun', {}).get('labels', {}) | dict2items
+         | selectattr('key', 'search', '^traefik\\.http\\.(routers|services)\\.transmission\\.')
+         | list }}
+
+- name: The media config passes every secret by its secret file path and not through the environment
+  ansible.builtin.assert:
+    that:
+      - verify_media_wireguard_secrets | length == 1
+      - verify_media_transmission_secrets | length == 1
+      - >-
+        verify_media_config_services.get('gluetun', {}).get('environment', {})
+        .get('WIREGUARD_PRIVATE_KEY_SECRETFILE', '')
+        == '/run/secrets/' ~ verify_media_wireguard_secret.get('name', '')
+      - >-
+        verify_media_config_services.get('gluetun', {}).get('environment', {})
+        .get('WIREGUARD_PRIVATE_KEY', '') == ''
+      - >-
+        verify_media_config_services.get('gluetun', {}).get('environment', {})
+        .get('VPN_WIREGUARD_PRIVATE_KEY', '') == ''
+      - >-
+        verify_media_wireguard_secret.get('content', '') | length > 0
+      - >-
+        verify_media_wireguard_secret.get('content', '')
+        not in verify_media_config_services.get('gluetun', {}).get('environment', {}).values() | list
+      - >-
+        verify_media_config_services.get('transmission', {}).get('environment', {})
+        .get('FILE__PASS', '')
+        == '/run/secrets/' ~ verify_media_transmission_secret.get('name', '')
+      - >-
+        verify_media_config_services.get('transmission', {}).get('environment', {})
+        .get('PASS', '') == ''
+      - >-
+        verify_media_config_services.get('transmission', {}).get('environment', {})
+        .get('TRANSMISSION_PASSWORD', '') == ''
+      - >-
+        verify_media_config_services.get('transmission', {}).get('environment', {})
+        .get('USER', '') == verify_media_env_map.TRANSMISSION_USERNAME
+      - >-
+        verify_media_transmission_secret.get('content', '') | length > 0
+      - >-
+        verify_media_transmission_secret.get('content', '')
+        not in verify_media_config_services.get('transmission', {}).get('environment', {}).values() | list
+      - >-
+        verify_media_config_services.get('notifiarr', {}).get('environment', {})
+        .get('DN_API_KEY', '') == 'filepath:/run/secrets/notifiarr_api_key'
+      - >-
+        verify_media_config_services.get('notifiarr', {}).get('environment', {})
+        .get('DN_UI_PASSWORD', '') == 'filepath:/run/secrets/notifiarr_ui_password'
+      - verify_media_notifiarr_api_key_secrets | length == 1
+      - verify_media_notifiarr_ui_password_secrets | length == 1
+      - verify_media_config_services.get('notifiarr', {}).get('secrets', []) | sort
+        == ['notifiarr_api_key', 'notifiarr_ui_password']
+      - verify_media_config_services.get('gluetun', {}).get('secrets', []) | sort == ['wireguard_private_key']
+      - >-
+        verify_media_config_services.get('transmission', {}).get('secrets', []) | sort
+        == ['transmission_password']
+      - >-
+        verify_media_config_top_secrets.get('wireguard_private_key', '')
+        in [verify_media_deploy_dir ~ '/secrets/wireguard_private_key', './secrets/wireguard_private_key']
+      - >-
+        verify_media_config_top_secrets.get('transmission_password', '')
+        in [verify_media_deploy_dir ~ '/secrets/transmission_password',
+            './secrets/transmission_password']
+      - >-
+        verify_media_config_top_secrets.get('notifiarr_api_key', '')
+        in [verify_media_deploy_dir ~ '/secrets/notifiarr_api_key', './secrets/notifiarr_api_key']
+      - >-
+        verify_media_config_top_secrets.get('notifiarr_ui_password', '')
+        in [verify_media_deploy_dir ~ '/secrets/notifiarr_ui_password',
+            './secrets/notifiarr_ui_password']
+      - >-
+        verify_media_notifiarr_api_key_secret.get('content', '') | length > 0
+      - >-
+        verify_media_notifiarr_api_key_secret.get('content', '')
+        not in verify_media_config_services.get('notifiarr', {}).get('environment', {}).values() | list
+      - >-
+        verify_media_notifiarr_ui_password_secret.get('content', '') | length > 0
+      - >-
+        verify_media_notifiarr_ui_password_secret.get('content', '')
+        not in verify_media_config_services.get('notifiarr', {}).get('environment', {}).values() | list
+    fail_msg: >-
+      the media compose config must pass gluetun's WireGuard key by the file
+      WIREGUARD_PRIVATE_KEY_SECRETFILE=/run/secrets/&lt;name&gt;, Transmission's password by
+      FILE__PASS=/run/secrets/&lt;name&gt;, and Notifiarr's API key and UI password by
+      DN_API_KEY=filepath:/run/secrets/notifiarr_api_key and
+      DN_UI_PASSWORD=filepath:/run/secrets/notifiarr_ui_password (never a secret value or secret-named .env
+      variable key in the environment); gluetun must declare exactly the secret wireguard_private_key,
+      transmission exactly transmission_password and notifiarr exactly notifiarr_api_key and
+      notifiarr_ui_password, and each top-level secrets.<name>.file must resolve to the stack's
+      secrets/<name>; gluetun secrets
+      {{ verify_media_config_services.get('gluetun', {}).get('secrets', []) }}, transmission secrets
+      {{ verify_media_config_services.get('transmission', {}).get('secrets', []) }}, notifiarr secrets
+      {{ verify_media_config_services.get('notifiarr', {}).get('secrets', []) }}, top-level secret files
+      {{ verify_media_config_top_secrets }}, gluetun environment keys
+      {{ verify_media_config_services.get('gluetun', {}).get('environment', {}).keys() | list | sort }},
+      transmission environment keys
+      {{ verify_media_config_services.get('transmission', {}).get('environment', {}).keys() | list | sort }},
+      notifiarr environment keys
+      {{ verify_media_config_services.get('notifiarr', {}).get('environment', {}).keys() | list | sort }}
+
+- name: No media secret file's value appears in any media service environment
+  ansible.builtin.assert:
+    that:
+      - verify_media_secret_env_violations | length == 0
+    fail_msg: >-
+      every media secret passed as a file (WireGuard's private key, Transmission's password, Notifiarr's API key
+      and UI password) must reach its service as a secret file, never under a NOTIFIARR_API_KEY or
+      NOTIFIARR_UI_PASSWORD environment key or as a secret value in any environment; problems
+      {{ verify_media_secret_env_violations }}
+  vars:
+    verify_media_secret_env_violations: >-
+      {%- set bad = [] -%}
+      {%- set secrets = [] -%}
+      {%- for secret in ([verify_media_wireguard_secret, verify_media_transmission_secret,
+            verify_media_notifiarr_api_key_secret, verify_media_notifiarr_ui_password_secret]) -%}
+      {%- set content = (secret.get('content', '') | default('')) | string -%}
+      {%- if content | length > 0 -%}
+      {%- set _ = secrets.append(content) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- for name, svc in verify_media_config_services.items() -%}
+      {%- for key, value in svc.environment.items() -%}
+      {%- if key | string in ['NOTIFIARR_API_KEY', 'NOTIFIARR_UI_PASSWORD'] -%}
+      {%- set _ = bad.append(name ~ ' sets environment key ' ~ key) -%}
+      {%- endif -%}
+      {%- for secret in secrets -%}
+      {%- if secret in (value | string) -%}
+      {%- set _ = bad.append(name ~ ' environment value holds a media secret') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ bad }}

@@ -419,6 +419,45 @@
          | reject('in', verify_proxy_raw_services.keys() | list) | list }}, image problems:
       {{ verify_proxy_raw_image_violations }}
 
+- name: The proxy raw compose.yaml gives fail2ban-ui no Traefik router
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_proxy_raw_services.get('fail2ban-ui', {}).get('labels', {}).keys()
+        | select('match', '^traefik\.http\.routers\.') | list | length == 0
+      - >-
+        (verify_proxy_raw_services.get('fail2ban-ui', {}).get('labels', {})
+         .get('traefik.enable', '') | string | lower) != 'true'
+    fail_msg: >-
+      fail2ban-ui has no login of its own and must not be exposed through Traefik (issue #85): its raw
+      compose.yaml labels must have no traefik.http.routers.* label and must not set traefik.enable=true;
+      found labels {{ verify_proxy_raw_services.get('fail2ban-ui', {}).get('labels', {}) }}
+
+- name: The proxy raw compose.yaml isolates fail2ban-ui on its own stack-local network
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_proxy_raw_services.get('fail2ban-ui', {}).get('networks', {}).keys() | list | sort
+        == ['fail2ban-ui']
+      - >-
+        'proxy-net' not in verify_proxy_raw_services.get('fail2ban-ui', {})
+        .get('networks', {}).keys()
+      - verify_proxy_raw_fail2ban_ui_joiners == ['fail2ban-ui']
+    fail_msg: >-
+      fail2ban-ui must join only its own stack-local fail2ban-ui network, never proxy-net, and no other
+      service may join fail2ban-ui (issue #85); fail2ban-ui networks
+      {{ verify_proxy_raw_services.get('fail2ban-ui', {}).get('networks', {}).keys() | list | sort }},
+      services joining fail2ban-ui {{ verify_proxy_raw_fail2ban_ui_joiners }}
+  vars:
+    verify_proxy_raw_fail2ban_ui_joiners: >-
+      {%- set joiners = [] -%}
+      {%- for name, svc in verify_proxy_raw_services.items() -%}
+      {%- if 'fail2ban-ui' in svc.get('networks', {}).keys() -%}
+      {%- set _ = joiners.append(name) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ joiners | sort }}
+
 - name: Find the raw proxy socket proxy service and check the raw volume sources
   ansible.builtin.set_fact:
     verify_proxy_raw_socket_services: >-

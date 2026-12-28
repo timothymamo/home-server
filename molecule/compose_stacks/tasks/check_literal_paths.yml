@@ -1,0 +1,468 @@
+---
+# The host-path literal scan over every stack's compose.yaml plus its known-bad and known-good fixtures
+# (issue #81): only host-path keys are checked - short-syntax volume sources, long-syntax bind source,
+# devices' host side, top-level secrets.<name>.file and configs.<name>.file, and each service's env_file
+# (string, list or long-syntax path) - so container-side paths in commands, labels or environment values
+# (PathPrefix(/api), /bin/true) are never scanned. A host side must be ${VAR} (or ${VAR}/segments with no . or
+# .. segment), a ./relative path without . or .. components, or a named volume declared under the Compose
+# file's top-level volumes. Bare $NAME, .., ., a relative path without ./, literal absolute paths and bad
+# components are violations. The scan applies to every stack under stacks/ (proxy, monitoring, home_automation,
+# media).
+- name: Find every stack's compose.yaml on the controller
+  ansible.builtin.find:
+    paths: "{{ playbook_dir }}/../../stacks"
+    patterns: compose.yaml
+    recurse: true
+    depth: 2
+    file_type: file
+  delegate_to: localhost
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  register: verify_literal_path_compose_found
+
+- name: Parse every stack's compose.yaml on the controller
+  ansible.builtin.set_fact:
+    verify_literal_path_compose_paths: >-
+      {{ verify_literal_path_compose_found.files | default([]) | map(attribute='path') | sort }}
+    verify_literal_path_stacks: >-
+      {%- set out = {} -%}
+      {%- for path in verify_literal_path_compose_found.files | default([])
+            | map(attribute='path') | sort -%}
+      {%- set stack = path | regex_replace('^.*/stacks/([^/]+)/compose\\.yaml$', '\\1') -%}
+      {%- set _ = out.update({stack: (lookup('ansible.builtin.file', path) | from_yaml)}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: The stack folders proxy, monitoring, home_automation and media are all present for the host-path scan
+  ansible.builtin.assert:
+    that:
+      - >-
+        ['home_automation', 'media', 'monitoring', 'proxy']
+        | reject('in', verify_literal_path_stacks.keys() | list) | list | length == 0
+    fail_msg: >-
+      the host-path scan must cover every stack - proxy, monitoring, home_automation and media under
+      stacks/ (issue #81); found stacks {{ verify_literal_path_stacks.keys() | list | sort }}
+
+- name: Define the known-bad and known-good host-path scan fixtures
+  ansible.builtin.set_fact:
+    verify_literal_path_fixtures:
+      - label: "bad source .."
+        group: bad
+        compose:
+          services:
+            svc:
+              volumes:
+                - "..:/config"
+      - label: "bad source ."
+        group: bad
+        compose:
+          services:
+            svc:
+              volumes:
+                - ".:/config"
+      - label: "bad bare $APPDATA/x"
+        group: bad
+        compose:
+          services:
+            svc:
+              volumes:
+                - "$APPDATA/x:/config"
+      - label: "bad ${APPDATA}x/../.."
+        group: bad
+        compose:
+          services:
+            svc:
+              volumes:
+                - "${APPDATA}x/../..:/config"
+      - label: "bad relative data:/x"
+        group: bad
+        compose:
+          services:
+            svc:
+              volumes:
+                - "data:/x"
+      - label: "bad literal /srv/x"
+        group: bad
+        compose:
+          services:
+            svc:
+              volumes:
+                - "/srv/x:/config"
+      - label: "bad long-syntax bind source ../x"
+        group: bad
+        compose:
+          services:
+            svc:
+              volumes:
+                - type: bind
+                  source: "../x"
+                  target: /config
+      - label: "bad .. component in a relative path"
+        group: bad
+        compose:
+          services:
+            svc:
+              volumes:
+                - "./../x:/config"
+      - label: "bad device /dev/sda"
+        group: bad
+        compose:
+          services:
+            svc:
+              devices:
+                - "/dev/sda:/dev/sda"
+      - label: "bad secret file /etc/passwd"
+        group: bad
+        compose:
+          services: {}
+          secrets:
+            x:
+              file: "/etc/passwd"
+      - label: "bad config file /etc/passwd"
+        group: bad
+        compose:
+          services: {}
+          configs:
+            x:
+              file: "/etc/passwd"
+      - label: "bad env_file string /etc/passwd"
+        group: bad
+        compose:
+          services:
+            svc:
+              env_file: "/etc/passwd"
+      - label: "bad env_file list /etc/passwd"
+        group: bad
+        compose:
+          services:
+            svc:
+              env_file:
+                - "/etc/passwd"
+      - label: "bad env_file long-syntax path /etc/passwd"
+        group: bad
+        compose:
+          services:
+            svc:
+              env_file:
+                - path: "/etc/passwd"
+                  required: false
+      - label: "bad env_file named volume data"
+        group: bad
+        compose:
+          services:
+            svc:
+              env_file: data
+          volumes:
+            data: {}
+      - label: "bad secret file named volume data"
+        group: bad
+        compose:
+          services: {}
+          secrets:
+            x:
+              file: data
+          volumes:
+            data: {}
+      - label: "bad home_automation literal /srv/appdata/homeassistant"
+        group: bad
+        compose:
+          services:
+            fixture:
+              volumes:
+                - "/srv/appdata/homeassistant:/config"
+      - label: "bad variable modifier ${APPDATA:-/tmp}"
+        group: bad
+        compose:
+          services:
+            fixture:
+              volumes:
+                - "${APPDATA:-/tmp}:/config"
+      - label: "good ${APPDATA}/x"
+        group: good
+        compose:
+          services:
+            svc:
+              volumes:
+                - "${APPDATA}/x:/config"
+      - label: "good named volume"
+        group: good
+        compose:
+          services:
+            svc:
+              volumes:
+                - "named:/data"
+          volumes:
+            named: {}
+      - label: "good ./relative path"
+        group: good
+        compose:
+          services:
+            svc:
+              volumes:
+                - "./config:/config"
+      - label: "good long-syntax bind ${APPDATA}/x"
+        group: good
+        compose:
+          services:
+            svc:
+              volumes:
+                - type: bind
+                  source: "${APPDATA}/x"
+                  target: /config
+      - label: "good container-side paths"
+        group: good
+        compose:
+          services:
+            svc:
+              image: example.invalid/svc:1.0
+              command:
+                - /bin/true
+              labels:
+                - "traefik.http.middlewares.api.plugin=PathPrefix(/api)"
+              environment:
+                TARGET: /config
+              working_dir: /app
+              volumes:
+                - "/data"
+      - label: "good allowlist device ${TUN_DEVICE}"
+        group: good
+        compose:
+          services:
+            svc:
+              devices:
+                - "${TUN_DEVICE}:/dev/net/tun"
+      - label: "good secret file ./secrets/x"
+        group: good
+        compose:
+          services: {}
+          secrets:
+            x:
+              file: "./secrets/x"
+      - label: "good config file ./secrets/x"
+        group: good
+        compose:
+          services: {}
+          configs:
+            x:
+              file: "./secrets/x"
+      - label: "good env_file string ./secrets/x"
+        group: good
+        compose:
+          services:
+            svc:
+              env_file: "./secrets/x"
+      - label: "good env_file list ./secrets/x"
+        group: good
+        compose:
+          services:
+            svc:
+              env_file:
+                - "./secrets/x"
+      - label: "good env_file long-syntax path ./secrets/x"
+        group: good
+        compose:
+          services:
+            svc:
+              env_file:
+                - path: "./secrets/x"
+                  required: false
+      - label: "good home_automation variable paths and URL label"
+        group: good
+        compose:
+          services:
+            fixture:
+              volumes:
+                - "${APPDATA}/homeassistant:/config"
+                - "${HOST_DBUS_DIR}:/run/dbus:ro"
+                - "${HA_SERIAL_DEVICE}:/dev/ttyACM0"
+              labels:
+                - "traefik.http.services.fixture.loadbalancer.server.url=http://host.docker.internal:8123"
+
+- name: Scan actual stacks and fixtures for host-path literal paths
+  ansible.builtin.set_fact:
+    verify_literal_path_actual_labels: "{{ verify_literal_path_stacks.keys() | list | sort }}"
+    literal_path_case_results: >-
+      {%- set results = [] -%}
+      {%- macro check_path(named, label, source, kind) -%}
+      {%- set bad = [] -%}
+      {%- set source_text = source if source is string else (source | default('') | string) -%}
+      {%- set prefix = label ~ ' ' ~ kind ~ ' source ' ~ source_text -%}
+      {%- if source_text | length == 0 -%}
+      {%- set _ = bad.append(prefix ~ ' is empty') -%}
+      {%- else -%}
+      {%- if source_text is search('(^|[^$])\\$[A-Za-z_][A-Za-z0-9_]*') -%}
+      {%- set _ = bad.append(prefix ~ ' uses a bare $NAME variable, not ${...}') -%}
+      {%- endif -%}
+      {%- for expression in source_text | regex_findall('\\$\\{[^}]*\\}') -%}
+      {%- if expression[2:-1] is not match('^[A-Z_][A-Z0-9_]*$') -%}
+      {%- set _ = bad.append(prefix ~ ' has an invalid variable expression ' ~ expression) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- if source_text.startswith('${') -%}
+      {%- set remainder = source_text | regex_replace('\\$\\{[^}]*\\}', 'VAR') -%}
+      {%- if remainder is not match('^VAR(/[^/]+)*$') -%}
+      {%- set _ = bad.append(prefix ~ ' has text after a variable or a bad shape') -%}
+      {%- else -%}
+      {%- for segment in remainder.split('/')[1:] -%}
+      {%- if segment in ['.', '..'] -%}
+      {%- set _ = bad.append(prefix ~ ' has a ' ~ segment ~ ' path component') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- elif source_text in ['.', '..'] -%}
+      {%- set _ = bad.append(prefix ~ ' is the bare ' ~ source_text ~ ' path') -%}
+      {%- elif source_text.startswith('./') -%}
+      {%- set relative = source_text[2:] -%}
+      {%- if relative | length == 0 -%}
+      {%- set _ = bad.append(prefix ~ ' is a bare ./ path') -%}
+      {%- else -%}
+      {%- for segment in relative.split('/') -%}
+      {%- if segment in ['.', '..', ''] -%}
+      {%- set _ = bad.append(prefix ~ ' has a bad path component') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- elif source_text.startswith('/') or source_text.startswith('~')
+            or source_text.startswith('../') -%}
+      {%- set _ = bad.append(prefix ~ ' is a literal absolute or escaping path') -%}
+      {%- elif source_text is match('^[A-Za-z0-9][A-Za-z0-9_.-]*$') -%}
+      {%- if source_text not in named.keys() -%}
+      {%- set _ = bad.append(prefix
+            ~ ' is a relative path without ./ or an undeclared named volume') -%}
+      {%- endif -%}
+      {%- elif '/' in source_text -%}
+      {%- set _ = bad.append(prefix ~ ' is a relative path without ./') -%}
+      {%- else -%}
+      {%- set _ = bad.append(prefix
+            ~ ' is not a ${VARIABLE}, a ./relative path or a named volume') -%}
+      {%- endif -%}
+      {%- endif -%}
+      {{ bad | to_json }}
+      {%- endmacro -%}
+      {%- macro scan_compose(label, group, compose) -%}
+      {%- set bad = [] -%}
+      {%- set mapping = compose if compose is mapping else {} -%}
+      {%- set raw_named = mapping.get('volumes') -%}
+      {%- set named = raw_named if raw_named is mapping else {} -%}
+      {%- set raw_secrets = mapping.get('secrets') -%}
+      {%- set top_secrets = raw_secrets if raw_secrets is mapping else {} -%}
+      {%- for secret_name, secret_cfg in top_secrets.items() -%}
+      {%- if secret_cfg is mapping and secret_cfg.get('file') is defined -%}
+      {%- set found = check_path({}, 'secrets.' ~ secret_name, secret_cfg.get('file'), 'secret file') | from_json -%}
+      {%- set _ = bad.extend(found) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set raw_configs = mapping.get('configs') -%}
+      {%- set top_configs = raw_configs if raw_configs is mapping else {} -%}
+      {%- for config_name, config_cfg in top_configs.items() -%}
+      {%- if config_cfg is mapping and config_cfg.get('file') is defined -%}
+      {%- set found = check_path({}, 'configs.' ~ config_name, config_cfg.get('file'), 'config file') | from_json -%}
+      {%- set _ = bad.extend(found) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set raw_services = mapping.get('services') -%}
+      {%- set services = raw_services if raw_services is mapping else {} -%}
+      {%- for svc_name, svc in services.items() if svc is mapping -%}
+      {%- for vol in svc.get('volumes', []) -%}
+      {%- if vol is mapping -%}
+      {%- set vol_type = vol.get('type', 'bind') | string -%}
+      {%- if vol_type in ['bind', ''] and vol.get('source') is defined -%}
+      {%- set found = check_path(named, svc_name, vol.get('source'), 'bind volume') | from_json -%}
+      {%- set _ = bad.extend(found) -%}
+      {%- endif -%}
+      {%- elif vol is string and ':' in vol -%}
+      {%- set found = check_path(named, svc_name, vol.split(':')[0], 'volume') | from_json -%}
+      {%- set _ = bad.extend(found) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- for dev in svc.get('devices', []) -%}
+      {%- if dev is mapping -%}
+      {%- set found = check_path(named, svc_name, dev.get('source', ''), 'device') | from_json -%}
+      {%- set _ = bad.extend(found) -%}
+      {%- elif dev is string -%}
+      {%- set found = check_path(named, svc_name, dev.split(':')[0], 'device') | from_json -%}
+      {%- set _ = bad.extend(found) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set raw_env_file = svc.get('env_file') -%}
+      {%- if raw_env_file is string -%}
+      {%- set found = check_path({}, svc_name ~ '.env_file', raw_env_file, 'env_file') | from_json -%}
+      {%- set _ = bad.extend(found) -%}
+      {%- elif raw_env_file is sequence and raw_env_file is not string -%}
+      {%- for env_entry in raw_env_file -%}
+      {%- if env_entry is string -%}
+      {%- set found = check_path({}, svc_name ~ '.env_file', env_entry, 'env_file') | from_json -%}
+      {%- set _ = bad.extend(found) -%}
+      {%- elif env_entry is mapping and env_entry.get('path') is defined -%}
+      {%- set found = check_path({}, svc_name ~ '.env_file', env_entry.get('path'), 'env_file') | from_json -%}
+      {%- set _ = bad.extend(found) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- elif raw_env_file is mapping and raw_env_file.get('path') is defined -%}
+      {%- set found = check_path({}, svc_name ~ '.env_file', raw_env_file.get('path'), 'env_file') | from_json -%}
+      {%- set _ = bad.extend(found) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ {'label': label, 'group': group, 'violations': bad} | to_json }}
+      {%- endmacro -%}
+      {%- for stack, compose in verify_literal_path_stacks.items() -%}
+      {%- set scanned = scan_compose(stack, 'stack', compose) | from_json -%}
+      {%- set _ = results.append(scanned) -%}
+      {%- endfor -%}
+      {%- for fixture in verify_literal_path_fixtures -%}
+      {%- set scanned = scan_compose(fixture.label, fixture.group, fixture.compose) | from_json -%}
+      {%- set _ = results.append(scanned) -%}
+      {%- endfor -%}
+      {{ results }}
+
+- name: Collect the host-path scan results by group
+  ansible.builtin.set_fact:
+    verify_literal_path_stack_problems: >-
+      {%- set bad = [] -%}
+      {%- for result in literal_path_case_results
+            if result.group == 'stack' and (result.violations | length) > 0 -%}
+      {%- set _ = bad.append(result.label ~ ': ' ~ (result.violations | join('; '))) -%}
+      {%- endfor -%}
+      {{ bad }}
+    verify_literal_path_bad_accepted: >-
+      {%- set bad = [] -%}
+      {%- for result in literal_path_case_results
+            if result.group == 'bad' and (result.violations | length) == 0 -%}
+      {%- set _ = bad.append(result.label) -%}
+      {%- endfor -%}
+      {{ bad }}
+    verify_literal_path_good_rejected: >-
+      {%- set bad = [] -%}
+      {%- for result in literal_path_case_results
+            if result.group == 'good' and (result.violations | length) > 0 -%}
+      {%- set _ = bad.append(result.label ~ ': ' ~ (result.violations | join('; '))) -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: Every stack's host-path keys hold no literal path and the scan accepts and rejects its fixtures
+  ansible.builtin.assert:
+    that:
+      - >-
+        ['home_automation', 'media', 'monitoring', 'proxy']
+        | reject('in', verify_literal_path_actual_labels) | list | length == 0
+      - >-
+        literal_path_case_results | selectattr('group', 'equalto', 'stack') | list | length
+        == verify_literal_path_actual_labels | length
+      - >-
+        literal_path_case_results | selectattr('group', 'equalto', 'bad') | list | length == 18
+      - >-
+        literal_path_case_results | selectattr('group', 'equalto', 'good') | list | length == 12
+      - verify_literal_path_stack_problems | length == 0
+      - verify_literal_path_bad_accepted | length == 0
+      - verify_literal_path_good_rejected | length == 0
+    fail_msg: >-
+      every stack's compose.yaml host-path keys (short-syntax volume sources, long-syntax bind source,
+      devices host side, top-level secrets.<name>.file and configs.<name>.file, and each service's env_file
+      as a string, list or long-syntax path) must hold no literal path: only ${VAR} (or ${VAR}/segments),
+      ./relative paths and declared named volumes, never .., ., bare $NAME, relative paths without ./, or
+      literal host paths; and the scan must reject every known-bad fixture and accept every known-good one,
+      including container-side paths such as PathPrefix(/api) and /bin/true in a command (issue #81); stack
+      problems {{ verify_literal_path_stack_problems }}, bad fixtures accepted
+      {{ verify_literal_path_bad_accepted }}, good fixtures rejected
+      {{ verify_literal_path_good_rejected }}

@@ -1,9 +1,10 @@
 ---
-# The deployed home_automation stack's folder and .env (PRD #14 Variables): the role copies the stack to
-# /opt/home-server/stacks/home_automation and renders its .env from the example inventory's
+# The deployed home_automation stack's folder, .env and secret files (PRD #14 Variables, issue #81): the role
+# copies the stack to /opt/home-server/stacks/home_automation and renders its .env from the example inventory's
 # compose_stacks_env.home_automation plus the keys the role adds for every stack (PUID, PGID, APPDATA and
-# DOCKER_GID), root-owned 0600. The PRD lists exactly TZ, APPDATA, HOME_DOMAIN, HA_SERIAL_DEVICE and
-# HOST_DBUS_DIR and no HA_INFLUXDB_* or other key.
+# DOCKER_GID), root-owned 0600. The .env lists exactly TZ, APPDATA, PUID, PGID, DOCKER_GID, HOME_DOMAIN,
+# HA_SERIAL_DEVICE, HOST_DBUS_DIR and ESPHOME_USERNAME: ESPHome's dashboard password is the secret file
+# esphome_password under secrets/, never a .env key, and there is no HA_INFLUXDB_* or other key.
 - name: Stat the deployed home_automation stack's folder and .env
   ansible.builtin.stat:
     path: "{{ item }}"
@@ -66,13 +67,14 @@
         verify_home_automation_fixed_env_keys
         | reject('in', verify_home_automation_env_map.keys() | list) | list | length == 0
       - verify_home_automation_unexpected_env_keys | length == 0
+      - "'ESPHOME_PASSWORD' not in verify_home_automation_env_map.keys()"
       - >-
         verify_home_automation_env_map.keys() | select('search', '^HA_INFLUXDB')
         | list | length == 0
     fail_msg: >-
-      the home_automation .env must hold exactly TZ, APPDATA, HOME_DOMAIN, HA_SERIAL_DEVICE and HOST_DBUS_DIR
-      (PRD #14) plus the role's own PUID, PGID, APPDATA and DOCKER_GID, and no HA_INFLUXDB_* or other key;
-      missing
+      the home_automation .env must hold exactly TZ, APPDATA, PUID, PGID, DOCKER_GID, HOME_DOMAIN,
+      HA_SERIAL_DEVICE, HOST_DBUS_DIR and ESPHOME_USERNAME (PRD #14 and issue #81; ESPHOME_PASSWORD is the
+      esphome_password secret file and must not be a .env key), and no HA_INFLUXDB_* or other key; missing
       {{ verify_home_automation_fixed_env_keys | reject('in', verify_home_automation_env_map.keys() | list) | list }},
       unexpected {{ verify_home_automation_unexpected_env_keys }}, present keys
       {{ verify_home_automation_env_map.keys() | list | sort }}
@@ -118,3 +120,118 @@
       HOME_DOMAIN={{ verify_home_automation_env_map.HOME_DOMAIN | default('<missing>') }},
       HA_SERIAL_DEVICE={{ verify_home_automation_env_map.HA_SERIAL_DEVICE | default('<missing>') }},
       HOST_DBUS_DIR={{ verify_home_automation_env_map.HOST_DBUS_DIR | default('<missing>') }}
+
+- name: The home_automation stack declares the ESPHome password as its only secret file
+  ansible.builtin.assert:
+    that:
+      - verify_home_automation_esphome_secrets | length == 1
+      - >-
+        verify_home_automation_example_secret_files | map(attribute='name') | sort
+        == ['esphome_password']
+    fail_msg: >-
+      compose_stacks_secret_files.home_automation must declare exactly one secret file named esphome_password
+      for ESPHome's dashboard login, never as a .env variable (issue #81); found secret files
+      {{ verify_home_automation_example_secret_files | map(attribute='name') | list }}
+
+- name: The ESPHome password secret file is 0600 root or 0640 with the service group
+  ansible.builtin.assert:
+    that:
+      - >-
+        ((verify_home_automation_esphome_secret.get('mode', '') | string == '0600'
+          and verify_home_automation_esphome_secret.get('group', '') | string in ['root', '0'])
+         or (verify_home_automation_esphome_secret.get('mode', '') | string == '0640'
+             and verify_home_automation_esphome_secret.get('group', '') | string
+                 in [verify_users_service_name, verify_users_service_gid | string]))
+    fail_msg: >-
+      the esphome_password secret file must be either mode 0600 with group root (esphome runs as root) or
+      mode 0640 with the service account's group ({{ verify_users_service_name }} or
+      {{ verify_users_service_gid }}); found name {{ verify_home_automation_esphome_secret.get('name', '<missing>') }},
+      mode {{ verify_home_automation_esphome_secret.get('mode', '<missing>') }} and group
+      {{ verify_home_automation_esphome_secret.get('group', '<missing>') }}
+
+- name: The home_automation .env holds ESPHOME_USERNAME and not the ESPHOME_PASSWORD secret
+  ansible.builtin.assert:
+    that:
+      - verify_home_automation_env_map.ESPHOME_USERNAME | default('') | length > 0
+      - >-
+        verify_home_automation_env_map.ESPHOME_USERNAME
+        == verify_home_automation_example_env.get('ESPHOME_USERNAME', '')
+      - "'ESPHOME_PASSWORD' not in verify_home_automation_env_map.keys()"
+      - >-
+        (verify_home_automation_esphome_secret.get('content', '') | string | length) > 0
+      - >-
+        (verify_home_automation_esphome_secret.get('content', '') | string)
+        not in verify_home_automation_env_content
+    fail_msg: >-
+      ESPHome's own dashboard login (issue #81) must take ESPHOME_USERNAME from the .env alone; its password is
+      the esphome_password secret file and neither the ESPHOME_PASSWORD key nor its value may appear in the
+      home_automation .env; found ESPHOME_USERNAME
+      {{ 'set' if verify_home_automation_env_map.ESPHOME_USERNAME | default('') | length > 0 else 'missing' }},
+      ESPHOME_PASSWORD key
+      {{ 'present' if 'ESPHOME_PASSWORD' in verify_home_automation_env_map.keys() else 'absent' }}
+
+- name: Stat the home_automation stack's secrets folder
+  ansible.builtin.stat:
+    path: "{{ verify_home_automation_deploy_dir }}/secrets"
+  register: verify_home_automation_secrets_dir_stat
+
+- name: The home_automation stack's secrets folder is root-owned with mode 0700
+  ansible.builtin.assert:
+    that:
+      - verify_home_automation_secrets_dir_stat.stat.exists
+      - verify_home_automation_secrets_dir_stat.stat.isdir
+      - verify_home_automation_secrets_dir_stat.stat.uid == 0
+      - verify_home_automation_secrets_dir_stat.stat.gid == 0
+      - verify_home_automation_secrets_dir_stat.stat.mode == '0700'
+    fail_msg: >-
+      the compose_stacks role must create the home_automation stack's secrets folder as root:root 0700; found
+      {{ verify_home_automation_secrets_dir_stat.stat | default({}) }}
+
+- name: Stat the declared home_automation secret files under secrets/
+  ansible.builtin.stat:
+    path: "{{ verify_home_automation_deploy_dir }}/secrets/{{ item.name }}"
+  loop: "{{ verify_home_automation_example_secret_files }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: verify_home_automation_secret_file_stats
+
+- name: Read the declared home_automation secret files under secrets/
+  ansible.builtin.slurp:
+    src: "{{ verify_home_automation_deploy_dir }}/secrets/{{ item.name }}"
+  loop: "{{ verify_home_automation_example_secret_files }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: verify_home_automation_secret_file_slurps
+  failed_when: false
+  no_log: true
+
+- name: The declared home_automation secret files exist root-owned with their declared mode, group and content
+  ansible.builtin.assert:
+    that:
+      - verify_home_automation_esphome_secrets | length == 1
+      - item.0.stat.exists
+      - item.0.stat.isreg
+      - item.0.stat.uid == 0
+      - item.0.stat.mode == (item.2.mode | string)
+      - >-
+        item.0.stat.gid == (0 if (item.2.group | string) in ['root', '0']
+        else verify_users_service_gid | int)
+      - >-
+        ((item.2.mode | string) == '0600' and (item.2.group | string) in ['root', '0'])
+        or ((item.2.mode | string) == '0640'
+            and (item.2.group | string) in [verify_users_service_name, verify_users_service_gid | string])
+      - item.1.content is defined
+      - (item.1.content | default('')) | b64decode == item.2.content
+    fail_msg: >-
+      every secret in compose_stacks_secret_files.home_automation must be rendered under the home_automation
+      stack's secrets/ folder as a root-owned regular file with the mode and group its inventory entry declares
+      (0600 root or 0640 the service account's group) and its declared content, never .env variables (issue
+      #81); {{ item.2.name }} has stat {{ item.0.stat | default({}) }} (expected mode {{ item.2.mode }} and
+      group {{ item.2.group }}) and {{ (item.1.content | default('')) | b64decode | length }} bytes (expected
+      {{ item.2.content | length }})
+  loop: >-
+    {{ verify_home_automation_secret_file_stats.results
+       | zip(verify_home_automation_secret_file_slurps.results,
+             verify_home_automation_example_secret_files) | list }}
+  loop_control:
+    label: "{{ item.2.name }}"

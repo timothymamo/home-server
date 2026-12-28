@@ -25,7 +25,7 @@ outside, Home Assistant is reached through Nabu Casa's cloud relay, with no port
 | Mounts | `${APPDATA}/homeassistant` and `${APPDATA}/esphome/config` per the design's [appdata layout](../docs/design/compose-stacks.md#appdata-layout); host paths only from the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist): `HOST_DBUS_DIR` (read-only, as the old `/run/dbus` mount) | |
 | Devices | `HA_SERIAL_DEVICE`, the Zigbee stick by its `/dev/serial/by-id/` link (example `/dev/serial/by-id/usb-EXAMPLE-if00`; the old file names `/dev/ttyACM0`) | Bluetooth beyond the old `dbus` mount; a Z-Wave stick (none attached); the GPU |
 | Exposure | Traefik's routers to both services on the HTTP entrypoint only, on names under `${HOME_DOMAIN}`, with the proxy stack's `home-only` middleware; Nabu Casa's cloud relay from outside (configured in Home Assistant's config data) | A port forward; Authelia |
-| Variables | `.env`: `TZ`, `APPDATA`, `HOME_DOMAIN`, `HA_SERIAL_DEVICE`, `HOST_DBUS_DIR`, `ESPHOME_USERNAME` (real data) and `ESPHOME_PASSWORD` (secret; #81, ESPHome reads it from its environment alone), beside the `PUID`, `PGID` and `DOCKER_GID` the deployer adds to every stack | Home Assistant's own secrets (its `secrets.yaml`, in its config data) |
+| Variables | `.env`: `TZ`, `APPDATA`, `HOME_DOMAIN`, `HA_SERIAL_DEVICE`, `HOST_DBUS_DIR`, `ESPHOME_USERNAME` (real data, #81), beside the `PUID`, `PGID` and `DOCKER_GID` the deployer adds to every stack. Secret file (`compose_stacks_secret_files.home_automation`), never a `.env` key: `ESPHOME_PASSWORD` (`esphome_password`, #81) | Home Assistant's own secrets (its `secrets.yaml`, in its config data) |
 
 ## Acceptance criteria
 
@@ -34,6 +34,9 @@ outside, Home Assistant is reached through Nabu Casa's cloud relay, with no port
 - [x] Then the device line reads `${HA_SERIAL_DEVICE}`, and the only host path outside `${APPDATA}` is
   `${HOST_DBUS_DIR}`, mounted `:ro`; each `${APPDATA}` source is a row of the appdata layout.
 - [x] Then every image is pinned by tag and digest.
+- [x] Then ESPHome's dashboard password is passed as the secret file `esphome_password`, not an environment
+  variable: no service's environment holds it or references `ESPHOME_PASSWORD`, and the `compose_stacks` role
+  refuses the file when its content is empty or only whitespace.
 - [x] Then each service's `privileged`, host networking and added capabilities (`homeassistant`:
   `NET_ADMIN`, `NET_RAW`) are listed in this PRD as kept, accepted debt per D14(a).
 - [x] Then the stack's Traefik routers are on the HTTP entrypoint only, on names under `${HOME_DOMAIN}`, with
@@ -59,12 +62,17 @@ outside, Home Assistant is reached through Nabu Casa's cloud relay, with no port
 - ESPHome's dashboard login (#81, decided): the old setup's dashboard had no login at all and listens on all
   addresses, port 6052, on the host network, and it compiles and runs code (external components, PlatformIO
   scripts) in a privileged container, so any device at home was root on the host. The stack now passes
-  `USERNAME` and `PASSWORD` from `.env` (`ESPHOME_USERNAME`, real data, and `ESPHOME_PASSWORD`, a secret, both
-  in the secrets backend), which ESPHome reads from its environment alone. Both are in Compose's required form
-  (`${ESPHOME_USERNAME:?...}`, `${ESPHOME_PASSWORD:?...}`), so the login fails closed: a missing or empty value
-  stops `docker compose` rather than starting the dashboard with no login. The password sits in the
-  container's environment, which Traefik can read through the socket proxy (`GET containers/<id>/json`), so a
-  compromise of Traefik yields it (accepted debt, as for Notifiarr's secrets in PRD #13). The login, not Authelia on the
+  `USERNAME` from `.env` (`ESPHOME_USERNAME`, real data) in Compose's required form
+  (`${ESPHOME_USERNAME:?...}`), and the password (`ESPHOME_PASSWORD`, a secret) as the secret file
+  `secrets/esphome_password` (root, `0600`; ESPHome's image runs as root), both in the secrets backend.
+  ESPHome reads `PASSWORD` from its environment alone, so the service's entrypoint (`/bin/sh -c`) sets it
+  from `/run/secrets/esphome_password` inside the process, exits when the file is missing or empty, and then
+  execs the image's own entrypoint and command (`/entrypoint.sh dashboard /config`); the role also refuses an
+  empty or whitespace-only secret file. So the login fails closed, and the password is not in the container's
+  environment as Compose sets it, which Traefik can read through the socket proxy
+  (`GET containers/<id>/json`): the maintainer's choice, as for Notifiarr's secrets in PRD #13. The
+  entrypoint and command restate the image's, so a Renovate bump that changes them needs this wrapper
+  changed too; the maintainer's apply confirms the dashboard asks for this login. The login, not Authelia on the
   router, because it also covers the direct port 6052 on the host network, which a router's middleware would
   not, and needs no HTTPS name. Left as accepted debt: whoever is logged in is root on the host, and the login
   travels over plain HTTP at home ([security model](../docs/design/security-model.md#accepted-risk-plain-http-at-home-and-over-the-vpn));

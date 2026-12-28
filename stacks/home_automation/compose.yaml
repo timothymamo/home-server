@@ -54,7 +54,26 @@ services:
       TZ: ${TZ}
       # The required form: a missing or empty value stops Compose, so the dashboard never starts without a login.
       USERNAME: ${ESPHOME_USERNAME:?ESPHOME_USERNAME is required, the dashboard login}
-      PASSWORD: ${ESPHOME_PASSWORD:?ESPHOME_PASSWORD is required, the dashboard login}
+    # The password is a secret file, never in the container's environment as Compose sets it (which Traefik could
+    # read through the socket proxy): ESPHome reads PASSWORD from its environment alone, so this wrapper sets it
+    # from /run/secrets/esphome_password inside the process only, refusing to start if the file is missing or
+    # empty, then execs the image's own entrypoint (/entrypoint.sh) with the image's own default command
+    # (dashboard /config), restated below because an entrypoint set here clears the image's command: an image
+    # bump that changes either needs them changed here too. $$ keeps Compose from substituting the shell's $.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        [ -s /run/secrets/esphome_password ]
+        || { echo 'esphome: /run/secrets/esphome_password is missing or empty' >&2; exit 1; };
+        PASSWORD="$$(cat /run/secrets/esphome_password)"; export PASSWORD;
+        exec /entrypoint.sh "$$@"
+      - esphome
+    command:
+      - dashboard
+      - /config
+    secrets:
+      - esphome_password
     volumes:
       - ${APPDATA}/esphome/config:/config
     labels:
@@ -65,3 +84,9 @@ services:
       # ESPHome's dashboard port.
       - traefik.http.services.esphome.loadbalancer.server.url=http://host.docker.internal:6052
     restart: unless-stopped
+
+secrets:
+  # Rendered by compose_stacks into the stack's root-only secrets/ folder (compose_stacks_secret_files
+  # .home_automation). ESPHome's dashboard password (root, root, 0600): the image runs as root.
+  esphome_password:
+    file: ./secrets/esphome_password

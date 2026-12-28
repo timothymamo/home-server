@@ -223,13 +223,16 @@ maintainer accepts that risk, for these reasons:
   code (external components, PlatformIO scripts) for whoever is logged in to its dashboard, on its router or
   on port 6052; its dashboard login (`ESPHOME_USERNAME` and `ESPHOME_PASSWORD`, #81) is the control, chosen
   over Authelia because it covers the direct port on the host network too, which a router's middleware would
-  not. The Compose file takes both in the required form (`${ESPHOME_USERNAME:?...}`), so a missing or empty
-  value stops `docker compose` instead of starting the dashboard with no login: the login fails closed. The
-  password is in the container's environment, which Traefik can read through the socket proxy
-  (`GET containers/<id>/json`, which the proxy allows for discovery), so a compromise of Traefik yields it;
-  Notifiarr's two secrets (`NOTIFIARR_API_KEY`, `NOTIFIARR_UI_PASSWORD`) are exposed the same way: they stay
-  in its environment until the follow-up that reads them through Notifiarr's `filepath:` values is confirmed
-  (v0.10.1's source suggests it works; [PRD #13](../../prds/13-media-stack.md)). Its password travels over plain HTTP at home like every other
+  not. The Compose file takes the user name in the required form (`${ESPHOME_USERNAME:?...}`), so a missing or
+  empty value stops `docker compose` instead of starting the dashboard with no login, and the password is a
+  secret file (`esphome_password`, root's, `0600`), which the service's entrypoint reads into `PASSWORD`
+  inside the process alone and refuses to start without when it is missing or empty: the login fails closed.
+  So the password is not in the container's environment as Compose sets it, which Traefik can read through the
+  socket proxy (`GET containers/<id>/json`, which the proxy allows for discovery). Notifiarr's two secrets
+  (`notifiarr_api_key`, `notifiarr_ui_password`) are secret files too, which Notifiarr reads through its
+  `filepath:` values ([PRD #13](../../prds/13-media-stack.md)); the first apply confirms that Notifiarr
+  v0.10.1 reads them (its source says it does), with its web UI login and its connection to notifiarr.com.
+  Its password travels over plain HTTP at home like every other
   login here, and ESPHome's privileged host
   network stays accepted debt, recorded in [PRD #14](../../prds/14-home-automation-stack.md), until the
   hardening PRD that follows #16 ([D14](decisions.md#decisions-for-the-maintainer)).

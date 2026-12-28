@@ -445,8 +445,13 @@ services:
     hostname: notifiarr
     environment:
       TZ: ${TZ}
-      DN_API_KEY: ${NOTIFIARR_API_KEY}
-      DN_UI_PASSWORD: ${NOTIFIARR_UI_PASSWORD:?NOTIFIARR_UI_PASSWORD is required, the web UI login}
+      # Notifiarr reads a value of the form filepath:<path> from that file, so its API key and web UI password
+      # stay secret files, never in the container's environment.
+      DN_API_KEY: filepath:/run/secrets/notifiarr_api_key
+      DN_UI_PASSWORD: filepath:/run/secrets/notifiarr_ui_password
+    secrets:
+      - notifiarr_api_key
+      - notifiarr_ui_password
     volumes:
       - ${APPDATA}/notifiarr:/config
       - ${HOST_MACHINE_ID}:/etc/machine-id:ro
@@ -479,3 +484,8 @@ secrets:
   # Transmission's RPC and web UI password (root, the service account's group, 0640).
   transmission_password:
     file: ./secrets/transmission_password
+  # Notifiarr's API key and web UI password (root, root, 0600): the image runs as root.
+  notifiarr_api_key:
+    file: ./secrets/notifiarr_api_key
+  notifiarr_ui_password:
+    file: ./secrets/notifiarr_ui_password

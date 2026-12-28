@@ -261,6 +261,96 @@
           - subnet
         forbidden_values:
           - "198.51.100.1/24"
+      - name: home-subnets-not-a-cidr-v4
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: changeme-not-a-cidr
+        expect_patterns:
+          - hello
+          - HOME_SUBNETS
+        forbidden_values:
+          - changeme-not-a-cidr
+      - name: home-subnets-not-a-cidr-v6
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: "2001:db8::/129"
+        expect_patterns:
+          - hello
+          - HOME_SUBNETS
+        forbidden_values:
+          - "2001:db8::/129"
+      - name: home-subnets-zero-prefix-v4
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: "0.0.0.0/0"
+        expect_patterns:
+          - hello
+          - HOME_SUBNETS
+        forbidden_values:
+          - "0.0.0.0/0"
+      - name: home-subnets-zero-prefix-v6
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: "::/0"
+        expect_patterns:
+          - hello
+          - HOME_SUBNETS
+        forbidden_values:
+          - "::/0"
+      - name: home-subnets-docker-pool-overlap
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: "192.0.2.0/24,172.20.0.0/16"
+        expect_patterns:
+          - hello
+          - HOME_SUBNETS
+        forbidden_values:
+          - "172.20.0.0/16"
+      - name: home-subnets-shared-v4-overlap
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: "198.51.100.0/25"
+        deploy: true
+        media_net_subnet: "198.51.100.0/24"
+        expect_patterns:
+          - hello
+          - HOME_SUBNETS
+        forbidden_values:
+          - "198.51.100.0/25"
+      - name: home-subnets-shared-v6-supernet
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: "2001:db8:1::/48"
+        deploy: true
+        media_net_subnet: "198.51.100.0/24"
+        networks:
+          - name: proxy-net
+          - name: media-net
+            subnet: "198.51.100.0/24"
+          - name: monitoring-net
+            subnet: "2001:db8:1::/64"
+        expect_patterns:
+          - hello
+          - HOME_SUBNETS
+        forbidden_values:
+          - "2001:db8:1::/48"
+      - name: home-subnets-shared-v6-subnet
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: "2001:db8:1:0:2::/80"
+        deploy: true
+        media_net_subnet: "198.51.100.0/24"
+        networks:
+          - name: proxy-net
+          - name: media-net
+            subnet: "198.51.100.0/24"
+          - name: monitoring-net
+            subnet: "2001:db8:1::/64"
+        expect_patterns:
+          - hello
+          - HOME_SUBNETS
+        forbidden_values:
+          - "2001:db8:1:0:2::/80"
   tasks:
     - name: Run each compose_stacks refusal case
       ansible.builtin.include_tasks: tasks/refuse_case.yml

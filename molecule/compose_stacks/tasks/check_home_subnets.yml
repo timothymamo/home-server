@@ -41,10 +41,10 @@
       HOME_SUBNETS must be a list of valid IPv4 or IPv6 CIDRs (docs/design/security-model.md#exposure);
       invalid entries: {{ check_home_subnets_invalid | default([]) }} in {{ check_home_subnets_value }}
 
-# Overlap of two IPv4 networks: their addresses lie in the same block at the shorter of their two prefixes
-# (one contains the other, or they meet). IPv6 entries are compared against IPv6 reserved ranges by prefix
-# only when a reserved IPv6 range is passed; in the example inventory the reserved ranges are IPv4 and the
-# only IPv6 entry is 2001:db8::/64.
+# Overlap of two networks: their addresses lie in the same block at the shorter of their two prefixes (one
+# contains the other, or they meet). IPv4 entries compare against IPv4 reserved ranges as 32-bit numbers; IPv6
+# entries compare against IPv6 reserved ranges as 128-bit numbers with the same shorter-prefix block, so a
+# sub- or super-net of a reserved IPv6 subnet overlaps it too (never equality alone).
 - name: Find the HOME_SUBNETS entries that overlap a reserved network
   ansible.builtin.set_fact:
     check_home_subnets_overlaps: >-
@@ -70,9 +70,38 @@
       {%- endif -%}
       {%- endfor -%}
       {%- else -%}
+      {%- set e_parts = entry.split('/') -%}
+      {%- set e_addr = e_parts[0] -%}
+      {%- set e_prefix = e_parts[1] | int -%}
+      {%- set e_head = e_addr.split('::')[0] -%}
+      {%- set e_tail = e_addr.split('::')[1] if '::' in e_addr else '' -%}
+      {%- set e_h = e_head.split(':') if e_head | length > 0 else [] -%}
+      {%- set e_t = e_tail.split(':') if e_tail | length > 0 else [] -%}
+      {%- set e_groups = e_h + (['0'] * (8 - (e_h | length) - (e_t | length))) + e_t -%}
+      {%- set e_acc = namespace(value=0) -%}
+      {%- for e_group in e_groups -%}
+      {%- set e_acc.value = e_acc.value * 65536 + (e_group | int(0, 16)) -%}
+      {%- endfor -%}
       {%- for reserved in (check_home_subnets_reserved | default([])) -%}
-      {%- if reserved == entry -%}
+      {%- if reserved is match('^[0-9A-Fa-f:]+/[0-9]{1,3}$')
+            and reserved is not match(ipv4) -%}
+      {%- set r_parts = reserved.split('/') -%}
+      {%- set r_addr = r_parts[0] -%}
+      {%- set r_prefix = r_parts[1] | int -%}
+      {%- set r_head = r_addr.split('::')[0] -%}
+      {%- set r_tail = r_addr.split('::')[1] if '::' in r_addr else '' -%}
+      {%- set r_h = r_head.split(':') if r_head | length > 0 else [] -%}
+      {%- set r_t = r_tail.split(':') if r_tail | length > 0 else [] -%}
+      {%- set r_groups = r_h + (['0'] * (8 - (r_h | length) - (r_t | length))) + r_t -%}
+      {%- set r_acc = namespace(value=0) -%}
+      {%- for r_group in r_groups -%}
+      {%- set r_acc.value = r_acc.value * 65536 + (r_group | int(0, 16)) -%}
+      {%- endfor -%}
+      {%- set min_prefix = [e_prefix, r_prefix] | min -%}
+      {%- set block = 2 ** (128 - min_prefix) -%}
+      {%- if (e_acc.value // block) == (r_acc.value // block) -%}
       {%- set _ = overlaps.append({'subnet': entry, 'reserved': reserved}) -%}
+      {%- endif -%}
       {%- endif -%}
       {%- endfor -%}
       {%- endif -%}

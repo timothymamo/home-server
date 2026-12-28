@@ -143,6 +143,36 @@
       pinDigests: true,
     },
     {
+      // The media stack's prowlarr tracks linuxserver's nightly tags (<major>.<minor>.<patch>-nightly), as the
+      // old setup's renovate.json did (PRD #13): Renovate's docker versioning reads -nightly as a pre-release
+      // and would never move it; this versioning compares the three numbers of the -nightly tags alone.
+      description: 'prowlarr: follow the nightly tags',
+      matchDatasources: ['docker'],
+      matchPackageNames: ['lscr.io/linuxserver/prowlarr'],
+      versioning: 'regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-nightly$',
+    },
+    {
+      // The same for lidarr (PRD #13).
+      description: 'lidarr: follow the nightly tags',
+      matchDatasources: ['docker'],
+      matchPackageNames: ['lscr.io/linuxserver/lidarr'],
+      versioning: 'regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-nightly$',
+    },
+    {
+      // Supply chain (issue #91): prowlarr and lidarr follow -nightly tags, which their upstream builds from
+      // whatever is on its development branch, and chaptarr comes from one person's Docker Hub account, with no
+      // organisation, release process or signature behind it. Each bump is a PR of its own, never automerged
+      // and labelled for close review, whatever later defaults change.
+      description: 'prowlarr, lidarr (nightly) and chaptarr (a personal account): never automerged, reviewed closely',
+      matchDatasources: ['docker'],
+      matchPackageNames: ['lscr.io/linuxserver/prowlarr', 'lscr.io/linuxserver/lidarr', 'robertlordhood/chaptarr'],
+      automerge: false,
+      addLabels: ['close-review'],
+      prBodyNotes: [
+        '**Close review required.** This image is a nightly build (prowlarr, lidarr) or comes from a personal Docker Hub account (chaptarr): its new tag or digest has had no release review upstream. Read the upstream changes since the pinned version (the project\'s commits, or the image\'s history on its registry) before merging, and check that the new digest belongs to the new tag on the registry. It runs in the media stack as the service account, with its config data and, for lidarr and chaptarr, the whole media library mounted read-write.',
+      ],
+    },
+    {
       // molecule/driver/Containerfile: the image of molecule's instances, tag and digest together.
       description: 'molecule: the instances\' image',
       matchManagers: ['dockerfile'],

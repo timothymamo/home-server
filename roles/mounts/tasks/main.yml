@@ -52,11 +52,11 @@
       used by no other share, uid and gid numbers, file_mode and dir_mode quoted four-digit octal strings
       ("0664"), and options a list of single CIFS options (letters, digits and . _ : = -), none of uid, gid,
       file_mode, dir_mode, forceuid, forcegid, nosuid, nodev, suid, dev or _netdev, which the role writes or
-      keeps itself, none of noperm, guest, posix, unix, cifsacl, modefromsid, idsfromsid or sec=none, which
-      would undo its owner, modes or account (other sec= values are allowed), no vers= that asks for SMB1
-      (obsolete, and its Unix Extensions bring back the server's modes; vers= of 2.0 and later are allowed), and none
-      whose key starts with pass, cred or user, in any case (an account or a password in
-      a unit file would be world-readable); only an option's key is shown;
+      keeps itself, none of noperm, guest, posix, unix, linux, cifsacl, modefromsid, idsfromsid, setuids,
+      dynperm or sec=none, which would undo its owner, modes or account (other sec= values are allowed), no
+      vers= that asks for SMB1 (obsolete, and its Unix Extensions bring back the server's modes; vers= of 2.0
+      and later are allowed), and none whose key starts with pass, cred or user, in any case (an account or a
+      password in a unit file would be world-readable); only an option's key is shown;
       {{ mounts_shares_invalid | default('', true) }} paths: {{ mounts_shares | map(attribute='path') | list }}
     quiet: true
   vars:
@@ -69,11 +69,13 @@
     mounts_option_pattern: '^[A-Za-z0-9_.:=-]+\Z'
     # The options the role writes itself, those that would undo nosuid and nodev, and those that would undo the
     # owner, modes and account the role sets: noperm (the client skips the permission check, so every local
-    # user reaches every file), guest (no account: the credentials file is not used), and posix, unix, cifsacl,
-    # modefromsid and idsfromsid (the server's owners, modes or ACLs replace file_mode, dir_mode, uid and gid).
+    # user reaches every file), guest (no account: the credentials file is not used), posix, unix and linux
+    # (the kernel's alias of unix), cifsacl, modefromsid and idsfromsid (the server's owners, modes or ACLs
+    # replace file_mode, dir_mode, uid and gid), and setuids and dynperm (the client sets a new file's owner or
+    # keeps its modes in memory, so the share's files show other owners or modes than the role's).
     mounts_option_reserved:
       [uid, gid, file_mode, dir_mode, forceuid, forcegid, nosuid, nodev, suid, dev, _netdev, noperm, guest,
-       posix, unix, cifsacl, modefromsid, idsfromsid]
+       posix, unix, linux, cifsacl, modefromsid, idsfromsid, setuids, dynperm]
     # Refused by their value, in any case (the option is lower-cased first): sec=none mounts with no
     # authentication, as guest does; vers=1.0 and vers=1 ask for SMB1, which is obsolete and negotiates the CIFS
     # Unix Extensions, bringing back the server's modes unix is refused for. Other sec= and vers= values

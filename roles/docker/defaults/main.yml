@@ -29,12 +29,17 @@ docker_apt_gpg_sha256: 1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb9817
 # rotates the logs itself. Docker's data stays in its default root, /var/lib/docker. no-new-privileges: no
 # container process gains privileges through a setuid binary or file capabilities (a service that needs it opts
 # out in its stack); live-restore: the containers keep running while the daemon restarts (#62 item 10, weighed in
-# docs/design/roles-and-playbooks.md).
+# docs/design/roles-and-playbooks.md); default-address-pools: every network Docker creates takes a /24 out of
+# 172.16.0.0/12 alone, never Docker's fallback 192.168.0.0/16, which could overlap the home network: the
+# compose_stacks role keeps HOME_SUBNETS out of 172.16.0.0/12 (#86).
 docker_daemon_options:
   log-driver: journald
   log-level: warn
   no-new-privileges: true
   live-restore: true
+  default-address-pools:
+    - base: 172.16.0.0/12
+      size: 24
 
 # Users in the docker group, which is root without a password (D15): none by default, so the maintainer uses
 # sudo docker. The role sets the group's members to exactly this list, removing anyone else.

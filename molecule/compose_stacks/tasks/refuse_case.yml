@@ -33,6 +33,10 @@
                {'name': 'media-net', 'subnet': compose_refusal_case.media_net_subnet | default('')},
                {'name': 'monitoring-net'}]) }}
         compose_stacks_media_net_subnet: "{{ compose_refusal_case.media_net_subnet | default('') }}"
+        compose_stacks_proxy_net_subnet: >-
+          {{ compose_refusal_case.proxy_net_subnet | default('198.18.0.0/24') }}
+        compose_stacks_proxy_net_ip_range: >-
+          {{ compose_refusal_case.proxy_net_ip_range | default('198.18.0.0/25') }}
         compose_stacks_env: >-
           {{ {compose_refusal_stack: (compose_refusal_case.env | default({}))} }}
         compose_stacks_secret_files: >-

@@ -153,6 +153,14 @@
           GREETING: hello-example
         secret_file_groups:
           hello: [65533]
+      # WG_SUBNET_V4 is an entry of HOME_SUBNETS by design (the proxy stack's WireGuard subnet), so the
+      # pinned-subnet overlap checks must exempt it.
+      - name: wg-subnet-v4-in-home-subnets
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: "192.0.2.0/24,203.0.113.0/24"
+          WG_SUBNET_V4: "203.0.113.0/24"
+          WG_ADDRESS_V4: "203.0.113.42"
     compose_refusal_cases:
       - name: quoted-backslash
         env:
@@ -386,12 +394,13 @@
         env:
           GREETING: hello-example
         secret_file_groups:
-          hello: [65534]
+          hello: [70000]
         expect_patterns:
           - hello
           - compose_stacks_secret_file_groups
+        expected_violation: "from 1 to 65533"
         forbidden_values:
-          - "65534"
+          - "70000"
       - name: compose-override-file
         stack: with_override
         env:
@@ -798,6 +807,361 @@
           - HOME_SUBNETS
         forbidden_values:
           - "::ffff:c000:200/120"
+      # Docker hands out /24s from its default address pool (the role's compose_stacks_docker_pool,
+      # 172.16.0.0/12) to every network it creates itself, so a pinned subnet inside the pool can be taken
+      # while its own network is down. The pool cases use 172.20.0.0/24; the others documentation ranges.
+      - name: media-net-subnet-in-docker-pool
+        env:
+          GREETING: hello-example
+        deploy: true
+        media_net_subnet: "172.20.0.0/24"
+        expect_patterns:
+          - compose_stacks_media_net_subnet
+        expected_violation: "must not overlap Docker's address pool"
+        forbidden_values:
+          - "172.20.0.0/24"
+      - name: proxy-net-subnet-in-docker-pool
+        env:
+          GREETING: hello-example
+        deploy: true
+        media_net_subnet: "198.51.100.0/24"
+        proxy_net_subnet: "172.20.0.0/24"
+        proxy_net_ip_range: "172.20.0.0/25"
+        networks:
+          - name: proxy-net
+            subnet: "172.20.0.0/24"
+            ip_range: "172.20.0.0/25"
+          - name: media-net
+            subnet: "198.51.100.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - compose_stacks_proxy_net_subnet
+        expected_violation: "must not overlap Docker's address pool"
+        forbidden_values:
+          - "172.20.0.0/24"
+      - name: wg-subnet-v4-in-docker-pool
+        env:
+          GREETING: hello-example
+          WG_SUBNET_V4: "172.20.0.0/24"
+          WG_ADDRESS_V4: "172.20.0.10"
+        deploy: true
+        media_net_subnet: "198.51.100.0/24"
+        proxy_net_subnet: "198.18.0.0/24"
+        proxy_net_ip_range: "198.18.0.0/25"
+        networks:
+          - name: proxy-net
+            subnet: "198.18.0.0/24"
+            ip_range: "198.18.0.0/25"
+          - name: media-net
+            subnet: "198.51.100.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - hello
+          - WG_SUBNET_V4
+        expected_violation: "must not overlap Docker's address pool"
+        forbidden_values:
+          - "172.20.0.0/24"
+          - "172.20.0.10"
+      - name: media-net-overlaps-proxy-net
+        env:
+          GREETING: hello-example
+        deploy: true
+        media_net_subnet: "198.51.100.0/24"
+        proxy_net_subnet: "198.51.100.0/25"
+        proxy_net_ip_range: "198.51.100.0/26"
+        networks:
+          - name: proxy-net
+            subnet: "198.51.100.0/25"
+            ip_range: "198.51.100.0/26"
+          - name: media-net
+            subnet: "198.51.100.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - compose_stacks_media_net_subnet
+          - compose_stacks_proxy_net_subnet
+        expected_violation: "must not overlap each other"
+        forbidden_values:
+          - "198.51.100.0/24"
+          - "198.51.100.0/25"
+      - name: media-net-overlaps-wg-subnet-v4
+        env:
+          GREETING: hello-example
+          WG_SUBNET_V4: "198.51.100.0/25"
+          WG_ADDRESS_V4: "198.51.100.10"
+        deploy: true
+        media_net_subnet: "198.51.100.0/24"
+        proxy_net_subnet: "198.18.0.0/24"
+        proxy_net_ip_range: "198.18.0.0/25"
+        networks:
+          - name: proxy-net
+            subnet: "198.18.0.0/24"
+            ip_range: "198.18.0.0/25"
+          - name: media-net
+            subnet: "198.51.100.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - hello
+          - compose_stacks_media_net_subnet
+          - WG_SUBNET_V4
+        expected_violation: "must not overlap each other"
+        forbidden_values:
+          - "198.51.100.0/24"
+          - "198.51.100.0/25"
+          - "198.51.100.10"
+      - name: proxy-net-overlaps-wg-subnet-v4
+        env:
+          GREETING: hello-example
+          WG_SUBNET_V4: "198.51.100.0/25"
+          WG_ADDRESS_V4: "198.51.100.10"
+        deploy: true
+        media_net_subnet: "192.0.2.0/24"
+        proxy_net_subnet: "198.51.100.0/24"
+        proxy_net_ip_range: "198.51.100.128/25"
+        networks:
+          - name: proxy-net
+            subnet: "198.51.100.0/24"
+            ip_range: "198.51.100.128/25"
+          - name: media-net
+            subnet: "192.0.2.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - hello
+          - compose_stacks_proxy_net_subnet
+          - WG_SUBNET_V4
+        expected_violation: "must not overlap each other"
+        forbidden_values:
+          - "198.51.100.0/24"
+          - "198.51.100.0/25"
+          - "198.51.100.10"
+      - name: media-net-subnet-overlaps-home-subnets
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: "198.51.100.0/24"
+        deploy: true
+        media_net_subnet: "198.51.100.0/24"
+        proxy_net_subnet: "198.18.0.0/24"
+        proxy_net_ip_range: "198.18.0.0/25"
+        networks:
+          - name: proxy-net
+            subnet: "198.18.0.0/24"
+            ip_range: "198.18.0.0/25"
+          - name: media-net
+            subnet: "198.51.100.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - hello
+          - HOME_SUBNETS
+          - compose_stacks_media_net_subnet
+        expected_violation: "must not overlap any entry of HOME_SUBNETS"
+        forbidden_values:
+          - "198.51.100.0/24"
+      - name: proxy-net-subnet-overlaps-home-subnets
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: "192.0.2.0/24,198.18.0.128/25"
+        deploy: true
+        media_net_subnet: "198.51.100.0/24"
+        proxy_net_subnet: "198.18.0.0/24"
+        proxy_net_ip_range: "198.18.0.0/25"
+        networks:
+          - name: proxy-net
+            subnet: "198.18.0.0/24"
+            ip_range: "198.18.0.0/25"
+          - name: media-net
+            subnet: "198.51.100.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - hello
+          - HOME_SUBNETS
+          - compose_stacks_proxy_net_subnet
+        expected_violation: "must not overlap any entry of HOME_SUBNETS"
+        forbidden_values:
+          - "198.18.0.0/24"
+          - "198.18.0.128/25"
+      # Traefik's fixed proxy-net address must be inside compose_stacks_proxy_net_subnet and neither its
+      # network, first host (Docker's gateway) nor broadcast address.
+      - name: traefik-address-outside-proxy-net
+        env:
+          GREETING: hello-example
+          TRAEFIK_PROXY_NET_ADDRESS: "203.0.113.10"
+        deploy: true
+        media_net_subnet: "192.0.2.0/24"
+        proxy_net_subnet: "198.51.100.0/24"
+        proxy_net_ip_range: "198.51.100.128/25"
+        networks:
+          - name: proxy-net
+            subnet: "198.51.100.0/24"
+            ip_range: "198.51.100.128/25"
+          - name: media-net
+            subnet: "192.0.2.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - hello
+          - TRAEFIK_PROXY_NET_ADDRESS
+        expected_violation: "outside compose_stacks_proxy_net_subnet"
+        forbidden_values:
+          - "203.0.113.10"
+          - "198.51.100.0/24"
+      - name: traefik-address-network-address
+        env:
+          GREETING: hello-example
+          TRAEFIK_PROXY_NET_ADDRESS: "198.51.100.0"
+        deploy: true
+        media_net_subnet: "192.0.2.0/24"
+        proxy_net_subnet: "198.51.100.0/24"
+        proxy_net_ip_range: "198.51.100.128/25"
+        networks:
+          - name: proxy-net
+            subnet: "198.51.100.0/24"
+            ip_range: "198.51.100.128/25"
+          - name: media-net
+            subnet: "192.0.2.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - hello
+          - TRAEFIK_PROXY_NET_ADDRESS
+        expected_violation: "network address of compose_stacks_proxy_net_subnet"
+        forbidden_values:
+          - "198.51.100.0"
+          - "198.51.100.0/24"
+      - name: traefik-address-first-host
+        env:
+          GREETING: hello-example
+          TRAEFIK_PROXY_NET_ADDRESS: "198.51.100.1"
+        deploy: true
+        media_net_subnet: "192.0.2.0/24"
+        proxy_net_subnet: "198.51.100.0/24"
+        proxy_net_ip_range: "198.51.100.128/25"
+        networks:
+          - name: proxy-net
+            subnet: "198.51.100.0/24"
+            ip_range: "198.51.100.128/25"
+          - name: media-net
+            subnet: "192.0.2.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - hello
+          - TRAEFIK_PROXY_NET_ADDRESS
+        expected_violation: "first host address of compose_stacks_proxy_net_subnet"
+        forbidden_values:
+          - "198.51.100.1"
+          - "198.51.100.0/24"
+      - name: traefik-address-broadcast
+        env:
+          GREETING: hello-example
+          TRAEFIK_PROXY_NET_ADDRESS: "198.51.100.255"
+        deploy: true
+        media_net_subnet: "192.0.2.0/24"
+        proxy_net_subnet: "198.51.100.0/24"
+        proxy_net_ip_range: "198.51.100.128/25"
+        networks:
+          - name: proxy-net
+            subnet: "198.51.100.0/24"
+            ip_range: "198.51.100.128/25"
+          - name: media-net
+            subnet: "192.0.2.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - hello
+          - TRAEFIK_PROXY_NET_ADDRESS
+        expected_violation: "broadcast address of compose_stacks_proxy_net_subnet"
+        forbidden_values:
+          - "198.51.100.255"
+          - "198.51.100.0/24"
+      # wg-easy's fixed WG_ADDRESS_V4 must be inside WG_SUBNET_V4 and neither its network, first host
+      # (Docker's gateway) nor broadcast address.
+      - name: wg-address-outside-wg-subnet
+        env:
+          GREETING: hello-example
+          WG_SUBNET_V4: "203.0.113.0/24"
+          WG_ADDRESS_V4: "198.51.100.10"
+        deploy: true
+        media_net_subnet: "192.0.2.0/24"
+        proxy_net_subnet: "198.18.0.0/24"
+        proxy_net_ip_range: "198.18.0.0/25"
+        networks:
+          - name: proxy-net
+            subnet: "198.18.0.0/24"
+            ip_range: "198.18.0.0/25"
+          - name: media-net
+            subnet: "192.0.2.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - hello
+          - WG_ADDRESS_V4
+        expected_violation: "outside WG_SUBNET_V4"
+        forbidden_values:
+          - "198.51.100.10"
+          - "203.0.113.0/24"
+      - name: wg-address-network-address
+        env:
+          GREETING: hello-example
+          WG_SUBNET_V4: "203.0.113.0/24"
+          WG_ADDRESS_V4: "203.0.113.0"
+        deploy: true
+        media_net_subnet: "192.0.2.0/24"
+        proxy_net_subnet: "198.18.0.0/24"
+        proxy_net_ip_range: "198.18.0.0/25"
+        networks:
+          - name: proxy-net
+            subnet: "198.18.0.0/24"
+            ip_range: "198.18.0.0/25"
+          - name: media-net
+            subnet: "192.0.2.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - hello
+          - WG_ADDRESS_V4
+        expected_violation: "network address of WG_SUBNET_V4"
+        forbidden_values:
+          - "203.0.113.0"
+          - "203.0.113.0/24"
+      - name: wg-address-first-host
+        env:
+          GREETING: hello-example
+          WG_SUBNET_V4: "203.0.113.0/24"
+          WG_ADDRESS_V4: "203.0.113.1"
+        deploy: true
+        media_net_subnet: "192.0.2.0/24"
+        proxy_net_subnet: "198.18.0.0/24"
+        proxy_net_ip_range: "198.18.0.0/25"
+        networks:
+          - name: proxy-net
+            subnet: "198.18.0.0/24"
+            ip_range: "198.18.0.0/25"
+          - name: media-net
+            subnet: "192.0.2.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - hello
+          - WG_ADDRESS_V4
+        expected_violation: "first host address of WG_SUBNET_V4"
+        forbidden_values:
+          - "203.0.113.1"
+          - "203.0.113.0/24"
+      - name: wg-address-broadcast
+        env:
+          GREETING: hello-example
+          WG_SUBNET_V4: "203.0.113.0/24"
+          WG_ADDRESS_V4: "203.0.113.255"
+        deploy: true
+        media_net_subnet: "192.0.2.0/24"
+        proxy_net_subnet: "198.18.0.0/24"
+        proxy_net_ip_range: "198.18.0.0/25"
+        networks:
+          - name: proxy-net
+            subnet: "198.18.0.0/24"
+            ip_range: "198.18.0.0/25"
+          - name: media-net
+            subnet: "192.0.2.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - hello
+          - WG_ADDRESS_V4
+        expected_violation: "broadcast address of WG_SUBNET_V4"
+        forbidden_values:
+          - "203.0.113.255"
+          - "203.0.113.0/24"
   tasks:
     - name: Run each compose_stacks refusal case
       ansible.builtin.include_tasks: tasks/refuse_case.yml

@@ -30,32 +30,32 @@ HTTP without Authelia; from outside, Plex is reached through Plex Relay, with no
 
 ## Acceptance criteria
 
-- [ ] Given `stacks/media/compose.yaml`, then `docker compose config` passes with the example values, every
+- [x] Given `stacks/media/compose.yaml`, then `docker compose config` passes with the example values, every
   data path starts with `${MEDIA_ROOT}` or `${APPDATA}` (each `${APPDATA}` source a row of the appdata
   layout), the only other host paths are `${HOST_MACHINE_ID}` (`:ro`) and `${PLEX_TRANSCODE_DIR}`, the only
   device is `${TUN_DEVICE}`, and `transmission` has `network_mode: service:gluetun`.
-- [ ] Then `PLEX_TRANSCODE_DIR` defaults to `/var/cache/home-server/plex-transcode` (never under `/tmp` or
+- [x] Then `PLEX_TRANSCODE_DIR` defaults to `/var/cache/home-server/plex-transcode` (never under `/tmp` or
   `/var/tmp`), and the `compose_stacks` scenario with the stack enabled shows it created by the role as a
   directory owned by the stack's `PUID`:`PGID`, mode `0700`, its parent `/var/cache/home-server` root-owned,
   mode `0755`; given a symlink at that path, the role fails instead of following it. (If this PRD chooses a
   `tmpfs` mount for Plex's transcoding instead, the variable and its allowlist row are removed.)
-- [ ] Then every secret whose image reads it from a file is passed as a file, not an environment variable.
-- [ ] Then every image is pinned by tag and digest.
-- [ ] Then the services that keep host networking or a capability (`plex`: host network; `gluetun`:
+- [x] Then every secret whose image reads it from a file is passed as a file, not an environment variable.
+- [x] Then every image is pinned by tag and digest.
+- [x] Then the services that keep host networking or a capability (`plex`: host network; `gluetun`:
   `NET_ADMIN`) are listed in this PRD as kept, accepted debt per D14(a).
-- [ ] Then no service of the stack has a `ports:` key: gluetun publishes nothing, not its HTTP proxy,
+- [x] Then no service of the stack has a `ports:` key: gluetun publishes nothing, not its HTTP proxy,
   Shadowsocks, Transmission's web UI or peer port, nor 8090 (A9). Transmission's web UI is reached only
   through its Traefik router (to gluetun, port 9091), as the old file routes it, and its
   router follows the criterion below. Plex, on the host network, publishes nothing either; its own port is
   reached at home and over the VPN.
-- [ ] Then every Traefik router of the stack is on the HTTP entrypoint only, on a name under `${HOME_DOMAIN}`,
+- [x] Then every Traefik router of the stack is on the HTTP entrypoint only, on a name under `${HOME_DOMAIN}`,
   with the `home-only` middleware and without Authelia; none is on the HTTPS entrypoint (D12(a)).
-- [ ] Then no `depends_on` names a service of another stack.
-- [ ] Then, in `docker compose config`, gluetun and every \*arr service that uses Transmission (`sonarr`,
+- [x] Then no `depends_on` names a service of another stack.
+- [x] Then, in `docker compose config`, gluetun and every \*arr service that uses Transmission (`sonarr`,
   `sonarr-4k`, `radarr`, `radarr-4k`) share `media-net`, and gluetun publishes no port: they reach
   Transmission at gluetun's name on `media-net`, port 9091 (issue #13's comment).
 - [ ] Then `.github/renovate.json5` has the two `packageRules`, and Renovate's config validation passes.
-- [ ] Given the `compose_stacks` scenario with the stack enabled, then its `.env` holds exactly the variables
+- [x] Given the `compose_stacks` scenario with the stack enabled, then its `.env` holds exactly the variables
   above, mode `0600`.
 - [ ] The maintainer's apply: gluetun connects, Transmission's traffic leaves through it, and Plex and the
   \*arr services see their libraries, at home and over the VPN; from outside without the VPN, a Plex app
@@ -67,7 +67,7 @@ HTTP without Authelia; from outside, Plex is reached through Plex Relay, with no
 
 ## Milestones
 
-1. [ ] `stacks/media/` and its example values.
+1. [x] `stacks/media/` and its example values.
 2. [ ] The Renovate rules.
 3. [ ] Its secrets in the backend (the maintainer).
 

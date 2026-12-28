@@ -437,8 +437,9 @@ services:
       - traefik.http.services.audiobookshelf.loadbalancer.server.port=13378
     restart: unless-stopped
 
-  # The image reads its API key and UI password from the environment only (DN_*). The old /var/run/utmp mount is
-  # dropped (it only shows logged-in users), and the machine id is now read-only.
+  # Notifiarr reads DN_API_KEY and DN_UI_PASSWORD as filepath: pointers to its secret files under /run/secrets/,
+  # so neither value is in the container's environment. The old /var/run/utmp mount is dropped (it only shows
+  # logged-in users), and the machine id is now read-only.
   notifiarr:
     image: golift/notifiarr:v0.10.1@sha256:b1846f17213900efbb3d613905ed06e1a3ff854e9dc1080c4e1f272f3bbe2240
     container_name: notifiarr

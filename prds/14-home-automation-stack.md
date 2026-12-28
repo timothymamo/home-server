@@ -41,7 +41,7 @@ outside, Home Assistant is reached through Nabu Casa's cloud relay, with no port
   `NET_ADMIN`, `NET_RAW`) are listed in this PRD as kept, accepted debt per D14(a).
 - [x] Then the stack's Traefik routers are on the HTTP entrypoint only, on names under `${HOME_DOMAIN}`, with
   the `home-only` middleware and without Authelia; none is on the HTTPS entrypoint (D12(a)).
-- [ ] Given the `compose_stacks` scenario with all four stacks enabled, then they deploy in the order proxy,
+- [x] Given the `compose_stacks` scenario with all four stacks enabled, then they deploy in the order proxy,
   monitoring, media, home automation.
 - [ ] The maintainer's apply: Home Assistant starts, sees the Zigbee stick, and is reachable through Traefik
   at home and over the VPN; from outside without the VPN it is reachable through Nabu Casa's relay, while the

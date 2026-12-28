@@ -51,41 +51,68 @@
       {%- endfor -%}
       {{ bad }}
 
-- name: Check the home_automation raw compose.yaml holds no literal host path
-  ansible.builtin.assert:
-    that:
-      - verify_home_automation_raw_host_path_violations | length == 0
-    fail_msg: >-
-      stacks/home_automation/compose.yaml must hold no literal host path in any key (env_file, configs,
-      secrets, tmpfs, an environment value, a label, volumes or devices): every host path is a ${VARIABLE}
-      from .env or a URL, and the only literal absolute paths allowed are the container-side targets /config,
-      /run/dbus and /dev/ttyACM0; found {{ verify_home_automation_raw_host_path_violations }}
-  vars:
-    verify_home_automation_raw_host_path_violations: >-
-      {%- set bad = [] -%}
-      {%- set lines = [] -%}
-      {%- for line in verify_home_automation_raw_text.splitlines() -%}
-      {%- if not line.lstrip().startswith('#') -%}
-      {%- set _ = lines.append(line.split(' #', 1)[0]) -%}
-      {%- endif -%}
-      {%- endfor -%}
-      {%- set stripped = lines | join('\n')
-            | regex_replace('[A-Za-z][A-Za-z0-9+.-]*://[^\\s]+', 'URL')
-            | regex_replace('\\$\\{[^}]*\\}(?:/[A-Za-z0-9_.-]+)*', 'VAR') -%}
-      {%- set allowed_paths = ['/config', '/run/dbus', '/dev/ttyACM0'] -%}
-      {%- for path in stripped
-            | regex_findall('(?:^|[^A-Za-z0-9_./-])(/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)') -%}
-      {%- if path not in allowed_paths -%}
-      {%- set _ = bad.append(path) -%}
-      {%- endif -%}
-      {%- endfor -%}
-      {{ bad | unique }}
-
 - name: Parse the home_automation stack's raw compose.yaml
   ansible.builtin.set_fact:
     verify_home_automation_raw: >-
       {{ lookup('ansible.builtin.file',
                verify_home_automation_repo_root ~ '/stacks/home_automation/compose.yaml') | from_yaml }}
+
+- name: Check the home_automation raw compose.yaml holds no literal host path
+  ansible.builtin.assert:
+    that:
+      - verify_home_automation_raw_host_path_violations | length == 0
+    fail_msg: >-
+      stacks/home_automation/compose.yaml must hold no literal host path in any key or value (env_file,
+      configs, secrets, tmpfs, an environment value, a label, volumes or devices): every host path is a
+      ${VARIABLE} from .env (with no modifier and no . or .. suffix segment) or a URL, and the only literal
+      absolute paths allowed are the container-side targets /config, /run/dbus and /dev/ttyACM0; found
+      {{ verify_home_automation_raw_host_path_violations }}
+  vars:
+    verify_home_automation_raw_host_path_violations: >-
+      {%- set bad = [] -%}
+      {%- set allowed_paths = ['/config', '/run/dbus', '/dev/ttyACM0'] -%}
+      {%- macro scan(node, bad) -%}
+      {%- if node is mapping -%}
+      {%- for key, value in node.items() -%}
+      {%- set _ = scan(key, bad) -%}
+      {%- set _ = scan(value, bad) -%}
+      {%- endfor -%}
+      {%- elif node is sequence and node is not string -%}
+      {%- for item in node -%}
+      {%- set _ = scan(item, bad) -%}
+      {%- endfor -%}
+      {%- elif node is string -%}
+      {%- for expression in node | regex_findall('\\$\\{[^}]*\\}') -%}
+      {%- if expression[2:-1] is not match('^[A-Z_][A-Z0-9_]*$') -%}
+      {%- set _ = bad.append(node) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- for suffix in node
+            | regex_findall("\\$\\{[A-Z_][A-Z0-9_]*\\}((?:/[^\\s\"'`,:\\[\\]]*)*)") -%}
+      {%- for segment in suffix.split('/') -%}
+      {%- if segment in ['.', '..'] -%}
+      {%- set _ = bad.append(node) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- if node is search('[A-Za-z][A-Za-z0-9+.-]*:///') -%}
+      {%- set _ = bad.append(node) -%}
+      {%- endif -%}
+      {%- set stripped = node
+            | regex_replace("[A-Za-z][A-Za-z0-9+.-]*://[^\\s\"'`,\\]]+", ' ')
+            | regex_replace("\\$\\{[A-Z_][A-Z0-9_]*\\}(?:/[^\\s\"'`,:\\[\\]]*)*", 'VAR')
+            | regex_replace('\\$\\{[^}]*\\}', 'VAR') -%}
+      {%- for token in stripped | regex_findall('[A-Za-z0-9_./~-]+') -%}
+      {%- if (token.startswith('//') or token.startswith('/') or token.startswith('./')
+            or token.startswith('../') or token.startswith('~'))
+            and token not in allowed_paths -%}
+      {%- set _ = bad.append(node) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- endmacro -%}
+      {%- set _ = scan(verify_home_automation_raw, bad) -%}
+      {{ bad | unique | list }}
 
 - name: Normalize the home_automation raw services for static checks
   ansible.builtin.set_fact:

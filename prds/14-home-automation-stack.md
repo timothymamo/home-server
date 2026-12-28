@@ -25,7 +25,7 @@ outside, Home Assistant is reached through Nabu Casa's cloud relay, with no port
 | Mounts | `${APPDATA}/homeassistant` and `${APPDATA}/esphome/config` per the design's [appdata layout](../docs/design/compose-stacks.md#appdata-layout); host paths only from the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist): `HOST_DBUS_DIR` (read-only, as the old `/run/dbus` mount) | |
 | Devices | `HA_SERIAL_DEVICE`, the Zigbee stick by its `/dev/serial/by-id/` link (example `/dev/serial/by-id/usb-EXAMPLE-if00`; the old file names `/dev/ttyACM0`) | Bluetooth beyond the old `dbus` mount; a Z-Wave stick (none attached); the GPU |
 | Exposure | Traefik's routers to both services on the HTTP entrypoint only, on names under `${HOME_DOMAIN}`, with the proxy stack's `home-only` middleware; Nabu Casa's cloud relay from outside (configured in Home Assistant's config data) | A port forward; Authelia |
-| Variables | `.env`: `TZ`, `APPDATA`, `HOME_DOMAIN`, `HA_SERIAL_DEVICE`, `HOST_DBUS_DIR` | Home Assistant's own secrets (its `secrets.yaml`, in its config data) |
+| Variables | `.env`: `TZ`, `APPDATA`, `HOME_DOMAIN`, `HA_SERIAL_DEVICE`, `HOST_DBUS_DIR`, beside the `PUID`, `PGID` and `DOCKER_GID` the deployer adds to every stack | Home Assistant's own secrets (its `secrets.yaml`, in its config data) |
 
 ## Acceptance criteria
 
@@ -51,12 +51,22 @@ outside, Home Assistant is reached through Nabu Casa's cloud relay, with no port
 ## Decisions and open questions
 
 - D14(a) of the [design](../docs/design/decisions.md#decisions-for-the-maintainer), decided: both services
-  keep `privileged: true` and host networking as today, as accepted debt, narrowed to the device and
-  capabilities needed in a later hardening PRD. A privileged container on the host network is as good as root
-  on the host ([security model](../docs/design/security-model.md#containers-with-host-access)).
+  keep `privileged: true` and host networking as today, and `homeassistant` keeps its added capabilities
+  `NET_ADMIN` and `NET_RAW` (`esphome` adds none), as accepted debt, narrowed to the device and capabilities
+  needed in a later hardening PRD. A privileged container on the host network is as good as root on the host
+  ([security model](../docs/design/security-model.md#containers-with-host-access)).
+- Carried over from the old setup as the same accepted debt: ESPHome's dashboard has no login at all (no
+  `USERNAME` or `PASSWORD`) and listens on all addresses, port 6052, on the host network. It compiles and runs
+  code (external components, PlatformIO scripts) in a privileged container, so any device at home is root on
+  the host, without any session ([security model](../docs/design/security-model.md)). The later hardening PRD
+  narrows its privileges and may enable the login.
 - Home Assistant's port (8123) and ESPHome's are open on the host network to the home network and the VPN,
   as today; the router forwards neither. Home Assistant's `http:` settings (`use_x_forwarded_for`,
   `trusted_proxies`) and its Nabu Casa link are its config data, restored as they are.
+- Home Assistant's `http.trusted_proxies` lists only proxy-net's subnet (or Traefik's fixed address), never the
+  home subnets, and `use_x_forwarded_for` is on only with that: widened, it would let a device at home that
+  reaches 8123 directly forge `X-Forwarded-For` and get past `ip_ban_enabled`. The maintainer checks it in the
+  restored config data at the apply.
 - Home Assistant and ESPHome run as root in their images, so their appdata is on the ownership plan's
   [exception list](../docs/design/ownership.md#ownership-exceptions): owner root, the appdata group reading,
   never the service account's, because write access to either configuration is root on the host. The
@@ -70,5 +80,6 @@ outside, Home Assistant is reached through Nabu Casa's cloud relay, with no port
 - The old appdata holds folders of the commented-out `zigbee2mqtt` and `mosquitto` and of two voice services
   that are not in the old Compose file. They stay on the NAS's snapshot and are not restored
   ([unmapped folders](../docs/design/ownership.md#unmapped-folders)); bringing one back is that service's PR.
-- The stack has no `.env` key beyond the list above: the old `.env-example`'s `HA_INFLUXDB_*` reach no
+- The stack has no stack-specific `.env` key beyond the list above (the deployer adds `PUID`, `PGID`,
+  `APPDATA` and `DOCKER_GID` to every stack's `.env`): the old `.env-example`'s `HA_INFLUXDB_*` reach no
   service (#12).

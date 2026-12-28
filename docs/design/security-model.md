@@ -193,7 +193,11 @@ maintainer accepts that risk, for these reasons:
   the services' logins and session cookies (Grafana, InfluxDB, fail2ban-ui, the \*arr services, Home
   Assistant), and so act in those services. It would gain no route to the internet-facing name, which stays on
   HTTPS behind Authelia. For most services that is the limit: their own data and secrets.
-- **The two exceptions: Home Assistant and fail2ban-ui.** A session on either is worth **root on the host**.
+- **The exceptions: Home Assistant, fail2ban-ui and ESPHome.** A session on Home Assistant or fail2ban-ui
+  is worth **root on the host**, and ESPHome needs no session: its dashboard has **no login at all: any device
+  at home is root on the host**. It runs privileged on the host network and compiles and runs code (external
+  components, PlatformIO scripts) for whoever reaches port 6052, accepted debt carried over from the old setup
+  until the later hardening PRD ([PRD #14](../../prds/14-home-automation-stack.md)).
   Home Assistant runs privileged, on the host network, with `NET_ADMIN`, and its administrator can add a
   `shell_command` or an integration that runs code in that container; fail2ban-ui drives fail2ban, which runs
   on the host network with `NET_ADMIN` and `NET_RAW` and whose configuration names the commands its actions

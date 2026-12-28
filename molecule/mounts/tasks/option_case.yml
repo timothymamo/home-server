@@ -2,8 +2,9 @@
 # One mounts option refusal case: apply the mounts role with a valid share whose options hold the case's option
 # and record the refusal, its task and its message. The forbidden reserved keys (uid, gid, file_mode, dir_mode,
 # forceuid, forcegid, nosuid, nodev, suid, dev, _netdev, noperm, guest, posix, unix, cifsacl, modefromsid,
-# idsfromsid) and pass/cred/user keys must fail the role's own option check, as must sec=none, never be accepted
-# into a world-readable unit file, and never echo a distinct value.
+# idsfromsid) and pass/cred/user keys must fail the role's own option check, as must sec=none and an SMB1
+# vers=1.0/vers=1 (in any case), never be accepted into a world-readable unit file, and never echo a distinct
+# value.
 - name: Check the mounts role refuses a forbidden share option
   block:
     - name: Apply the mounts role with a forbidden share option

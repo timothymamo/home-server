@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Tests for dev/secret-vars.sh: a YAML key whose name contains password, passwd, passphrase, credential,
-# secret, token, private_key, api_key or apikey (case-insensitive) is refused when set in roles/*/vars/**, in a playbook under playbooks/ (play
-# vars or set_fact), in inventories/*/group_vars/** or in inventories/home/** outside *.sops.yaml; it is
-# allowed in roles/*/defaults/**, inventories/example/**, molecule/**, *.sops.yaml, and never matched in a
-# comment or a value. The script is run as `bash dev/secret-vars.sh <root>` on scratch trees built in a
-# mktemp -d directory (never committed), and once on the real repository root.
+# secret, token, private_key, api_key or apikey (case-insensitive) is refused when set in roles/*/vars/**,
+# in a playbook under playbooks/ (play vars or set_fact), in inventories/*/group_vars/** or in
+# inventories/home/** outside *.sops.yaml; it is allowed in roles/*/defaults/**, inventories/example/**,
+# molecule/**, *.sops.yaml, and never matched in a comment or a value. The script is run as
+# `bash dev/secret-vars.sh <root>` on scratch trees built in a mktemp -d directory (never committed), and
+# once on the real repository root.
 #
 # Usage: .github/scripts/tests/secret-vars-test.sh
 # Prints one line per case (PASS <name> or FAIL <name>: <why>) and exits non-zero when any case fails.

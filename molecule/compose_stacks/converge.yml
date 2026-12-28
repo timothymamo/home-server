@@ -311,7 +311,6 @@
         env:
           GREETING: hello-example
           HOME_SUBNETS: "198.51.100.0/25"
-        deploy: true
         media_net_subnet: "198.51.100.0/24"
         expect_patterns:
           - hello
@@ -357,6 +356,7 @@
         expect_patterns:
           - hello
           - HOME_SUBNETS
+          - empty entry or one with whitespace
         forbidden_values:
           - "198.51.100.0/24"
       - name: home-subnets-trailing-comma
@@ -366,6 +366,7 @@
         expect_patterns:
           - hello
           - HOME_SUBNETS
+          - empty entry or one with whitespace
         forbidden_values:
           - "192.0.2.0/24,"
       - name: home-subnets-mapped-v6-prefix

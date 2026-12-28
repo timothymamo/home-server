@@ -824,7 +824,7 @@
       - verify_proxy_home_only_source | length > 0
       - >-
         verify_proxy_home_only_tokens | sort
-        == verify_proxy_env_map.HOME_SUBNETS.split(',') | map('trim') | sort
+        == verify_proxy_env_map.HOME_SUBNETS.split(',') | sort
     fail_msg: >-
       the proxy stack's Traefik labels must define middleware home-only as an ipallowlist whose source range
       is HOME_SUBNETS ({{ verify_proxy_env_map.HOME_SUBNETS }}); found middleware labels

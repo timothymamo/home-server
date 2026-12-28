@@ -3,10 +3,10 @@
 # dir_mode, a share without that key must make the role fail with an assert message naming the share and the
 # missing key; a share without path is named by its real index in mounts_shares, never its remote, even after
 # a non-mapping entry; and an option whose leading key is reserved or starts with pass, cred or user (in any
-# case) is refused, naming the key in parentheses but never its value; reserved options include noperm, guest,
-# posix, unix, cifsacl, modefromsid and idsfromsid, and sec=none is refused too. The container has no systemd, so
-# the role writes the unit files and the credentials file and installs cifs-utils; mounting itself is not tested
-# (ADR 0013).
+# case), or whose value is sec=none or an SMB1 vers=1.0/vers=1 (in any case), is refused, naming the key in
+# parentheses but never its value; reserved options include noperm, guest, posix, unix, cifsacl, modefromsid
+# and idsfromsid. The container has no systemd, so the role writes the unit files and the credentials file and
+# installs cifs-utils; mounting itself is not tested (ADR 0013).
 - name: Converge
   hosts: all
   gather_facts: false
@@ -126,6 +126,18 @@
       - name: sec-none
         option: "sec=none"
         option_key: sec
+      - name: vers-1-0
+        option: "vers=1.0"
+        option_key: vers
+        value_token: "1.0"
+      - name: vers-1
+        option: "vers=1"
+        option_key: vers
+        value_token: "=1"
+      - name: vers-upper-1-0
+        option: "VERS=1.0"
+        option_key: VERS
+        value_token: "1.0"
   tasks:
     - name: Apply the mounts role
       ansible.builtin.include_role:

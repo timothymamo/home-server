@@ -37,10 +37,12 @@ preconditions.
 
 Several services keep the host access they have today; each is a decision, not an accident of the copy:
 
-- **The Docker socket** is mounted into Traefik, which serves the internet, and into Telegraf. `:ro` on the
-  mount does not limit the API: whoever controls either container controls Docker, which is root on the host,
-  and the host holds the backend's key. Decided ([D13](decisions.md#decisions-for-the-maintainer)): a filtering
-  socket proxy that allows only the read endpoints each client calls.
+- **The Docker socket** was mounted, in the old setup, into Traefik, which serves the internet, and into
+  Telegraf. `:ro` on the mount does not limit the API: whoever controls either container controls Docker,
+  which is root on the host, and the host holds the backend's key. Decided
+  ([D13](decisions.md#decisions-for-the-maintainer)(a)), which narrows that access: neither client mounts the
+  socket any more, and each reaches Docker only through its stack's filtering socket proxy, which allows only
+  the read endpoints the client calls.
   - The proxy's allowlist is by method and exact path, not by section: `GET` on `/_ping`, `/version` and
     `/info` (both clients call them first and fail without them), `/containers/json`, `/containers/{id}/json`,
     `/containers/{id}/stats` (Telegraf's proxy only), `/networks`, `/networks/{id}` and `/events`; nothing

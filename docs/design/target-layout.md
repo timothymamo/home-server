@@ -40,7 +40,9 @@ stacks/
                               authelia/access-control.yml (Authelia's access policy, mounted read-only on
                               /policy, never copied into appdata); Traefik's own config and acme.json are
                               appdata, not here
-  monitoring/                 compose.yaml, plus telegraf/telegraf.conf
+  monitoring/                 compose.yaml, plus telegraf/telegraf.conf,
+                              grafana/provisioning/datasources/influxdb.yaml and
+                              grafana/provisioning/alerting/last-full-success.yaml
   media/                      compose.yaml
   home_automation/            compose.yaml
 molecule/                     (exists) One scenario per role, plus one for the whole site playbook

@@ -176,9 +176,11 @@ compose_stacks_env:
   # packages_timezone), HOME_DOMAIN (as the proxy stack's), TELEGRAF_INFLUXDB_ORG and TELEGRAF_INFLUXDB_BUCKET
   # (InfluxDB's names, no access), SPEEDTEST_MAIL_PORT and SPEEDTEST_MAIL_ENCRYPTION, the allowlist's paths and
   # SOCKET_PROXY_HOST, which keep these values on the host, and TELEGRAF_UID and TELEGRAF_GID, Telegraf's own ids
-  # (no account of the host's), chosen outside the host's ranges: Debian's reserved 65000 to 65533 and systemd's
-  # unused 65520 to 65533, so no system, regular or dynamic user or group, nor the service account (2000), the
-  # appdata group (2001) or the admin user, has them.
+  # (no account of the host's): 65530 is inside the range Debian reserves (65000 to 65533), which it allocates to
+  # no account, and above systemd's dynamic range (which ends at 65519), so no system, regular or dynamic user or
+  # group, nor the service account (2000), the appdata group (2001) or the admin user, holds it. The role refuses
+  # either if it is not a number, is 0, PUID, PGID, the appdata gid or the docker group's gid, or an account or
+  # group of the host holds it.
   monitoring:
     # A literal, not "{{ packages_timezone }}", for the proxy stack's reason above. Keep it the same as
     # packages_timezone.

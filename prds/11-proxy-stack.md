@@ -62,8 +62,8 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
 - [x] Then `${HOME_SUBNETS}` in `inventories/example/` holds only the home network's and the WireGuard
   subnets (`192.0.2.0/24` and the example `WG_SUBNET_V4`/`WG_SUBNET_V6`, `203.0.113.0/24` and
   `2001:db8::/64`), and the check fails if any of its CIDRs overlaps (contains, or is contained in)
-  `172.16.0.0/12` (Docker's default address pool), the default bridge's subnet, the shared networks'
-  (`media-net`'s pinned `198.51.100.0/24` among them) or the stacks' internal networks'. The check skips the
+  `172.16.0.0/12` (Docker's default address pool), the default bridge's subnet, the shared networks' pinned
+  subnets (media-net's and proxy-net's) or the stacks' internal networks'. The check skips the
   `wg` network, whose subnets are by design the WireGuard ones in `HOME_SUBNETS`; a negative test gives
   `HOME_SUBNETS` a sub-range (`172.17.0.0/16`) and the check fails.
 - [x] Then the deployer refuses, on the host and before it changes anything, a `HOME_SUBNETS` entry that is not

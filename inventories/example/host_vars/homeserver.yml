@@ -167,10 +167,10 @@ compose_stacks_env:
   # The media stack's .env (PRD #13). The role adds PUID, PGID, APPDATA and DOCKER_GID itself. Encrypted, as real
   # data: MEDIA_ROOT (the media folder inside the data share), VPN_SERVER_COUNTRIES and VPN_SERVER_CITIES (the
   # VPN's location, the maintainer's choice) and TRANSMISSION_USERNAME; as secrets: NOTIFIARR_API_KEY and
-  # NOTIFIARR_UI_PASSWORD, which Notifiarr reads from its environment alone. Not encrypted: TZ (a literal, as
-  # packages_timezone), HOME_DOMAIN (as the proxy stack's) and the allowlist's HOST_MACHINE_ID, TUN_DEVICE and
-  # PLEX_TRANSCODE_DIR, which keep these values on the host. gluetun's WireGuard private key and Transmission's
-  # password are secret files below, never .env variables.
+  # NOTIFIARR_UI_PASSWORD, which this stack passes in its environment until the `filepath:` follow-up is
+  # confirmed. Not encrypted: TZ (a literal, as packages_timezone), HOME_DOMAIN (as the proxy stack's) and the
+  # allowlist's HOST_MACHINE_ID, TUN_DEVICE and PLEX_TRANSCODE_DIR, which keep these values on the host.
+  # gluetun's WireGuard private key and Transmission's password are secret files below, never .env variables.
   media:
     # A literal, not "{{ packages_timezone }}", for the proxy stack's reason above. Keep it the same as
     # packages_timezone.

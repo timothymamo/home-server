@@ -5,10 +5,11 @@
 # networks this found missing (compose_stacks_networks_found). Not run in molecule, whose containers have no
 # Docker daemon (ADR 0013, PRD #10): the maintainer's apply proves it.
 #
-# A pinned subnet (compose_stacks_media_net_subnet) is real data, and so is docker network inspect's output, which
-# holds it. loop_control.label does not keep a loop item out of the output: it changes only the (item=...) text,
-# while a failed item's result, printed whole, still carries the loop item's value. So every task here loops
-# over network names only, looks a network's subnet and inspect output up in vars, and the read is no_log.
+# A pinned subnet (compose_stacks_media_net_subnet, compose_stacks_proxy_net_subnet) is real data, and so is
+# docker network inspect's output, which holds it. loop_control.label does not keep a loop item out of the
+# output: it changes only the (item=...) text, while a failed item's result, printed whole, still carries the
+# loop item's value. So every task here loops over network names only, looks a network's subnet and inspect
+# output up in vars, and the read is no_log.
 
 # The docker CLI, not community.docker.docker_network: that module needs Python's requests, which the host's
 # ansible-core venv (bootstrap/requirements-host.txt) does not hold. no_log: its stdout (shown under -v, and in

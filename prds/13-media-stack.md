@@ -39,7 +39,9 @@ HTTP without Authelia; from outside, Plex is reached through Plex Relay, with no
   directory owned by the stack's `PUID`:`PGID`, mode `0700`, its parent `/var/cache/home-server` root-owned,
   mode `0755`; given a symlink at that path, the role fails instead of following it. (If this PRD chooses a
   `tmpfs` mount for Plex's transcoding instead, the variable and its allowlist row are removed.)
-- [x] Then every secret whose image reads it from a file is passed as a file, not an environment variable.
+- [x] Then every secret whose image reads it from a file is passed as a file, not an environment variable,
+  but Notifiarr's two secrets (`NOTIFIARR_API_KEY`, `NOTIFIARR_UI_PASSWORD`), which stay in its environment
+  until the `filepath:` follow-up is confirmed (Decisions below).
 - [x] Then every image is pinned by tag and digest.
 - [x] Then the services that keep host networking or a capability (`plex`: host network; `gluetun`:
   `NET_ADMIN`) are listed in this PRD as kept, accepted debt per D14(a).
@@ -102,8 +104,9 @@ HTTP without Authelia; from outside, Plex is reached through Plex Relay, with no
 - **Logins fail closed:** `TRANSMISSION_USERNAME` (Transmission's `USER`) and `NOTIFIARR_UI_PASSWORD`
   (Notifiarr's `DN_UI_PASSWORD`) are in Compose's required form (`${NAME:?...}`), so a missing or empty value
   stops `docker compose` instead of starting the UI without its login. Notifiarr's two secrets are in its
-  container's environment until the `filepath:` follow-up is confirmed (v0.10.1's source suggests it works), which Traefik can read through the socket proxy (`GET containers/<id>/json`), so a
-  compromise of Traefik yields them ([security model](../docs/design/security-model.md#accepted-risk-plain-http-at-home-and-over-the-vpn)).
+  container's environment until the `filepath:` follow-up is confirmed (v0.10.1's source suggests it works);
+  Traefik can read them through the socket proxy (`GET containers/<id>/json`), so a compromise of Traefik
+  yields them ([security model](../docs/design/security-model.md#accepted-risk-plain-http-at-home-and-over-the-vpn)).
 - **Secrets as files:** gluetun's WireGuard private key (`VPN_WIREGUARD_PRIVATE_KEY`) is the secret file
   `secrets/wireguard_private_key` (root, `0600`; gluetun runs as root), read through
   `WIREGUARD_PRIVATE_KEY_SECRETFILE`; Transmission's password (`TRANSMISSION_PASSWORD`) is

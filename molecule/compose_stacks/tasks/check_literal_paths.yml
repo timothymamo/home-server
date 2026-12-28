@@ -164,6 +164,20 @@
               file: data
           volumes:
             data: {}
+      - label: "bad home_automation literal /srv/appdata/homeassistant"
+        group: bad
+        compose:
+          services:
+            fixture:
+              volumes:
+                - "/srv/appdata/homeassistant:/config"
+      - label: "bad variable modifier ${APPDATA:-/tmp}"
+        group: bad
+        compose:
+          services:
+            fixture:
+              volumes:
+                - "${APPDATA:-/tmp}:/config"
       - label: "good ${APPDATA}/x"
         group: good
         compose:
@@ -253,6 +267,17 @@
               env_file:
                 - path: "./secrets/x"
                   required: false
+      - label: "good home_automation variable paths and URL label"
+        group: good
+        compose:
+          services:
+            fixture:
+              volumes:
+                - "${APPDATA}/homeassistant:/config"
+                - "${HOST_DBUS_DIR}:/run/dbus:ro"
+                - "${HA_SERIAL_DEVICE}:/dev/ttyACM0"
+              labels:
+                - "traefik.http.services.fixture.loadbalancer.server.url=http://host.docker.internal:8123"
 
 - name: Scan actual stacks and fixtures for host-path literal paths
   ansible.builtin.set_fact:
@@ -425,9 +450,9 @@
         literal_path_case_results | selectattr('group', 'equalto', 'stack') | list | length
         == verify_literal_path_actual_labels | length
       - >-
-        literal_path_case_results | selectattr('group', 'equalto', 'bad') | list | length == 16
+        literal_path_case_results | selectattr('group', 'equalto', 'bad') | list | length == 18
       - >-
-        literal_path_case_results | selectattr('group', 'equalto', 'good') | list | length == 11
+        literal_path_case_results | selectattr('group', 'equalto', 'good') | list | length == 12
       - verify_literal_path_stack_problems | length == 0
       - verify_literal_path_bad_accepted | length == 0
       - verify_literal_path_good_rejected | length == 0

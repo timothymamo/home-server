@@ -5,8 +5,8 @@
 # NET_ADMIN and its only device is ${TUN_DEVICE}; every volume source starts with ${APPDATA}/ or ${MEDIA_ROOT},
 # except notifiarr's read-only ${HOST_MACHINE_ID} and plex's ${PLEX_TRANSCODE_DIR}; every ${APPDATA}/<path> is
 # a row of the media appdata layout and /var/run/utmp is not mounted; every Traefik router is explicitly on the
-# web entrypoint only, on a Host under ${HOME_DOMAIN}, with home-only@docker and never Authelia; the WireGuard
-# and Transmission secrets are referenced as ./secrets/<name> files, not .env variables.
+# web entrypoint only, on a Host under ${HOME_DOMAIN}, with home-only@docker and never Authelia; the WireGuard,
+# Transmission and Notifiarr secrets are referenced as ./secrets/<name> files, not .env variables.
 - name: Read the media stack's raw compose.yaml from the controller
   ansible.builtin.set_fact:
     verify_media_raw_text: >-
@@ -447,25 +447,62 @@
       transmission environment keys
       {{ verify_media_services.get('transmission', {}).get('environment', {}).keys() | list | sort }}
 
-- name: The media raw compose.yaml requires the Transmission username and Notifiarr UI password from .env
+- name: The media raw compose.yaml requires the Transmission username from .env
   ansible.builtin.assert:
     that:
       - >-
         verify_media_services.get('transmission', {}).get('environment', {}).get('USER', '')
         .startswith('${TRANSMISSION_USERNAME:?')
+    fail_msg: >-
+      stacks/media/compose.yaml must require TRANSMISSION_USERNAME for Transmission's USER with Compose's
+      ${NAME:?...} form so a missing or empty .env value fails docker compose config instead of starting with a
+      blank login (issue #81/#85); transmission USER has the required form
+      {{ verify_media_services.get('transmission', {}).get('environment', {})
+         .get('USER', '').startswith('${TRANSMISSION_USERNAME:?') }}
+
+- name: The media raw compose.yaml passes Notifiarr's API key and UI password as secret files
+  ansible.builtin.assert:
+    that:
+      - verify_media_notifiarr_api_key_secrets | length == 1
+      - verify_media_notifiarr_ui_password_secrets | length == 1
+      - >-
+        ('./secrets/' ~ verify_media_notifiarr_api_key_secret.get('name', ''))
+        in verify_media_raw_text
+      - >-
+        ('./secrets/' ~ verify_media_notifiarr_ui_password_secret.get('name', ''))
+        in verify_media_raw_text
+      - >-
+        verify_media_services.get('notifiarr', {}).get('environment', {}).get('DN_API_KEY', '')
+        == 'filepath:/run/secrets/notifiarr_api_key'
       - >-
         verify_media_services.get('notifiarr', {}).get('environment', {}).get('DN_UI_PASSWORD', '')
-        .startswith('${NOTIFIARR_UI_PASSWORD:?')
+        == 'filepath:/run/secrets/notifiarr_ui_password'
+      - >-
+        'NOTIFIARR_API_KEY' not in verify_media_services.get('notifiarr', {})
+        .get('environment', {}).keys()
+      - >-
+        'NOTIFIARR_UI_PASSWORD' not in verify_media_services.get('notifiarr', {})
+        .get('environment', {}).keys()
+      - >-
+        verify_media_services.get('notifiarr', {}).get('secrets', []) | sort
+        == ['notifiarr_api_key', 'notifiarr_ui_password']
+      - >-
+        verify_media_raw_top_secrets.get('notifiarr_api_key', '')
+        == './secrets/notifiarr_api_key'
+      - >-
+        verify_media_raw_top_secrets.get('notifiarr_ui_password', '')
+        == './secrets/notifiarr_ui_password'
     fail_msg: >-
-      stacks/media/compose.yaml must require TRANSMISSION_USERNAME for Transmission's USER and
-      NOTIFIARR_UI_PASSWORD for Notifiarr's DN_UI_PASSWORD with Compose's ${NAME:?...} form so a missing or
-      empty .env value fails docker compose config instead of starting with a blank login (issue #81/#85);
-      transmission USER has the required form
-      {{ verify_media_services.get('transmission', {}).get('environment', {})
-         .get('USER', '').startswith('${TRANSMISSION_USERNAME:?') }},
-      notifiarr DN_UI_PASSWORD has the required form
-      {{ verify_media_services.get('notifiarr', {}).get('environment', {})
-         .get('DN_UI_PASSWORD', '').startswith('${NOTIFIARR_UI_PASSWORD:?') }}
+      stacks/media/compose.yaml must pass Notifiarr's API key and UI password as secret files, with
+      DN_API_KEY=filepath:/run/secrets/notifiarr_api_key and
+      DN_UI_PASSWORD=filepath:/run/secrets/notifiarr_ui_password in notifiarr's environment (Notifiarr's
+      filepath: prefix), declare notifiarr_api_key and notifiarr_ui_password under the service's secrets and the
+      top-level secrets.<name>.file as ./secrets/<name> (issue #81); declared Notifiarr secret files
+      {{ (verify_media_notifiarr_api_key_secrets + verify_media_notifiarr_ui_password_secrets)
+         | map(attribute='name') | list }}, notifiarr secrets
+      {{ verify_media_services.get('notifiarr', {}).get('secrets', []) }}, top-level secret files
+      {{ verify_media_raw_top_secrets }}, notifiarr environment keys
+      {{ verify_media_services.get('notifiarr', {}).get('environment', {}).keys() | list | sort }}
 
 - name: The media raw compose.yaml gives every service no-new-privileges and binds gluetun's control server
   ansible.builtin.assert:

@@ -810,8 +810,9 @@
 # and the HOME_SUBNETS overlap check including its negative case; the repository's monitoring stack deployed
 # beside it (PRD #12): its .env and secret files, raw compose checks, telegraf.conf, Grafana provisioning,
 # docker compose config output, socket proxy allowlist, routing and mounts; the home_automation stack
-# (PRD #14): its .env, raw compose checks, docker compose config output and deploy order; and the media stack
-# (PRD #13): its .env and secret files, raw compose checks, docker compose config output and transcode folder.
+# (PRD #14): its .env and secret files, raw compose checks, docker compose config output and deploy order; and
+# the media stack (PRD #13): its .env and secret files, raw compose checks, docker compose config output and
+# transcode folder.
 - name: Verify the proxy instance and the proxy stack's static files
   hosts: compose_proxy
   gather_facts: false
@@ -839,10 +840,17 @@
       - HA_SERIAL_DEVICE
       - HOST_DBUS_DIR
       - ESPHOME_USERNAME
-      - ESPHOME_PASSWORD
     verify_home_automation_unexpected_env_keys: >-
       {{ verify_home_automation_env_map.keys()
          | reject('in', verify_home_automation_fixed_env_keys) | list }}
+    verify_home_automation_example_secret_files: >-
+      {{ (compose_stacks_secret_files | default({})).get('home_automation', []) }}
+    verify_home_automation_esphome_secrets: >-
+      {{ verify_home_automation_example_secret_files
+         | selectattr('name', 'equalto', 'esphome_password') | list }}
+    verify_home_automation_esphome_secret: >-
+      {{ verify_home_automation_esphome_secrets[0]
+         if verify_home_automation_esphome_secrets | length > 0 else {} }}
     verify_monitoring_repo_root: "{{ playbook_dir }}/../.."
     verify_monitoring_source_dir: "{{ verify_monitoring_repo_root }}/stacks/monitoring"
     verify_monitoring_deploy_dir: /opt/home-server/stacks/monitoring
@@ -942,6 +950,9 @@
       - VPN_SERVER_COUNTRIES
       - VPN_SERVER_CITIES
       - TRANSMISSION_USERNAME
+    verify_media_absent_env_keys:
+      - VPN_WIREGUARD_PRIVATE_KEY
+      - TRANSMISSION_PASSWORD
       - NOTIFIARR_API_KEY
       - NOTIFIARR_UI_PASSWORD
     verify_media_unexpected_env_keys: >-
@@ -951,12 +962,24 @@
       {{ verify_media_example_secret_files | selectattr('name', 'search', '(?i)wireguard') | list }}
     verify_media_transmission_secrets: >-
       {{ verify_media_example_secret_files | selectattr('name', 'search', '(?i)transmission') | list }}
+    verify_media_notifiarr_api_key_secrets: >-
+      {{ verify_media_example_secret_files
+         | selectattr('name', 'equalto', 'notifiarr_api_key') | list }}
+    verify_media_notifiarr_ui_password_secrets: >-
+      {{ verify_media_example_secret_files
+         | selectattr('name', 'equalto', 'notifiarr_ui_password') | list }}
     verify_media_wireguard_secret: >-
       {{ verify_media_wireguard_secrets[0]
          if verify_media_wireguard_secrets | length > 0 else {} }}
     verify_media_transmission_secret: >-
       {{ verify_media_transmission_secrets[0]
          if verify_media_transmission_secrets | length > 0 else {} }}
+    verify_media_notifiarr_api_key_secret: >-
+      {{ verify_media_notifiarr_api_key_secrets[0]
+         if verify_media_notifiarr_api_key_secrets | length > 0 else {} }}
+    verify_media_notifiarr_ui_password_secret: >-
+      {{ verify_media_notifiarr_ui_password_secrets[0]
+         if verify_media_notifiarr_ui_password_secrets | length > 0 else {} }}
     verify_proxy_example_env: "{{ (compose_stacks_env | default({})).get('proxy', {}) }}"
     verify_proxy_example_secret_files: >-
       {{ (compose_stacks_secret_files | default({})).get('proxy', []) }}
@@ -1130,16 +1153,11 @@
 
     # Fail closed: with the required ${NAME:?...} form in the raw compose file, docker compose config must
     # reject a .env that lacks the key or leaves it empty, naming it and saying it is missing a value, rather
-    # than starting esphome with a blank dashboard login.
-    - name: Check docker compose config fails without the required ESPHome login
+    # than starting esphome with a blank dashboard login username (the password is a secret file, refused by
+    # the role when empty).
+    - name: Check docker compose config fails without the required ESPHome username
       ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/required_env_case.yml"
       loop:
-        - name: password-missing
-          mode: missing
-          variable: ESPHOME_PASSWORD
-        - name: password-empty
-          mode: empty
-          variable: ESPHOME_PASSWORD
         - name: esphome-username-missing
           mode: missing
           variable: ESPHOME_USERNAME
@@ -1172,8 +1190,9 @@
 
     # Fail closed: with the required ${NAME:?...} form in the raw compose file, docker compose config must
     # reject a .env that lacks the key or leaves it empty, naming it and saying it is missing a value, rather
-    # than starting Transmission or Notifiarr with a blank login.
-    - name: Check docker compose config fails without the required Transmission and Notifiarr logins
+    # than starting Transmission with a blank login (Notifiarr's UI password is a secret file, refused by the
+    # role when empty).
+    - name: Check docker compose config fails without the required Transmission username
       ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/required_env_case.yml"
       loop:
         - name: transmission-username-missing
@@ -1182,12 +1201,6 @@
         - name: transmission-username-empty
           mode: empty
           variable: TRANSMISSION_USERNAME
-        - name: notifiarr-ui-password-missing
-          mode: missing
-          variable: NOTIFIARR_UI_PASSWORD
-        - name: notifiarr-ui-password-empty
-          mode: empty
-          variable: NOTIFIARR_UI_PASSWORD
       loop_control:
         loop_var: required_env_case
         label: "{{ required_env_case.name }}"

@@ -116,6 +116,19 @@
       {%- elif raw_dep is string -%}
       {%- set depends = [raw_dep] -%}
       {%- endif -%}
+      {%- set secrets = [] -%}
+      {%- set raw_secrets = svc.get('secrets', []) -%}
+      {%- if raw_secrets is mapping -%}
+      {%- set secrets = raw_secrets.keys() | list -%}
+      {%- elif raw_secrets is sequence and raw_secrets is not string -%}
+      {%- for secret in raw_secrets -%}
+      {%- if secret is string -%}
+      {%- set _ = secrets.append(secret) -%}
+      {%- elif secret is mapping and secret.get('source') is defined -%}
+      {%- set _ = secrets.append(secret.get('source') | string) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
       {%- set environment = {} -%}
       {%- set raw_env = svc.get('environment', {}) -%}
       {%- if raw_env is mapping -%}
@@ -131,12 +144,27 @@
       {%- endif -%}
       {%- set _ = out.update({svc_name: {
             'labels': labels, 'environment': environment, 'volumes': volumes, 'devices': devices,
-            'cap_add': cap_add, 'depends_on': depends, 'image': (svc.get('image', '') | string),
+            'cap_add': cap_add, 'depends_on': depends, 'secrets': secrets,
+            'image': (svc.get('image', '') | string),
             'network_mode': (svc.get('network_mode', '') | string),
             'container_name': (svc.get('container_name', '') | string),
             'privileged': (svc.get('privileged', false) | bool),
             'raw': svc}}) -%}
       {%- endfor -%}
+      {{ out }}
+
+- name: Normalize the home_automation docker compose config's top-level secrets declarations
+  ansible.builtin.set_fact:
+    verify_home_automation_config_top_secrets: >-
+      {%- set out = {} -%}
+      {%- set raw_top = verify_home_automation_config.get('secrets', {})
+            if verify_home_automation_config is mapping else {} -%}
+      {%- if raw_top is mapping -%}
+      {%- for sname, scfg in raw_top.items() -%}
+      {%- set file = (scfg.get('file', '') if scfg is mapping else '') | string -%}
+      {%- set _ = out.update({sname: file}) -%}
+      {%- endfor -%}
+      {%- endif -%}
       {{ out }}
 
 - name: The home_automation config has exactly homeassistant and esphome on the host network
@@ -161,22 +189,49 @@
       {{ verify_home_automation_config_services.get('homeassistant', {}).get('depends_on', []) }}, esphome
       {{ verify_home_automation_config_services.get('esphome', {}).get('depends_on', []) }}
 
-- name: The home_automation config gives esphome its ESPHOME_USERNAME and ESPHOME_PASSWORD login
+- name: The home_automation config gives esphome its ESPHOME_USERNAME login and passes PASSWORD as a secret file
   ansible.builtin.assert:
     that:
       - >-
         verify_home_automation_config_services.get('esphome', {}).get('environment', {})
         .get('USERNAME', '') == verify_home_automation_env_map.ESPHOME_USERNAME
-      - >-
-        verify_home_automation_config_services.get('esphome', {}).get('environment', {})
-        .get('PASSWORD', '') == verify_home_automation_env_map.ESPHOME_PASSWORD
       - verify_home_automation_env_map.ESPHOME_USERNAME | default('') | length > 0
-      - verify_home_automation_env_map.ESPHOME_PASSWORD | default('') | length > 0
+      - >-
+        'PASSWORD' not in verify_home_automation_config_services.get('esphome', {})
+        .get('environment', {}).keys()
+      - >-
+        verify_home_automation_config_services.get('esphome', {}).get('secrets', []) | sort
+        == ['esphome_password']
+      - >-
+        verify_home_automation_config_top_secrets.get('esphome_password', '')
+        in [verify_home_automation_deploy_dir ~ '/secrets/esphome_password',
+            './secrets/esphome_password']
+      - verify_home_automation_esphome_secrets | length == 1
+      - verify_home_automation_config_env_violations | length == 0
     fail_msg: >-
       ESPHome's own dashboard login (issue #81) must be passed to esphome as USERNAME from ESPHOME_USERNAME
-      ({{ verify_home_automation_env_map.ESPHOME_USERNAME | default('<missing>') }}) and PASSWORD from
-      ESPHOME_PASSWORD; found esphome environment keys
-      {{ verify_home_automation_config_services.get('esphome', {}).get('environment', {}).keys() | list | sort }}
+      ({{ verify_home_automation_env_map.ESPHOME_USERNAME | default('<missing>') }}) and its PASSWORD from the
+      esphome_password secret file (never a PASSWORD environment key or a secret value in any environment);
+      found esphome environment keys
+      {{ verify_home_automation_config_services.get('esphome', {}).get('environment', {}).keys() | list | sort }},
+      esphome secrets {{ verify_home_automation_config_services.get('esphome', {}).get('secrets', []) }},
+      top-level secret files {{ verify_home_automation_config_top_secrets }}, environment problems
+      {{ verify_home_automation_config_env_violations }}
+  vars:
+    verify_home_automation_config_env_violations: >-
+      {%- set bad = [] -%}
+      {%- set secret_content = (verify_home_automation_esphome_secret.get('content', '') | string) -%}
+      {%- for name, svc in verify_home_automation_config_services.items() -%}
+      {%- for key, value in svc.environment.items() -%}
+      {%- if key | string == 'ESPHOME_PASSWORD' -%}
+      {%- set _ = bad.append(name ~ ' sets environment key ESPHOME_PASSWORD') -%}
+      {%- endif -%}
+      {%- if secret_content | length > 0 and secret_content in (value | string) -%}
+      {%- set _ = bad.append(name ~ ' environment value holds the esphome_password secret') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ bad }}
 
 - name: Check the home_automation config images, privilege and capabilities
   ansible.builtin.assert:

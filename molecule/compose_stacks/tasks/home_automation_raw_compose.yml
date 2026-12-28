@@ -170,15 +170,62 @@
       {%- elif raw_dep is string -%}
       {%- set depends = [raw_dep] -%}
       {%- endif -%}
+      {%- set secrets = [] -%}
+      {%- set raw_secrets = svc.get('secrets', []) if svc is mapping else [] -%}
+      {%- if raw_secrets is mapping -%}
+      {%- set secrets = raw_secrets.keys() | list -%}
+      {%- elif raw_secrets is sequence and raw_secrets is not string -%}
+      {%- for secret in raw_secrets -%}
+      {%- if secret is string -%}
+      {%- set _ = secrets.append(secret) -%}
+      {%- elif secret is mapping and secret.get('source') is defined -%}
+      {%- set _ = secrets.append(secret.get('source') | string) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
       {%- set _ = out.update({name: {
             'labels': labels, 'environment': environment, 'volumes': volumes, 'devices': devices,
-            'cap_add': cap_add, 'depends_on': depends, 'image': (svc.get('image', '') | string),
+            'cap_add': cap_add, 'depends_on': depends, 'secrets': secrets,
+            'image': (svc.get('image', '') | string),
             'network_mode': (svc.get('network_mode', '') | string),
             'container_name': (svc.get('container_name', '') | string),
             'privileged': ((svc.get('privileged', false) | bool) if svc is mapping else false),
             'raw': svc}}) -%}
       {%- endfor -%}
       {{ out }}
+
+- name: Normalize the home_automation raw compose.yaml's top-level secrets declarations
+  ansible.builtin.set_fact:
+    verify_home_automation_raw_top_secrets: >-
+      {%- set out = {} -%}
+      {%- set raw_top = verify_home_automation_raw.get('secrets', {})
+            if verify_home_automation_raw is mapping else {} -%}
+      {%- if raw_top is mapping -%}
+      {%- for sname, scfg in raw_top.items() -%}
+      {%- set file = (scfg.get('file', '') if scfg is mapping else '') | string -%}
+      {%- set _ = out.update({sname: file}) -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {{ out }}
+
+- name: Collect esphome's entrypoint or command text from the home_automation raw compose.yaml
+  ansible.builtin.set_fact:
+    verify_home_automation_esphome_entrypoint_text: >-
+      {%- set svc = verify_home_automation_services.get('esphome', {}).get('raw', {})
+            if verify_home_automation_services is mapping else {} -%}
+      {%- set svc = svc if svc is mapping else {} -%}
+      {%- set parts = [] -%}
+      {%- for key in ['entrypoint', 'command'] -%}
+      {%- set value = svc.get(key) -%}
+      {%- if value is string -%}
+      {%- set _ = parts.append(value) -%}
+      {%- elif value is sequence and value is not string -%}
+      {%- for part in value -%}
+      {%- set _ = parts.append(part if part is string else (part | string)) -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ parts | join(' ') }}
 
 - name: The home_automation raw compose.yaml defines exactly homeassistant and esphome on the host network
   ansible.builtin.assert:
@@ -202,26 +249,48 @@
       {{ verify_home_automation_services.get('homeassistant', {}).get('depends_on', []) }}, esphome
       {{ verify_home_automation_services.get('esphome', {}).get('depends_on', []) }}
 
-- name: The home_automation raw compose.yaml takes ESPHome's login from .env with the required form
+- name: The home_automation raw compose.yaml takes esphome's USERNAME from .env with the required form
   ansible.builtin.assert:
     that:
       - >-
         verify_home_automation_services.esphome.environment.get('USERNAME', '')
         is match('^\\$\\{ESPHOME_USERNAME:\\?[^}]*\\}$')
       - >-
-        verify_home_automation_services.esphome.environment.get('PASSWORD', '')
-        is match('^\\$\\{ESPHOME_PASSWORD:\\?[^}]*\\}$')
-      - >-
         verify_home_automation_services.esphome.environment.get('USERNAME', '')
         != verify_home_automation_example_env.get('ESPHOME_USERNAME', '')
+      - "'PASSWORD' not in verify_home_automation_services.esphome.environment.keys()"
+      - "'ESPHOME_PASSWORD' not in verify_home_automation_services.esphome.environment.keys()"
       - >-
-        verify_home_automation_services.esphome.environment.get('PASSWORD', '')
-        != verify_home_automation_example_env.get('ESPHOME_PASSWORD', '')
+        verify_home_automation_services.esphome.environment.values()
+        | map('string') | select('search', 'ESPHOME_PASSWORD') | list | length == 0
     fail_msg: >-
-      stacks/home_automation/compose.yaml must take esphome's USERNAME and PASSWORD from ESPHOME_USERNAME and
-      ESPHOME_PASSWORD in Compose's required ${NAME:?...} form, with no literal login, so a missing or empty
-      .env value fails docker compose config (issue #81); found esphome environment keys
+      stacks/home_automation/compose.yaml must take esphome's USERNAME from ESPHOME_USERNAME in Compose's
+      required ${NAME:?...} form with no literal login, and must pass PASSWORD as a secret file, never as an
+      environment PASSWORD key or a reference to ESPHOME_PASSWORD (issue #81); found esphome environment keys
       {{ verify_home_automation_services.esphome.environment.keys() | list | sort }}
+
+- name: The home_automation raw compose.yaml passes ESPHome's password as a secret file
+  ansible.builtin.assert:
+    that:
+      - verify_home_automation_esphome_secrets | length == 1
+      - "'/run/secrets/esphome_password' in verify_home_automation_esphome_entrypoint_text"
+      - verify_home_automation_esphome_entrypoint_text is search('PASSWORD')
+      - "'$$' in verify_home_automation_esphome_entrypoint_text"
+      - verify_home_automation_services.esphome.secrets | sort == ['esphome_password']
+      - >-
+        verify_home_automation_raw_top_secrets.get('esphome_password', '')
+        == './secrets/esphome_password'
+    fail_msg: >-
+      stacks/home_automation/compose.yaml must pass esphome's PASSWORD from the secret file
+      /run/secrets/esphome_password through its entrypoint or command (with Compose's $$ escape so Compose
+      does not substitute it), declare esphome_password under the service's secrets and the top-level
+      secrets.esphome_password.file as ./secrets/esphome_password (issue #81); declared esphome password
+      secret files {{ verify_home_automation_esphome_secrets | map(attribute='name') | list }}, esphome
+      secrets {{ verify_home_automation_services.get('esphome', {}).get('secrets', []) }}, top-level secret
+      files {{ verify_home_automation_raw_top_secrets }}, entrypoint or command names
+      /run/secrets/esphome_password
+      {{ '/run/secrets/esphome_password' in verify_home_automation_esphome_entrypoint_text }} and PASSWORD
+      {{ verify_home_automation_esphome_entrypoint_text is search('PASSWORD') }}
 
 - name: Check the home_automation volumes, appdata sources and D-Bus mount
   ansible.builtin.set_fact:

@@ -9,6 +9,9 @@
     compose_refusal_dir: "/opt/home-server/refuse-{{ compose_refusal_case.name }}/stacks"
     compose_refusal_appdata: "/opt/home-server/refuse-{{ compose_refusal_case.name }}/appdata"
     compose_refusal_cache: "/var/cache/home-server-refuse-{{ compose_refusal_case.name }}"
+    compose_refusal_stacks_src: >-
+      {{ (playbook_dir ~ '/../../stacks') if (compose_refusal_case.src | default('scenario')) == 'repository'
+         else (playbook_dir ~ '/stacks') }}
 
 - name: Check the compose_stacks role refuses the case
   block:
@@ -16,6 +19,7 @@
       ansible.builtin.include_role:
         name: compose_stacks
       vars:
+        compose_stacks_src: "{{ compose_refusal_stacks_src }}"
         compose_stacks_dir: "{{ compose_refusal_dir }}"
         compose_stacks_appdata_root: "{{ compose_refusal_appdata }}"
         compose_stacks_cache_dir: "{{ compose_refusal_cache }}"

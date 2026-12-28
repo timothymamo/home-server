@@ -6,7 +6,7 @@
 # *arr services are on media-net and tautulli on monitoring-net; volumes resolve ${APPDATA}/<row>,
 # ${MEDIA_ROOT}, notifiarr's read-only ${HOST_MACHINE_ID} and plex's ${PLEX_TRANSCODE_DIR}, with no
 # /var/run/utmp; every router is on web only under HOME_DOMAIN with home-only@docker and no Authelia; and the
-# secrets are files for gluetun/Transmission (absent from the environment) and env-read for notifiarr.
+# secrets are files for gluetun, Transmission and notifiarr (absent from the environment as values or keys).
 - name: Run docker compose config in the deployed media stack folder
   ansible.builtin.command:
     argv:
@@ -628,7 +628,7 @@
          | selectattr('key', 'search', '^traefik\\.http\\.(routers|services)\\.transmission\\.')
          | list }}
 
-- name: The media config passes the file secrets by path and the env-read secrets through the environment
+- name: The media config passes every secret by its secret file path and not through the environment
   ansible.builtin.assert:
     that:
       - verify_media_wireguard_secrets | length == 1
@@ -668,10 +668,14 @@
         not in verify_media_config_services.get('transmission', {}).get('environment', {}).values() | list
       - >-
         verify_media_config_services.get('notifiarr', {}).get('environment', {})
-        .get('DN_API_KEY', '') == verify_media_env_map.NOTIFIARR_API_KEY
+        .get('DN_API_KEY', '') == 'filepath:/run/secrets/notifiarr_api_key'
       - >-
         verify_media_config_services.get('notifiarr', {}).get('environment', {})
-        .get('DN_UI_PASSWORD', '') == verify_media_env_map.NOTIFIARR_UI_PASSWORD
+        .get('DN_UI_PASSWORD', '') == 'filepath:/run/secrets/notifiarr_ui_password'
+      - verify_media_notifiarr_api_key_secrets | length == 1
+      - verify_media_notifiarr_ui_password_secrets | length == 1
+      - verify_media_config_services.get('notifiarr', {}).get('secrets', []) | sort
+        == ['notifiarr_api_key', 'notifiarr_ui_password']
       - verify_media_config_services.get('gluetun', {}).get('secrets', []) | sort == ['wireguard_private_key']
       - >-
         verify_media_config_services.get('transmission', {}).get('secrets', []) | sort
@@ -683,18 +687,73 @@
         verify_media_config_top_secrets.get('transmission_password', '')
         in [verify_media_deploy_dir ~ '/secrets/transmission_password',
             './secrets/transmission_password']
+      - >-
+        verify_media_config_top_secrets.get('notifiarr_api_key', '')
+        in [verify_media_deploy_dir ~ '/secrets/notifiarr_api_key', './secrets/notifiarr_api_key']
+      - >-
+        verify_media_config_top_secrets.get('notifiarr_ui_password', '')
+        in [verify_media_deploy_dir ~ '/secrets/notifiarr_ui_password',
+            './secrets/notifiarr_ui_password']
+      - >-
+        verify_media_notifiarr_api_key_secret.get('content', '') | length > 0
+      - >-
+        verify_media_notifiarr_api_key_secret.get('content', '')
+        not in verify_media_config_services.get('notifiarr', {}).get('environment', {}).values() | list
+      - >-
+        verify_media_notifiarr_ui_password_secret.get('content', '') | length > 0
+      - >-
+        verify_media_notifiarr_ui_password_secret.get('content', '')
+        not in verify_media_config_services.get('notifiarr', {}).get('environment', {}).values() | list
     fail_msg: >-
       the media compose config must pass gluetun's WireGuard key by the file
-      WIREGUARD_PRIVATE_KEY_SECRETFILE=/run/secrets/&lt;name&gt; and Transmission's password by
-      FILE__PASS=/run/secrets/&lt;name&gt; (never the secret value or WIREGUARD_PRIVATE_KEY/PASS in the
-      environment), while notifiarr reads DN_API_KEY and DN_UI_PASSWORD from the .env values; gluetun must
-      declare exactly the secret wireguard_private_key and transmission exactly transmission_password, and the
-      top-level secrets.<name>.file must resolve to the stack's secrets/<name>; gluetun secrets
+      WIREGUARD_PRIVATE_KEY_SECRETFILE=/run/secrets/&lt;name&gt;, Transmission's password by
+      FILE__PASS=/run/secrets/&lt;name&gt;, and Notifiarr's API key and UI password by
+      DN_API_KEY=filepath:/run/secrets/notifiarr_api_key and
+      DN_UI_PASSWORD=filepath:/run/secrets/notifiarr_ui_password (never a secret value or secret-named .env
+      variable key in the environment); gluetun must declare exactly the secret wireguard_private_key,
+      transmission exactly transmission_password and notifiarr exactly notifiarr_api_key and
+      notifiarr_ui_password, and each top-level secrets.<name>.file must resolve to the stack's
+      secrets/<name>; gluetun secrets
       {{ verify_media_config_services.get('gluetun', {}).get('secrets', []) }}, transmission secrets
-      {{ verify_media_config_services.get('transmission', {}).get('secrets', []) }}, top-level secret files
+      {{ verify_media_config_services.get('transmission', {}).get('secrets', []) }}, notifiarr secrets
+      {{ verify_media_config_services.get('notifiarr', {}).get('secrets', []) }}, top-level secret files
       {{ verify_media_config_top_secrets }}, gluetun environment keys
       {{ verify_media_config_services.get('gluetun', {}).get('environment', {}).keys() | list | sort }},
       transmission environment keys
       {{ verify_media_config_services.get('transmission', {}).get('environment', {}).keys() | list | sort }},
       notifiarr environment keys
       {{ verify_media_config_services.get('notifiarr', {}).get('environment', {}).keys() | list | sort }}
+
+- name: No media secret file's value appears in any media service environment
+  ansible.builtin.assert:
+    that:
+      - verify_media_secret_env_violations | length == 0
+    fail_msg: >-
+      every media secret passed as a file (WireGuard's private key, Transmission's password, Notifiarr's API key
+      and UI password) must reach its service as a secret file, never under a NOTIFIARR_API_KEY or
+      NOTIFIARR_UI_PASSWORD environment key or as a secret value in any environment; problems
+      {{ verify_media_secret_env_violations }}
+  vars:
+    verify_media_secret_env_violations: >-
+      {%- set bad = [] -%}
+      {%- set secrets = [] -%}
+      {%- for secret in ([verify_media_wireguard_secret, verify_media_transmission_secret,
+            verify_media_notifiarr_api_key_secret, verify_media_notifiarr_ui_password_secret]) -%}
+      {%- set content = (secret.get('content', '') | default('')) | string -%}
+      {%- if content | length > 0 -%}
+      {%- set _ = secrets.append(content) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- for name, svc in verify_media_config_services.items() -%}
+      {%- for key, value in svc.environment.items() -%}
+      {%- if key | string in ['NOTIFIARR_API_KEY', 'NOTIFIARR_UI_PASSWORD'] -%}
+      {%- set _ = bad.append(name ~ ' sets environment key ' ~ key) -%}
+      {%- endif -%}
+      {%- for secret in secrets -%}
+      {%- if secret in (value | string) -%}
+      {%- set _ = bad.append(name ~ ' environment value holds a media secret') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ bad }}

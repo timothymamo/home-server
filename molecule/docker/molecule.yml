@@ -1,16 +1,19 @@
 ---
-# The docker scenario: the docker role applied to two containers, one with the default docker_users: [] and one
+# The docker scenario: the docker role applied to containers, one with the default docker_users: [] and one
 # with a made-up user svcdemo listed, covering every acceptance criterion of PRD #10 that a container can prove:
 # Docker Engine and the Compose plugin at the role's pinned versions from Docker's apt repository (D6),
-# daemon.json (A14), the systemd drop-in with RequiresMountsFor= the shares, the version guard below 28.0 and the
-# docker group membership (D15, no member by default).
+# daemon.json (A14, with no-new-privileges and live-restore), the systemd drop-in with RequiresMountsFor= the
+# shares, the version guard below 28.0, the docker group membership (D15, no member by default, administrators
+# cleared) and the refusal of a user whose primary gid is the docker group's gid.
 #
-# Two instances keep both group cases provable and the scenario idempotent: docker_default keeps the default
+# Three instances keep both group cases provable and the scenario idempotent: docker_default keeps the default
 # empty docker_users list so verify can assert the group has no member, while docker_member lists svcdemo.
-# prepare.yml adds made-up stray members (strayuser and straymember) to the docker group before the role runs,
-# so verify can assert the group holds exactly docker_users. Both are containers the project's own driver
-# playbooks start and remove (molecule/driver/), through nerdctl in the
-# VM and docker in CI; molecule's driver is "default", which runs those playbooks and nothing else.
+# prepare.yml adds made-up stray members (strayuser and straymember) to the docker group before the role runs
+# and makes them the group's gshadow administrators, so verify can assert the group holds exactly docker_users
+# and no administrator. docker_primary has a made-up user whose primary gid is the docker group's gid, which
+# the role must refuse. All are containers the project's own driver playbooks start and remove (molecule/driver/),
+# through nerdctl in the VM and docker in CI; molecule's driver is "default", which runs those playbooks and
+# nothing else.
 #
 # The container has no systemd and cannot run the Docker daemon (ADR 0013): the role writes daemon.json and the
 # drop-in and skips daemon-reload and starting Docker when /run/systemd/system is absent, as the mounts role does.
@@ -24,6 +27,9 @@ platforms:
   - name: "${MOLECULE_INSTANCE:-molecule-instance}-member"
     groups:
       - docker_member
+  - name: "${MOLECULE_INSTANCE:-molecule-instance}-primary"
+    groups:
+      - docker_primary
 
 provisioner:
   name: ansible

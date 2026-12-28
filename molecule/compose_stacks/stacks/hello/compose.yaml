@@ -17,4 +17,4 @@ services:
 
 secrets:
   hello_secret:
-    file: ./hello_secret
+    file: ./secrets/hello_secret

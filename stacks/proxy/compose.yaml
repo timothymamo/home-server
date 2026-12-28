@@ -1,0 +1,293 @@
+# The proxy stack (PRD #11): Traefik (web), its Docker socket proxy, Authelia, fail2ban, fail2ban-ui and
+# wg-easy, the Compose project "proxy" (ADR 0011). Plain Compose: every per-host value and path comes from the
+# .env the compose_stacks role renders beside this file, and the files the services mount from the repository
+# sit beside it (./authelia, ./fail2ban). Exposure (docs/design/security-model.md#exposure): only wg-easy's UI
+# and Authelia's portal are on the HTTPS entrypoint; every other router is on the HTTP entrypoint, under
+# HOME_DOMAIN, behind home-only.
+#
+# Kept as accepted debt (D14(a), listed in PRD #11): fail2ban's host network and NET_ADMIN and NET_RAW, and
+# wg-easy's NET_ADMIN and SYS_MODULE.
+
+services:
+  web:
+    image: traefik:v3.8.3@sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09
+    container_name: web
+    hostname: web
+    security_opt:
+      - no-new-privileges:true
+    # Traefik's static configuration is this command alone: with command-line flags Traefik reads no static
+    # configuration file, so ${APPDATA}/traefik holds only the dynamic configuration and acme.json.
+    command:
+      # Docker is reached only through the socket proxy, on the stack's internal network (D13(a)).
+      - --providers.docker=true
+      - --providers.docker.endpoint=${SOCKET_PROXY_HOST}
+      - --providers.docker.exposedbydefault=false
+      - --providers.file.directory=/etc/traefik/dynamic
+      - --providers.file.watch=true
+      - --entrypoints.web.address=:80
+      # Every HTTP router gets the home-only allowlist, with or without a label of its own.
+      - --entrypoints.web.http.middlewares=home-only@docker
+      - --entrypoints.websecure.address=:443
+      # Prometheus metrics, on an entrypoint no port publishes: reached only from the containers' networks.
+      - --entrypoints.metrics.address=:8082
+      # The wildcard certificate, from DuckDNS's DNS challenge (A1); DUCKDNS_TOKEN_FILE is read by the provider.
+      - --certificatesresolvers.duckdns.acme.dnschallenge=true
+      - --certificatesresolvers.duckdns.acme.dnschallenge.provider=duckdns
+      - --certificatesresolvers.duckdns.acme.email=${ACME_EMAIL}
+      - --certificatesresolvers.duckdns.acme.storage=/etc/traefik/acme.json
+      # The API and its dashboard: on during the migration only (A3). --api=false turns off the whole API;
+      # never --api.insecure.
+      - --api=${TRAEFIK_DASHBOARD}
+      - --log.level=INFO
+      # Common format in a file of its own folder: fail2ban's Traefik filters read it, and never acme.json.
+      - --accesslog=true
+      - --accesslog.filepath=/var/log/traefik/access.log
+      - --metrics.prometheus=true
+      - --metrics.prometheus.entrypoint=metrics
+      - --metrics.prometheus.addEntryPointsLabels=true
+      - --metrics.prometheus.addRoutersLabels=true
+      - --metrics.prometheus.addServicesLabels=true
+    environment:
+      TZ: ${TZ}
+      DOCKER_HOST: ${SOCKET_PROXY_HOST}
+      DUCKDNS_TOKEN_FILE: /run/secrets/duckdns_token
+    secrets:
+      - duckdns_token
+    labels:
+      - traefik.enable=true
+      # home-only: the home network and the WireGuard subnets (HOME_SUBNETS), never a Docker bridge's.
+      - traefik.http.middlewares.home-only.ipallowlist.sourcerange=${HOME_SUBNETS}
+      # The HTTP-to-HTTPS redirect of the two public names.
+      - traefik.http.middlewares.redirect-to-https.redirectscheme.scheme=https
+      - traefik.http.middlewares.redirect-to-https.redirectscheme.permanent=true
+      # The dashboard, a home-only name; with TRAEFIK_DASHBOARD=false its service does not exist.
+      - traefik.http.routers.traefik.rule=Host(`traefik.${HOME_DOMAIN}`)
+      - traefik.http.routers.traefik.entrypoints=web
+      - traefik.http.routers.traefik.middlewares=home-only@docker
+      - traefik.http.routers.traefik.service=api@internal
+    volumes:
+      - ${APPDATA}/traefik:/etc/traefik
+      - ${APPDATA}/traefik-logs:/var/log/traefik
+    # On every address: the router forwards 443 alone (and the WireGuard port, to wg-easy).
+    ports:
+      - "80:80"
+      - "443:443"
+    networks:
+      - docker-api
+      - proxy-net
+      - media-net
+      - monitoring-net
+    # Lets Traefik reach the services on the host network (homeassistant, esphome, plex).
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    restart: unless-stopped
+
+  # The filtering Docker socket proxy (D13(a)): the only service that mounts the socket, reached only by Traefik
+  # on the internal network docker-api. It allows GET on the design's paths alone, each anchored at both ends
+  # (the proxy compiles ^<regex>$), with an optional /v1.NN prefix and container and network ids that start
+  # with a letter or digit, so no .. or // reaches another path; HEAD on /_ping alone; nothing else.
+  socket-proxy:
+    image: wollomatic/socket-proxy:1.14.0@sha256:fead157c4de4092461267092be49c993c2e6dd296a54c89ed04b8c870016b045
+    container_name: socket-proxy
+    hostname: socket-proxy
+    # The image's nobody, with the host's docker group to read the socket.
+    user: 65534:${DOCKER_GID}
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - -loglevel=info
+      # Every IPv4 address of the container, on docker-api alone (an IPv4-only network); allowfrom admits
+      # Traefik only.
+      - -listenip=0.0.0.0
+      - -proxyport=2375
+      - -allowfrom=web
+      - '-allowGET=(/v1\.[0-9]+)?/(_ping|version|info|events|networks|networks/[a-zA-Z0-9][a-zA-Z0-9_.-]*|containers/json|containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/json)'
+      - '-allowHEAD=(/v1\.[0-9]+)?/_ping'
+    volumes:
+      - ${DOCKER_SOCKET}:/var/run/docker.sock:ro
+    networks:
+      - docker-api
+    restart: unless-stopped
+
+  authelia:
+    image: ghcr.io/authelia/authelia:4.39.28@sha256:bd97cff4fcbf715b5ff1f9ae286afbe6033afce385302520b0368122d43a6f54
+    container_name: authelia
+    hostname: authelia
+    user: ${PUID}:${PGID}
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      - web
+    # The access policy (access_control and regulation) is ./authelia/access-control.yml, read after the
+    # restored configuration.yml; the template filter fills its {{ env "WG_UI_HOST" }} from this environment.
+    environment:
+      TZ: ${TZ}
+      WG_UI_HOST: ${WG_UI_HOST}
+      X_AUTHELIA_CONFIG_FILTERS: template
+      X_AUTHELIA_CONFIG: /config/configuration.yml,/policy/access-control.yml
+    expose:
+      - 9091
+    volumes:
+      - ${APPDATA}/authelia:/config
+      - ./authelia/access-control.yml:/policy/access-control.yml:ro
+    networks:
+      - proxy-net
+    labels:
+      - traefik.enable=true
+      # The forward-auth middleware wg-easy's public router uses (authelia@docker).
+      - traefik.http.middlewares.authelia.forwardauth.address=http://authelia:9091/api/authz/forward-auth
+      - traefik.http.middlewares.authelia.forwardauth.trustForwardHeader=true
+      - traefik.http.middlewares.authelia.forwardauth.authResponseHeaders=Remote-User,Remote-Groups,Remote-Name,Remote-Email
+      - traefik.http.middlewares.authelia.forwardauth.maxResponseBodySize=1048576
+      # The login portal, a public name on HTTPS with the wildcard certificate alone (no sans: DuckDNS holds
+      # one TXT record per domain).
+      - traefik.http.routers.authelia.rule=Host(`${AUTHELIA_HOST}`)
+      - traefik.http.routers.authelia.entrypoints=websecure
+      - traefik.http.routers.authelia.tls=true
+      - traefik.http.routers.authelia.tls.certresolver=duckdns
+      - traefik.http.routers.authelia.tls.domains[0].main=*.${DOMAIN}
+      - traefik.http.routers.authelia-http.rule=Host(`${AUTHELIA_HOST}`)
+      - traefik.http.routers.authelia-http.entrypoints=web
+      - traefik.http.routers.authelia-http.middlewares=redirect-to-https@docker
+      - traefik.http.services.authelia.loadbalancer.server.port=9091
+    restart: unless-stopped
+
+  # linuxserver's fail2ban: host network and NET_ADMIN, NET_RAW to ban on the host's own firewall (D14(a)).
+  # PUID is left unset (the image's 911); PGID is the appdata group, so fail2ban-lsio is 911:APPDATA_GID.
+  fail2ban:
+    image: lscr.io/linuxserver/fail2ban:1.1.0-r2-ls48@sha256:6a1739858eff10e3e89f8ce1348edc1b7d4b07bcbaafcc747704190fe68048b4
+    container_name: fail2ban
+    hostname: fail2ban
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    environment:
+      TZ: ${TZ}
+      PGID: ${APPDATA_GID}
+    volumes:
+      # The live configuration, shared with fail2ban-ui.
+      - ${APPDATA}/fail2ban-lsio:/config
+      # Copied into the live configuration on every start (./fail2ban/seed-config.sh).
+      - ./fail2ban/seed-config.sh:/custom-cont-init.d/seed-config.sh:ro
+      - ./fail2ban/jail.d:/seed/jail.d:ro
+      - ./fail2ban/filter.d:/seed/filter.d:ro
+      - ./fail2ban/action.d:/seed/action.d:ro
+      - ${APPDATA}/traefik-logs:/var/log/traefik:ro
+      - ${AUTH_LOG}:/var/log/auth.log:ro
+      # fail2ban's socket folder, shared with fail2ban-ui: runtime state, never restored or backed up.
+      - fail2ban-run:/var/run/fail2ban
+    restart: unless-stopped
+
+  fail2ban-ui:
+    image: swissmakers/fail2ban-ui:v1.6.2@sha256:f667a3c56921229cdb527524cfcd7d652c7c063cef68864ec2b809a57d5c3f75
+    container_name: fail2ban-ui
+    hostname: fail2ban-ui
+    depends_on:
+      - fail2ban
+      - web
+    environment:
+      TZ: ${TZ}
+      # fail2ban, on the host network, calls back to the UI through the loopback port published below.
+      CALLBACK_URL: http://127.0.0.1:8095
+    volumes:
+      - ${APPDATA}/fail2ban-ui:/config
+      # fail2ban's live configuration, so the UI manages its jails and its callback action.
+      - ${APPDATA}/fail2ban-lsio/fail2ban:/etc/fail2ban
+      - fail2ban-run:/var/run/fail2ban
+      # The same logs as fail2ban, for the UI's log path tests.
+      - ${APPDATA}/traefik-logs:/var/log/traefik:ro
+      - ${AUTH_LOG}:/var/log/auth.log:ro
+    # Loopback only (D6): the host's IPv4 loopback, where fail2ban's callback reaches it.
+    ports:
+      - target: 8080
+        host_ip: 127.0.0.1
+        published: "8095"
+        protocol: tcp
+    networks:
+      - proxy-net
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.fail2ban-ui.rule=Host(`fail2ban.${HOME_DOMAIN}`)
+      - traefik.http.routers.fail2ban-ui.entrypoints=web
+      - traefik.http.routers.fail2ban-ui.middlewares=home-only@docker
+      - traefik.http.services.fail2ban-ui.loadbalancer.server.port=8080
+    restart: unless-stopped
+
+  # wg-easy 15 keeps its host, port, DNS, allowed IPs and login in its own database (${APPDATA}/wireguard), so
+  # it reads none of the old WG_* variables. Its UI is plain HTTP behind Traefik (INSECURE) and publishes no
+  # port: Traefik reaches it on proxy-net.
+  wg-easy:
+    image: ghcr.io/wg-easy/wg-easy:15.5.0@sha256:071f79a639e9361123a5e57733107320207b844ddbbd92dfa6962f541fe8aac8
+    container_name: wg-easy
+    hostname: wg-easy
+    environment:
+      TZ: ${TZ}
+      INSECURE: "true"
+    volumes:
+      - ${APPDATA}/wireguard:/etc/wireguard
+      - ${HOST_MODULES_DIR}:/lib/modules:ro
+    ports:
+      - "${WG_PORT}:51820/udp"
+    networks:
+      wg:
+        ipv4_address: ${WG_ADDRESS_V4}
+        ipv6_address: ${WG_ADDRESS_V6}
+      proxy-net: {}
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    security_opt:
+      - no-new-privileges:true
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv4.conf.all.src_valid_mark=1
+      - net.ipv6.conf.all.disable_ipv6=0
+      - net.ipv6.conf.all.forwarding=1
+      - net.ipv6.conf.default.forwarding=1
+    labels:
+      - traefik.enable=true
+      # wg-easy joins two networks: Traefik reaches it on proxy-net.
+      - traefik.docker.network=proxy-net
+      - traefik.http.routers.wg-easy.rule=Host(`${WG_UI_HOST}`)
+      - traefik.http.routers.wg-easy.entrypoints=websecure
+      - traefik.http.routers.wg-easy.tls=true
+      - traefik.http.routers.wg-easy.tls.certresolver=duckdns
+      - traefik.http.routers.wg-easy.tls.domains[0].main=*.${DOMAIN}
+      - traefik.http.routers.wg-easy.middlewares=authelia@docker
+      - traefik.http.routers.wg-easy-http.rule=Host(`${WG_UI_HOST}`)
+      - traefik.http.routers.wg-easy-http.entrypoints=web
+      - traefik.http.routers.wg-easy-http.middlewares=redirect-to-https@docker
+      - traefik.http.services.wg-easy.loadbalancer.server.port=51821
+    restart: unless-stopped
+
+networks:
+  # Shared networks, created by the compose_stacks role.
+  proxy-net:
+    external: true
+  media-net:
+    external: true
+  monitoring-net:
+    external: true
+  # The stack's own network for wg-easy, with its IPv4 and IPv6 subnets (part of HOME_SUBNETS).
+  wg:
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: ${WG_SUBNET_V4}
+        - subnet: ${WG_SUBNET_V6}
+  # The Docker API's network: only the socket proxy and Traefik join it, and it has no route out.
+  docker-api:
+    internal: true
+
+volumes:
+  fail2ban-run:
+
+secrets:
+  # DuckDNS's token for the DNS challenge, rendered by compose_stacks into the stack's root-only secrets/ folder
+  # (root, 0600).
+  duckdns_token:
+    file: ./secrets/duckdns_token

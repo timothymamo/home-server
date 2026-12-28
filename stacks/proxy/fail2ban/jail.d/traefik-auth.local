@@ -1,0 +1,11 @@
+# Addresses hammering Authelia's forward-auth (repeated 401s through Traefik): someone brute-forcing the
+# wg-easy or Authelia login. The ban acts on Docker's DOCKER-USER chain (forward hook) and matches the
+# original destination port, so it blocks Traefik's published ports (defect 14).
+[traefik-auth]
+enabled = true
+banaction = docker-user
+port = 80,443
+logpath = /var/log/traefik/access.log
+maxretry = 5
+findtime = 10m
+bantime = 1h

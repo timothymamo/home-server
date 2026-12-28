@@ -1,0 +1,30 @@
+---
+# The HOME_SUBNETS assertions for the proxy stack (PRD #11): the example inventory holds only the home
+# network's 192.0.2.0/24 and the WireGuard subnets 203.0.113.0/24 and 2001:db8::/64; the reusable overlap
+# check passes on that value, including with the stack internal networks read by proxy_raw_compose.yml, and
+# fails on a Docker default-pool sub-range (the negative case).
+- name: Split the example HOME_SUBNETS into its CIDRs
+  ansible.builtin.set_fact:
+    verify_proxy_home_subnet_tokens: >-
+      {{ (verify_proxy_home_subnets | default('') | string).split(',')
+         | map('trim') | reject('equalto', '') | list }}
+
+- name: The example HOME_SUBNETS holds only the home and WireGuard subnets
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_proxy_home_subnet_tokens | sort
+        == ['192.0.2.0/24', '2001:db8::/64', '203.0.113.0/24']
+      - verify_proxy_env_map.WG_SUBNET_V4 in verify_proxy_home_subnet_tokens
+      - verify_proxy_env_map.WG_SUBNET_V6 in verify_proxy_home_subnet_tokens
+    fail_msg: >-
+      the example inventory's HOME_SUBNETS must hold only 192.0.2.0/24 (the home network) and the example
+      WireGuard subnets 203.0.113.0/24 and 2001:db8::/64; found
+      {{ verify_proxy_home_subnet_tokens | sort }}
+
+- name: Collect the reserved subnets that HOME_SUBNETS must not overlap
+  ansible.builtin.set_fact:
+    verify_proxy_home_subnet_reserved: >-
+      {{ ['172.16.0.0/12', '172.17.0.0/16', verify_proxy_media_net_subnet | default('198.51.100.0/24'),
+          '198.51.100.0/24']
+         + (verify_proxy_stack_internal_subnets | default([])) }}

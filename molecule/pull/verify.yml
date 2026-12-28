@@ -332,3 +332,68 @@
       ansible.builtin.assert:
         that:
           - verify_restore_pending == "changeme\n"
+
+    - name: Stat the requirements fixture with its checksum
+      ansible.builtin.stat:
+        path: /var/tmp/pull-requirements.yml
+        checksum_algorithm: sha256
+      register: verify_requirements_stat
+
+    - name: Stat the requirements stamp
+      ansible.builtin.stat:
+        path: /var/lib/home-server/requirements.sha256
+      register: verify_requirements_stamp_stat
+
+    - name: Slurp the requirements stamp and the fake ansible-galaxy log
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /var/lib/home-server/requirements.sha256
+        - /var/tmp/pull-ansible-galaxy.log
+      register: verify_collections_slurps
+      failed_when: false
+      changed_when: false
+
+    - name: Decode the requirements stamp and fake ansible-galaxy log
+      ansible.builtin.set_fact:
+        verify_requirements_stamp: >-
+          {{ (verify_collections_slurps.results[0].content | default('')) | b64decode }}
+        verify_galaxy_log: >-
+          {{ (verify_collections_slurps.results[1].content | default('')) | b64decode }}
+
+    - name: The requirements stamp is root-owned 0644 holding the fixture's sha256
+      ansible.builtin.assert:
+        that:
+          - verify_requirements_stat.stat.exists
+          - verify_requirements_stat.stat.checksum | default('') | length == 64
+          - verify_requirements_stamp_stat.stat.exists
+          - verify_requirements_stamp_stat.stat.isreg
+          - verify_requirements_stamp_stat.stat.uid == 0
+          - verify_requirements_stamp_stat.stat.gid == 0
+          - verify_requirements_stamp_stat.stat.mode == '0644'
+          - verify_requirements_stamp.strip() == verify_requirements_stat.stat.checksum
+        fail_msg: >-
+          the pull role must write the sha256 of pull_requirements_file to pull_requirements_stamp as a
+          root-owned 0644 file; fixture checksum
+          {{ verify_requirements_stat.stat.checksum | default('<missing>') }}, stamp
+          {{ verify_requirements_stamp | trim | default('<missing>') }}
+
+    - name: The fake ansible-galaxy was called once per requirements change with the exact arguments
+      ansible.builtin.assert:
+        that:
+          - verify_galaxy_log_lines | length == 2
+          - >-
+            (verify_galaxy_log_lines | first | default('')) ==
+            'args=collection|install|-r|/var/tmp/pull-requirements.yml|-p|/opt/home-server/collections'
+            ~ ' LC_ALL=C.UTF-8'
+          - >-
+            (verify_galaxy_log_lines | last | default(''))
+            == (verify_galaxy_log_lines | first | default(''))
+        fail_msg: >-
+          the pull role must run pull_ansible_galaxy with exactly collection install -r
+          <pull_requirements_file> -p <pull_collections_dir> under LC_ALL=C.UTF-8 when the requirements file's
+          sha256 differs from the stamp (once initially and once after the fixture changed, never on the
+          idempotence run); calls logged: {{ verify_galaxy_log_lines }}
+      vars:
+        verify_galaxy_log_lines: >-
+          {{ (verify_galaxy_log | default('')).splitlines() | reject('equalto', '') | list }}

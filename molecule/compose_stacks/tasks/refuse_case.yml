@@ -3,8 +3,9 @@
 # appdata and cache paths, captures the failure, and asserts that the message names the stack and key without
 # the value and that the refused run created none of its paths. The block is rescued on every converge so
 # molecule's idempotence run covers the refusal too.
-- name: Set the refusal case's unique paths
+- name: Set the refusal case's unique paths and stack
   ansible.builtin.set_fact:
+    compose_refusal_stack: "{{ compose_refusal_case.stack | default('hello') }}"
     compose_refusal_dir: "/opt/home-server/refuse-{{ compose_refusal_case.name }}/stacks"
     compose_refusal_appdata: "/opt/home-server/refuse-{{ compose_refusal_case.name }}/appdata"
     compose_refusal_cache: "/var/cache/home-server-refuse-{{ compose_refusal_case.name }}"
@@ -19,7 +20,7 @@
         compose_stacks_appdata_root: "{{ compose_refusal_appdata }}"
         compose_stacks_cache_dir: "{{ compose_refusal_cache }}"
         compose_stacks_enabled:
-          - hello
+          - "{{ compose_refusal_stack }}"
         compose_stacks_absent: []
         compose_stacks_deploy: "{{ compose_refusal_case.deploy | default(false) }}"
         compose_stacks_networks: >-
@@ -28,8 +29,8 @@
                {'name': 'media-net', 'subnet': compose_refusal_case.media_net_subnet | default('')},
                {'name': 'monitoring-net'}]) }}
         compose_stacks_media_net_subnet: "{{ compose_refusal_case.media_net_subnet | default('') }}"
-        compose_stacks_env:
-          hello: "{{ compose_refusal_case.env }}"
+        compose_stacks_env: >-
+          {{ {compose_refusal_stack: (compose_refusal_case.env | default({}))} }}
         compose_stacks_secret_files: "{{ compose_refusal_case.secret_files | default({}) }}"
 
     - name: Record that the compose_stacks role accepted the refusal case
@@ -47,8 +48,8 @@
     path: "{{ item }}"
   loop:
     - "{{ compose_refusal_dir }}"
-    - "{{ compose_refusal_dir }}/hello"
-    - "{{ compose_refusal_dir }}/hello/.env"
+    - "{{ compose_refusal_dir }}/{{ compose_refusal_stack }}"
+    - "{{ compose_refusal_dir }}/{{ compose_refusal_stack }}/.env"
     - "{{ compose_refusal_appdata }}"
     - "{{ compose_refusal_cache }}"
   register: compose_refusal_stats

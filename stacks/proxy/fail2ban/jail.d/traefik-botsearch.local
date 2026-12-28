@@ -1,0 +1,11 @@
+# Addresses probing for common vulnerability-scan paths (wp-login.php, .env, phpMyAdmin, ...) in Traefik's
+# access log (filter.d/traefik-botsearch.local). The ban acts on Docker's DOCKER-USER chain (forward hook) and
+# matches the original destination port, so it blocks Traefik's published ports (defect 14).
+[traefik-botsearch]
+enabled = true
+banaction = docker-user
+port = 80,443
+logpath = /var/log/traefik/access.log
+maxretry = 2
+findtime = 10m
+bantime = 1d

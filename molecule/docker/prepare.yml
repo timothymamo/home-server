@@ -34,6 +34,15 @@
           - docker
         append: false
 
+    - name: Make strayuser an administrator of the docker group in gshadow
+      ansible.builtin.command:
+        argv:
+          - gpasswd
+          - -A
+          - strayuser
+          - docker
+      changed_when: false
+
 - name: Prepare the stray docker group member on the member instance
   hosts: docker_member
   gather_facts: false
@@ -63,3 +72,30 @@
         groups:
           - docker
         append: false
+
+    - name: Make straymember an administrator of the docker group in gshadow
+      ansible.builtin.command:
+        argv:
+          - gpasswd
+          - -A
+          - straymember
+          - docker
+      changed_when: false
+
+- name: Prepare a user whose primary gid is the docker group's gid
+  hosts: docker_primary
+  gather_facts: false
+  tasks:
+    - name: Create the docker group before the package does
+      ansible.builtin.group:
+        name: docker
+        state: present
+
+    - name: Create the made-up user whose primary group is docker
+      ansible.builtin.user:
+        name: primarydocker
+        group: docker
+        shell: /usr/sbin/nologin
+        create_home: false
+        system: true
+        state: present

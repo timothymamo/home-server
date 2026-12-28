@@ -1,7 +1,8 @@
 ---
 # The docker role (PRD #10): Docker Engine and the Compose plugin at pinned versions from Docker's own apt
 # repository (D6), /etc/docker/daemon.json (the journald log driver, A14), a drop-in so Docker starts only once
-# the NAS's shares are mounted (RequiresMountsFor=), and the docker group's members, none by default (D15).
+# the NAS's shares are mounted (RequiresMountsFor=), and the docker group's members, none by default (D15), with
+# no gshadow administrator and no user whose primary group it is (refused, #62 item 5).
 #
 # Every check runs before anything changes. daemon.json and the drop-in are written before the packages, so
 # Docker's first start, by the package's own postinst, already logs to journald and waits for the shares.
@@ -39,6 +40,9 @@
       line, separated by spaces); docker_users: {{ docker_users }}, docker_requires_mounts:
       {{ docker_requires_mounts }}
     quiet: true
+
+- name: Check that no user has the docker group as its primary group, before anything changes
+  ansible.builtin.include_tasks: primary_gid.yml
 
 # An instance without systemd (a molecule container) gets the files and nothing more.
 - name: Check whether systemd is running
@@ -136,10 +140,31 @@
     allow_downgrade: true
   notify: Restart Docker
 
+# Again now that the packages created the group, if it did not exist before.
+- name: Check that no user has the docker group as its primary group
+  ansible.builtin.include_tasks: primary_gid.yml
+
 - name: Read the docker group's members
   ansible.builtin.getent:
     database: group
     key: docker
+
+- name: Read the docker group's administrators
+  ansible.builtin.getent:
+    database: gshadow
+    key: docker
+    fail_key: false
+
+# A gshadow administrator of the group can add anyone to it with gpasswd, so it has none (D15).
+- name: Clear the docker group's administrators
+  ansible.builtin.command:
+    argv:
+      - gpasswd
+      - -A
+      - ""
+      - docker
+  changed_when: true
+  when: (ansible_facts.getent_gshadow.docker | default([], true))[1] | default('') | length > 0
 
 # gpasswd -M sets the members to exactly the list, so a member added by hand is removed again (D15).
 - name: Set the docker group's members to docker_users

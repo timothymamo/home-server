@@ -135,6 +135,14 @@
       ],
     },
     {
+      // stacks/*/compose.yaml pins every image as <name>:<tag>@sha256:<digest> (docs/design/compose-stacks.md):
+      // Renovate's Compose manager moves the tag and the digest together, and pinDigests adds the digest to an
+      // image that lacks one, so a tag re-pushed upstream never reaches the host without a PR.
+      description: 'The stacks\' images: tag and digest together',
+      matchManagers: ['docker-compose'],
+      pinDigests: true,
+    },
+    {
       // molecule/driver/Containerfile: the image of molecule's instances, tag and digest together.
       description: 'molecule: the instances\' image',
       matchManagers: ['dockerfile'],

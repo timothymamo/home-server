@@ -11,10 +11,9 @@
 # over network names only, looks a network's subnet and inspect output up in vars, and the read is no_log.
 
 # The docker CLI, not community.docker.docker_network: that module needs Python's requests, which the host's
-# ansible-core venv (bootstrap/requirements-host.txt) does not hold. A network that does not exist is the one
-# failure expected here; any other error of the daemon fails the run. no_log: its stdout (shown under -v, and in
-# a failed item's result) holds the network's subnets, so a failure here shows no detail; the maintainer runs
-# docker network inspect by hand to see it.
+# ansible-core venv (bootstrap/requirements-host.txt) does not hold. no_log: its stdout (shown under -v, and in
+# a failed item's result) holds the network's subnets. So the read itself never fails, which would show only
+# "censored": the assert below names the network whose read failed.
 - name: Read the shared networks
   ansible.builtin.command:
     argv: [docker, network, inspect, --, "{{ compose_stacks_network_name }}"]
@@ -23,10 +22,30 @@
     loop_var: compose_stacks_network_name
   register: compose_stacks_networks_found
   changed_when: false
-  failed_when: >-
-    compose_stacks_networks_found.rc != 0
-    and compose_stacks_networks_found.stderr is not search('not found|No such network', ignorecase=true)
+  failed_when: false
   no_log: true
+
+# A network that does not exist is the one failure expected; any other error of the daemon (not running,
+# permission denied) fails the run here. The message names the network, never the error, which could name a
+# subnet; the maintainer runs docker network inspect by hand to see it.
+- name: Check that each shared network was read or does not exist
+  ansible.builtin.assert:
+    that:
+      - >-
+        compose_stacks_network_read.rc == 0
+        or compose_stacks_network_read.stderr is search('not found|No such network', ignorecase=true)
+    fail_msg: >-
+      compose_stacks: docker network inspect {{ compose_stacks_network_checked }} failed with another error than a
+      missing network (the error is not shown); run docker network inspect {{ compose_stacks_network_checked }}
+      by hand to see it, and apply again
+    quiet: true
+  loop: "{{ compose_stacks_networks_found.results | map(attribute='compose_stacks_network_name') | list }}"
+  loop_control:
+    loop_var: compose_stacks_network_checked
+  vars:
+    compose_stacks_network_read: >-
+      {{ compose_stacks_networks_found.results
+         | selectattr('compose_stacks_network_name', 'equalto', compose_stacks_network_checked) | first }}
 
 # docker network inspect also matches a network by (a prefix of) its id: what it found must carry the name asked
 # for, or the role would take another network for the shared one.

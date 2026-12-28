@@ -49,9 +49,17 @@ Rules that follow from splitting one Compose file into four projects:
 - **Secrets as files where the image allows.** A secret a service reads from `.env` is in its container's
   environment, which `docker inspect` (and so anything that can read the Docker API) shows. Where an image
   reads a secret from a file (Compose `secrets:`, or a `*_FILE` variable), the stack uses that, with the
-  file rendered by `compose_stacks` beside `.env` (owner root, group root or the service account's), readable
-  only by root and the service's own uid; each
-  stack's PRD lists which of its secrets can be files.
+  file rendered by `compose_stacks` into the stack's `secrets/` folder (root, `0700`), as
+  `secrets/<name>` (owner root, group root or the service account's), readable only by root and the
+  service's own uid, and referenced as `./secrets/<name>`; each stack's PRD lists which of its secrets can be
+  files. The role removes every other file in `secrets/` (a secret dropped from `compose_stacks_secret_files`
+  or renamed leaves nothing behind), and refuses a stack whose source folder in the repository holds a
+  `secrets` entry, which the role's own folder would mix with.
+- **No secret in `command:` or a label.** A service's command line and its labels are what `docker inspect`,
+  `docker ps` and Compose's own output show, and what the deployer's Compose task returns: a stack never puts
+  a secret there, not even as a `${VARIABLE}` from `.env` (the scenario checks every stack for a
+  secret-named variable in either). The deployer's Compose tasks register their results under `no_log`, so
+  their output, labels and commands included, never reaches the journal of an ansible-pull run.
 
 `.env` per stack, rendered by the role with mode `0600` and owner root, holds the stack's variables; only the
 stack that needs a secret gets it (the media stack never sees Authelia's settings). The list of each stack's
@@ -67,7 +75,7 @@ here in the same PR. Device paths under `devices:` are variables in the same way
 |---|---|---|---|---|
 | `AUTH_LOG` | `/var/log/auth.log` | proxy: `fail2ban`, `fail2ban-ui` | read-only | The sshd jail reads it |
 | `HOST_MODULES_DIR` | `/lib/modules` | proxy: `wg-easy` | read-only | Loads the WireGuard module, as today |
-| `DOCKER_SOCKET` | `/var/run/docker.sock` | proxy: the socket proxy only; monitoring: the stack's own socket proxy only (D13(a)) | read-only mount; the API stays read-write, see D13 | Traefik's Docker provider; Telegraf's Docker input |
+| `DOCKER_SOCKET` | `/var/run/docker.sock`, the only value the role accepts | proxy: the socket proxy only; monitoring: the stack's own socket proxy only (D13(a)) | read-only mount; the API stays read-write, see D13 | Traefik's Docker provider; Telegraf's Docker input |
 | `HOST_PROC` | `/proc` | monitoring: `telegraf` | read-only | Host CPU, memory, network and process metrics (`HOST_PROC` in Telegraf) |
 | `HOST_SYS` | `/sys` | monitoring: `telegraf` | read-only | Host hardware and disk I/O metrics (`HOST_SYS` in Telegraf) |
 | `HOST_OS_RELEASE` | `/etc/os-release` | monitoring: `telegraf` | read-only | The host's OS in the metrics' tags |
@@ -134,8 +142,11 @@ Deployment: the role checks every variable (with `compose_stacks_deploy` on, the
 `compose_stacks_media_net_subnet` included, each pinned subnet a strict IPv4 CIDR naming its network's own
 address; each `.env` value on one line, no CR, LF, NUL, vertical tab, form feed, U+001C to U+001E, NEL, U+2028
 or U+2029; each
-secret file owned by root, its group root or the service account's), and that `PLEX_TRANSCODE_DIR` and its parent are no symlink, before
-it changes anything; so, with `compose_stacks_deploy` on, does the check that reads the shared networks from
+secret file owned by root, its group root or the service account's; `DOCKER_SOCKET`, when set, exactly
+`/var/run/docker.sock`; no enabled stack's source folder holding a `secrets` entry), that `PLEX_TRANSCODE_DIR`
+and its parent are no symlink, that `compose_stacks_cache_dir`, when it exists, is owned by root and not
+world-writable, and that neither `compose_stacks_dir` nor an enabled stack's folder in it is a symlink (each
+read with `stat`, `follow: false`), before it changes anything; so, with `compose_stacks_deploy` on, does the check that reads the shared networks from
 Docker and fails when an existing one is not the network asked for or not on its pinned subnet (the message
 names the network, never a subnet). It creates `${APPDATA}` (root, the appdata group, `0750`) and `/opt/home-server/stacks`
 (root, `0755`); for each enabled stack, in order, it copies the folder verbatim (`copy`, never `template`; files
@@ -144,7 +155,8 @@ root `0644`, folders `0755`, so a script a service runs is started through its i
 quoting single-quoted so Compose reads it literally; a key starting with `COMPOSE_` or `DOCKER_` is refused, as
 Compose may read such a variable from the project's `.env` to choose its files, project or daemon, with one
 exception, the allowlist's `DOCKER_SOCKET`; so a client's socket proxy address is `SOCKET_PROXY_HOST`, which the
-stack maps to its container's `DOCKER_HOST`) and the stack's secret files, all in `no_log` tasks; it
+stack maps to its container's `DOCKER_HOST`) and the stack's secret files under `secrets/` (root, `0700`),
+removing any other file there, all in `no_log` tasks; it
 creates the writable folder; then, with `compose_stacks_deploy` on, it creates the shared networks and runs
 `community.docker.docker_compose_v2` with `state: present`, `remove_orphans: true` and `pull: missing`
 (`recreate: always` when a copied or secret file of the stack changed, which Compose does not see). It

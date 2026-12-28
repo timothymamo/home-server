@@ -1,0 +1,513 @@
+---
+# Static checks over the repository's Compose files (PRD #11): every stack's routers name exactly one
+# entrypoint (web or websecure); the proxy stack's raw compose.yaml holds no literal host path, domain, IP
+# (but the loopback 127.0.0.1 and the unspecified 0.0.0.0) or time zone; every image is pinned by tag and
+# digest; the external, wg and internal networks, wg-easy's static addresses, volumes, the relative authelia
+# policy mount and fail2ban files are as the PRD says.
+- name: Find every stack's compose file on the controller
+  ansible.builtin.find:
+    paths: "{{ verify_proxy_repo_root }}/stacks"
+    patterns: compose.yaml
+    recurse: true
+    depth: 2
+    file_type: file
+  delegate_to: localhost
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  register: verify_proxy_all_compose_found
+
+- name: List every stack's compose file in the repository
+  ansible.builtin.set_fact:
+    verify_proxy_all_compose_paths: >-
+      {{ verify_proxy_all_compose_found.files | default([]) | map(attribute='path') | sort }}
+
+- name: Read every stack's compose file from the controller
+  ansible.builtin.set_fact:
+    verify_proxy_all_compose_raw: >-
+      {%- set files = {} -%}
+      {%- for path in verify_proxy_all_compose_paths -%}
+      {%- set _ = files.update({path: lookup('ansible.builtin.file', path)}) -%}
+      {%- endfor -%}
+      {{ files }}
+
+# The check over every stack's Compose file: each traefik.http.routers.<name> has exactly one
+# traefik.http.routers.<name>.entrypoints label, whose value is web or websecure.
+- name: Check every router label in every stack for exactly one entrypoint
+  ansible.builtin.set_fact:
+    verify_all_stack_router_entrypoints: >-
+      {%- set bad = [] -%}
+      {%- set router_count = namespace(value=0) -%}
+      {%- for path, content in verify_proxy_all_compose_raw.items() -%}
+      {%- set parsed = content | from_yaml -%}
+      {%- set services = parsed.get('services', {}) if parsed is mapping else {} -%}
+      {%- for svc_name, svc in services.items() -%}
+      {%- set labels = {} -%}
+      {%- set raw_labels = svc.get('labels', {}) if svc is mapping else {} -%}
+      {%- if raw_labels is mapping -%}
+      {%- for k, v in raw_labels.items() -%}
+      {%- set _ = labels.update({k: ('' if v is none else v | string)}) -%}
+      {%- endfor -%}
+      {%- elif raw_labels is sequence and raw_labels is not string -%}
+      {%- for line in raw_labels -%}
+      {%- if line is string and '=' in line -%}
+      {%- set _ = labels.update({line.split('=', 1)[0]: line.split('=', 1)[1]}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- set routers = {} -%}
+      {%- for key, value in labels.items() -%}
+      {%- if key is match('^traefik\\.http\\.routers\\.[^.]+\\..+$') -%}
+      {%- set rest = key | regex_replace('^traefik\\.http\\.routers\\.', '') -%}
+      {%- set rname = rest.split('.', 1)[0] -%}
+      {%- set attr = rest.split('.', 1)[1] -%}
+      {%- if rname not in routers -%}
+      {%- set _ = routers.update({rname: {}}) -%}
+      {%- endif -%}
+      {%- set _ = routers[rname].update({attr: value}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- for rname, rlabels in routers.items() -%}
+      {%- set router_count.value = router_count.value + 1 -%}
+      {%- set entrypoint_keys = rlabels.keys() | select('equalto', 'entrypoints') | list -%}
+      {%- if entrypoint_keys | length != 1 -%}
+      {%- set _ = bad.append(path ~ ' (' ~ svc_name ~ ') router ' ~ rname
+            ~ ' has ' ~ (entrypoint_keys | length) ~ ' entrypoints labels') -%}
+      {%- elif rlabels.get('entrypoints') not in ['web', 'websecure'] -%}
+      {%- set _ = bad.append(path ~ ' (' ~ svc_name ~ ') router ' ~ rname
+            ~ ' entrypoints is ' ~ rlabels.get('entrypoints') ~ ', not web or websecure') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ {'violations': bad, 'router_labels': router_count.value,
+          'proxy_file_found': verify_proxy_all_compose_paths
+          | select('search', '/stacks/proxy/compose\.yaml$') | list | length > 0} }}
+
+- name: Every stack's routers name exactly one entrypoint, web or websecure
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_all_compose_paths | length > 0
+      - verify_all_stack_router_entrypoints.proxy_file_found | bool
+      - verify_all_stack_router_entrypoints.router_labels | int > 0
+      - verify_all_stack_router_entrypoints.violations | length == 0
+    fail_msg: >-
+      every traefik.http.routers.<name> label in every stacks/*/compose.yaml must have exactly one
+      traefik.http.routers.<name>.entrypoints label set to web or websecure; problems:
+      {{ verify_all_stack_router_entrypoints.violations }} (files:
+      {{ verify_proxy_all_compose_paths }})
+
+- name: Check no stack's Compose command or label references a secret-named variable
+  ansible.builtin.set_fact:
+    verify_all_stack_secret_reference_violations: >-
+      {%- set bad = [] -%}
+      {%- set secret_pattern = '(?i)\$\{[^}]*(TOKEN|PASSWORD|SECRET|KEY|PASS)[^}]*\}' -%}
+      {%- for path, content in verify_proxy_all_compose_raw.items() -%}
+      {%- set parsed = content | from_yaml -%}
+      {%- set services = parsed.get('services', {}) if parsed is mapping else {} -%}
+      {%- for svc_name, svc in services.items() if svc is mapping -%}
+      {%- set command = svc.get('command', []) -%}
+      {%- set command_items = command if (command is sequence and command is not string) else [command] -%}
+      {%- for item in command_items if item is not none -%}
+      {%- for match in (item | string) | regex_findall(secret_pattern) -%}
+      {%- set _ = bad.append(path ~ ' (' ~ svc_name ~ ') command references ' ~ match) -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- set raw_labels = svc.get('labels', {}) -%}
+      {%- set label_values = [] -%}
+      {%- if raw_labels is mapping -%}
+      {%- for k, v in raw_labels.items() -%}
+      {%- set _ = label_values.append('' if v is none else v | string) -%}
+      {%- endfor -%}
+      {%- elif raw_labels is sequence and raw_labels is not string -%}
+      {%- for line in raw_labels -%}
+      {%- if line is string -%}
+      {%- set _ = label_values.append(line.split('=', 1)[1] if '=' in line else '') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- for value in label_values -%}
+      {%- for match in value | regex_findall(secret_pattern) -%}
+      {%- set _ = bad.append(path ~ ' (' ~ svc_name ~ ') label value references ' ~ match) -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: No stack's Compose command or label references a secret-named variable
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_all_compose_paths | length > 0
+      - verify_all_stack_secret_reference_violations | length == 0
+    fail_msg: >-
+      no stacks/*/compose.yaml command: item or label value may reference a variable whose name matches TOKEN,
+      PASSWORD, SECRET, KEY or PASS (a secret belongs in a secret file, not in the command line or a label
+      docker inspect shows); found {{ verify_all_stack_secret_reference_violations }}
+
+- name: Read and parse the proxy stack's raw compose.yaml
+  ansible.builtin.set_fact:
+    verify_proxy_raw_text: >-
+      {{ lookup('ansible.builtin.file', verify_proxy_repo_root ~ '/stacks/proxy/compose.yaml') }}
+    verify_proxy_raw: >-
+      {{ lookup('ansible.builtin.file', verify_proxy_repo_root ~ '/stacks/proxy/compose.yaml') | from_yaml }}
+
+- name: Normalize the proxy stack's raw services for static checks
+  ansible.builtin.set_fact:
+    verify_proxy_raw_services: >-
+      {%- set out = {} -%}
+      {%- for name, svc in (verify_proxy_raw.get('services', {})
+            if verify_proxy_raw is mapping else {}).items() -%}
+      {%- set labels = {} -%}
+      {%- set raw_labels = svc.get('labels', {}) -%}
+      {%- if raw_labels is mapping -%}
+      {%- for k, v in raw_labels.items() -%}
+      {%- set _ = labels.update({k: ('' if v is none else v | string)}) -%}
+      {%- endfor -%}
+      {%- elif raw_labels is sequence and raw_labels is not string -%}
+      {%- for line in raw_labels -%}
+      {%- if line is string and '=' in line -%}
+      {%- set _ = labels.update({line.split('=', 1)[0]: line.split('=', 1)[1]}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- set networks = {} -%}
+      {%- set raw_nets = svc.get('networks', {}) -%}
+      {%- if raw_nets is mapping -%}
+      {%- for n, ncfg in raw_nets.items() -%}
+      {%- set _ = networks.update({n: (ncfg if ncfg is mapping else {})}) -%}
+      {%- endfor -%}
+      {%- elif raw_nets is sequence and raw_nets is not string -%}
+      {%- for n in raw_nets -%}
+      {%- set _ = networks.update({n: {}}) -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- set volumes = [] -%}
+      {%- for vol in svc.get('volumes', []) -%}
+      {%- if vol is mapping -%}
+      {%- set _ = volumes.append({'source': (vol.get('source', '') | string),
+            'target': (vol.get('target', '') | string),
+            'read_only': (vol.get('read_only', false) | bool),
+            'type': (vol.get('type', '') | string)}) -%}
+      {%- elif vol is string -%}
+      {%- set vparts = vol.split(':') -%}
+      {%- if vparts | length >= 2 -%}
+      {%- set vrest = vparts[2:] | join(':') -%}
+      {%- set _ = volumes.append({'source': vparts[0], 'target': vparts[1],
+            'read_only': ('ro' in vrest.split(',')), 'type': ''}) -%}
+      {%- else -%}
+      {%- set _ = volumes.append({'source': '__anonymous__', 'target': vparts[0],
+            'read_only': false, 'type': 'anonymous'}) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set _ = out.update({name: {'labels': labels, 'networks': networks,
+            'volumes': volumes, 'image': (svc.get('image', '') | string),
+            'raw': svc}}) -%}
+      {%- endfor -%}
+      {{ out }}
+    verify_proxy_raw_networks: >-
+      {{ ((verify_proxy_raw.get('networks') or {}) if verify_proxy_raw is mapping else {}) }}
+
+- name: Check the proxy stack has its services and every image is pinned by tag and digest
+  ansible.builtin.set_fact:
+    verify_proxy_raw_image_violations: >-
+      {%- set bad = [] -%}
+      {%- set pinned = '^.+:[^:@/]+@sha256:[0-9a-f]{64}$' -%}
+      {%- for name, svc in verify_proxy_raw_services.items() -%}
+      {%- if svc.image is not match(pinned) -%}
+      {%- set _ = bad.append(name ~ ' image ' ~ svc.image ~ ' is not <name>:<tag>@sha256:<64 hex>') -%}
+      {%- elif svc.image is search(':latest@') -%}
+      {%- set _ = bad.append(name ~ ' image uses the latest tag') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: The proxy stack has its five services, one socket proxy and every image pinned
+  ansible.builtin.assert:
+    that:
+      - >-
+        ['web', 'authelia', 'fail2ban', 'fail2ban-ui', 'wg-easy']
+        | reject('in', verify_proxy_raw_services.keys() | list) | list | length == 0
+      - verify_proxy_raw_image_violations | length == 0
+    fail_msg: >-
+      the proxy stack must define web, authelia, fail2ban, fail2ban-ui and wg-easy, and every image must be
+      pinned as <name>:<tag>@sha256:<64 hex> with no latest tag; missing services:
+      {{ ['web', 'authelia', 'fail2ban', 'fail2ban-ui', 'wg-easy']
+         | reject('in', verify_proxy_raw_services.keys() | list) | list }}, image problems:
+      {{ verify_proxy_raw_image_violations }}
+
+- name: Find the raw proxy socket proxy service and check the raw volume sources
+  ansible.builtin.set_fact:
+    verify_proxy_raw_socket_services: >-
+      {%- set found = [] -%}
+      {%- for name, svc in verify_proxy_raw_services.items() -%}
+      {%- for vol in svc.volumes -%}
+      {%- if vol.source == '${DOCKER_SOCKET}' -%}
+      {%- set _ = found.append(name) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ found | unique }}
+    verify_proxy_raw_volume_violations: >-
+      {%- set bad = [] -%}
+      {%- set allowed_appdata = ['traefik', 'traefik-logs', 'authelia', 'fail2ban-lsio',
+            'fail2ban-ui', 'wireguard'] -%}
+      {%- set allowlist_vars = ['${AUTH_LOG}', '${HOST_MODULES_DIR}', '${DOCKER_SOCKET}'] -%}
+      {%- set named_volumes = ((verify_proxy_raw.get('volumes') or {})
+            if verify_proxy_raw is mapping else {}) -%}
+      {%- for name, svc in verify_proxy_raw_services.items() -%}
+      {%- for vol in svc.volumes -%}
+      {%- set source = vol.source -%}
+      {%- if source.startswith('${APPDATA}/') -%}
+      {%- set path = source[11:] -%}
+      {%- set allowed_path = path in allowed_appdata
+            or path == 'fail2ban-lsio/fail2ban'
+            or path.startswith('fail2ban-lsio/fail2ban/') -%}
+      {%- if not allowed_path or '../' in path -%}
+      {%- set _ = bad.append(name ~ ' ' ~ source ~ ' is not a proxy row of the appdata layout') -%}
+      {%- endif -%}
+      {%- elif source in allowlist_vars -%}
+      {%- if not vol.read_only -%}
+      {%- set _ = bad.append(name ~ ' ' ~ source ~ ' must be mounted read-only (:ro)') -%}
+      {%- endif -%}
+      {%- elif source.startswith('./') -%}
+      {%- if '..' in source.split('/') -%}
+      {%- set _ = bad.append(name ~ ' ' ~ source ~ ' escapes the stack folder') -%}
+      {%- endif -%}
+      {%- elif source is match('^[A-Za-z0-9][A-Za-z0-9_.-]*$') -%}
+      {%- if source not in named_volumes.keys() -%}
+      {%- set _ = bad.append(name ~ ' named volume ' ~ source ~ ' is not declared') -%}
+      {%- endif -%}
+      {%- else -%}
+      {%- set _ = bad.append(name ~ ' volume source ' ~ source
+            ~ ' is not ${APPDATA}/<path>, a named volume, ./relative or an allowlist variable') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: Every raw volume source is appdata, a declared named volume, relative or a read-only allowlist path
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_raw_socket_services | length == 1
+      - verify_proxy_raw_volume_violations | length == 0
+    fail_msg: >-
+      the proxy compose.yaml must mount only ${APPDATA}/<path> (one of traefik, traefik-logs, authelia,
+      fail2ban-lsio, fail2ban-ui, wireguard), a named volume declared under volumes:, a ./relative path, or
+      ${AUTH_LOG}, ${HOST_MODULES_DIR}, ${DOCKER_SOCKET} mounted :ro; exactly one service must mount
+      ${DOCKER_SOCKET}. Socket services found: {{ verify_proxy_raw_socket_services }}, problems:
+      {{ verify_proxy_raw_volume_violations }}
+
+- name: Check the proxy raw networks, wg subnets and wg-easy addresses
+  ansible.builtin.set_fact:
+    verify_proxy_raw_wg_subnets: >-
+      {%- set subs = [] -%}
+      {%- set wg = verify_proxy_raw_networks.get('wg', {}) -%}
+      {%- set configs = (wg.get('ipam', {}).get('config', [])
+            if wg is mapping and wg.get('ipam', {}) is mapping else []) -%}
+      {%- for cfg in configs -%}
+      {%- if cfg is mapping and cfg.get('subnet') is defined -%}
+      {%- set _ = subs.append(cfg.get('subnet') | string) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ subs }}
+    verify_proxy_raw_internal_networks: >-
+      {%- set names = [] -%}
+      {%- for nname, ncfg in verify_proxy_raw_networks.items() -%}
+      {%- if ncfg is mapping and (ncfg.get('internal', false) | bool)
+            and not (ncfg.get('external', false) | bool) -%}
+      {%- set _ = names.append(nname) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ names }}
+    verify_proxy_raw_shared_network_violations: >-
+      {%- set bad = [] -%}
+      {%- for shared in ['proxy-net', 'media-net', 'monitoring-net'] -%}
+      {%- set ncfg = verify_proxy_raw_networks.get(shared, {}) -%}
+      {%- if not (ncfg is mapping and (ncfg.get('external', false) | bool)) -%}
+      {%- set _ = bad.append(shared ~ ' is not external: true') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: The proxy network definitions are external, wg with its variables and one internal network
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_raw_shared_network_violations | length == 0
+      - verify_proxy_raw_wg_subnets | sort == ['${WG_SUBNET_V4}', '${WG_SUBNET_V6}'] | sort
+      - verify_proxy_raw_internal_networks | length == 1
+      - verify_proxy_raw_internal_networks[0] not in ['proxy-net', 'media-net', 'monitoring-net', 'wg']
+      - >-
+        verify_proxy_raw_services.get('wg-easy', {}).get('networks', {})
+        .get('wg', {}).get('ipv4_address', '') == '${WG_ADDRESS_V4}'
+      - >-
+        verify_proxy_raw_services.get('wg-easy', {}).get('networks', {})
+        .get('wg', {}).get('ipv6_address', '') == '${WG_ADDRESS_V6}'
+    fail_msg: >-
+      the proxy compose.yaml must declare proxy-net, media-net and monitoring-net external: true, wg with
+      subnets ${WG_SUBNET_V4} and ${WG_SUBNET_V6}, wg-easy on wg with addresses ${WG_ADDRESS_V4} and
+      ${WG_ADDRESS_V6}, and one stack-internal network (internal: true); found shared problems
+      {{ verify_proxy_raw_shared_network_violations }}, wg subnets
+      {{ verify_proxy_raw_wg_subnets }}, internal networks {{ verify_proxy_raw_internal_networks }},
+      wg-easy addresses
+      {{ verify_proxy_raw_services.get('wg-easy', {}).get('networks', {}).get('wg', {}) }}
+
+- name: Check which services join the internal socket-proxy network in the raw compose file
+  ansible.builtin.set_fact:
+    verify_proxy_raw_internal_network_name: "{{ verify_proxy_raw_internal_networks[0] | default('') }}"
+    verify_proxy_raw_socket_service: "{{ verify_proxy_raw_socket_services[0] | default('') }}"
+    verify_proxy_raw_internal_joiners: >-
+      {%- set joiners = [] -%}
+      {%- for name, svc in verify_proxy_raw_services.items()
+            if 'networks' in svc and verify_proxy_raw_internal_networks | length > 0 -%}
+      {%- if verify_proxy_raw_internal_networks[0] in svc.networks.keys() -%}
+      {%- set _ = joiners.append(name) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ joiners | sort }}
+
+- name: The internal network is joined by only the socket proxy and Traefik, and the socket proxy joins nothing else
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_raw_socket_service not in ['', 'web', 'authelia', 'fail2ban', 'fail2ban-ui', 'wg-easy']
+      - >-
+        verify_proxy_raw_internal_joiners
+        == ([verify_proxy_raw_socket_service, 'web'] | sort)
+      - >-
+        verify_proxy_raw_services.get(verify_proxy_raw_socket_service, {})
+        .get('networks', {}).keys() | list == [verify_proxy_raw_internal_network_name]
+    fail_msg: >-
+      the stack's internal: true network must be joined by only the socket proxy and web (Traefik), and the
+      socket proxy must join no other network (D13(a)); internal network
+      {{ verify_proxy_raw_internal_network_name }}, joiners
+      {{ verify_proxy_raw_internal_joiners }}, socket proxy
+      {{ verify_proxy_raw_socket_service }} networks
+      {{ verify_proxy_raw_services.get(verify_proxy_raw_socket_service, {}).get('networks', {}).keys() | list }}
+
+- name: The raw compose file runs the socket proxy as 65534:${DOCKER_GID}
+  ansible.builtin.assert:
+    that:
+      - >-
+        (verify_proxy_raw_services.get(verify_proxy_raw_socket_service, {})
+         .get('raw', {}).get('user', '') | string) == '65534:${DOCKER_GID}'
+    fail_msg: >-
+      the socket proxy is a scratch image that runs as uid 65534 and needs the host docker group to read the
+      socket, so its raw compose.yaml user: must be 65534:${DOCKER_GID}; found
+      {{ verify_proxy_raw_services.get(verify_proxy_raw_socket_service, {}).get('raw', {}).get('user', '<missing>') }}
+
+- name: Check the proxy raw compose.yaml holds no literal host path, domain, address or time zone
+  ansible.builtin.set_fact:
+    verify_proxy_raw_literal_violations: >-
+      {%- set bad = [] -%}
+      {%- set allowed_ipv4 = ['127.0.0.1', '0.0.0.0'] -%}
+      {%- for address in verify_proxy_raw_text
+            | regex_findall('\\b[0-9]{1,3}(?:\\.[0-9]{1,3}){3}\\b') -%}
+      {%- if address not in allowed_ipv4 -%}
+      {%- set _ = bad.append('an IPv4 address literal ' ~ address) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- if verify_proxy_raw_text is search('(^|[^0-9a-fA-F:])([0-9a-fA-F]{1,4}:){2,}[0-9a-fA-F:]*') -%}
+      {%- set _ = bad.append('an IPv6 address literal') -%}
+      {%- endif -%}
+      {%- if verify_proxy_raw_text
+            is search('(?i)\\b(Africa|America|Antarctica|Asia|Atlantic|Australia|Europe|Indian|Pacific)/') -%}
+      {%- set _ = bad.append('a time zone literal') -%}
+      {%- endif -%}
+      {%- set literals = [verify_proxy_domain, verify_proxy_wg_ui_host, verify_proxy_authelia_host,
+            verify_proxy_home_domain, 'example.duckdns.org', 'duckdns.org', 'example.com', 'home.arpa',
+            verify_proxy_expected_tz] | select | list -%}
+      {%- for literal in literals -%}
+      {%- if literal | length > 0 and literal in verify_proxy_raw_text -%}
+      {%- set _ = bad.append('literal ' ~ literal) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- for name, svc in verify_proxy_raw_services.items() -%}
+      {%- for key, value in svc.labels.items() -%}
+      {%- if key is match('^traefik\\.http\\.routers\\.[^.]+\\.rule$')
+            and value is not search('\\$\\{') -%}
+      {%- set _ = bad.append(name ~ ' router rule ' ~ value ~ ' has no variable') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: The proxy raw compose.yaml holds no literal host path, domain, address or time zone
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_raw_literal_violations | length == 0
+    fail_msg: >-
+      the proxy compose.yaml must hold no literal host path, domain, IP address or time zone (every per-host
+      value is a ${VARIABLE} from .env), except the loopback 127.0.0.1 and the unspecified 0.0.0.0; found:
+      {{ verify_proxy_raw_literal_violations }}
+
+- name: Check the proxy stack's relative file mounts and secret file references in its raw compose.yaml
+  ansible.builtin.set_fact:
+    verify_proxy_raw_file_mounts: >-
+      {%- set found = {'authelia_policy': [], 'fail2ban': []} -%}
+      {%- for name, svc in verify_proxy_raw_services.items() -%}
+      {%- for vol in svc.volumes -%}
+      {%- if vol.source == './authelia/access-control.yml'
+            and vol.target == '/policy/access-control.yml' and vol.read_only -%}
+      {%- set _ = found['authelia_policy'].append(name) -%}
+      {%- endif -%}
+      {%- if vol.source == './fail2ban' or vol.source.startswith('./fail2ban/') -%}
+      {%- set _ = found['fail2ban'].append(name) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ found }}
+    verify_proxy_raw_secret_file_references: >-
+      {%- set missing = [] -%}
+      {%- for secret in verify_proxy_example_secret_files -%}
+      {%- if ('./secrets/' ~ secret.name) not in verify_proxy_raw_text -%}
+      {%- set _ = missing.append(secret.name) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ missing }}
+
+- name: The proxy mounts its authelia policy and fail2ban files by relative path and references its secret files
+  ansible.builtin.assert:
+    that:
+      - verify_proxy_raw_file_mounts.authelia_policy | length == 1
+      - verify_proxy_raw_file_mounts.fail2ban | length > 0
+      - verify_proxy_raw_secret_file_references | length == 0
+      - >-
+        verify_proxy_raw_services.values()
+        | map(attribute='volumes') | flatten
+        | selectattr('source', 'match', '^\\$\\{APPDATA\\}.*access-control\\.yml$')
+        | list | length == 0
+    fail_msg: >-
+      the proxy compose.yaml must mount ./authelia/access-control.yml read-only on
+      /policy/access-control.yml (never from ${APPDATA}), mount its fail2ban files by a ./fail2ban relative
+      path and reference each declared secret file by ./secrets/<name>; authelia policy mounts
+      {{ verify_proxy_raw_file_mounts.authelia_policy }}, fail2ban mounts
+      {{ verify_proxy_raw_file_mounts.fail2ban }}, missing secret references
+      {{ verify_proxy_raw_secret_file_references }}
+
+# The literal internal-network subnets of every stack except the shared external networks and wg, for the
+# HOME_SUBNETS overlap check: a stack's own internal network must not contain a HOME_SUBNETS CIDR.
+- name: Collect the literal subnets of every stack's internal networks
+  ansible.builtin.set_fact:
+    verify_proxy_stack_internal_subnets: >-
+      {%- set subs = [] -%}
+      {%- for path, content in verify_proxy_all_compose_raw.items() -%}
+      {%- set parsed = content | from_yaml -%}
+      {%- set nets = parsed.get('networks', {}) if parsed is mapping else {} -%}
+      {%- for nname, ncfg in nets.items() -%}
+      {%- if nname not in ['proxy-net', 'media-net', 'monitoring-net', 'wg']
+            and ncfg is mapping and not (ncfg.get('external', false) | bool) -%}
+      {%- set configs = (ncfg.get('ipam', {}).get('config', [])
+            if ncfg.get('ipam', {}) is mapping else []) -%}
+      {%- for cfg in configs -%}
+      {%- if cfg is mapping and cfg.get('subnet') is defined -%}
+      {%- set subnet = cfg.get('subnet') | string -%}
+      {%- if subnet is match('^[0-9]{1,3}(\\.[0-9]{1,3}){3}/[0-9]{1,2}$') -%}
+      {%- set _ = subs.append(subnet) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ subs | unique }}

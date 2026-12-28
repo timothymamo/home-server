@@ -92,9 +92,8 @@ change and rotate one; the agents and the tests never need the backend.
   - Its forms widened (#59, item 1): it also reads a flow mapping's keys (`vars: {x_password: ...}`), a
     `name=value` pair (`set_fact: x_token=...`) and INI inventories (`*.ini` and files without an extension:
     `[all:vars]` lines and `host1 x_token=...`), and the names passphrase, apikey and `pass` as a whole part
-    of the name (`db_pass`). `credential` is not yet one of the names: `roles/compose_stacks` uses it for
-    non-secret checks (`compose_stacks_credential_file_*`), and a follow-up renames those and adds it back.
-    Its failures print a file's path with every unusual byte as `?`
+    of the name (`db_pass`), and, once `roles/compose_stacks` renamed its non-secret checks to
+    `compose_stacks_mounted_file_*` (#11), `credential`. Its failures print a file's path with every unusual byte as `?`
     (#59, item 7). **Stay with review:** a `vars_files` or `include_vars` that names a file outside the linted
     folders (the file it names is linted only where it lies), and a symlink (find lists only regular files,
     so a linked file is read where its target lies, if there).

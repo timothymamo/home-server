@@ -1,0 +1,12 @@
+# The host's sshd, from the real auth log (${AUTH_LOG}, written by rsyslog, #6). linuxserver/fail2ban is
+# Alpine-based without the systemd Python bindings, so backend = systemd is not an option. Bans go to the
+# host's INPUT chain (the default banaction, on the input hook): sshd is the host's own port.
+[sshd]
+enabled = true
+backend = auto
+logpath = /var/log/auth.log
+port = ssh
+chain = INPUT
+maxretry = 5
+findtime = 10m
+bantime = 1h

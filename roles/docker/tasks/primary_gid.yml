@@ -1,0 +1,33 @@
+---
+# The docker group is root without a password (D15), and a user whose primary gid is the group's gid is in it
+# whatever its member list says, so gpasswd -M cannot take them out: the role refuses such a passwd entry, naming
+# the user, and the maintainer gives them another primary group. Included by main.yml before anything changes,
+# when the group exists already, and again once the packages created it.
+- name: Read the docker group's gid
+  ansible.builtin.getent:
+    database: group
+    key: docker
+    fail_key: false
+
+- name: Read the passwd entries
+  ansible.builtin.getent:
+    database: passwd
+  when: docker_group_gid | length > 0
+  vars:
+    docker_group_gid: "{{ (ansible_facts.getent_group.docker | default([], true))[1] | default('') | string }}"
+
+- name: Check that no user has the docker group as its primary group
+  ansible.builtin.assert:
+    that:
+      - docker_primary_gid_users | length == 0
+    fail_msg: >-
+      docker: the users {{ docker_primary_gid_users | join(', ') }} have the docker group (gid
+      {{ docker_group_gid }}) as their primary group, which makes them root without a password whatever
+      docker_users says (D15); give them another primary group (usermod -g) and apply again
+    quiet: true
+  when: docker_group_gid | length > 0
+  vars:
+    docker_group_gid: "{{ (ansible_facts.getent_group.docker | default([], true))[1] | default('') | string }}"
+    docker_primary_gid_users: >-
+      {{ ansible_facts.getent_passwd | default({}) | dict2items
+         | selectattr('value.2', 'equalto', docker_group_gid) | map(attribute='key') | sort }}

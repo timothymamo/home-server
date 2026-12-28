@@ -30,6 +30,15 @@ pull_full_run_time: "03:00:00"
 # as a time span.
 pull_run_timeout: 2h
 
+# The collections of requirements.yml (#62 item 2): on a run whose requirements file's SHA-256 differs from the
+# stamp, the role installs them again with ansible-galaxy (LC_ALL=C.UTF-8) and, once that succeeded, writes the
+# new stamp (root, 0644). bootstrap.sh writes the stamp after its own install, so the first run installs
+# nothing. A collection installed by a run is usable from the next one (docs/guides/ansible-pull.md).
+pull_ansible_galaxy: /opt/home-server/venv/bin/ansible-galaxy
+pull_requirements_file: /var/lib/home-server/checkout/requirements.yml
+pull_collections_dir: /opt/home-server/collections
+pull_requirements_stamp: /var/lib/home-server/requirements.sha256
+
 # The command home-server-pull-failure.service runs when a pull service fails (D11: mail, through mailutils,
 # which the packages role installs, #6). It reads the message on its standard input: the failed unit's name
 # and the end of its journal. It runs as root through /bin/sh inside a single-quoted systemd argument: no

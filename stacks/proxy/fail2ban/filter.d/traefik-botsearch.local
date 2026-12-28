@@ -1,0 +1,6 @@
+# The linuxserver/fail2ban image ships a traefik-auth filter but no traefik-botsearch one: this matches
+# Traefik's common-format access log line by hand:
+#   <HOST> - - [16/Jun/2026:20:18:35 +0200] "GET /wp-login.php HTTP/1.1" 404 ...
+[Definition]
+failregex = ^<HOST> -.*"(?:GET|POST|HEAD) (?:/\.env|/\.git/\S*|/wp-login\.php|/wp-admin\S*|/wp-config\.php|/xmlrpc\.php|/phpmyadmin\S*|/administrator\S*|/vendor/\S*|/\.aws/\S*|/config\.php|/cgi-bin/\S*|/\.ssh/\S*|/\.docker/\S*) HTTP/\d\.\d" (?:404|403)
+ignoreregex =

@@ -5,7 +5,7 @@
 # to the service account (differing from the admin user and the appdata gid), docker compose config passes and
 # resolves the quoted value literally, the {{ env "..." }} file arrived byte-identical, /srv/appdata is
 # root:appdata 0750, the secret
-# files are root:svc-home 0640 and root:root 0400 beside .env with their contents, PLEX_TRANSCODE_DIR created
+# files are root:svc-home 0640 and root:root 0400 under secrets/ with their contents, PLEX_TRANSCODE_DIR created
 # /var/cache/home-server 0755 and its folder service-owned 0700, other/ is untouched and old/ is gone, and the
 # role's tasks that handle compose_stacks_env values or secret files set no_log: true.
 - name: Verify the main instance
@@ -28,14 +28,16 @@
     verify_env_quoted_line: "QUOTED_VALUE='a b $HOME #x'"
     verify_env_quoted_value: 'a b $HOME #x'
     verify_secret_files:
-      - path: /opt/home-server/stacks/hello/hello_secret
+      - path: /opt/home-server/stacks/hello/secrets/hello_secret
         content: changeme-secret-marker-10
         gid: 2000
         mode: '0640'
-      - path: /opt/home-server/stacks/hello/hello_secret_uid
+      - path: /opt/home-server/stacks/hello/secrets/hello_secret_uid
         content: changeme-secret-marker-12
         gid: 0
         mode: '0400'
+    verify_secrets_dir: /opt/home-server/stacks/hello/secrets
+    verify_stale_secret_path: /opt/home-server/stacks/hello/secrets/stale_token
     verify_plex_transcode_parent: /var/cache/home-server
     verify_plex_transcode_dir: /var/cache/home-server/transcode
     verify_other_marker_content: changeme-other-marker-10
@@ -45,8 +47,9 @@
       - { path: /opt/home-server/stacks/hello/compose.yaml, kind: file }
       - { path: /opt/home-server/stacks/hello/.env, kind: file }
       - { path: /opt/home-server/stacks/hello/template.conf, kind: file }
-      - { path: /opt/home-server/stacks/hello/hello_secret, kind: file }
-      - { path: /opt/home-server/stacks/hello/hello_secret_uid, kind: file }
+      - { path: /opt/home-server/stacks/hello/secrets, kind: dir }
+      - { path: /opt/home-server/stacks/hello/secrets/hello_secret, kind: file }
+      - { path: /opt/home-server/stacks/hello/secrets/hello_secret_uid, kind: file }
   tasks:
     - name: Stat the stacks root, the hello folder and its files
       ansible.builtin.stat:
@@ -239,7 +242,7 @@
       no_log: true
       failed_when: false
 
-    - name: The hello secret files are root-owned beside .env with the expected group, mode and made-up content
+    - name: The hello secret files are root-owned under secrets/ with the expected group, mode and content
       ansible.builtin.assert:
         that:
           - item.0.stat.exists
@@ -256,6 +259,30 @@
       loop: "{{ verify_secret_stats.results | zip(verify_secret_files, verify_secret_slurps.results) | list }}"
       loop_control:
         label: "{{ item.1.path }}"
+
+    - name: Stat the hello secrets folder and the undeclared stale secret file
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ verify_secrets_dir }}"
+        - "{{ verify_stale_secret_path }}"
+      register: verify_secrets_dir_stats
+      loop_control:
+        label: "{{ item }}"
+
+    - name: The hello secrets folder is root:root 0700 and the undeclared stale secret file was removed
+      ansible.builtin.assert:
+        that:
+          - verify_secrets_dir_stats.results[0].stat.exists
+          - verify_secrets_dir_stats.results[0].stat.isdir
+          - verify_secrets_dir_stats.results[0].stat.uid == 0
+          - verify_secrets_dir_stats.results[0].stat.gid == 0
+          - verify_secrets_dir_stats.results[0].stat.mode == '0700'
+          - not verify_secrets_dir_stats.results[1].stat.exists
+        fail_msg: >-
+          the compose_stacks role must render secret files under {{ verify_secrets_dir }} as root:root 0700
+          and remove every other file there, including the undeclared stale_token; found
+          {{ verify_secrets_dir_stats.results | map(attribute='stat') | list }}
 
     - name: Run docker compose config in the hello stack folder
       ansible.builtin.command:
@@ -427,13 +454,26 @@
           the compose_stacks role must remove /opt/home-server/stacks/old, the stack listed in
           compose_stacks_absent; it still exists
 
+    - name: Find the compose_stacks role's task files on the controller
+      ansible.builtin.find:
+        paths: "{{ playbook_dir }}/../../roles/compose_stacks/tasks"
+        patterns:
+          - "*.yml"
+          - "*.yaml"
+        recurse: true
+        depth: 2
+        file_type: file
+      delegate_to: localhost
+      vars:
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      register: verify_compose_role_task_found
+
     - name: List the compose_stacks role's task files on the controller
       ansible.builtin.set_fact:
         verify_compose_role_task_files: >-
-          {{ query('ansible.builtin.fileglob', playbook_dir ~ '/../../roles/compose_stacks/tasks/*.yml')
-             + query('ansible.builtin.fileglob', playbook_dir ~ '/../../roles/compose_stacks/tasks/*.yaml')
-             + query('ansible.builtin.fileglob', playbook_dir ~ '/../../roles/compose_stacks/tasks/*/*.yml')
-             + query('ansible.builtin.fileglob', playbook_dir ~ '/../../roles/compose_stacks/tasks/*/*.yaml') }}
+          {{ verify_compose_role_task_found.files | default([])
+             | map(attribute='path') | sort }}
 
     - name: Read the compose_stacks role's task files from the controller
       ansible.builtin.set_fact:
@@ -495,6 +535,392 @@
           the compose_stacks role must handle compose_stacks_env values and compose_stacks_secret_files in
           tasks that set no_log: true so no secret reaches the converge output; candidate tasks found:
           {{ verify_compose_secret_tasks | default([]) | map(attribute='name', default='unnamed') | list }}
+
+    - name: Find the compose_stacks tasks using community.docker.docker_compose_v2
+      ansible.builtin.set_fact:
+        verify_compose_v2_tasks: >-
+          {%- set found = [] -%}
+          {%- for task in verify_compose_role_tasks | default([]) -%}
+          {%- if task is mapping and 'community.docker.docker_compose_v2' in task.keys() -%}
+          {%- set _ = found.append(task) -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ found }}
+
+    - name: Every community.docker.docker_compose_v2 task registers its result and sets no_log true
+      ansible.builtin.assert:
+        that:
+          - verify_compose_v2_tasks | length > 0
+          - >-
+            verify_compose_v2_tasks | map(attribute='no_log', default=false) | map('bool')
+            | select('equalto', true) | list | length == verify_compose_v2_tasks | length
+          - >-
+            verify_compose_v2_tasks | map(attribute='register', default='') | map('string')
+            | select('match', '^[A-Za-z_][A-Za-z0-9_]*\Z') | list | length
+            == verify_compose_v2_tasks | length
+        fail_msg: >-
+          every compose_stacks task using community.docker.docker_compose_v2 must set no_log: true and register
+          its result so no stack value or Compose output reaches the converge log; tasks found:
+          {{ verify_compose_v2_tasks | map(attribute='name', default='unnamed') | list }}
+
+    - name: Read the compose_stacks deploy tasks from the controller
+      ansible.builtin.set_fact:
+        verify_deploy_tasks: >-
+          {{ lookup('ansible.builtin.file',
+                   playbook_dir ~ '/../../roles/compose_stacks/tasks/deploy.yml') | from_yaml }}
+
+    - name: Find the missing-network debug task before the network create task in deploy.yml
+      ansible.builtin.set_fact:
+        verify_deploy_network_check: >-
+          {%- set tasks = verify_deploy_tasks if verify_deploy_tasks is sequence else [] -%}
+          {%- set create_index = namespace(value=-1) -%}
+          {%- for task in tasks -%}
+          {%- if task is mapping and (task.name | default('') | string) is search('Create the shared networks') -%}
+          {%- set create_index.value = loop.index0 -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {%- set debug_found = namespace(index=-1, references=false) -%}
+          {%- if create_index.value > 0 -%}
+          {%- for task in tasks[:create_index.value] -%}
+          {%- if task is mapping and ('ansible.builtin.debug' in task.keys() or 'debug' in task.keys())
+                and not (task.get('no_log', false) | bool) -%}
+          {%- set debug_body = task.get('ansible.builtin.debug', task.get('debug', {})) -%}
+          {%- if (debug_body | to_json) is search('compose_stacks_missing_networks') -%}
+          {%- set debug_found.index = loop.index0 -%}
+          {%- set debug_found.references = true -%}
+          {%- endif -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {%- endif -%}
+          {{ {'create_index': create_index.value, 'debug_index': debug_found.index,
+              'debug_references_missing_networks': debug_found.references} }}
+
+    - name: The deploy tasks log the missing networks' names before creating the shared networks
+      ansible.builtin.assert:
+        that:
+          - verify_deploy_network_check.create_index > 0
+          - verify_deploy_network_check.debug_index >= 0
+          - verify_deploy_network_check.debug_index < verify_deploy_network_check.create_index
+          - verify_deploy_network_check.debug_references_missing_networks | bool
+        fail_msg: >-
+          deploy.yml must have an ansible.builtin.debug task (without no_log) before the shared-network create
+          task that displays only the missing networks' names via compose_stacks_missing_networks; found
+          {{ verify_deploy_network_check }}
+
+    - name: Read the compose_stacks network tasks from the controller
+      ansible.builtin.set_fact:
+        verify_networks_tasks: >-
+          {{ lookup('ansible.builtin.file',
+                   playbook_dir ~ '/../../roles/compose_stacks/tasks/networks.yml') | from_yaml }}
+
+    - name: Find the shared-network read task and the error assert after it in networks.yml
+      ansible.builtin.set_fact:
+        verify_networks_check: >-
+          {%- set tasks = verify_networks_tasks if verify_networks_tasks is sequence else [] -%}
+          {%- set read_index = namespace(value=-1) -%}
+          {%- set read_no_log = namespace(value=false) -%}
+          {%- set read_fails_itself = namespace(value=false) -%}
+          {%- for task in tasks -%}
+          {%- if task is mapping and (task.name | default('') | string) is search('Read the shared networks') -%}
+          {%- set read_index.value = loop.index0 -%}
+          {%- set read_no_log.value = task.get('no_log', false) | bool -%}
+          {%- set failed_when = task.get('failed_when', none) -%}
+          {%- set read_fails_itself.value = (failed_when is not none and failed_when is not sameas false) -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {%- set assert_found = namespace(value=false, index=-1) -%}
+          {%- if read_index.value >= 0 -%}
+          {%- for task in tasks[read_index.value + 1:] -%}
+          {%- if (not assert_found.value) and task is mapping
+                and ('ansible.builtin.assert' in task.keys() or 'assert' in task.keys()) -%}
+          {%- set assert_body = task.get('ansible.builtin.assert', task.get('assert', {})) -%}
+          {%- set fail_msg = (assert_body.get('fail_msg', '') if assert_body is mapping else '') | string -%}
+          {%- if not (task.get('no_log', false) | bool)
+                and fail_msg is search('docker network inspect')
+                and fail_msg is search('compose_stacks_network')
+                and fail_msg is search('(?i)fail|error|could not|unexpected|denied|stderr') -%}
+          {%- set assert_found.value = true -%}
+          {%- set assert_found.index = read_index.value + 1 + loop.index0 -%}
+          {%- endif -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {%- endif -%}
+          {{ {'read_index': read_index.value, 'read_no_log': read_no_log.value,
+              'read_fails_itself': read_fails_itself.value,
+              'assert_index': assert_found.index, 'assert_ok': assert_found.value} }}
+
+    - name: The shared-network read errors reach an assert naming the network and docker network inspect
+      ansible.builtin.assert:
+        that:
+          - verify_networks_check.read_index >= 0
+          - verify_networks_check.read_no_log | bool
+          - not (verify_networks_check.read_fails_itself | bool)
+          - verify_networks_check.assert_ok | bool
+          - verify_networks_check.assert_index > verify_networks_check.read_index
+        fail_msg: >-
+          networks.yml must read the shared networks with no_log: true without failing the read itself, then an
+          ansible.builtin.assert (not no_log) must fail with a message naming the network, containing docker
+          network inspect and a read-failure word when the read errors; found {{ verify_networks_check }}
+
+    - name: Load the example inventory's host values for the converge-log secret check
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../inventories/example/host_vars/homeserver.yml"
+        name: verify_compose_example_host
+      no_log: true
+
+    - name: Collect every made-up secret value the compose_stacks scenario handles
+      ansible.builtin.set_fact:
+        verify_converge_log_secret_values: >-
+          {%- set values = [] -%}
+          {%- for secret_group in [compose_stacks_secret_files | default({}),
+                verify_compose_example_host.compose_stacks_secret_files | default({})] -%}
+          {%- for stack in secret_group.keys() -%}
+          {%- for file in secret_group[stack] -%}
+          {%- for file_key in file.keys() | select('equalto', 'content') | list -%}
+          {%- set _ = values.append((file[file_key] | default('')) | string) -%}
+          {%- endfor -%}
+          {%- endfor -%}
+          {%- endfor -%}
+          {%- endfor -%}
+          {%- for env_group in [compose_stacks_env | default({}),
+                verify_compose_example_host.compose_stacks_env | default({})] -%}
+          {%- for stack in env_group.keys() -%}
+          {%- for key in env_group[stack].keys()
+                | select('search', '(?i)(token|password|secret|key|pass)') | list -%}
+          {%- set _ = values.append((env_group[stack][key] | default('')) | string) -%}
+          {%- endfor -%}
+          {%- endfor -%}
+          {%- endfor -%}
+          {{ values | reject('equalto', '') | unique | list }}
+      no_log: true
+
+    - name: Build the single token-boundary PCRE pattern for the converge-log secret scan
+      ansible.builtin.set_fact:
+        verify_converge_log_pattern: >-
+          {%- set values = [] -%}
+          {%- for value in verify_converge_log_secret_values | default([]) -%}
+          {%- set _ = values.append(value | regex_escape) -%}
+          {%- endfor -%}
+          (?<![A-Za-z0-9_-])(?:{{ values | join('|') }})(?![A-Za-z0-9_-])
+      no_log: true
+
+    - name: Stat the converge log on the controller
+      ansible.builtin.stat:
+        path: "{{ molecule_ephemeral_directory }}/ansible.log"
+      delegate_to: localhost
+      vars:
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      register: verify_converge_log_stat
+
+    - name: Scan the converge log for made-up secret values on the controller
+      ansible.builtin.command:
+        argv:
+          - grep
+          - -c
+          - -P
+          - -f
+          - '-'
+          - "{{ molecule_ephemeral_directory }}/ansible.log"
+        stdin: "{{ verify_converge_log_pattern }}"
+      delegate_to: localhost
+      vars:
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      register: verify_converge_log_grep
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Write a synthetic controller file holding one collected secret value
+      ansible.builtin.copy:
+        content: "{{ verify_converge_log_secret_values | first }}\n"
+        dest: "{{ molecule_ephemeral_directory }}/secret-scan-probe.log"
+        mode: "0600"
+      delegate_to: localhost
+      vars:
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      no_log: true
+
+    - name: Scan the synthetic probe file for the secret value on the controller
+      ansible.builtin.command:
+        argv:
+          - grep
+          - -c
+          - -P
+          - -f
+          - '-'
+          - "{{ molecule_ephemeral_directory }}/secret-scan-probe.log"
+        stdin: "{{ verify_converge_log_pattern }}"
+      delegate_to: localhost
+      vars:
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      register: verify_converge_log_probe_grep
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: The secret scan finds one collected secret value in the synthetic probe file
+      ansible.builtin.assert:
+        that:
+          - verify_converge_log_secret_values | length > 0
+          - verify_converge_log_probe_grep.rc | default(-1) == 0
+          - (verify_converge_log_probe_grep.stdout | default('0') | trim | int) == 1
+        fail_msg: >-
+          the converge-log secret scan must find the one collected made-up secret value written to the synthetic
+          probe file on the controller with the same grep -c -P -f - command it runs on the converge log;
+          grep exited {{ verify_converge_log_probe_grep.rc | default(-1) }} and found
+          {{ verify_converge_log_probe_grep.stdout | default('') | trim }} matching lines
+
+    - name: No made-up secret value appears in the compose_stacks converge log
+      ansible.builtin.assert:
+        that:
+          - verify_converge_log_stat.stat.exists | default(false)
+          - verify_converge_log_stat.stat.isreg | default(false)
+          - (verify_converge_log_stat.stat.size | default(0)) > 0
+          - verify_converge_log_secret_values | length > 0
+          - verify_converge_log_grep.rc | default(-1) != 2
+          - verify_converge_log_grep.rc | default(-1) == 1
+          - (verify_converge_log_grep.stdout | default('0') | trim | int) == 0
+        fail_msg: >-
+          the compose_stacks converge log ({{ molecule_ephemeral_directory }}/ansible.log) must be non-empty
+          and must not contain any made-up secret value of compose_stacks_env or compose_stacks_secret_files
+          (the proxy's DuckDNS secret included); grep -c -P -f - exited
+          {{ verify_converge_log_grep.rc | default(-1) }} and found
+          {{ verify_converge_log_grep.stdout | default('') | trim }} matching lines
+
+# Verifies the proxy instance (PRD #11): the repository's proxy stack deployed with inventories/example's
+# values, its .env and secret files, docker compose config with TRAEFIK_DASHBOARD false and true, the static
+# checks over the source Compose files, the Authelia policy, fail2ban files, the socket proxy's command flags
+# and the HOME_SUBNETS overlap check including its negative case.
+- name: Verify the proxy instance and the proxy stack's static files
+  hosts: compose_proxy
+  gather_facts: false
+  vars:
+    verify_proxy_repo_root: "{{ playbook_dir }}/../.."
+    verify_proxy_source_dir: "{{ verify_proxy_repo_root }}/stacks/proxy"
+    verify_proxy_deploy_dir: /opt/home-server/stacks/proxy
+    verify_proxy_appdata: /srv/appdata
+    verify_users_service_uid: "{{ users_service_uid }}"
+    verify_users_service_gid: "{{ users_service_gid }}"
+    verify_users_appdata_gid: "{{ users_appdata_gid }}"
+    verify_proxy_example_env: "{{ (compose_stacks_env | default({})).get('proxy', {}) }}"
+    verify_proxy_example_secret_files: >-
+      {{ (compose_stacks_secret_files | default({})).get('proxy', []) }}
+    verify_proxy_domain: "{{ verify_proxy_example_env.get('DOMAIN', '') }}"
+    verify_proxy_wg_ui_host: "{{ verify_proxy_example_env.get('WG_UI_HOST', '') }}"
+    verify_proxy_authelia_host: "{{ verify_proxy_example_env.get('AUTHELIA_HOST', '') }}"
+    verify_proxy_home_domain: "{{ verify_proxy_example_env.get('HOME_DOMAIN', '') }}"
+    verify_proxy_home_subnets: "{{ verify_proxy_example_env.get('HOME_SUBNETS', '') }}"
+    verify_proxy_expected_tz: "{{ packages_timezone | default('Europe/Amsterdam') }}"
+    verify_proxy_media_net_subnet: "{{ compose_stacks_media_net_subnet | default('198.51.100.0/24') }}"
+    verify_proxy_expected_docker_socket: >-
+      {{ verify_proxy_example_env.get('DOCKER_SOCKET', '/var/run/docker.sock') }}
+    verify_proxy_expected_socket_proxy_host: >-
+      {{ verify_proxy_example_env.get('SOCKET_PROXY_HOST', '') }}
+    verify_proxy_fixed_env_keys:
+      - TZ
+      - APPDATA
+      - PUID
+      - PGID
+      - APPDATA_GID
+      - DOMAIN
+      - HOME_DOMAIN
+      - HOME_SUBNETS
+      - WG_UI_HOST
+      - AUTHELIA_HOST
+      - ACME_EMAIL
+      - TRAEFIK_DASHBOARD
+      - WG_PORT
+      - WG_SUBNET_V4
+      - WG_SUBNET_V6
+      - WG_ADDRESS_V4
+      - WG_ADDRESS_V6
+      - AUTH_LOG
+      - HOST_MODULES_DIR
+      - DOCKER_SOCKET
+      - DOCKER_GID
+      - SOCKET_PROXY_HOST
+    verify_proxy_optional_env_keys: []
+    verify_proxy_required_env_keys: >-
+      {{ verify_proxy_fixed_env_keys | reject('in', verify_proxy_optional_env_keys) | list }}
+    verify_proxy_absent_env_keys:
+      - WG_HOST
+      - WG_ALLOWED_IPS
+      - WG_DEFAULT_DNS
+      - DUCKDNS_TOKEN
+    verify_proxy_allowed_extra_env_keys:
+      - F2B_PUID
+      - FAIL2BAN_PUID
+      - F2B_UID
+      - FAIL2BAN_UID
+    verify_proxy_unexpected_env_keys: >-
+      {{ verify_proxy_env_map.keys() | reject('in', verify_proxy_fixed_env_keys)
+         | reject('in', verify_proxy_allowed_extra_env_keys) | list }}
+    verify_proxy_secret_named_env_keys: >-
+      {{ verify_proxy_env_map.keys()
+         | select('search', '(?i)(password|passwd|hash|secret|token)') | list }}
+  tasks:
+    - name: Load the example inventory's host values
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../inventories/example/host_vars/homeserver.yml"
+      no_log: true
+
+    - name: Check the deployed proxy .env and secret files
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/proxy_env.yml"
+
+    - name: Check the proxy and all stacks' raw Compose files
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/proxy_raw_compose.yml"
+
+    - name: Check the example HOME_SUBNETS contents and reserved subnets
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/proxy_home_subnets.yml"
+
+    - name: The example HOME_SUBNETS overlaps no Docker or stack bridge subnet
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/check_home_subnets.yml"
+      vars:
+        check_home_subnets_value: "{{ verify_proxy_home_subnets }}"
+        check_home_subnets_reserved: "{{ verify_proxy_home_subnet_reserved }}"
+
+    # The negative case: add 172.17.0.0/16, inside Docker's 172.16.0.0/12 default address pool and the
+    # default bridge, run the same check and assert it fails naming the offending CIDR and the reserved range.
+    - name: Check the HOME_SUBNETS overlap check rejects a Docker default-pool sub-range
+      block:
+        - name: Run the HOME_SUBNETS check with 172.17.0.0/16 added
+          ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/check_home_subnets.yml"
+          vars:
+            check_home_subnets_value: "{{ verify_proxy_home_subnets }},172.17.0.0/16"
+            check_home_subnets_reserved: "{{ verify_proxy_home_subnet_reserved }}"
+
+        - name: Record that the HOME_SUBNETS check accepted the overlapping value
+          ansible.builtin.set_fact:
+            verify_home_subnets_negative_rejected: false
+            verify_home_subnets_negative_error: ''
+      rescue:
+        - name: Record that the HOME_SUBNETS check rejected the overlapping value
+          ansible.builtin.set_fact:
+            verify_home_subnets_negative_rejected: true
+            verify_home_subnets_negative_error: "{{ ansible_failed_result.msg | default('') }}"
+
+    - name: The HOME_SUBNETS check fails on a sub-range overlapping Docker's default address pool
+      ansible.builtin.assert:
+        that:
+          - verify_home_subnets_negative_rejected | default(false) | bool
+          - "'172.17.0.0/16' in (verify_home_subnets_negative_error | default(''))"
+          - (verify_home_subnets_negative_error | default('')) is search('172.16.0.0/12|overlap')
+          - "'was not found' not in (verify_home_subnets_negative_error | default(''))"
+        fail_msg: >-
+          the HOME_SUBNETS overlap check must fail when HOME_SUBNETS contains 172.17.0.0/16 (inside Docker's
+          172.16.0.0/12 default address pool and the default bridge's /16); the check rejected
+          {{ verify_home_subnets_negative_rejected | default(false) }} with
+          {{ verify_home_subnets_negative_error | default('<no error>') }}
+
+    - name: Check the Authelia policy and fail2ban files
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/proxy_files.yml"
+
+    - name: Check the proxy stack's docker compose config output
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/proxy_config.yml"
 
 # Verifies the symlink instance: the role failed before changing anything, so the symlink still points at the
 # unchanged target, /var/cache/home-server is unchanged, and neither the stack folder nor the appdata root was

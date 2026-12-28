@@ -121,7 +121,47 @@ backup_restore_ownership_exceptions:
 # compose_stacks_secret_files, whose secrets and real data are encrypted. The role's ids come from the users
 # values above (playbooks/services.yml). compose_stacks_deploy is off here only because the site scenario's
 # container runs no Docker daemon (ADR 0013), as packages_uplink_interface above is set for its container: the
-# host keeps the role's default, on. No stack exists yet, so none is enabled.
+# host keeps the role's default, on. The site scenario enables no stack; the compose_stacks scenario deploys the
+# proxy stack with the values below.
 compose_stacks_media_net_subnet: 198.51.100.0/24
 compose_stacks_enabled: []
 compose_stacks_deploy: false
+
+# The proxy stack's .env (PRD #11). The role adds PUID, PGID, APPDATA and DOCKER_GID (the host's docker group)
+# itself. Encrypted, as real data: DOMAIN (the DuckDNS domain), WG_UI_HOST and AUTHELIA_HOST (names under it),
+# ACME_EMAIL, and HOME_SUBNETS, WG_SUBNET_V4, WG_SUBNET_V6, WG_ADDRESS_V4 and WG_ADDRESS_V6 (the home network's
+# and the WireGuard addresses). The example's are documentation ranges: the home network 192.0.2.0/24 and the
+# WireGuard subnets 203.0.113.0/24 and 2001:db8::/64, never media-net's 198.51.100.0/24. Not encrypted: TZ (from
+# packages_timezone), APPDATA_GID (the appdata group, A17), HOME_DOMAIN (the suffix of the home-only names),
+# TRAEFIK_DASHBOARD (true in the home inventory until a week after the cut-over, A3), WG_PORT and the
+# allowlist's paths and SOCKET_PROXY_HOST, which keep these values on the host.
+compose_stacks_env:
+  proxy:
+    TZ: "{{ packages_timezone }}"
+    APPDATA_GID: "{{ users_appdata_gid }}"
+    DOMAIN: example.duckdns.org
+    HOME_DOMAIN: home.arpa
+    HOME_SUBNETS: 192.0.2.0/24,203.0.113.0/24,2001:db8::/64
+    WG_UI_HOST: wg-easy.example.duckdns.org
+    AUTHELIA_HOST: auth.example.duckdns.org
+    ACME_EMAIL: admin@example.com
+    TRAEFIK_DASHBOARD: "false"
+    WG_PORT: 51820
+    WG_SUBNET_V4: 203.0.113.0/24
+    WG_SUBNET_V6: 2001:db8::/64
+    WG_ADDRESS_V4: 203.0.113.42
+    WG_ADDRESS_V6: 2001:db8::2a
+    AUTH_LOG: /var/log/auth.log
+    HOST_MODULES_DIR: /lib/modules
+    DOCKER_SOCKET: /var/run/docker.sock
+    SOCKET_PROXY_HOST: tcp://socket-proxy:2375
+
+# The proxy stack's secret files. Encrypted: the content, DuckDNS's token for the DNS challenge (a secret), which
+# Traefik, running as root, reads from /run/secrets/duckdns_token (DUCKDNS_TOKEN_FILE).
+compose_stacks_secret_files:
+  proxy:
+    - name: duckdns_token
+      content: changeme
+      owner: root
+      group: root
+      mode: "0600"

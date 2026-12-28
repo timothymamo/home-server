@@ -1,0 +1,92 @@
+---
+# The HOME_SUBNETS check (PRD #11 acceptance criterion on HOME_SUBNETS): every CIDR in HOME_SUBNETS must be a
+# valid CIDR and must not overlap (contain, or be contained in) Docker's default address pool
+# (172.16.0.0/12 and the default bridge's 172.17.0.0/16), the shared networks' subnets (media-net's pinned
+# 198.51.100.0/24 among them) or a stack's internal network. The caller passes the reserved ranges, already
+# excluding the wg network, whose subnets are the WireGuard ones in HOME_SUBNETS by design.
+#
+# Inputs:
+#   check_home_subnets_value:    the HOME_SUBNETS value (a comma/space-separated string or a list of CIDRs)
+#   check_home_subnets_reserved: list of CIDR strings the entries must not overlap
+# The check is reusable without the inventory so the verify play can run it with a bad value (172.17.0.0/16)
+# and assert that it fails.
+- name: Parse the HOME_SUBNETS entries
+  ansible.builtin.set_fact:
+    check_home_subnets_entries: >-
+      {%- if check_home_subnets_value is sequence and check_home_subnets_value is not string -%}
+      {{ check_home_subnets_value | map('string') | map('trim') | reject('equalto', '') | list }}{%- else -%}
+      {{ (check_home_subnets_value | default('') | string).split(',')
+         | map('trim') | reject('equalto', '') | list }}{%- endif -%}
+
+- name: Find the HOME_SUBNETS entries that are not valid IPv4 or IPv6 CIDRs
+  ansible.builtin.set_fact:
+    check_home_subnets_invalid: >-
+      {%- set bad = [] -%}
+      {%- set ipv4 = '^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}'
+                   ~ '(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/(3[0-2]|[12]?[0-9])$' -%}
+      {%- for entry in check_home_subnets_entries -%}
+      {%- if entry is not match(ipv4)
+            and entry is not match('^[0-9A-Fa-f:]+/(12[0-8]|1[01][0-9]|[1-9]?[0-9])$') -%}
+      {%- set _ = bad.append(entry) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: Every HOME_SUBNETS entry is a valid IPv4 or IPv6 CIDR
+  ansible.builtin.assert:
+    that:
+      - check_home_subnets_entries | length > 0
+      - check_home_subnets_invalid | length == 0
+    fail_msg: >-
+      HOME_SUBNETS must be a list of valid IPv4 or IPv6 CIDRs (docs/design/security-model.md#exposure);
+      invalid entries: {{ check_home_subnets_invalid | default([]) }} in {{ check_home_subnets_value }}
+
+# Overlap of two IPv4 networks: their addresses lie in the same block at the shorter of their two prefixes
+# (one contains the other, or they meet). IPv6 entries are compared against IPv6 reserved ranges by prefix
+# only when a reserved IPv6 range is passed; in the example inventory the reserved ranges are IPv4 and the
+# only IPv6 entry is 2001:db8::/64.
+- name: Find the HOME_SUBNETS entries that overlap a reserved network
+  ansible.builtin.set_fact:
+    check_home_subnets_overlaps: >-
+      {%- set overlaps = [] -%}
+      {%- set ipv4 = '^[0-9]{1,3}(\\.[0-9]{1,3}){3}/[0-9]{1,2}$' -%}
+      {%- for entry in check_home_subnets_entries -%}
+      {%- if entry is match(ipv4) -%}
+      {%- set e_parts = entry.split('/') -%}
+      {%- set e_octets = e_parts[0].split('.') | map('int') | list -%}
+      {%- set e_ip = ((e_octets[0] * 256 + e_octets[1]) * 256 + e_octets[2]) * 256 + e_octets[3] -%}
+      {%- set e_prefix = e_parts[1] | int -%}
+      {%- for reserved in (check_home_subnets_reserved | default([])) -%}
+      {%- if reserved is match(ipv4) -%}
+      {%- set r_parts = reserved.split('/') -%}
+      {%- set r_octets = r_parts[0].split('.') | map('int') | list -%}
+      {%- set r_ip = ((r_octets[0] * 256 + r_octets[1]) * 256 + r_octets[2]) * 256 + r_octets[3] -%}
+      {%- set r_prefix = r_parts[1] | int -%}
+      {%- set min_prefix = [e_prefix, r_prefix] | min -%}
+      {%- set block = 2 ** (32 - min_prefix) -%}
+      {%- if (e_ip // block) == (r_ip // block) -%}
+      {%- set _ = overlaps.append({'subnet': entry, 'reserved': reserved}) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- else -%}
+      {%- for reserved in (check_home_subnets_reserved | default([])) -%}
+      {%- if reserved == entry -%}
+      {%- set _ = overlaps.append({'subnet': entry, 'reserved': reserved}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ overlaps }}
+
+- name: No HOME_SUBNETS entry overlaps Docker's address pool, a shared network or a stack internal network
+  ansible.builtin.assert:
+    that:
+      - check_home_subnets_overlaps | length == 0
+    fail_msg: >-
+      HOME_SUBNETS must not overlap Docker's default address pool (172.16.0.0/12 and the default bridge's
+      172.17.0.0/16), a shared network's subnet (media-net's 198.51.100.0/24 among them) or a stack's
+      internal network (the wg network is skipped by the caller); overlapping entries:
+      {{ check_home_subnets_overlaps | map(attribute='subnet') | unique | list }} against
+      {{ check_home_subnets_overlaps | map(attribute='reserved') | unique | list }}
+      (HOME_SUBNETS={{ check_home_subnets_value }})

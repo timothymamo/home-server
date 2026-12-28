@@ -61,6 +61,12 @@
               content = base64.b64encode(handle.read()).decode("ascii")
       json.dump({"state": " ".join(str(field) for field in fields), "target": content}, sys.stdout)
     pull_age_key_target: /var/tmp/pull-age-key-target
+    pull_requirements_changed: |
+      ---
+      collections:
+        - name: https://github.com/ansible-collections/community.sops.git
+          type: git
+          version: "2222222222222222222222222222222222222222"
     pull_age_key_kind_cases:
       - name: symlink
         kind: symlink
@@ -809,3 +815,8 @@
             'HOME_SERVER_REF=' in (pull_empty_ref_error | default(''))
         fail_msg: >-
           the pull role must refuse HOME_SERVER_REF= in its kept-pull.env check, naming the empty value
+
+    # --- Changed requirements.yml: the role installs the collections again and updates the stamp. The fixture
+    # ends in this changed state, so the scenario's second converge finds the stamp matching and changes nothing. ---
+    - name: The pull role installs the collections again after requirements.yml changes
+      ansible.builtin.include_tasks: tasks/collections_change_case.yml

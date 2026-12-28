@@ -3,8 +3,9 @@
 # (PRD #14): config passes; exactly homeassistant and esphome are on the host network with no depends_on and
 # homeassistant keeps container_name; every image is pinned by tag and digest; both services stay privileged,
 # homeassistant's cap_add is exactly NET_ADMIN and NET_RAW and esphome has none; the resolved mounts are
-# ${APPDATA}/homeassistant and ${APPDATA}/esphome/config plus the read-only ${HOST_DBUS_DIR} on homeassistant;
-# homeassistant's only device resolves to ${HA_SERIAL_DEVICE}; and every resolved Traefik router is on web only
+# ${APPDATA}/homeassistant and ${APPDATA}/esphome/config both on /config plus the read-only ${HOST_DBUS_DIR} on
+# /run/dbus on homeassistant; homeassistant's only device resolves to ${HA_SERIAL_DEVICE} on /dev/ttyACM0; and
+# every resolved Traefik router is on web only
 # under HOME_DOMAIN with home-only and no Authelia, its service URL pointing at host.docker.internal.
 - name: Run docker compose config in the deployed home_automation stack folder
   ansible.builtin.command:
@@ -192,6 +193,19 @@
       {%- set _ = out.update({name: sources | sort}) -%}
       {%- endfor -%}
       {{ out }}
+    verify_home_automation_config_appdata_targets: >-
+      {%- set out = {} -%}
+      {%- set appdata = verify_home_automation_env_map.APPDATA | default('/srv/appdata') -%}
+      {%- for name, svc in verify_home_automation_config_services.items() -%}
+      {%- set targets = [] -%}
+      {%- for vol in svc.volumes -%}
+      {%- if vol.source.startswith(appdata ~ '/') -%}
+      {%- set _ = targets.append(vol.target) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set _ = out.update({name: targets | sort}) -%}
+      {%- endfor -%}
+      {{ out }}
     verify_home_automation_config_dbus_mounts: >-
       {%- set found = [] -%}
       {%- set dbus = verify_home_automation_env_map.HOST_DBUS_DIR | default('/run/dbus') -%}
@@ -219,12 +233,20 @@
       {%- set _ = bad.append(name ~ ' ' ~ source
             ~ ' is not the appdata row of the layout for that service') -%}
       {%- endif -%}
+      {%- if vol.target != '/config' -%}
+      {%- set _ = bad.append(name ~ ' mounts ' ~ source ~ ' on ' ~ vol.target
+            ~ ', not the container-side /config') -%}
+      {%- endif -%}
       {%- elif source == dbus -%}
       {%- if name != 'homeassistant' -%}
       {%- set _ = bad.append(name ~ ' mounts ' ~ dbus ~ ', which belongs to homeassistant alone') -%}
       {%- endif -%}
       {%- if not vol.read_only -%}
       {%- set _ = bad.append(name ~ ' mounts ' ~ dbus ~ ' without read_only') -%}
+      {%- endif -%}
+      {%- if vol.target != '/run/dbus' -%}
+      {%- set _ = bad.append(name ~ ' mounts ' ~ dbus ~ ' on ' ~ vol.target
+            ~ ', not /run/dbus') -%}
       {%- endif -%}
       {%- else -%}
       {%- set _ = bad.append(name ~ ' volume source ' ~ source
@@ -247,8 +269,10 @@
       {%- set _ = bad.append('homeassistant device source is ' ~ dev.source
             ~ ', not HA_SERIAL_DEVICE ' ~ expected) -%}
       {%- endif -%}
-      {%- if dev.target | length == 0 -%}
-      {%- set _ = bad.append('homeassistant device has no target') -%}
+      {%- if dev.target != '/dev/ttyACM0' -%}
+      {%- set _ = bad.append('homeassistant device target is '
+            ~ (dev.target | default('<empty>', true))
+            ~ ', not /dev/ttyACM0 where the restored Zigbee configuration expects the stick') -%}
       {%- endif -%}
       {%- endif -%}
       {%- elif svc.devices | length != 0 -%}
@@ -264,18 +288,23 @@
         == [(verify_home_automation_env_map.APPDATA | default('/srv/appdata')) ~ '/homeassistant']
       - verify_home_automation_config_appdata_sources.esphome
         == [(verify_home_automation_env_map.APPDATA | default('/srv/appdata')) ~ '/esphome/config']
+      - verify_home_automation_config_appdata_targets.homeassistant == ['/config']
+      - verify_home_automation_config_appdata_targets.esphome == ['/config']
       - verify_home_automation_config_dbus_mounts | length == 1
       - verify_home_automation_config_dbus_mounts[0].service == 'homeassistant'
       - verify_home_automation_config_dbus_mounts[0].read_only | bool
+      - verify_home_automation_config_dbus_mounts[0].target == '/run/dbus'
       - verify_home_automation_config_volume_violations | length == 0
       - verify_home_automation_config_device_violations | length == 0
     fail_msg: >-
-      the home_automation compose config must resolve ${APPDATA}/homeassistant on homeassistant,
-      ${APPDATA}/esphome/config on esphome and the read-only ${HOST_DBUS_DIR} (resolved to
-      {{ verify_home_automation_env_map.HOST_DBUS_DIR | default('/run/dbus') }}) on homeassistant alone, and
-      homeassistant's only device must resolve to HA_SERIAL_DEVICE
-      ({{ verify_home_automation_env_map.HA_SERIAL_DEVICE | default('<missing>') }}) with esphome having none;
-      appdata sources {{ verify_home_automation_config_appdata_sources }}, D-Bus mounts
+      the home_automation compose config must resolve ${APPDATA}/homeassistant on homeassistant and
+      ${APPDATA}/esphome/config on esphome, both on the container-side target /config, and the read-only
+      ${HOST_DBUS_DIR} (resolved to
+      {{ verify_home_automation_env_map.HOST_DBUS_DIR | default('/run/dbus') }}) on /run/dbus on homeassistant
+      alone, and homeassistant's only device must resolve to HA_SERIAL_DEVICE
+      ({{ verify_home_automation_env_map.HA_SERIAL_DEVICE | default('<missing>') }}) on /dev/ttyACM0 with
+      esphome having none; appdata sources {{ verify_home_automation_config_appdata_sources }}, appdata targets
+      {{ verify_home_automation_config_appdata_targets }}, D-Bus mounts
       {{ verify_home_automation_config_dbus_mounts }}, volume problems
       {{ verify_home_automation_config_volume_violations }}, device problems
       {{ verify_home_automation_config_device_violations }}

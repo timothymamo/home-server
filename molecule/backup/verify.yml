@@ -309,7 +309,7 @@
     - name: The backup script refuses to run while a restore is pending and says so in its log
       ansible.builtin.include_tasks: tasks/backup_restore_marker_case.yml
 
-    - name: The backup script stops and starts the quiesced services around rsync, also when rsync fails
+    - name: The backup script stops and restarts the quiesced services around rsync, also when rsync fails
       ansible.builtin.include_tasks: tasks/backup_quiesce_case.yml
 
     - name: The backup script refuses BACKUP_SOURCE=/ and writes nothing under the destination

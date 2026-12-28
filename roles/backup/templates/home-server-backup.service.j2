@@ -16,7 +16,7 @@ Type=oneshot
 ExecStart=/usr/local/sbin/home-server-backup
 TimeoutStartSec={{ backup_run_timeout }}
 # A stop (the run timeout, or systemctl stop) sends SIGTERM to every process of the unit (the default
-# KillMode=control-group): rsync ends, and the script's trap then starts each stopped service again, up to 17 of
+# KillMode=control-group): rsync ends, and the script's trap then restarts each stopped service, up to 17 of
 # them, longer than systemd's default 90 s. Only after this does systemd kill what is left. Never
 # KillMode=mixed: the script alone would get the SIGTERM, wait for rsync before its trap ran, and a SIGKILL could
 # land before the services were started again.

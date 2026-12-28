@@ -52,13 +52,16 @@ Once, on the machine you encrypt on:
   ```bash
   mkdir -p ~/.config/sops/age
   (umask 077 && age-keygen -pq=false -o ~/.config/sops/age/keys.txt)   # prints your public key, age1...
+  # The check: an X25519 public key, age1 and 58 Bech32 characters (62 in all, so never age1pq1...)
+  age-keygen -y ~/.config/sops/age/keys.txt | grep -Eqx 'age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}' && echo ok || echo 'not an X25519 key'
   ```
 
   `-pq=false` because age 1.4 and later make a post-quantum key by default (`age1pq1...`, about 1,960
   characters), which the values check (`.github/scripts/sops-encrypted-values.sh`) refuses: it accepts only
   X25519 recipients, `age1` and 58 more characters ([decision D1](../design/decisions.md#decisions-for-the-maintainer),
   [#8](../../prds/8-secrets-backend.md)). age 1.2 and 1.3 make X25519 keys, and age 1.2 has no `-pq` option:
-  there, drop the flag. Check the public key it printed: 62 characters, starting `age1`, never `age1pq1`.
+  there, drop the flag. Check the public key, as the second command does: 62 characters, starting `age1`, never
+  `age1pq1`.
 
   `sops` reads it from there on Linux, from `~/Library/Application Support/sops/age/keys.txt` on macOS, or
   from the path in `SOPS_AGE_KEY_FILE`.

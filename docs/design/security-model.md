@@ -114,7 +114,11 @@ Rules that follow:
   `.env` variable `HOME_SUBNETS`: the home network and the WireGuard subnets (`WG_SUBNET_V4`,
   `WG_SUBNET_V6`), never one of Docker's bridge subnets, which would let every container through. Traefik's
   static configuration sets it on the entrypoint (`entryPoints.web.http.middlewares=home-only@docker`), so
-  every HTTP router gets it by default and none can forget it. `make test` checks that every router names
+  every HTTP router gets it by default and none can forget it, and makes the HTTP entrypoint the default one
+  (`entryPoints.web.asDefault=true`), so a router without an entrypoints label is never on HTTPS. The
+  deployer (`compose_stacks`) refuses a `HOME_SUBNETS` entry that is not a CIDR, is a `/0`, or overlaps
+  Docker's address pool (`172.16.0.0/12`) or a shared network's subnet, before it changes anything (#78).
+  `make test` checks that every router names
   exactly one entrypoint; the static configuration lives in `${APPDATA}/traefik`, out of the stack's files, so
   the entrypoint middleware is set and verified on the maintainer's apply of #11, as is which source address
   Traefik sees for a VPN client.
@@ -140,6 +144,20 @@ Rules that follow:
   Assistant reaches InfluxDB there. The loopback binding holds only on Docker Engine 28.0 or later: before
   28.0, a machine on the same LAN segment could reach a port published on `127.0.0.1` by sending packets for
   it to the host's MAC address. So D6 pins Engine 28.0 or later, and #10 checks it.
+- **fail2ban-ui has no login of its own.** Its pinned release (v1.6.2; `docs/configuration.md`, "OIDC
+  authentication", and `docs/security.md`, "Authentication model", in its repository) offers only OIDC, with an
+  external provider (`OIDC_ENABLED`, `OIDC_PROVIDER` and the provider's issuer, client and redirect URL), and
+  no local username or password. The proxy stack configures no provider, so the UI answers anyone who reaches
+  it: through Traefik, a home-only name on the HTTP entrypoint; and on its loopback port (`127.0.0.1:8095`, for
+  fail2ban's callback), every process on the host and every service on the host network (fail2ban, Home
+  Assistant, ESPHome, Plex). A request there is worth root on the host (below). The path: OIDC, once the
+  home network has an identity provider (Authelia's OpenID Connect provider is the candidate), recorded here
+  and in #11 when it is turned on. Until then the maintainer checks on each apply of the proxy stack that the
+  port is bound to `127.0.0.1` alone (`ss -ltnp`) and that no other host-network service is added without a
+  review of this risk; the apply check stays the maintainer's (#78).
+- **wg-easy's UI is reached only by Traefik.** wg-easy and Traefik share a network of their own, `wg-net`,
+  which no other container joins: wg-easy is not on `proxy-net`, whose other containers would otherwise reach
+  its UI without Authelia (#78).
 
 ### The router's port forwards
 
@@ -199,7 +217,7 @@ maintainer accepts that risk, for these reasons:
   on the host network with `NET_ADMIN` and `NET_RAW` and whose configuration names the commands its actions
   run. So a cleartext Home Assistant or fail2ban-ui session read on the home network is a path to the host
   itself, its secrets included, not only to that service. The maintainer accepts this risk as stated here.
-- **What keeps it small.** The services keep their own logins; no admin UI publishes a port beyond loopback;
+- **What keeps it small.** The services keep their own logins (fail2ban-ui has none: above); no admin UI publishes a port beyond loopback;
   the HTTP routers accept only the home and VPN subnets; Authelia is never put on an HTTP route, so no doc
   claims a protection HTTP cannot give.
 - **What would change it.** A device on the home network that is not trusted (a guest network bridged into

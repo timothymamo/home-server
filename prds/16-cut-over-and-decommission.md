@@ -95,6 +95,10 @@ each path; the two must stay equal.
   after the restore and before the full run, into `/srv/appdata/influxdb2-config` (#12), then sets its owner
   as the restore does (`PUID`, the appdata group, folders `2750`), and checks the folder is not empty; if the
   volume is empty, the guide records it and creates the folder empty.
+- [ ] Then, after the restore and before the full run (the proxy stack's first `up`), the guide checks that
+  wg-easy's database is restored under `/srv/appdata/wireguard` (`${APPDATA}/wireguard`; the folder holds the
+  restored files and is not empty): wg-easy with an empty folder opens its setup wizard to whoever reaches its
+  UI first, so the guide stops there and restores it before any stack starts (#78).
 - [ ] Then the guide restores from a copy of the snapshot that holds only the
   [restore mapping](#restore-mapping)'s paths; the [unmapped folders](../docs/design/ownership.md#unmapped-folders)
   stay in the snapshot on the NAS.

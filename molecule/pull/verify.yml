@@ -378,19 +378,19 @@
           {{ verify_requirements_stat.stat.checksum | default('<missing>') }}, stamp
           {{ verify_requirements_stamp | trim | default('<missing>') }}
 
-    - name: The fake ansible-galaxy was called once per requirements change with the exact arguments
+    - name: The fake ansible-galaxy was called once per requirements change with --force and the exact arguments
       ansible.builtin.assert:
         that:
           - verify_galaxy_log_lines | length == 2
           - >-
             (verify_galaxy_log_lines | first | default('')) ==
-            'args=collection|install|-r|/var/tmp/pull-requirements.yml|-p|/opt/home-server/collections'
+            'args=collection|install|--force|-r|/var/tmp/pull-requirements.yml|-p|/opt/home-server/collections'
             ~ ' LC_ALL=C.UTF-8'
           - >-
             (verify_galaxy_log_lines | last | default(''))
             == (verify_galaxy_log_lines | first | default(''))
         fail_msg: >-
-          the pull role must run pull_ansible_galaxy with exactly collection install -r
+          the pull role must run pull_ansible_galaxy with exactly collection install --force -r
           <pull_requirements_file> -p <pull_collections_dir> under LC_ALL=C.UTF-8 when the requirements file's
           sha256 differs from the stamp (once initially and once after the fixture changed, never on the
           idempotence run); calls logged: {{ verify_galaxy_log_lines }}

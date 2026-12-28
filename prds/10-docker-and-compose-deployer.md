@@ -82,7 +82,9 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
 - New real values for the secrets backend: `compose_stacks_media_net_subnet`, `media-net`'s pinned subnet
   (`198.51.100.0/24` in `inventories/example/`), and `compose_stacks_proxy_net_subnet`, `proxy-net`'s pinned
   subnet (`198.18.0.0/24`; #81, so Traefik's fixed address lies inside it), both required with
-  `compose_stacks_deploy` on. The stack PRDs
+  `compose_stacks_deploy` on; and `compose_stacks_proxy_net_ip_range` (#91), the part of `proxy-net`'s subnet
+  Docker hands out to the containers without a fixed address, leaving `TRAEFIK_PROXY_NET_ADDRESS` out
+  (`198.18.0.0/25` in `inventories/example/`), encrypted beside the subnets and required with them. The stack PRDs
   (#11 to #14) add each stack's `compose_stacks_env` and `compose_stacks_secret_files`. The `docker` role adds
   none.
 - `community.docker` is installed by `bootstrap.sh` with the other collections of `requirements.yml`. The

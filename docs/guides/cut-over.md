@@ -62,9 +62,12 @@ Check too, in your clone:
 
 - `TRAEFIK_DASHBOARD` is `"true"` in `compose_stacks_env.proxy` (on during the migration, A3; step 20 turns it
   off).
-- Every stack's values are in the encrypted file: each key `inventories/example/` sets for a stack under
-  `compose_stacks_env` and `compose_stacks_secret_files` has its real value (the `compose_stacks` role refuses a
-  missing one, before it changes anything).
+- Every stack's values are in the encrypted file: compare your inventory's keys with `inventories/example/`'s,
+  key by key, for each stack under `compose_stacks_env` and `compose_stacks_secret_files`. The `compose_stacks`
+  role renders the keys it is given and checks their values, but a key missing from the inventory is simply
+  absent from the stack's `.env`: Compose then reads it as empty. Only `TELEGRAF_UID`, `TELEGRAF_GID`,
+  `ESPHOME_USERNAME` and `TRANSMISSION_USERNAME` are in Compose's required `${NAME:?}` form, and even they fail
+  only the stack's deploy, after the role has written its files.
 - The pinned subnets and fixed addresses lie where the `compose_stacks` role requires (it refuses anything
   else before it changes anything, naming the variable, never the value):
   - `compose_stacks_media_net_subnet`, `compose_stacks_proxy_net_subnet` and the proxy stack's
@@ -331,8 +334,9 @@ execute bit. Compare with the list of executable files step 3 recorded: a file a
 in a service's config) gets it back with `sudo chmod u+x /srv/appdata/<path>`.
 
 **InfluxDB's configuration** (#12): copy step 4's folder into `influxdb2-config`, set its owner as the restore
-does (the service account, the appdata group, folders `2750`, no group or other write), and check it is not
-empty:
+does (the service account, the appdata group, folders `2750`, files `u=rw,g=r,o=` as the
+[restore's exceptions](../design/ownership.md#restore) set them, so `0640`, with no execute, setuid or setgid
+bit), and check it is not empty:
 
 ```
 sudo ls -A /mnt/nas/backup/<host folder>/influxdb2-config-volume
@@ -340,10 +344,14 @@ sudo mkdir -p /srv/appdata/influxdb2-config
 sudo rsync -a --no-devices --no-specials /mnt/nas/backup/<host folder>/influxdb2-config-volume/ /srv/appdata/influxdb2-config/
 sudo find -P /srv/appdata/influxdb2-config -exec chown -h 2000:2001 {} +
 sudo find -P /srv/appdata/influxdb2-config -type d -exec chmod 2750 {} +
-sudo find -P /srv/appdata/influxdb2-config -type f -exec chmod go-w,ug-s {} +
+sudo find -P /srv/appdata/influxdb2-config -type f -exec chmod u=rw,g=r,o= {} +
 sudo find /srv/appdata/influxdb2-config -mindepth 1 | head -n 3    # not empty: prints a path
 sudo stat -c '%u:%g %A' /srv/appdata/influxdb2-config               # 2000:2001 drwxr-s---
+sudo find /srv/appdata/influxdb2-config -type f -exec stat -c '%u:%g %A %n' {} +   # 2000:2001 -rw-r----- each
+sudo find /srv/appdata/influxdb2-config -type f ! -perm 0640        # prints nothing
 ```
+
+`influx-configs` among those files holds InfluxDB's operator (all-access) token: step 21 rotates it.
 
 If step 4 recorded the volume as empty, the folder stays empty (`mkdir -p`, the owner and mode only): write
 that down.
@@ -424,14 +432,22 @@ check the next backup's log, and set it back to `1000`.
 Docker is not installed yet, so no shared network exists and the full run creates `proxy-net` and `media-net`
 on their pinned subnets (`compose_stacks_proxy_net_subnet`, `compose_stacks_media_net_subnet`), `proxy-net`
 with its IP range (`compose_stacks_proxy_net_ip_range`). Only where Docker ran before (a full run started
-earlier, then rolled back, or a later version of this guide) can a `proxy-net` exist without its pinned subnet
-or IP range (one created before #91 has no range); the `compose_stacks` role then stops the run, naming the
-network. Docker cannot change a network in place: take down the stacks that use it and remove it, so the next
-run creates it as the role pins it:
+earlier, then rolled back, or a later version of this guide) can a `proxy-net` or `media-net` exist without
+its pinned subnet, or a `proxy-net` without its IP range (one created before #91 has no range); the
+`compose_stacks` role then stops the run, naming the network. Docker cannot change a network in place: take
+down the stacks that use the network the role names and remove it, so the next run creates it as the role pins
+it. The stacks on each network (their compose files' `networks:`):
+
+| Network | Its values | Stacks on it |
+|---|---|---|
+| `proxy-net` | `compose_stacks_proxy_net_subnet`, `compose_stacks_proxy_net_ip_range` | `proxy`, `monitoring` |
+| `media-net` | `compose_stacks_media_net_subnet` | `proxy` (Traefik), `media` |
+
+For `proxy-net` (for `media-net`, the same with its name and its stacks, `proxy` and `media`):
 
 ```
 sudo docker network inspect proxy-net --format '{{range .IPAM.Config}}{{.Subnet}} {{.IPRange}} {{end}}'
-# only if it exists and does not show compose_stacks_proxy_net_subnet's and compose_stacks_proxy_net_ip_range's values:
+# only if it exists and does not show its values from the table:
 cd /opt/home-server/stacks/proxy && sudo docker compose down
 cd /opt/home-server/stacks/monitoring && sudo docker compose down
 sudo docker network inspect proxy-net --format '{{range .Containers}}{{.Name}} {{end}}'   # nothing left
@@ -529,7 +545,7 @@ at home and over the VPN only, on plain HTTP; run each check from both.
 
 | Old service | Stack | The check |
 |---|---|---|
-| `web` (Traefik) | proxy | `https://<WG_UI_HOST>` shows a valid certificate; `sudo docker inspect web --format '{{.HostConfig.CapDrop}} {{.HostConfig.CapAdd}}'` shows `[ALL] [NET_BIND_SERVICE]`; `sudo ls -l /srv/appdata/traefik/acme.json /srv/appdata/traefik-logs` shows both written today; a home-only name answers at home and over the VPN, and its access log shows a VPN client's own WireGuard address, not a Docker bridge address (#11) |
+| `web` (Traefik) | proxy | `https://<WG_UI_HOST>` shows a valid certificate; `sudo docker inspect web --format '{{.HostConfig.CapDrop}} {{.HostConfig.CapAdd}}'` shows `[ALL] [NET_BIND_SERVICE]`; after a request to it, `sudo ls -l /srv/appdata/traefik-logs/access.log` shows the log written today (the folder's own time does not move); `sudo stat -c '%U %a' /srv/appdata/traefik/acme.json` shows `root 600` (Traefik rewrites it only on an issuance or a renewal, so its time may be old) and `sudo docker logs web 2>&1 \| grep -i acme` shows no write error; a home-only name answers at home and over the VPN, and its access log shows a VPN client's own WireGuard address, not a Docker bridge address (#11) |
 | `authelia` | proxy | `https://<WG_UI_HOST>` asks for Authelia's login and the second factor; `sudo docker exec authelia authelia config validate` passes (it reads both files, `X_AUTHELIA_CONFIG`, with the `template` filter, `X_AUTHELIA_CONFIG_FILTERS`, as the service loads them; #11), and `/srv/appdata/authelia/configuration.yml` still holds no `access_control` or `regulation` (step 13) |
 | `fail2ban` | proxy | `sudo docker exec fail2ban fail2ban-client status` lists the three jails; `sudo docker exec fail2ban fail2ban-client set <jail> banip 192.0.2.1`, then `unbanip`, as #11's apply says, with a test address you control: banned, it gets no answer on 443 |
 | `fail2ban-ui` | proxy | Through an SSH tunnel (`ssh -L 8095:127.0.0.1:8095 <admin>@<host>`, then `http://127.0.0.1:8095`) it shows the jails; `fail2ban.<home domain>` finds no router |
@@ -555,8 +571,11 @@ at home and over the VPN only, on plain HTTP; run each check from both.
 
 **Every service writes to its appdata.** After a day, `sudo find /srv/appdata -mindepth 2 -type f -newer
 /root/cut-over-full-run | cut -d/ -f4 | sort -u` names each folder a service has written to since step 17
-(which touched that file); every row of the restore table but `traefik-logs` is among them once its
-service has done some work.
+(which touched that file); every row of the restore table is among them once its service has done some work,
+(`traefik-logs` through Traefik's `access.log`, even when the restore had no such folder), but for two that
+may be missing on a healthy host: `influxdb2-config` (InfluxDB's configuration, which it reads) and `traefik`
+(Traefik writes `acme.json` only when it issues or renews a certificate). Any other missing row is a question to check (has its service done anything yet? its
+`docker logs`?), not by itself a fault.
 
 **From outside the home network** (a phone on mobile data, the VPN off): only wg-easy answers: its WireGuard
 port, and its UI on `https://<WG_UI_HOST>` behind Authelia. Any home-only name sent to 443 finds no router;
@@ -587,6 +606,9 @@ each there:
 - The VPN provider's WireGuard key and token (`NORDVPN_TOKEN`, now `wireguard_private_key`).
 - InfluxDB's password and tokens (`INFLUXDB_USER_PASSWORD`, `TELEGRAF_INFLUXDB_TOKEN`, `HA_INFLUXDB_TOKEN`,
   Grafana's datasource token) and the unused `TELEGRAF_DB_PASSWORD`.
+- InfluxDB's operator (all-access) token, which `influx-configs` in `/srv/appdata/influxdb2-config` holds
+  (copied from the old volume in steps 4 and 11): create a new one with `influx auth create --operator`, delete
+  the old one (`influx auth delete --id <old token's id>`), and put the new one in `influx-configs`.
 - Transmission's (`TRANSMISSION_PASSWORD`), speedtest-tracker's (`SPEEDTEST_MAIL_PASSWORD`,
   `SPEEDTEST_APP_KEY`), Notifiarr's API key and UI password.
 - The NAS account the old `.smbcredentials` held, and the SSH key the old backup used to reach the NAS.
@@ -594,6 +616,16 @@ each there:
 
 `PIHOLE_PASSWORD` in the old repository's history was a dummy value: it is not on the list. Each new value
 reaches the host as [Add a secret](add-a-secret.md) says.
+
+**Step 4's InfluxDB copy.** `influxdb2-config-volume` on the backup share holds the old operator token in
+plain text. The [rollback after the wipe](#rollback-after-the-wipe) needs it, so keep it until you no longer
+mean to go back; once that window closes, remove it, as step 17 removes the restore source:
+
+```
+sudo rm -r /mnt/nas/backup/<host folder>/influxdb2-config-volume
+```
+
+Step 6's snapshot holds a copy too: once the operator token is rotated, the old one in it grants nothing.
 
 **The old repository.** Give `timothymamo/nuc-dietpi-install` a README that points here, then archive it on
 GitHub (Settings → Archive this repository).

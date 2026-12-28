@@ -139,8 +139,8 @@ compose_stacks_deploy: false
 # and the WireGuard addresses). The example's are documentation ranges: the home network 192.0.2.0/24 and the
 # WireGuard subnets 203.0.113.0/24 and 2001:db8::/64, never media-net's 198.51.100.0/24. Encrypted with them:
 # TRAEFIK_PROXY_NET_ADDRESS, Traefik's fixed address on proxy-net, inside compose_stacks_proxy_net_subnet (the
-# address Home Assistant's http.trusted_proxies lists; one near the top of the subnet, which Docker's sequential
-# allocation reaches last, so no other container takes it while Traefik is recreated). Not encrypted: TZ (a
+# address Home Assistant's http.trusted_proxies lists; outside compose_stacks_proxy_net_ip_range, so Docker never
+# hands it to another container, even while Traefik is recreated). Not encrypted: TZ (a
 # literal, as packages_timezone), APPDATA_GID (the appdata group, A17), HOME_DOMAIN (the suffix of the home-only names),
 # TRAEFIK_DASHBOARD (true in the home inventory until a week after the cut-over, A3), WG_PORT and the
 # allowlist's paths and SOCKET_PROXY_HOST, which keep these values on the host.

@@ -106,7 +106,8 @@
       // roles/docker/defaults/main.yml pins docker-ce, docker-compose-plugin and containerd.io by upstream
       // version, and the role installs Docker's apt repository's build of each (D6). The deb datasource reads
       // that repository's own index (dists/<suite>/<component>/binary-<arch>/Packages.gz), here trixie's stable
-      // amd64 packages (the suite follows the role's docker_apt_codename), and each pin's extractVersion takes
+      // amd64 packages (trixie, matching the role's docker_apt_codename; update the URL here if the role moves
+      // to another suite), and each pin's extractVersion takes
       // the upstream version out of the Debian one: a bump opens only once the repository serves it, never for
       // an upstream release it lags or skips (containerd.io most of all). One PR moves the three.
       description: 'Docker Engine, the Compose plugin and containerd: from Docker\'s apt repository, in one PR',

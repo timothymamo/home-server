@@ -94,7 +94,8 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
 - [x] Then the Traefik dashboard is off unless `TRAEFIK_DASHBOARD` is `true`: with `false`, `--api=false` turns
   off the whole API, so the dashboard router's labels stay but the router is inert (its service,
   `api@internal`, does not exist) and no dashboard router answers; `docker compose config` shows both
-  values. With `true`, its router is on the HTTP entrypoint only, on a name under `${HOME_DOMAIN}`, with `home-only` and without Authelia
+  values. With `true`, its router is on the HTTP entrypoint only,
+  on a name under `${HOME_DOMAIN}`, with `home-only` and without Authelia
   (A3: on during the migration, off a week after the cut-over, [#16](16-cut-over-and-decommission.md)). If
   the dashboard's `api.dashboard` lives in the static configuration in `${APPDATA}/traefik` rather than in
   the service's command, the first milestone records it, and turning the dashboard off also changes that

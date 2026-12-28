@@ -16,7 +16,9 @@
 #              writes credentials=, uid=, gid=, file_mode=, dir_mode=, forceuid, forcegid, nosuid, nodev and
 #              _netdev itself and refuses them here (and suid and dev, which would undo nosuid and nodev, and
 #              noperm, guest, posix, unix, cifsacl, modefromsid, idsfromsid and sec=none, which would undo the
-#              owner, modes and account; other sec= values, such as sec=krb5, stay allowed), and refuses every
+#              owner, modes and account; other sec= values, such as sec=krb5, stay allowed, and vers=1.0 and
+#              vers=1, which ask for the obsolete SMB1 and its Unix Extensions, bringing back the server's
+#              modes; vers=2.0, vers=3.0 and the others stay allowed), and refuses every
 #              option whose key starts with pass, cred or user in any case (username=,
 #              password2=): the unit files are world-readable. A refusal shows an option's key, never its value.
 # A share without uid, gid, file_mode or dir_mode is refused: a CIFS mount without them shows every file as

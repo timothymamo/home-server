@@ -12,7 +12,7 @@
 # deploy without the media-net subnet, duplicate network names, invalid or non-canonical subnet) and checks
 # that each fails before writing anything.
 #
-# The three instances are containers the project's own driver playbooks start and remove (molecule/driver/), through
+# The four instances are containers the project's own driver playbooks start and remove (molecule/driver/), through
 # nerdctl in the VM and docker in CI; molecule's driver is "default", which runs those playbooks and nothing
 # else. The Docker daemon cannot run in a container (ADR 0013), so the scenario sets compose_stacks_deploy:
 # false to skip the community.docker.docker_compose_v2 and shared-network tasks; the docker role is still

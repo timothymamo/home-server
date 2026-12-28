@@ -52,7 +52,8 @@
       used by no other share, uid and gid numbers, file_mode and dir_mode quoted four-digit octal strings
       ("0664"), and options a list of single CIFS options (letters, digits and . _ : = -), none of uid, gid,
       file_mode, dir_mode, forceuid, forcegid, nosuid, nodev, suid, dev or _netdev, which the role writes or
-      keeps itself, and none whose key starts with pass, cred or user, in any case (an account or a password in
+      keeps itself, none of noperm, guest or sec=none, which would undo its owner, modes or account, and none
+      whose key starts with pass, cred or user, in any case (an account or a password in
       a unit file would be world-readable); only an option's key is shown;
       {{ mounts_shares_invalid | default('', true) }} paths: {{ mounts_shares | map(attribute='path') | list }}
     quiet: true
@@ -64,9 +65,13 @@
     mounts_id_pattern: '^[0-9]+\Z'
     mounts_mode_pattern: '^[0-7]{4}\Z'
     mounts_option_pattern: '^[A-Za-z0-9_.:=-]+\Z'
-    # The options the role writes itself, and those that would undo nosuid and nodev.
+    # The options the role writes itself, those that would undo nosuid and nodev, and those that would undo the
+    # owner, modes and account the role sets: noperm (the client skips the permission check, so every local
+    # user reaches every file), guest (no account: the credentials file is not used).
     mounts_option_reserved:
-      [uid, gid, file_mode, dir_mode, forceuid, forcegid, nosuid, nodev, suid, dev, _netdev]
+      [uid, gid, file_mode, dir_mode, forceuid, forcegid, nosuid, nodev, suid, dev, _netdev, noperm, guest]
+    # sec=none (in any case) mounts with no authentication, as guest does; other sec= values stay allowed.
+    mounts_option_unsafe_pattern: '^sec[=:]none\Z'
     # Any key that starts with pass, cred or user, in any case (password2=, Cred=, user2=): an account's name
     # or its password in a world-readable unit file.
     mounts_option_account_pattern: '^(pass|cred|user)'
@@ -102,7 +107,8 @@
       {%- else -%}
       {%- set mounts_option_name = mounts_option | regex_search('^[A-Za-z0-9_.-]*') -%}
       {%- if mounts_option_name | lower in mounts_option_reserved
-            or mounts_option_name | lower is match(mounts_option_account_pattern) -%}
+            or mounts_option_name | lower is match(mounts_option_account_pattern)
+            or mounts_option | lower is match(mounts_option_unsafe_pattern) -%}
       the share {{ mounts_share.path }} has an option that is invalid or the role's own
       ({{ mounts_option_name }});{{ ' ' }}
       {%- endif -%}

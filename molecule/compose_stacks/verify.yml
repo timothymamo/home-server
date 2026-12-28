@@ -817,6 +817,7 @@
     verify_proxy_source_dir: "{{ verify_proxy_repo_root }}/stacks/proxy"
     verify_proxy_deploy_dir: /opt/home-server/stacks/proxy
     verify_proxy_appdata: /srv/appdata
+    verify_users_service_name: "{{ users_service_name }}"
     verify_users_service_uid: "{{ users_service_uid }}"
     verify_users_service_gid: "{{ users_service_gid }}"
     verify_users_appdata_gid: "{{ users_appdata_gid }}"

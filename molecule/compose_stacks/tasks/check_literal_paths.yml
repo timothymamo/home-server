@@ -170,7 +170,8 @@
     verify_literal_path_actual_labels: "{{ verify_literal_path_stacks.keys() | list | sort }}"
     literal_path_case_results: >-
       {%- set results = [] -%}
-      {%- macro check_path(bad, named, label, source, kind) -%}
+      {%- macro check_path(named, label, source, kind) -%}
+      {%- set bad = [] -%}
       {%- set source_text = source if source is string else (source | default('') | string) -%}
       {%- set prefix = label ~ ' ' ~ kind ~ ' source ' ~ source_text -%}
       {%- if source_text | length == 0 -%}
@@ -223,8 +224,9 @@
             ~ ' is not a ${VARIABLE}, a ./relative path or a named volume') -%}
       {%- endif -%}
       {%- endif -%}
+      {{ bad | to_json }}
       {%- endmacro -%}
-      {%- macro scan_compose(results, label, group, compose) -%}
+      {%- macro scan_compose(label, group, compose) -%}
       {%- set bad = [] -%}
       {%- set mapping = compose if compose is mapping else {} -%}
       {%- set raw_named = mapping.get('volumes') -%}
@@ -236,27 +238,33 @@
       {%- if vol is mapping -%}
       {%- set vol_type = vol.get('type', 'bind') | string -%}
       {%- if vol_type in ['bind', ''] and vol.get('source') is defined -%}
-      {%- set _ = check_path(bad, named, svc_name, vol.get('source'), 'bind volume') -%}
+      {%- set found = check_path(named, svc_name, vol.get('source'), 'bind volume') | from_json -%}
+      {%- set _ = bad.extend(found) -%}
       {%- endif -%}
       {%- elif vol is string and ':' in vol -%}
-      {%- set _ = check_path(bad, named, svc_name, vol.split(':')[0], 'volume') -%}
+      {%- set found = check_path(named, svc_name, vol.split(':')[0], 'volume') | from_json -%}
+      {%- set _ = bad.extend(found) -%}
       {%- endif -%}
       {%- endfor -%}
       {%- for dev in svc.get('devices', []) -%}
       {%- if dev is mapping -%}
-      {%- set _ = check_path(bad, named, svc_name, dev.get('source', ''), 'device') -%}
+      {%- set found = check_path(named, svc_name, dev.get('source', ''), 'device') | from_json -%}
+      {%- set _ = bad.extend(found) -%}
       {%- elif dev is string -%}
-      {%- set _ = check_path(bad, named, svc_name, dev.split(':')[0], 'device') -%}
+      {%- set found = check_path(named, svc_name, dev.split(':')[0], 'device') | from_json -%}
+      {%- set _ = bad.extend(found) -%}
       {%- endif -%}
       {%- endfor -%}
       {%- endfor -%}
-      {%- set _ = results.append({'label': label, 'group': group, 'violations': bad}) -%}
+      {{ {'label': label, 'group': group, 'violations': bad} | to_json }}
       {%- endmacro -%}
       {%- for stack, compose in verify_literal_path_stacks.items() -%}
-      {%- set _ = scan_compose(results, stack, 'stack', compose) -%}
+      {%- set scanned = scan_compose(stack, 'stack', compose) | from_json -%}
+      {%- set _ = results.append(scanned) -%}
       {%- endfor -%}
       {%- for fixture in verify_literal_path_fixtures -%}
-      {%- set _ = scan_compose(results, fixture.label, fixture.group, fixture.compose) -%}
+      {%- set scanned = scan_compose(fixture.label, fixture.group, fixture.compose) | from_json -%}
+      {%- set _ = results.append(scanned) -%}
       {%- endfor -%}
       {{ results }}
 

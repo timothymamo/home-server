@@ -69,6 +69,9 @@
       {%- endif -%}
       {%- endfor -%}
       {{ found }}
+
+- name: Find the proxy-net subnet in the role's compose_stacks_networks defaults
+  ansible.builtin.set_fact:
     verify_proxy_net_default_subnet: >-
       {{ (verify_proxy_net_defaults[0].get('subnet', '') | string)
          if verify_proxy_net_defaults | length > 0 else '' }}
@@ -117,7 +120,7 @@
       {%- set _ = bad.append('raw web proxy-net gw_priority must be above 0') -%}
       {%- endif -%}
       {%- for n, cfg in nets.items() if n != 'proxy-net' -%}
-      {%- if cfg is mapping and cfg.get('gw_priority') is defined -%}
+      {%- if cfg is mapping and cfg.get('gw_priority') is not none -%}
       {%- if (cfg.get('gw_priority') | string) is not match('^-?[0-9]+$') -%}
       {%- set _ = bad.append('raw web ' ~ n ~ ' gw_priority is not a number') -%}
       {%- elif (cfg.get('gw_priority') | int) >= priority -%}
@@ -147,7 +150,7 @@
       {%- set _ = bad.append('resolved web proxy-net gw_priority must be above 0') -%}
       {%- endif -%}
       {%- for n, cfg in nets.items() if n != 'proxy-net' -%}
-      {%- if cfg is mapping and cfg.get('gw_priority') is defined -%}
+      {%- if cfg is mapping and cfg.get('gw_priority') is not none -%}
       {%- if (cfg.get('gw_priority') | string) is not match('^-?[0-9]+$') -%}
       {%- set _ = bad.append('resolved web ' ~ n ~ ' gw_priority is not a number') -%}
       {%- elif (cfg.get('gw_priority') | int) >= priority -%}

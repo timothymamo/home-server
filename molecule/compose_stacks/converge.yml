@@ -345,6 +345,23 @@
           - HOME_SUBNETS
         forbidden_values:
           - "198.51.100.0/25"
+      - name: home-subnets-proxy-net-overlap
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: "198.18.0.0/25"
+        media_net_subnet: "198.51.100.0/24"
+        networks:
+          - name: proxy-net
+            subnet: "198.18.0.0/24"
+          - name: media-net
+            subnet: "198.51.100.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - hello
+          - HOME_SUBNETS
+          - proxy-net
+        forbidden_values:
+          - "198.18.0.0/25"
       - name: home-subnets-shared-v6-supernet
         env:
           GREETING: hello-example
@@ -431,6 +448,9 @@
       loop_control:
         loop_var: compose_refusal_case
         label: "{{ compose_refusal_case.name }}"
+
+    - name: Check the compose_stacks role refuses a missing proxy-net subnet in its own check
+      ansible.builtin.include_tasks: tasks/proxy_net_subnet_case.yml
 
     - name: Run each compose_stacks pre-existing-path stat case
       ansible.builtin.include_tasks: tasks/stat_case.yml

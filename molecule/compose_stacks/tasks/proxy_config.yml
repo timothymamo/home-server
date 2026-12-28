@@ -739,6 +739,31 @@
       {{ verify_proxy_fail2ban_ui_ports[0]
          if verify_proxy_fail2ban_ui_ports | length > 0 else {} }}
 
+- name: The proxy config isolates fail2ban-ui on its own stack-local network
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_proxy_norm_configs.base.services.get('fail2ban-ui', {}).get('networks', {}).keys()
+        | list | sort == ['fail2ban-ui']
+      - >-
+        'proxy-net' not in verify_proxy_norm_configs.base.services.get('fail2ban-ui', {})
+        .get('networks', {}).keys()
+      - verify_proxy_config_fail2ban_ui_joiners == ['fail2ban-ui']
+    fail_msg: >-
+      fail2ban-ui must join only its own stack-local fail2ban-ui network, never proxy-net, and no other
+      service may join fail2ban-ui (issue #85); fail2ban-ui networks
+      {{ verify_proxy_norm_configs.base.services.get('fail2ban-ui', {}).get('networks', {}).keys() | list | sort }},
+      services joining fail2ban-ui {{ verify_proxy_config_fail2ban_ui_joiners }}
+  vars:
+    verify_proxy_config_fail2ban_ui_joiners: >-
+      {%- set joiners = [] -%}
+      {%- for name, svc in verify_proxy_norm_configs.base.services.items() -%}
+      {%- if 'fail2ban-ui' in svc.get('networks', {}).keys() -%}
+      {%- set _ = joiners.append(name) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ joiners | sort }}
+
 - name: Check home-only middleware source range and router classification in each compose config mode
   ansible.builtin.set_fact:
     verify_proxy_home_only_source: >-

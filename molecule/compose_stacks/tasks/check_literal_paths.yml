@@ -1,11 +1,12 @@
 ---
 # The host-path literal scan over every stack's compose.yaml plus its known-bad and known-good fixtures
-# (issue #81): only host-path keys are checked - short-syntax volume sources, long-syntax bind source and
-# devices' host side - so container-side paths in commands, labels or environment values (PathPrefix(/api),
-# /bin/true) are never scanned. A host side must be ${VAR} (or ${VAR}/segments with no . or .. segment), a
-# ./relative path without . or .. components, or a named volume declared under the Compose file's top-level
-# volumes. Bare $NAME, .., ., a relative path without ./, literal absolute paths and bad components are
-# violations. The scan applies to every stack under stacks/ (proxy, home_automation, media).
+# (issue #81): only host-path keys are checked - short-syntax volume sources, long-syntax bind source,
+# devices' host side, top-level secrets.<name>.file and configs.<name>.file, and each service's env_file
+# (string, list or long-syntax path) - so container-side paths in commands, labels or environment values
+# (PathPrefix(/api), /bin/true) are never scanned. A host side must be ${VAR} (or ${VAR}/segments with no . or
+# .. segment), a ./relative path without . or .. components, or a named volume declared under the Compose
+# file's top-level volumes. Bare $NAME, .., ., a relative path without ./, literal absolute paths and bad
+# components are violations. The scan applies to every stack under stacks/ (proxy, home_automation, media).
 - name: Find every stack's compose.yaml on the controller
   ansible.builtin.find:
     paths: "{{ playbook_dir }}/../../stacks"
@@ -110,6 +111,41 @@
             svc:
               devices:
                 - "/dev/sda:/dev/sda"
+      - label: "bad secret file /etc/passwd"
+        group: bad
+        compose:
+          services: {}
+          secrets:
+            x:
+              file: "/etc/passwd"
+      - label: "bad config file /etc/passwd"
+        group: bad
+        compose:
+          services: {}
+          configs:
+            x:
+              file: "/etc/passwd"
+      - label: "bad env_file string /etc/passwd"
+        group: bad
+        compose:
+          services:
+            svc:
+              env_file: "/etc/passwd"
+      - label: "bad env_file list /etc/passwd"
+        group: bad
+        compose:
+          services:
+            svc:
+              env_file:
+                - "/etc/passwd"
+      - label: "bad env_file long-syntax path /etc/passwd"
+        group: bad
+        compose:
+          services:
+            svc:
+              env_file:
+                - path: "/etc/passwd"
+                  required: false
       - label: "good ${APPDATA}/x"
         group: good
         compose:
@@ -164,6 +200,41 @@
             svc:
               devices:
                 - "${TUN_DEVICE}:/dev/net/tun"
+      - label: "good secret file ./secrets/x"
+        group: good
+        compose:
+          services: {}
+          secrets:
+            x:
+              file: "./secrets/x"
+      - label: "good config file ./secrets/x"
+        group: good
+        compose:
+          services: {}
+          configs:
+            x:
+              file: "./secrets/x"
+      - label: "good env_file string ./secrets/x"
+        group: good
+        compose:
+          services:
+            svc:
+              env_file: "./secrets/x"
+      - label: "good env_file list ./secrets/x"
+        group: good
+        compose:
+          services:
+            svc:
+              env_file:
+                - "./secrets/x"
+      - label: "good env_file long-syntax path ./secrets/x"
+        group: good
+        compose:
+          services:
+            svc:
+              env_file:
+                - path: "./secrets/x"
+                  required: false
 
 - name: Scan actual stacks and fixtures for host-path literal paths
   ansible.builtin.set_fact:
@@ -231,6 +302,22 @@
       {%- set mapping = compose if compose is mapping else {} -%}
       {%- set raw_named = mapping.get('volumes') -%}
       {%- set named = raw_named if raw_named is mapping else {} -%}
+      {%- set raw_secrets = mapping.get('secrets') -%}
+      {%- set top_secrets = raw_secrets if raw_secrets is mapping else {} -%}
+      {%- for secret_name, secret_cfg in top_secrets.items() -%}
+      {%- if secret_cfg is mapping and secret_cfg.get('file') is defined -%}
+      {%- set found = check_path(named, 'secrets.' ~ secret_name, secret_cfg.get('file'), 'secret file') | from_json -%}
+      {%- set _ = bad.extend(found) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set raw_configs = mapping.get('configs') -%}
+      {%- set top_configs = raw_configs if raw_configs is mapping else {} -%}
+      {%- for config_name, config_cfg in top_configs.items() -%}
+      {%- if config_cfg is mapping and config_cfg.get('file') is defined -%}
+      {%- set found = check_path(named, 'configs.' ~ config_name, config_cfg.get('file'), 'config file') | from_json -%}
+      {%- set _ = bad.extend(found) -%}
+      {%- endif -%}
+      {%- endfor -%}
       {%- set raw_services = mapping.get('services') -%}
       {%- set services = raw_services if raw_services is mapping else {} -%}
       {%- for svc_name, svc in services.items() if svc is mapping -%}
@@ -255,6 +342,24 @@
       {%- set _ = bad.extend(found) -%}
       {%- endif -%}
       {%- endfor -%}
+      {%- set raw_env_file = svc.get('env_file') -%}
+      {%- if raw_env_file is string -%}
+      {%- set found = check_path(named, svc_name ~ '.env_file', raw_env_file, 'env_file') | from_json -%}
+      {%- set _ = bad.extend(found) -%}
+      {%- elif raw_env_file is sequence and raw_env_file is not string -%}
+      {%- for env_entry in raw_env_file -%}
+      {%- if env_entry is string -%}
+      {%- set found = check_path(named, svc_name ~ '.env_file', env_entry, 'env_file') | from_json -%}
+      {%- set _ = bad.extend(found) -%}
+      {%- elif env_entry is mapping and env_entry.get('path') is defined -%}
+      {%- set found = check_path(named, svc_name ~ '.env_file', env_entry.get('path'), 'env_file') | from_json -%}
+      {%- set _ = bad.extend(found) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- elif raw_env_file is mapping and raw_env_file.get('path') is defined -%}
+      {%- set found = check_path(named, svc_name ~ '.env_file', raw_env_file.get('path'), 'env_file') | from_json -%}
+      {%- set _ = bad.extend(found) -%}
+      {%- endif -%}
       {%- endfor -%}
       {{ {'label': label, 'group': group, 'violations': bad} | to_json }}
       {%- endmacro -%}
@@ -302,18 +407,19 @@
         literal_path_case_results | selectattr('group', 'equalto', 'stack') | list | length
         == verify_literal_path_actual_labels | length
       - >-
-        literal_path_case_results | selectattr('group', 'equalto', 'bad') | list | length == 9
+        literal_path_case_results | selectattr('group', 'equalto', 'bad') | list | length == 14
       - >-
-        literal_path_case_results | selectattr('group', 'equalto', 'good') | list | length == 6
+        literal_path_case_results | selectattr('group', 'equalto', 'good') | list | length == 11
       - verify_literal_path_stack_problems | length == 0
       - verify_literal_path_bad_accepted | length == 0
       - verify_literal_path_good_rejected | length == 0
     fail_msg: >-
-      every stack's compose.yaml host-path keys (short-syntax volume sources, long-syntax bind source and
-      devices host side) must hold no literal path: only ${VAR} (or ${VAR}/segments), ./relative paths and
-      declared named volumes, never .., ., bare $NAME, relative paths without ./, or literal host paths; and
-      the scan must reject every known-bad fixture and accept every known-good one, including container-side
-      paths such as PathPrefix(/api) and /bin/true in a command (issue #81); stack problems
-      {{ verify_literal_path_stack_problems }}, bad fixtures accepted
+      every stack's compose.yaml host-path keys (short-syntax volume sources, long-syntax bind source,
+      devices host side, top-level secrets.<name>.file and configs.<name>.file, and each service's env_file
+      as a string, list or long-syntax path) must hold no literal path: only ${VAR} (or ${VAR}/segments),
+      ./relative paths and declared named volumes, never .., ., bare $NAME, relative paths without ./, or
+      literal host paths; and the scan must reject every known-bad fixture and accept every known-good one,
+      including container-side paths such as PathPrefix(/api) and /bin/true in a command (issue #81); stack
+      problems {{ verify_literal_path_stack_problems }}, bad fixtures accepted
       {{ verify_literal_path_bad_accepted }}, good fixtures rejected
       {{ verify_literal_path_good_rejected }}

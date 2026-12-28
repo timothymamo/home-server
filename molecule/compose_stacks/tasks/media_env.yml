@@ -172,7 +172,12 @@
       gluetun runs as root so its WireGuard private-key secret file must be mode 0600 with group root;
       linuxserver's Transmission runs as the service account so its password secret file must be mode 0640
       with the service account's group ({{ verify_users_service_name }} or {{ verify_users_service_gid }});
-      wireguard {{ verify_media_wireguard_secret }}, transmission {{ verify_media_transmission_secret }}
+      wireguard name {{ verify_media_wireguard_secret.get('name', '<missing>') }} mode
+      {{ verify_media_wireguard_secret.get('mode', '<missing>') }} group
+      {{ verify_media_wireguard_secret.get('group', '<missing>') }}, transmission name
+      {{ verify_media_transmission_secret.get('name', '<missing>') }} mode
+      {{ verify_media_transmission_secret.get('mode', '<missing>') }} group
+      {{ verify_media_transmission_secret.get('group', '<missing>') }}
 
 - name: Stat the media stack's secrets folder
   ansible.builtin.stat:

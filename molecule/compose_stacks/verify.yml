@@ -807,8 +807,10 @@
 # Verifies the proxy instance (PRD #11): the repository's proxy stack deployed with inventories/example's
 # values, its .env and secret files, docker compose config with TRAEFIK_DASHBOARD false and true, the static
 # checks over the source Compose files, the Authelia policy, fail2ban files, the socket proxy's command flags
-# and the HOME_SUBNETS overlap check including its negative case; and the repository's home_automation stack
-# deployed beside it (PRD #14): its .env, raw compose checks, docker compose config output and deploy order.
+# and the HOME_SUBNETS overlap check including its negative case; the repository's home_automation stack
+# deployed beside it (PRD #14): its .env, raw compose checks, docker compose config output and deploy order;
+# and the media stack (PRD #13): its .env and secret files, raw compose checks, docker compose config output
+# and transcode folder.
 - name: Verify the proxy instance and the proxy stack's static files
   hosts: compose_proxy
   gather_facts: false
@@ -880,6 +882,22 @@
       - tautulli
       - audiobookshelf
       - notifiarr
+    verify_media_expected_routers:
+      - audiobookshelf
+      - bazarr
+      - chaptarr
+      - flaresolverr
+      - lidarr
+      - notifiarr
+      - plex
+      - prowlarr
+      - radarr
+      - radarr-4k
+      - sabnzbd
+      - sonarr
+      - sonarr-4k
+      - tautulli
+      - transmission
     verify_media_fixed_env_keys:
       - TZ
       - APPDATA
@@ -1051,6 +1069,17 @@
         loop_var: home_subnets_case
         label: "{{ home_subnets_case.name }}"
 
+    - name: Check the HOME_SUBNETS overlap check rejects an entry overlapping proxy-net's subnet
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/home_subnets_refusal_case.yml"
+      vars:
+        home_subnets_case:
+          name: proxy-net-overlap
+          value: "198.18.0.0/25"
+          reserved:
+            - "{{ compose_stacks_proxy_net_subnet | default('198.18.0.0/24') }}"
+          expected_subnet: "198.18.0.0/25"
+          expected_reserved: "{{ compose_stacks_proxy_net_subnet | default('198.18.0.0/24') }}"
+
     - name: Check the Authelia policy and fail2ban files
       ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/proxy_files.yml"
 
@@ -1069,6 +1098,24 @@
     - name: Check the home_automation stack's docker compose config output
       ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/home_automation_config.yml"
 
+    # Fail closed: with the required ${ESPHOME_PASSWORD:?...} form in the raw compose file, docker compose
+    # config must reject a .env that lacks the key or leaves it empty, naming it, rather than starting
+    # esphome with a blank dashboard login.
+    - name: Check docker compose config fails without the required ESPHome password
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/required_env_case.yml"
+      loop:
+        - name: password-missing
+          mode: missing
+          variable: ESPHOME_PASSWORD
+        - name: password-empty
+          mode: empty
+          variable: ESPHOME_PASSWORD
+      loop_control:
+        loop_var: required_env_case
+        label: "{{ required_env_case.name }}"
+      vars:
+        required_env_case_dir: "{{ verify_home_automation_deploy_dir }}"
+
     - name: Check the home_automation stack's deploy order
       ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/home_automation_order.yml"
 
@@ -1080,6 +1127,21 @@
 
     - name: Check the media stack's docker compose config output
       ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/media_config.yml"
+
+    # Fail closed: with the required ${TRANSMISSION_USERNAME:?...} form in the raw compose file, docker compose
+    # config must reject a .env that lacks the key, naming it, rather than starting Transmission with a blank
+    # login.
+    - name: Check docker compose config fails without the required Transmission username
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/required_env_case.yml"
+      loop:
+        - name: transmission-username-missing
+          mode: missing
+          variable: TRANSMISSION_USERNAME
+      loop_control:
+        loop_var: required_env_case
+        label: "{{ required_env_case.name }}"
+      vars:
+        required_env_case_dir: "{{ verify_media_deploy_dir }}"
 
     - name: Check the media PLEX_TRANSCODE_DIR folder
       ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/media_transcode.yml"

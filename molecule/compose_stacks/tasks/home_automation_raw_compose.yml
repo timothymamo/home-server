@@ -77,6 +77,19 @@
       {%- endif -%}
       {%- endfor -%}
       {%- endif -%}
+      {%- set environment = {} -%}
+      {%- set raw_env = svc.get('environment', {}) if svc is mapping else {} -%}
+      {%- if raw_env is mapping -%}
+      {%- for k, v in raw_env.items() -%}
+      {%- set _ = environment.update({k | string: ('' if v is none else v | string)}) -%}
+      {%- endfor -%}
+      {%- elif raw_env is sequence and raw_env is not string -%}
+      {%- for line in raw_env -%}
+      {%- if line is string and '=' in line -%}
+      {%- set _ = environment.update({line.split('=', 1)[0]: line.split('=', 1)[1]}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
       {%- set volumes = [] -%}
       {%- for vol in (svc.get('volumes', []) if svc is mapping else []) -%}
       {%- if vol is mapping -%}
@@ -126,8 +139,8 @@
       {%- set depends = [raw_dep] -%}
       {%- endif -%}
       {%- set _ = out.update({name: {
-            'labels': labels, 'volumes': volumes, 'devices': devices, 'cap_add': cap_add,
-            'depends_on': depends, 'image': (svc.get('image', '') | string),
+            'labels': labels, 'environment': environment, 'volumes': volumes, 'devices': devices,
+            'cap_add': cap_add, 'depends_on': depends, 'image': (svc.get('image', '') | string),
             'network_mode': (svc.get('network_mode', '') | string),
             'container_name': (svc.get('container_name', '') | string),
             'privileged': ((svc.get('privileged', false) | bool) if svc is mapping else false),
@@ -156,6 +169,27 @@
       depends_on homeassistant
       {{ verify_home_automation_services.get('homeassistant', {}).get('depends_on', []) }}, esphome
       {{ verify_home_automation_services.get('esphome', {}).get('depends_on', []) }}
+
+- name: The home_automation raw compose.yaml takes ESPHome's login from .env with the required form
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_home_automation_services.esphome.environment.get('USERNAME', '')
+        is match('^\\$\\{ESPHOME_USERNAME:\\?[^}]*\\}$')
+      - >-
+        verify_home_automation_services.esphome.environment.get('PASSWORD', '')
+        is match('^\\$\\{ESPHOME_PASSWORD:\\?[^}]*\\}$')
+      - >-
+        verify_home_automation_services.esphome.environment.get('USERNAME', '')
+        != verify_home_automation_example_env.get('ESPHOME_USERNAME', '')
+      - >-
+        verify_home_automation_services.esphome.environment.get('PASSWORD', '')
+        != verify_home_automation_example_env.get('ESPHOME_PASSWORD', '')
+    fail_msg: >-
+      stacks/home_automation/compose.yaml must take esphome's USERNAME and PASSWORD from ESPHOME_USERNAME and
+      ESPHOME_PASSWORD in Compose's required ${NAME:?...} form, with no literal login, so a missing or empty
+      .env value fails docker compose config (issue #81); found esphome environment keys
+      {{ verify_home_automation_services.esphome.environment.keys() | list | sort }}
 
 - name: Check the home_automation volumes, appdata sources and D-Bus mount
   ansible.builtin.set_fact:

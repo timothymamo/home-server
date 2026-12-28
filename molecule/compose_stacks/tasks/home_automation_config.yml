@@ -175,8 +175,8 @@
     fail_msg: >-
       ESPHome's own dashboard login (issue #81) must be passed to esphome as USERNAME from ESPHOME_USERNAME
       ({{ verify_home_automation_env_map.ESPHOME_USERNAME | default('<missing>') }}) and PASSWORD from
-      ESPHOME_PASSWORD; found esphome environment
-      {{ verify_home_automation_config_services.get('esphome', {}).get('environment', {}) }}
+      ESPHOME_PASSWORD; found esphome environment keys
+      {{ verify_home_automation_config_services.get('esphome', {}).get('environment', {}).keys() | list | sort }}
 
 - name: Check the home_automation config images, privilege and capabilities
   ansible.builtin.assert:

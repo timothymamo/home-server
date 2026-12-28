@@ -2,8 +2,8 @@
 # The deployed home_automation stack's folder and .env (PRD #14 Variables, issue #81): the role copies the
 # stack to /opt/home-server/stacks/home_automation and renders its .env from the example inventory's
 # compose_stacks_env.home_automation plus the keys the role adds for every stack (PUID, PGID, APPDATA and
-# DOCKER_GID), root-owned 0600. The .env lists exactly TZ, APPDATA, HOME_DOMAIN, HA_SERIAL_DEVICE,
-# HOST_DBUS_DIR, ESPHOME_USERNAME and ESPHOME_PASSWORD and no HA_INFLUXDB_* or other key.
+# DOCKER_GID), root-owned 0600. The .env lists exactly TZ, APPDATA, PUID, PGID, DOCKER_GID, HOME_DOMAIN,
+# HA_SERIAL_DEVICE, HOST_DBUS_DIR, ESPHOME_USERNAME and ESPHOME_PASSWORD and no HA_INFLUXDB_* or other key.
 - name: Stat the deployed home_automation stack's folder and .env
   ansible.builtin.stat:
     path: "{{ item }}"
@@ -70,9 +70,9 @@
         verify_home_automation_env_map.keys() | select('search', '^HA_INFLUXDB')
         | list | length == 0
     fail_msg: >-
-      the home_automation .env must hold exactly TZ, APPDATA, HOME_DOMAIN, HA_SERIAL_DEVICE and HOST_DBUS_DIR
-      (PRD #14) plus the role's own PUID, PGID, APPDATA and DOCKER_GID, and no HA_INFLUXDB_* or other key;
-      missing
+      the home_automation .env must hold exactly TZ, APPDATA, PUID, PGID, DOCKER_GID, HOME_DOMAIN,
+      HA_SERIAL_DEVICE, HOST_DBUS_DIR, ESPHOME_USERNAME and ESPHOME_PASSWORD (PRD #14 and issue #81), and no
+      HA_INFLUXDB_* or other key; missing
       {{ verify_home_automation_fixed_env_keys | reject('in', verify_home_automation_env_map.keys() | list) | list }},
       unexpected {{ verify_home_automation_unexpected_env_keys }}, present keys
       {{ verify_home_automation_env_map.keys() | list | sort }}
@@ -132,5 +132,6 @@
       ESPHome's own dashboard login must be enabled (issue #81): the home_automation .env must hold
       ESPHOME_USERNAME from the example inventory and ESPHOME_PASSWORD (the example value is changeme) so
       docker compose config passes USERNAME and PASSWORD to esphome; found ESPHOME_USERNAME
-      {{ verify_home_automation_env_map.ESPHOME_USERNAME | default('<missing>') }}, ESPHOME_PASSWORD
-      {{ verify_home_automation_env_map.ESPHOME_PASSWORD | default('<missing>') }}
+      {{ 'set' if verify_home_automation_env_map.ESPHOME_USERNAME | default('') | length > 0 else 'missing' }},
+      ESPHOME_PASSWORD
+      {{ 'set' if verify_home_automation_env_map.ESPHOME_PASSWORD | default('') | length > 0 else 'missing' }}

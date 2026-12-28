@@ -157,6 +157,14 @@
       {%- elif raw_cap is string -%}
       {%- set cap_add = [raw_cap] -%}
       {%- endif -%}
+      {%- set security_opt = [] -%}
+      {%- set raw_sec = svc.get('security_opt', []) -%}
+      {%- set raw_sec = [] if raw_sec is none else raw_sec -%}
+      {%- if raw_sec is sequence and raw_sec is not string -%}
+      {%- set security_opt = raw_sec | map('string') | list -%}
+      {%- elif raw_sec is string -%}
+      {%- set security_opt = [raw_sec] -%}
+      {%- endif -%}
       {%- set depends = [] -%}
       {%- set raw_dep = svc.get('depends_on', none) -%}
       {%- if raw_dep is mapping -%}
@@ -166,16 +174,40 @@
       {%- elif raw_dep is string -%}
       {%- set depends = [raw_dep] -%}
       {%- endif -%}
+      {%- set secrets = [] -%}
+      {%- set raw_secrets = svc.get('secrets', []) -%}
+      {%- if raw_secrets is mapping -%}
+      {%- set secrets = raw_secrets.keys() | list -%}
+      {%- elif raw_secrets is sequence and raw_secrets is not string -%}
+      {%- for secret in raw_secrets -%}
+      {%- if secret is string -%}
+      {%- set _ = secrets.append(secret) -%}
+      {%- elif secret is mapping and secret.get('source') is defined -%}
+      {%- set _ = secrets.append(secret.get('source') | string) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
       {%- set _ = out.update({svc_name: {
             'labels': labels, 'environment': environment, 'networks': networks,
             'volumes': volumes, 'devices': devices, 'ports': ports, 'cap_add': cap_add,
-            'depends_on': depends, 'image': (svc.get('image', '') | string),
+            'security_opt': security_opt, 'depends_on': depends, 'secrets': secrets,
+            'image': (svc.get('image', '') | string),
             'network_mode': (svc.get('network_mode', '') | string),
             'privileged': (svc.get('privileged', false) | bool), 'raw': svc}}) -%}
       {%- endfor -%}
       {{ out }}
     verify_media_config_networks: >-
       {{ (verify_media_config.get('networks', {}) if verify_media_config is mapping else {}) }}
+    verify_media_config_top_secrets: >-
+      {%- set out = {} -%}
+      {%- set raw_top = verify_media_config.get('secrets', {}) if verify_media_config is mapping else {} -%}
+      {%- if raw_top is mapping -%}
+      {%- for sname, scfg in raw_top.items() -%}
+      {%- set file = (scfg.get('file', '') if scfg is mapping else '') | string -%}
+      {%- set _ = out.update({sname: file}) -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {{ out }}
 
 - name: The media config defines exactly the sixteen services and pins every image
   ansible.builtin.assert:
@@ -210,12 +242,15 @@
         verify_media_config_services.get('transmission', {}).get('network_mode', '')
         == 'service:gluetun'
       - verify_media_config_services.get('plex', {}).get('network_mode', '') == 'host'
+      - verify_media_config_transmission_depends | length == 0
     fail_msg: >-
       the media compose config must have no published ports, no privileged service, no depends_on outside the
-      stack, transmission network_mode service:gluetun and plex network_mode host (PRD #13, A9); services with
-      ports {{ verify_media_config_port_services }}, privileged services
+      stack, transmission network_mode service:gluetun, plex network_mode host, and sonarr, sonarr-4k, radarr
+      and radarr-4k depending on transmission (PRD #13, A9); services with ports
+      {{ verify_media_config_port_services }}, privileged services
       {{ verify_media_config_privileged_services }}, depends_on problems
-      {{ verify_media_config_depends_violations }}, transmission network_mode
+      {{ verify_media_config_depends_violations }}, services missing transmission in depends_on
+      {{ verify_media_config_transmission_depends }}, transmission network_mode
       {{ verify_media_config_services.get('transmission', {}).get('network_mode', '<missing>') }}, plex
       network_mode {{ verify_media_config_services.get('plex', {}).get('network_mode', '<missing>') }}
   vars:
@@ -244,6 +279,38 @@
       {%- set _ = bad.append(name ~ ' depends_on ' ~ dep) -%}
       {%- endif -%}
       {%- endfor -%}
+      {%- endfor -%}
+      {{ bad }}
+    verify_media_config_transmission_depends: >-
+      {%- set bad = [] -%}
+      {%- for name in ['sonarr', 'sonarr-4k', 'radarr', 'radarr-4k'] -%}
+      {%- if 'transmission' not in verify_media_config_services.get(name, {}).get('depends_on', []) -%}
+      {%- set _ = bad.append(name) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: The media config gives every service no-new-privileges and binds gluetun's control server
+  ansible.builtin.assert:
+    that:
+      - verify_media_config_no_new_privileges_missing | length == 0
+      - >-
+        verify_media_config_services.get('gluetun', {}).get('environment', {})
+        .get('HTTP_CONTROL_SERVER_ADDRESS', '') == '127.0.0.1:8000'
+    fail_msg: >-
+      every service in the media compose config must have security_opt: [no-new-privileges:true], including
+      transmission and plex, and gluetun's environment must bind its control server to the loopback with
+      HTTP_CONTROL_SERVER_ADDRESS=127.0.0.1:8000 (issue #81); services missing no-new-privileges
+      {{ verify_media_config_no_new_privileges_missing }}, gluetun HTTP_CONTROL_SERVER_ADDRESS is
+      {{ verify_media_config_services.get('gluetun', {})
+         .get('environment', {}).get('HTTP_CONTROL_SERVER_ADDRESS', '<missing>') }}
+  vars:
+    verify_media_config_no_new_privileges_missing: >-
+      {%- set bad = [] -%}
+      {%- for name, svc in verify_media_config_services.items() -%}
+      {%- if 'no-new-privileges:true' not in svc.security_opt -%}
+      {%- set _ = bad.append(name) -%}
+      {%- endif -%}
       {%- endfor -%}
       {{ bad }}
 
@@ -452,13 +519,25 @@
   ansible.builtin.assert:
     that:
       - verify_media_config_router_count | int > 0
+      - verify_media_config_router_names | sort == verify_media_expected_routers | sort
       - verify_media_config_router_violations | length == 0
     fail_msg: >-
       every resolved media Traefik router must be on the web entrypoint explicitly and only web without TLS,
       on a Host under HOME_DOMAIN ({{ verify_media_env_map.HOME_DOMAIN | default('<missing>') }}), with
-      home-only@docker and no Authelia middleware (PRD #13, D12(a)); router count
-      {{ verify_media_config_router_count }}, problems {{ verify_media_config_router_violations }}
+      home-only@docker and no Authelia middleware, and the stack's exact router set must be
+      {{ verify_media_expected_routers | sort }}; router names {{ verify_media_config_router_names }}, router
+      count {{ verify_media_config_router_count }}, problems {{ verify_media_config_router_violations }}
   vars:
+    verify_media_config_router_names: >-
+      {%- set names = [] -%}
+      {%- for svc_name, routers in verify_media_config_routers.items() -%}
+      {%- for rname in routers.keys() -%}
+      {%- if rname not in names -%}
+      {%- set _ = names.append(rname) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ names | sort }}
     verify_media_config_router_count: >-
       {%- set count = namespace(value=0) -%}
       {%- for svc_name, routers in verify_media_config_routers.items() -%}
@@ -521,6 +600,34 @@
       {%- endfor -%}
       {{ bad }}
 
+- name: The media config routes Transmission through gluetun's router with its exact labels
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_media_config_services.get('gluetun', {}).get('labels', {})
+        .get('traefik.http.routers.transmission.rule', '')
+        == 'Host(`transmission.' ~ (verify_media_env_map.HOME_DOMAIN | default('')) ~ '`)'
+      - >-
+        verify_media_config_services.get('gluetun', {}).get('labels', {})
+        .get('traefik.http.routers.transmission.entrypoints', '') == 'web'
+      - >-
+        verify_media_config_services.get('gluetun', {}).get('labels', {})
+        .get('traefik.http.routers.transmission.middlewares', '') == 'home-only@docker'
+      - >-
+        verify_media_config_services.get('gluetun', {}).get('labels', {})
+        .get('traefik.http.routers.transmission.service', '') == 'transmission'
+      - >-
+        verify_media_config_services.get('gluetun', {}).get('labels', {})
+        .get('traefik.http.services.transmission.loadbalancer.server.port', '') == '9091'
+    fail_msg: >-
+      gluetun must carry the Transmission router (transmission runs in gluetun's network namespace) with rule
+      Host(`transmission.{{ verify_media_env_map.HOME_DOMAIN | default('') }}`), entrypoints=web,
+      middlewares=home-only@docker, service=transmission, and
+      traefik.http.services.transmission.loadbalancer.server.port=9091 (PRD #13); found gluetun router labels
+      {{ verify_media_config_services.get('gluetun', {}).get('labels', {}) | dict2items
+         | selectattr('key', 'search', '^traefik\\.http\\.(routers|services)\\.transmission\\.')
+         | list }}
+
 - name: The media config passes the file secrets by path and the env-read secrets through the environment
   ansible.builtin.assert:
     that:
@@ -565,11 +672,29 @@
       - >-
         verify_media_config_services.get('notifiarr', {}).get('environment', {})
         .get('DN_UI_PASSWORD', '') == verify_media_env_map.NOTIFIARR_UI_PASSWORD
+      - verify_media_config_services.get('gluetun', {}).get('secrets', []) | sort == ['wireguard_private_key']
+      - >-
+        verify_media_config_services.get('transmission', {}).get('secrets', []) | sort
+        == ['transmission_password']
+      - >-
+        verify_media_config_top_secrets.get('wireguard_private_key', '')
+        in [verify_media_deploy_dir ~ '/secrets/wireguard_private_key', './secrets/wireguard_private_key']
+      - >-
+        verify_media_config_top_secrets.get('transmission_password', '')
+        in [verify_media_deploy_dir ~ '/secrets/transmission_password',
+            './secrets/transmission_password']
     fail_msg: >-
       the media compose config must pass gluetun's WireGuard key by the file
       WIREGUARD_PRIVATE_KEY_SECRETFILE=/run/secrets/&lt;name&gt; and Transmission's password by
       FILE__PASS=/run/secrets/&lt;name&gt; (never the secret value or WIREGUARD_PRIVATE_KEY/PASS in the
-      environment), while notifiarr reads DN_API_KEY and DN_UI_PASSWORD from the .env values; gluetun
-      environment {{ verify_media_config_services.get('gluetun', {}).get('environment', {}) }}, transmission
-      environment {{ verify_media_config_services.get('transmission', {}).get('environment', {}) }}, notifiarr
-      environment {{ verify_media_config_services.get('notifiarr', {}).get('environment', {}) }}
+      environment), while notifiarr reads DN_API_KEY and DN_UI_PASSWORD from the .env values; gluetun must
+      declare exactly the secret wireguard_private_key and transmission exactly transmission_password, and the
+      top-level secrets.<name>.file must resolve to the stack's secrets/<name>; gluetun secrets
+      {{ verify_media_config_services.get('gluetun', {}).get('secrets', []) }}, transmission secrets
+      {{ verify_media_config_services.get('transmission', {}).get('secrets', []) }}, top-level secret files
+      {{ verify_media_config_top_secrets }}, gluetun environment keys
+      {{ verify_media_config_services.get('gluetun', {}).get('environment', {}).keys() | list | sort }},
+      transmission environment keys
+      {{ verify_media_config_services.get('transmission', {}).get('environment', {}).keys() | list | sort }},
+      notifiarr environment keys
+      {{ verify_media_config_services.get('notifiarr', {}).get('environment', {}).keys() | list | sort }}

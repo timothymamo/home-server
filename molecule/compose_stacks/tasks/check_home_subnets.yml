@@ -1,9 +1,9 @@
 ---
 # The HOME_SUBNETS check (PRD #11 acceptance criterion on HOME_SUBNETS): every CIDR in HOME_SUBNETS must be a
 # valid CIDR and must not overlap (contain, or be contained in) Docker's default address pool
-# (172.16.0.0/12 and the default bridge's 172.17.0.0/16), the shared networks' subnets (media-net's pinned
-# 198.51.100.0/24 among them) or a stack's internal network. The caller passes the reserved ranges, already
-# excluding the wg network, whose subnets are the WireGuard ones in HOME_SUBNETS by design.
+# (172.16.0.0/12 and the default bridge's 172.17.0.0/16), the shared networks' subnets (media-net's and
+# proxy-net's pinned subnets among them) or a stack's internal network. The caller passes the reserved ranges,
+# already excluding the wg network, whose subnets are the WireGuard ones in HOME_SUBNETS by design.
 #
 # Inputs:
 #   check_home_subnets_value:    the HOME_SUBNETS value (a comma-separated string or a list of CIDRs)
@@ -127,8 +127,8 @@
       - check_home_subnets_overlaps | length == 0
     fail_msg: >-
       HOME_SUBNETS must not overlap Docker's default address pool (172.16.0.0/12 and the default bridge's
-      172.17.0.0/16), a shared network's subnet (media-net's 198.51.100.0/24 among them) or a stack's
-      internal network (the wg network is skipped by the caller); overlapping entries:
+      172.17.0.0/16), a shared network's subnet (media-net's and proxy-net's pinned subnets among them) or a
+      stack's internal network (the wg network is skipped by the caller); overlapping entries:
       {{ check_home_subnets_overlaps | map(attribute='subnet') | unique | list }} against
       {{ check_home_subnets_overlaps | map(attribute='reserved') | unique | list }}
       (HOME_SUBNETS={{ check_home_subnets_value }})

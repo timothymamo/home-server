@@ -686,13 +686,26 @@
                 verify_compose_example_host.compose_stacks_env | default({})] -%}
           {%- for stack in env_group.keys() -%}
           {%- for key in env_group[stack].keys()
-                | select('search', '(?i)(token|password|secret|key|pass)') | list -%}
+                | select('search', '(?i)(password|passwd|passphrase|secret|token|credential|'
+                  ~ 'private_key|api_key|apikey|(^|[_.-])pass([_.-]|$))') | list -%}
           {%- set _ = values.append((env_group[stack][key] | default('')) | string) -%}
           {%- endfor -%}
           {%- endfor -%}
           {%- endfor -%}
           {{ values | reject('equalto', '') | unique | list }}
       no_log: true
+
+    - name: Every collected secret value is on one line for the converge-log grep pattern
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_converge_log_secret_values | default([])
+            | select('search', '[\\r\\n]') | list | length == 0
+        fail_msg: >-
+          the converge-log secret scan builds one grep -P pattern from the collected secret values, so each
+          value must be on a single line without a newline or carriage return; found
+          {{ verify_converge_log_secret_values | default([]) | select('search', '[\\r\\n]') | list | length }}
+          value(s) holding a line break
 
     - name: Build the single token-boundary PCRE pattern for the converge-log secret scan
       ansible.builtin.set_fact:
@@ -861,7 +874,8 @@
          | reject('in', verify_proxy_allowed_extra_env_keys) | list }}
     verify_proxy_secret_named_env_keys: >-
       {{ verify_proxy_env_map.keys()
-         | select('search', '(?i)(password|passwd|hash|secret|token)') | list }}
+         | select('search', '(?i)(password|passwd|passphrase|secret|token|credential|'
+           ~ 'private_key|api_key|apikey|(^|[_.-])pass([_.-]|$))') | list }}
   tasks:
     - name: Load the example inventory's host values
       ansible.builtin.include_vars:

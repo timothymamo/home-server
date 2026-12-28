@@ -30,19 +30,18 @@ source from `ansible_facts`: it takes them from its own variables, or reads them
 
 ### The docker role's pins and daemon options
 
-**What Renovate reads.** The role installs Docker's apt repository's build of each package (D6), but Renovate
-moves its three pins (`docker_version`, `docker_compose_version`, `docker_containerd_version`) from upstream's
-tags and releases (`docker/cli`, `docker/compose`, `containerd/containerd`), through the "annotated versions"
-custom manager. So a bump can name a version the apt repository does not serve yet, most often for
-`containerd.io`, which lags or skips upstream releases and publishes several Debian revisions of one release
-(`2.4.2-3`, `2.4.2-4`). The three move in one PR, whose note asks the maintainer to check the repository's
-`Packages` index before merging (#62, item 1). Later: Renovate's `deb` datasource reads an apt repository's
-`dists/<suite>/<component>/binary-<arch>/Packages.gz`, which Docker's repository serves, so the pins can follow
-the repository itself: `datasource=deb` with the package names (`docker-ce`, `docker-compose-plugin`,
-`containerd.io`), a `packageRules` entry that gives them the repository as `registryUrls`
-(`https://download.docker.com/linux/debian?suite=trixie&components=stable&binaryArch=amd64`, the suite following
-`docker_apt_codename`), and an `extractVersion` that drops the epoch and the Debian revision
-(`5:29.10.2-1~debian.13~trixie` to `29.10.2`). That change is a PR of its own; until then the note stands.
+**What Renovate reads.** The role installs Docker's apt repository's build of each package (D6), and Renovate
+moves its three pins (`docker_version`, `docker_compose_version`, `docker_containerd_version`) from that same
+repository (#92), through the "annotated versions" custom manager: `datasource=deb` with the package names
+(`docker-ce`, `docker-compose-plugin`, `containerd.io`), a `packageRules` entry that gives them the repository
+as `registryUrls` (`https://download.docker.com/linux/debian?suite=trixie&components=stable&binaryArch=amd64`,
+the suite following `docker_apt_codename`), which the datasource reads as
+`dists/<suite>/<component>/binary-<arch>/Packages.gz`, and an `extractVersion` that drops the epoch and the
+Debian revision (`5:29.10.2-1~debian.13~trixie` to `29.10.2`; a pre-release such as `~rc.1` does not match). So
+a bump opens only once the repository serves the version, never for an upstream release it lags or skips
+(`containerd.io` most of all). The three move in one PR ("Docker Engine"), whose note keeps Engine at 28.0 or
+later. Before #92 the pins followed upstream's GitHub tags and releases, and the PR's note asked the maintainer
+to check the repository's `Packages` index first (#62, item 1).
 
 **`no-new-privileges` and `live-restore`** (#62, item 10). Weighed against the stacks' needs (#11 to #14), the
 choice is to turn both on in `docker_daemon_options`' default; done, with the docker scenario's test:

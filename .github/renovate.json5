@@ -103,16 +103,20 @@
       enabled: false,
     },
     {
-      // roles/docker/defaults/main.yml pins docker-ce (docker/cli's tags), docker-compose-plugin (docker/compose's
-      // releases) and containerd.io (containerd/containerd's releases) by upstream version. The role installs
-      // Docker's apt repository's build of each, which can lag an upstream release or skip it (containerd.io
-      // most of all): one PR moves the three, and the maintainer checks the repository serves each version.
-      description: 'Docker Engine, the Compose plugin and containerd: one PR, checked against Docker\'s apt repository',
+      // roles/docker/defaults/main.yml pins docker-ce, docker-compose-plugin and containerd.io by upstream
+      // version, and the role installs Docker's apt repository's build of each (D6). The deb datasource reads
+      // that repository's own index (dists/<suite>/<component>/binary-<arch>/Packages.gz), here trixie's stable
+      // amd64 packages (the suite follows the role's docker_apt_codename), and each pin's extractVersion takes
+      // the upstream version out of the Debian one: a bump opens only once the repository serves it, never for
+      // an upstream release it lags or skips (containerd.io most of all). One PR moves the three.
+      description: 'Docker Engine, the Compose plugin and containerd: from Docker\'s apt repository, in one PR',
       matchFileNames: ['roles/docker/defaults/main.yml'],
-      matchDepNames: ['docker/cli', 'docker/compose', 'containerd/containerd'],
+      matchDatasources: ['deb'],
+      matchDepNames: ['docker-ce', 'docker-compose-plugin', 'containerd.io'],
+      registryUrls: ['https://download.docker.com/linux/debian?suite=trixie&components=stable&binaryArch=amd64'],
       groupName: 'Docker Engine',
       prBodyNotes: [
-        '**Before merging:** the role installs these versions from Docker\'s apt repository, not from the GitHub tags Renovate reads. Check that https://download.docker.com/linux/debian/dists/trixie/stable/binary-amd64/Packages lists `docker-ce` and `docker-ce-cli` at `5:<docker_version>-1~debian.13~trixie`, `docker-compose-plugin` at `<docker_compose_version>-1~debian.13~trixie` and `containerd.io` at `<docker_containerd_version>-1~debian.13~trixie` (or `-1`); lower a version the repository does not serve yet in this PR. Engine must stay 28.0 or later.',
+        '**Before merging:** Engine must stay 28.0 or later (the role asserts it, docs/design/security-model.md).',
       ],
     },
     {

@@ -109,12 +109,11 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
   to the variable its container reads (`environment: DOCKER_HOST: ${SOCKET_PROXY_HOST}`; #11, #12).
 - Renovate moves the `docker` role's three pins through the "annotated versions" custom manager of
   `.github/renovate.json5`, which reads `roles/*/defaults/main.yml` with an optional `extractVersion=`.
-  Its datasources are upstream's (`docker/cli`'s tags for `docker-ce`, `docker/compose`'s releases for
-  `docker-compose-plugin`, `containerd/containerd`'s releases for `containerd.io`), while the role installs Docker's apt
-  repository's build: a bump can name a version the repository does not serve yet (containerd.io lags or skips
-  upstream releases most). The three move in one PR ("Docker Engine") whose note asks the maintainer to check
-  the repository's `Packages` index first. Follow-up if that proves noisy: a datasource reading the apt
-  repository itself. `community.docker` in `requirements.yml` is moved by the manager PR #56 adds (git
+  Its datasource is Docker's apt repository itself (`deb`, packages `docker-ce`, `docker-compose-plugin` and
+  `containerd.io` in trixie's `stable` amd64 index, #92), the repository the role installs from, with an
+  `extractVersion` that keeps the upstream version: a bump opens only once the repository serves it. The three
+  move in one PR ("Docker Engine"), whose note keeps Engine at 28.0 or later. (Before #92 the datasources were
+  upstream's GitHub tags and releases, and the note asked the maintainer to check the repository first.) `community.docker` in `requirements.yml` is moved by the manager PR #56 adds (git
   `version:` under a `# renovate: datasource=github-tags ... currentValue=` comment), not by this one.
 - Compose `secrets: file:` outside Swarm bind-mounts the host file with its host owner and mode (`uid`, `gid`
   and `mode` are ignored), so the scenario asserts each secret file's exact owner and mode (for example

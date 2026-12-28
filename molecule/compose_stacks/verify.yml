@@ -794,7 +794,8 @@
 # Verifies the proxy instance (PRD #11): the repository's proxy stack deployed with inventories/example's
 # values, its .env and secret files, docker compose config with TRAEFIK_DASHBOARD false and true, the static
 # checks over the source Compose files, the Authelia policy, fail2ban files, the socket proxy's command flags
-# and the HOME_SUBNETS overlap check including its negative case.
+# and the HOME_SUBNETS overlap check including its negative case; and the repository's home_automation stack
+# deployed beside it (PRD #14): its .env, raw compose checks, docker compose config output and deploy order.
 - name: Verify the proxy instance and the proxy stack's static files
   hosts: compose_proxy
   gather_facts: false
@@ -806,6 +807,23 @@
     verify_users_service_uid: "{{ users_service_uid }}"
     verify_users_service_gid: "{{ users_service_gid }}"
     verify_users_appdata_gid: "{{ users_appdata_gid }}"
+    verify_home_automation_repo_root: "{{ playbook_dir }}/../.."
+    verify_home_automation_deploy_dir: /opt/home-server/stacks/home_automation
+    verify_home_automation_appdata: /srv/appdata
+    verify_home_automation_example_env: "{{ (compose_stacks_env | default({})).get('home_automation', {}) }}"
+    verify_home_automation_expected_tz: "{{ packages_timezone | default('Europe/Amsterdam') }}"
+    verify_home_automation_fixed_env_keys:
+      - TZ
+      - APPDATA
+      - PUID
+      - PGID
+      - DOCKER_GID
+      - HOME_DOMAIN
+      - HA_SERIAL_DEVICE
+      - HOST_DBUS_DIR
+    verify_home_automation_unexpected_env_keys: >-
+      {{ verify_home_automation_env_map.keys()
+         | reject('in', verify_home_automation_fixed_env_keys) | list }}
     verify_proxy_example_env: "{{ (compose_stacks_env | default({})).get('proxy', {}) }}"
     verify_proxy_example_secret_files: >-
       {{ (compose_stacks_secret_files | default({})).get('proxy', []) }}
@@ -921,6 +939,18 @@
 
     - name: Check the proxy stack's docker compose config output
       ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/proxy_config.yml"
+
+    - name: Check the deployed home_automation .env
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/home_automation_env.yml"
+
+    - name: Check the home_automation stack's raw Compose file
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/home_automation_raw_compose.yml"
+
+    - name: Check the home_automation stack's docker compose config output
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/home_automation_config.yml"
+
+    - name: Check the home_automation stack's deploy order
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/home_automation_order.yml"
 
 # Verifies the symlink instance: the role failed before changing anything, so the symlink still points at the
 # unchanged target, /var/cache/home-server is unchanged, and neither the stack folder nor the appdata root was

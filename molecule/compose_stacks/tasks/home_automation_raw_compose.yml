@@ -1,0 +1,460 @@
+---
+# Static checks over stacks/home_automation/compose.yaml (PRD #14): exactly homeassistant and esphome on the
+# host network with no depends_on; homeassistant's container_name; no Jinja, literal domain, address, time zone
+# or host path; the appdata sources are precisely ${APPDATA}/homeassistant and ${APPDATA}/esphome/config and the
+# only other host path is ${HOST_DBUS_DIR}, read-only on homeassistant; homeassistant's only device is
+# ${HA_SERIAL_DEVICE}; every image is pinned by tag and digest; both services keep privileged: true (D14(a)),
+# homeassistant's cap_add is exactly NET_ADMIN, NET_RAW and esphome has none; every Traefik router on each
+# service is explicitly on the web entrypoint only, with a Host(...) under ${HOME_DOMAIN}, the home-only
+# middleware and no Authelia middleware, and every service's Traefik service points at host.docker.internal,
+# which the proxy stack defines as host-gateway.
+- name: Read the home_automation stack's raw compose.yaml from the controller
+  ansible.builtin.set_fact:
+    verify_home_automation_raw_text: >-
+      {{ lookup('ansible.builtin.file', verify_home_automation_repo_root ~ '/stacks/home_automation/compose.yaml') }}
+
+- name: The home_automation raw compose.yaml holds no Jinja, literal domain, address or time zone
+  ansible.builtin.assert:
+    that:
+      - verify_home_automation_raw_literal_violations | length == 0
+    fail_msg: >-
+      stacks/home_automation/compose.yaml must be plain Compose, with no Jinja ({{ '{{' }} or {{ '{%' }}), no
+      literal domain, IP address or time zone (every per-host value is a ${VARIABLE} from .env); found:
+      {{ verify_home_automation_raw_literal_violations }}
+  vars:
+    verify_home_automation_raw_literal_violations: >-
+      {%- set bad = [] -%}
+      {%- if verify_home_automation_raw_text is search('\\{\\{|\\{%') -%}
+      {%- set _ = bad.append('Jinja braces') -%}
+      {%- endif -%}
+      {%- for address in verify_home_automation_raw_text
+            | regex_findall('\\b[0-9]{1,3}(?:\\.[0-9]{1,3}){3}\\b') -%}
+      {%- set _ = bad.append('an IPv4 address literal ' ~ address) -%}
+      {%- endfor -%}
+      {%- if verify_home_automation_raw_text
+            is search('(^|[^0-9a-fA-F:])([0-9a-fA-F]{1,4}:){2,}[0-9a-fA-F:]*') -%}
+      {%- set _ = bad.append('an IPv6 address literal') -%}
+      {%- endif -%}
+      {%- if verify_home_automation_raw_text
+            is search('(?i)\\b(Africa|America|Antarctica|Asia|Atlantic|Australia|Europe|Indian|Pacific)/') -%}
+      {%- set _ = bad.append('a time zone literal') -%}
+      {%- endif -%}
+      {%- set literals = ['home.arpa', 'example.com', 'example.duckdns.org',
+            verify_home_automation_example_env.get('HOME_DOMAIN', ''),
+            verify_home_automation_expected_tz] | select | list -%}
+      {%- for literal in literals -%}
+      {%- if literal | length > 0 and literal in verify_home_automation_raw_text -%}
+      {%- set _ = bad.append('literal ' ~ literal) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: Parse the home_automation stack's raw compose.yaml
+  ansible.builtin.set_fact:
+    verify_home_automation_raw: >-
+      {{ lookup('ansible.builtin.file',
+               verify_home_automation_repo_root ~ '/stacks/home_automation/compose.yaml') | from_yaml }}
+
+- name: Normalize the home_automation raw services for static checks
+  ansible.builtin.set_fact:
+    verify_home_automation_services: >-
+      {%- set out = {} -%}
+      {%- for name, svc in (verify_home_automation_raw.get('services', {})
+            if verify_home_automation_raw is mapping else {}).items() -%}
+      {%- set labels = {} -%}
+      {%- set raw_labels = svc.get('labels', {}) if svc is mapping else {} -%}
+      {%- if raw_labels is mapping -%}
+      {%- for k, v in raw_labels.items() -%}
+      {%- set _ = labels.update({k: ('' if v is none else v | string)}) -%}
+      {%- endfor -%}
+      {%- elif raw_labels is sequence and raw_labels is not string -%}
+      {%- for line in raw_labels -%}
+      {%- if line is string and '=' in line -%}
+      {%- set _ = labels.update({line.split('=', 1)[0]: line.split('=', 1)[1]}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- set volumes = [] -%}
+      {%- for vol in (svc.get('volumes', []) if svc is mapping else []) -%}
+      {%- if vol is mapping -%}
+      {%- set _ = volumes.append({'source': (vol.get('source', '') | string),
+            'target': (vol.get('target', '') | string),
+            'read_only': (vol.get('read_only', false) | bool),
+            'type': (vol.get('type', '') | string)}) -%}
+      {%- elif vol is string -%}
+      {%- set vparts = vol.split(':') -%}
+      {%- if vparts | length >= 2 -%}
+      {%- set vrest = vparts[2:] | join(':') -%}
+      {%- set _ = volumes.append({'source': vparts[0], 'target': vparts[1],
+            'read_only': ('ro' in vrest.split(',')), 'type': ''}) -%}
+      {%- else -%}
+      {%- set _ = volumes.append({'source': '__anonymous__', 'target': vparts[0],
+            'read_only': false, 'type': 'anonymous'}) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set devices = [] -%}
+      {%- for dev in (svc.get('devices', []) if svc is mapping else []) -%}
+      {%- if dev is mapping -%}
+      {%- set _ = devices.append({'source': (dev.get('source', '') | string),
+            'target': (dev.get('target', '') | string),
+            'permissions': (dev.get('permissions', '') | string)}) -%}
+      {%- elif dev is string -%}
+      {%- set dparts = dev.split(':') -%}
+      {%- set _ = devices.append({'source': dparts[0],
+            'target': (dparts[1] if dparts | length > 1 else ''),
+            'permissions': (dparts[2] if dparts | length > 2 else '')}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set cap_add = [] -%}
+      {%- set raw_cap = svc.get('cap_add', []) if svc is mapping else [] -%}
+      {%- if raw_cap is sequence and raw_cap is not string -%}
+      {%- set cap_add = raw_cap | map('string') | list -%}
+      {%- elif raw_cap is string -%}
+      {%- set cap_add = [raw_cap] -%}
+      {%- endif -%}
+      {%- set depends = [] -%}
+      {%- set raw_dep = svc.get('depends_on', none) if svc is mapping else none -%}
+      {%- if raw_dep is mapping -%}
+      {%- set depends = raw_dep.keys() | list -%}
+      {%- elif raw_dep is sequence and raw_dep is not string -%}
+      {%- set depends = raw_dep | list -%}
+      {%- elif raw_dep is string -%}
+      {%- set depends = [raw_dep] -%}
+      {%- endif -%}
+      {%- set _ = out.update({name: {
+            'labels': labels, 'volumes': volumes, 'devices': devices, 'cap_add': cap_add,
+            'depends_on': depends, 'image': (svc.get('image', '') | string),
+            'network_mode': (svc.get('network_mode', '') | string),
+            'container_name': (svc.get('container_name', '') | string),
+            'privileged': ((svc.get('privileged', false) | bool) if svc is mapping else false),
+            'raw': svc}}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: The home_automation raw compose.yaml defines exactly homeassistant and esphome on the host network
+  ansible.builtin.assert:
+    that:
+      - verify_home_automation_services.keys() | list | sort == ['esphome', 'homeassistant']
+      - verify_home_automation_services.homeassistant.network_mode == 'host'
+      - verify_home_automation_services.esphome.network_mode == 'host'
+      - verify_home_automation_services.homeassistant.container_name == 'homeassistant'
+      - verify_home_automation_services.homeassistant.depends_on | length == 0
+      - verify_home_automation_services.esphome.depends_on | length == 0
+    fail_msg: >-
+      stacks/home_automation/compose.yaml must define exactly homeassistant and esphome, both with
+      network_mode: host, homeassistant with container_name: homeassistant, and neither with depends_on; found
+      services {{ verify_home_automation_services.keys() | list }}, homeassistant network_mode
+      {{ verify_home_automation_services.get('homeassistant', {}).get('network_mode', '<missing>') }},
+      esphome network_mode
+      {{ verify_home_automation_services.get('esphome', {}).get('network_mode', '<missing>') }},
+      homeassistant container_name
+      {{ verify_home_automation_services.get('homeassistant', {}).get('container_name', '<missing>') }},
+      depends_on homeassistant
+      {{ verify_home_automation_services.get('homeassistant', {}).get('depends_on', []) }}, esphome
+      {{ verify_home_automation_services.get('esphome', {}).get('depends_on', []) }}
+
+- name: Check the home_automation volumes, appdata sources and D-Bus mount
+  ansible.builtin.set_fact:
+    verify_home_automation_appdata_sources: >-
+      {%- set out = {} -%}
+      {%- for name, svc in verify_home_automation_services.items() -%}
+      {%- set sources = [] -%}
+      {%- for vol in svc.volumes -%}
+      {%- if vol.source.startswith('${APPDATA}/') -%}
+      {%- set _ = sources.append(vol.source) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set _ = out.update({name: sources | sort}) -%}
+      {%- endfor -%}
+      {{ out }}
+    verify_home_automation_dbus_mounts: >-
+      {%- set found = [] -%}
+      {%- for name, svc in verify_home_automation_services.items() -%}
+      {%- for vol in svc.volumes -%}
+      {%- if vol.source == '${HOST_DBUS_DIR}' -%}
+      {%- set _ = found.append({'service': name, 'read_only': vol.read_only,
+            'target': vol.target}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ found }}
+    verify_home_automation_volume_violations: >-
+      {%- set bad = [] -%}
+      {%- set expected_appdata = {'homeassistant': '${APPDATA}/homeassistant',
+            'esphome': '${APPDATA}/esphome/config'} -%}
+      {%- for name, svc in verify_home_automation_services.items() -%}
+      {%- for vol in svc.volumes -%}
+      {%- set source = vol.source -%}
+      {%- if source.startswith('${APPDATA}/') -%}
+      {%- set path = source[11:] -%}
+      {%- if expected_appdata.get(name, '') != source or '../' in path -%}
+      {%- set _ = bad.append(name ~ ' ' ~ source
+            ~ ' is not the ${APPDATA} row of the appdata layout for that service') -%}
+      {%- endif -%}
+      {%- elif source == '${HOST_DBUS_DIR}' -%}
+      {%- if name != 'homeassistant' -%}
+      {%- set _ = bad.append(name ~ ' mounts ${HOST_DBUS_DIR}, which belongs to homeassistant alone') -%}
+      {%- endif -%}
+      {%- if not vol.read_only -%}
+      {%- set _ = bad.append(name ~ ' mounts ${HOST_DBUS_DIR} without :ro') -%}
+      {%- endif -%}
+      {%- else -%}
+      {%- set _ = bad.append(name ~ ' volume source ' ~ source
+            ~ ' is not ${APPDATA}/homeassistant, ${APPDATA}/esphome/config or ${HOST_DBUS_DIR}') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: The home_automation mounts only its appdata rows and a read-only ${HOST_DBUS_DIR} on homeassistant
+  ansible.builtin.assert:
+    that:
+      - verify_home_automation_appdata_sources.homeassistant == ['${APPDATA}/homeassistant']
+      - verify_home_automation_appdata_sources.esphome == ['${APPDATA}/esphome/config']
+      - verify_home_automation_dbus_mounts | length == 1
+      - verify_home_automation_dbus_mounts[0].service == 'homeassistant'
+      - verify_home_automation_dbus_mounts[0].read_only | bool
+      - verify_home_automation_volume_violations | length == 0
+    fail_msg: >-
+      the home_automation stacks compose.yaml must mount exactly ${APPDATA}/homeassistant on homeassistant and
+      ${APPDATA}/esphome/config on esphome, and the only other host path ${HOST_DBUS_DIR} read-only on
+      homeassistant alone (PRD #14); appdata sources
+      {{ verify_home_automation_appdata_sources }}, HOST_DBUS_DIR mounts
+      {{ verify_home_automation_dbus_mounts }}, problems {{ verify_home_automation_volume_violations }}
+
+- name: Check the home_automation services' devices
+  ansible.builtin.set_fact:
+    verify_home_automation_device_violations: >-
+      {%- set bad = [] -%}
+      {%- for name, svc in verify_home_automation_services.items() -%}
+      {%- if name == 'homeassistant' -%}
+      {%- if svc.devices | length != 1 -%}
+      {%- set _ = bad.append('homeassistant must have exactly one device, ${HA_SERIAL_DEVICE}:...; found '
+            ~ (svc.devices | length)) -%}
+      {%- else -%}
+      {%- set dev = svc.devices[0] -%}
+      {%- if dev.source != '${HA_SERIAL_DEVICE}' -%}
+      {%- set _ = bad.append('homeassistant device source is ' ~ dev.source
+            ~ ', not ${HA_SERIAL_DEVICE}') -%}
+      {%- endif -%}
+      {%- if dev.target | length == 0 -%}
+      {%- set _ = bad.append('homeassistant device has no target') -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- else -%}
+      {%- if svc.devices | length != 0 -%}
+      {%- set _ = bad.append(name ~ ' declares devices, but only homeassistant gets ${HA_SERIAL_DEVICE}') -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: Homeassistant's only device is ${HA_SERIAL_DEVICE} and esphome has no device
+  ansible.builtin.assert:
+    that:
+      - verify_home_automation_device_violations | length == 0
+    fail_msg: >-
+      stacks/home_automation/compose.yaml must give homeassistant the device line
+      ${HA_SERIAL_DEVICE}:<target> as its only device, and esphome no devices (PRD #14); problems
+      {{ verify_home_automation_device_violations }}
+
+- name: Check every home_automation image is pinned by tag and digest
+  ansible.builtin.assert:
+    that:
+      - verify_home_automation_raw_image_violations | length == 0
+    fail_msg: >-
+      every home_automation image must be pinned as <name>:<tag>@sha256:<64 hex> with no latest tag; problems
+      {{ verify_home_automation_raw_image_violations }}
+  vars:
+    verify_home_automation_raw_image_violations: >-
+      {%- set bad = [] -%}
+      {%- set pinned = '^.+:[^:@/]+@sha256:[0-9a-f]{64}$' -%}
+      {%- for name, svc in verify_home_automation_services.items() -%}
+      {%- if svc.image is not match(pinned) -%}
+      {%- set _ = bad.append(name ~ ' image ' ~ svc.image ~ ' is not <name>:<tag>@sha256:<64 hex>') -%}
+      {%- elif svc.image is search(':latest@') -%}
+      {%- set _ = bad.append(name ~ ' image uses the latest tag') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: The home_automation services keep privileged true, with only homeassistant's NET_ADMIN and NET_RAW
+  ansible.builtin.assert:
+    that:
+      - verify_home_automation_services.homeassistant.privileged | bool
+      - verify_home_automation_services.esphome.privileged | bool
+      - verify_home_automation_services.homeassistant.cap_add | sort == ['NET_ADMIN', 'NET_RAW'] | sort
+      - verify_home_automation_services.esphome.cap_add | length == 0
+    fail_msg: >-
+      per D14(a) stacks/home_automation/compose.yaml must keep privileged: true on both homeassistant and
+      esphome, give homeassistant cap_add exactly NET_ADMIN and NET_RAW and give esphome no cap_add; found
+      homeassistant privileged {{ verify_home_automation_services.homeassistant.privileged | default('<missing>') }},
+      cap_add {{ verify_home_automation_services.homeassistant.cap_add | default([]) }}, esphome privileged
+      {{ verify_home_automation_services.esphome.privileged | default('<missing>') }}, cap_add
+      {{ verify_home_automation_services.esphome.cap_add | default([]) }}
+
+- name: Normalize the home_automation services' Traefik router and service labels
+  ansible.builtin.set_fact:
+    verify_home_automation_routers: >-
+      {%- set out = {} -%}
+      {%- for svc_name, svc in verify_home_automation_services.items() -%}
+      {%- set routers = {} -%}
+      {%- for key, value in svc.labels.items() -%}
+      {%- if key is match('^traefik\\.http\\.routers\\.[^.]+\\..+$') -%}
+      {%- set rest = key | regex_replace('^traefik\\.http\\.routers\\.', '') -%}
+      {%- set rname = rest.split('.', 1)[0] -%}
+      {%- set attr = rest.split('.', 1)[1] -%}
+      {%- if rname not in routers -%}
+      {%- set _ = routers.update({rname: {}}) -%}
+      {%- endif -%}
+      {%- set _ = routers[rname].update({attr: value | string}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set _ = out.update({svc_name: routers}) -%}
+      {%- endfor -%}
+      {{ out }}
+    verify_home_automation_service_urls: >-
+      {%- set out = {} -%}
+      {%- for svc_name, svc in verify_home_automation_services.items() -%}
+      {%- set urls = [] -%}
+      {%- for key, value in svc.labels.items() -%}
+      {%- if key is match('^traefik\\.http\\.services\\.[^.]+\\..+$') -%}
+      {%- set rest = key | regex_replace('^traefik\\.http\\.services\\.', '') -%}
+      {%- set attr = rest.split('.', 1)[1] -%}
+      {%- if attr == 'loadbalancer.server.url' -%}
+      {%- set _ = urls.append(value | string) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set _ = out.update({svc_name: urls}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: Check the home_automation Traefik routers and host-gateway service URLs
+  ansible.builtin.set_fact:
+    verify_home_automation_router_violations: >-
+      {%- set bad = [] -%}
+      {%- for svc_name, svc in verify_home_automation_services.items() -%}
+      {%- if (svc.labels.get('traefik.enable', '') | lower) != 'true' -%}
+      {%- set _ = bad.append(svc_name ~ ' does not set traefik.enable=true') -%}
+      {%- endif -%}
+      {%- set routers = verify_home_automation_routers.get(svc_name, {}) -%}
+      {%- if routers | length == 0 -%}
+      {%- set _ = bad.append(svc_name ~ ' has no Traefik router label') -%}
+      {%- endif -%}
+      {%- for rname, rlabels in routers.items() -%}
+      {%- set label = svc_name ~ ' router ' ~ rname -%}
+      {%- set ep = (rlabels.get('entrypoints', '') | string) -%}
+      {%- if ep | length == 0 -%}
+      {%- set _ = bad.append(label ~ ' has no entrypoints label (must be web explicitly)') -%}
+      {%- elif ep != 'web' -%}
+      {%- set _ = bad.append(label ~ ' entrypoints is ' ~ ep ~ ', not web only') -%}
+      {%- endif -%}
+      {%- for attr in rlabels.keys() -%}
+      {%- if attr == 'tls' or attr.startswith('tls.') -%}
+      {%- set _ = bad.append(label ~ ' has TLS label ' ~ attr) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set rule = (rlabels.get('rule', '') | trim) -%}
+      {%- if rule | length == 0 -%}
+      {%- set _ = bad.append(label ~ ' has no Host rule') -%}
+      {%- else -%}
+      {%- set host_args = rule | regex_findall('Host\\(([^)]*)\\)') -%}
+      {%- set host_tokens = [] -%}
+      {%- for arg in host_args -%}
+      {%- for token in arg.split(',') -%}
+      {%- set host = token | trim
+            | regex_replace('^[`]+', '') | regex_replace('[`]+$', '')
+            | regex_replace('^"+', '') | regex_replace('"+$', '')
+            | regex_replace("^'+", '') | regex_replace("'+$", '') -%}
+      {%- if host | length > 0 -%}
+      {%- set _ = host_tokens.append(host) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- if host_tokens | length == 0 -%}
+      {%- set _ = bad.append(label ~ ' rule ' ~ rule ~ ' has no Host(...) with a host') -%}
+      {%- endif -%}
+      {%- for host in host_tokens -%}
+      {%- if host is not search('\\.\\$\\{HOME_DOMAIN\\}$') -%}
+      {%- set _ = bad.append(label ~ ' host ' ~ host ~ ' is not under ${HOME_DOMAIN}') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- set raw_mw = (rlabels.get('middlewares', '') | string) -%}
+      {%- set tokens = raw_mw.split(',') | map('trim') | reject('equalto', '') | list -%}
+      {%- set bases = tokens | map('regex_replace', '@.*$', '') | map('lower') | list -%}
+      {%- if 'home-only' not in bases -%}
+      {%- set _ = bad.append(label ~ ' is missing the home-only middleware (middlewares=' ~ raw_mw ~ ')') -%}
+      {%- endif -%}
+      {%- for token in tokens -%}
+      {%- if token | lower is search('authelia') -%}
+      {%- set _ = bad.append(label ~ ' uses the Authelia middleware ' ~ token) -%}
+      {%- elif token | lower is search('https|redirect') -%}
+      {%- set _ = bad.append(label ~ ' uses a redirect or HTTPS middleware ' ~ token) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- set urls = verify_home_automation_service_urls.get(svc_name, []) -%}
+      {%- if urls | length == 0 -%}
+      {%- set _ = bad.append(svc_name
+            ~ ' has no traefik.http.services.<name>.loadbalancer.server.url label') -%}
+      {%- endif -%}
+      {%- for url in urls -%}
+      {%- set url_host = (url | regex_findall('^https?://([^/:]+)') | first | default('')) -%}
+      {%- if url_host != 'host.docker.internal' -%}
+      {%- set _ = bad.append(svc_name ~ ' Traefik service url ' ~ url
+            ~ ' does not point at host.docker.internal') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: Every home_automation router is on web only under HOME_DOMAIN with home-only and no Authelia
+  ansible.builtin.assert:
+    that:
+      - verify_home_automation_router_violations | length == 0
+    fail_msg: >-
+      every home_automation service must set traefik.enable=true and have at least one Traefik router on the
+      web entrypoint explicitly and only web (never websecure or TLS), with a Host(...) under ${HOME_DOMAIN},
+      the home-only middleware and no Authelia (or redirect/HTTPS) middleware, and each service's Traefik
+      service must set loadbalancer.server.url to host.docker.internal (the proxy stack's host gateway), not a
+      container name (PRD #14, D12(a)); problems {{ verify_home_automation_router_violations }}
+
+- name: Read the proxy stack's raw compose.yaml for its host gateway definition
+  ansible.builtin.set_fact:
+    verify_home_automation_proxy_raw: >-
+      {{ lookup('ansible.builtin.file', verify_home_automation_repo_root ~ '/stacks/proxy/compose.yaml') | from_yaml }}
+
+- name: Read the proxy web service's extra_hosts
+  ansible.builtin.set_fact:
+    verify_home_automation_proxy_extra_hosts: >-
+      {%- set services = verify_home_automation_proxy_raw.get('services', {})
+            if verify_home_automation_proxy_raw is mapping else {} -%}
+      {%- set web = services.get('web', {}) if services is mapping else {} -%}
+      {%- set raw_extra = web.get('extra_hosts', {}) if web is mapping else {} -%}
+      {%- set mapping = {} -%}
+      {%- if raw_extra is mapping -%}
+      {%- for k, v in raw_extra.items() -%}
+      {%- set _ = mapping.update({k | string: v | string}) -%}
+      {%- endfor -%}
+      {%- elif raw_extra is sequence and raw_extra is not string -%}
+      {%- for line in raw_extra -%}
+      {%- if line is string and (':' in line or '=' in line) -%}
+      {%- set sep = ':' if ':' in line else '=' -%}
+      {%- set _ = mapping.update({line.split(sep, 1)[0]: line.split(sep, 1)[1]}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {{ mapping }}
+
+- name: The proxy web service defines host.docker.internal as host-gateway for the home automation routers
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_home_automation_proxy_extra_hosts.get('host.docker.internal', '') == 'host-gateway'
+    fail_msg: >-
+      the proxy stack's web (Traefik) service must define extra_hosts host.docker.internal:host-gateway so
+      Traefik reaches the host-network home_automation services through the host gateway; found extra_hosts
+      {{ verify_home_automation_proxy_extra_hosts }}

@@ -76,7 +76,7 @@ HTTP without Authelia; from outside, Plex is reached through Plex Relay, with no
 ## Milestones
 
 1. [x] `stacks/media/` and its example values.
-2. [ ] The Renovate rules.
+2. [x] The Renovate rules.
 3. [ ] Its secrets in the backend (the maintainer).
 
 ## Decisions and open questions

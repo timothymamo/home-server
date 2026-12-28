@@ -40,7 +40,7 @@ Authelia (D12(a), the [exposure model](../docs/design/security-model.md#exposure
   to the stack's folder, or one of `${AUTH_LOG}`, `${HOST_MODULES_DIR}`, `${DOCKER_SOCKET}`, each mounted
   `:ro`), no domain, no address and no time zone literal.
 - [x] Then every `${APPDATA}/<path>` source is a row of the design's appdata layout for this stack.
-- [ ] Then every image is pinned by tag and digest (`<name>:<tag>@sha256:<digest>`, no `latest`), Renovate's
+- [x] Then every image is pinned by tag and digest (`<name>:<tag>@sha256:<digest>`, no `latest`), Renovate's
   config has `pinDigests` for the Compose manager, and its dry run finds each image.
 - [x] Then the `wg` network's subnets are `${WG_SUBNET_V4}` and `${WG_SUBNET_V6}`, and wg-easy's addresses on
   it are `${WG_ADDRESS_V4}` and `${WG_ADDRESS_V6}`.

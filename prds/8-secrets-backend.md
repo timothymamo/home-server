@@ -25,13 +25,13 @@ change and rotate one; the agents and the tests never need the backend.
 
 ## Acceptance criteria
 
-- [ ] Given the repository, then `make lint-core`'s gitleaks finds no secret, and no file outside the
+- [x] Given the repository, then `make lint-core`'s gitleaks finds no secret, and no file outside the
   backend's (`*.sops.yaml`) holds a value from the host.
 - [ ] Then every value in `secrets.sops.yaml` is encrypted (`sops` metadata present, no
   plain value), and `.sops.yaml` lists exactly the host's and the maintainer's age public keys.
-- [ ] Then no commit of an agent's PR introduces content to `.sops.yaml` or a `*.sops.yaml` file, and
+- [x] Then no commit of an agent's PR introduces content to `.sops.yaml` or a `*.sops.yaml` file, and
   CODEOWNERS names the maintainer for them.
-- [ ] Then CI has two required checks on `main`: one fails when any value in a `*.sops.yaml`
+- [x] Then CI has two required checks on `main`: one fails when any value in a `*.sops.yaml`
   is not encrypted, the other fails a PR that changes `.sops.yaml` or a `*.sops.yaml` unless the maintainer
   made it; a test PR from the agents' account that introduces content to one fails, and CODEOWNERS names the maintainer
   for the workflow that runs them (the human layer).

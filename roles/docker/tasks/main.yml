@@ -149,11 +149,24 @@
     database: group
     key: docker
 
+# no_log: a gshadow entry holds the group's password hash, which -v would print with the facts. So the read never
+# fails, which would show only "censored": the check below says what went wrong, never the entry.
 - name: Read the docker group's administrators
   ansible.builtin.getent:
     database: gshadow
     key: docker
     fail_key: false
+  failed_when: false
+  no_log: true
+
+- name: Check that the docker group's gshadow entry was read
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.getent_gshadow is defined
+    fail_msg: >-
+      docker: reading the docker group's gshadow entry failed (the output is not shown: it may hold the group's
+      password hash); run getent gshadow docker as root to see why, and apply again
+    quiet: true
 
 # A gshadow administrator of the group can add anyone to it with gpasswd, so it has none (D15).
 - name: Clear the docker group's administrators

@@ -47,8 +47,9 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
   and each stack's `.env` sets `PUID` and `PGID` to the service account's fixed uid and gid from the
   inventory, which the scenario asserts differ from the admin user's uid and groups and from the appdata gid.
 - [x] Then a variable marked secret never appears in the converge output (`no_log`).
-- [x] Then each secret file of `compose_stacks_secret_files[<stack>]` is rendered beside the stack's `.env`,
-  owner root and readable only by root and the service's own uid.
+- [x] Then each secret file of `compose_stacks_secret_files[<stack>]` is rendered in the stack's own `secrets/`
+  folder (`<stack>/secrets/<name>`, the folder root's, `0700`, every other file in it removed), owner root and
+  readable only by root and the service's own uid.
 - [x] Then, with `PLEX_TRANSCODE_DIR` set, `/var/cache/home-server` is root, mode `0755`, and the folder is
   the media stack's `PUID`:`PGID` (the `users` role's service account, never the admin user's uid or gids,
   #6), mode `0700`; when the path is a symlink the role fails and changes
@@ -82,8 +83,10 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
   (`198.51.100.0/24` in `inventories/example/`), required with `compose_stacks_deploy` on. The stack PRDs
   (#11 to #14) add each stack's `compose_stacks_env` and `compose_stacks_secret_files`. The `docker` role adds
   none.
-- `community.docker` is installed by `bootstrap.sh` with the other collections of `requirements.yml`; a host
-  bootstrapped before this PR gets it only when the maintainer installs `requirements.yml` again.
+- `community.docker` is installed by `bootstrap.sh` with the other collections of `requirements.yml`. The
+  `pull` role installs them again (`ansible-galaxy collection install --force`) whenever the file's SHA-256
+  differs from the stamp `bootstrap.sh` or an earlier run wrote (#62 item 2, #78), so a host bootstrapped
+  before this PR gets it on its next ansible-pull run, with no step by hand.
 - The role uses only `community.docker.docker_compose_v2`, which drives the `docker compose` CLI and needs no
   Python library the host's venv (`bootstrap/requirements-host.txt`) lacks (PyYAML only with `definition`,
   which the role does not use). The shared networks are made with `docker network inspect` and

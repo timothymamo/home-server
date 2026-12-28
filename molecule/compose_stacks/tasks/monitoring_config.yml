@@ -1,0 +1,799 @@
+---
+# Assertions over the deployed monitoring stack's docker compose config output (PRD #12): config passes with the
+# example .env; exactly influxdb, telegraf, grafana, speedtest-tracker and socket-proxy; no privileged service;
+# telegraf runs as the dedicated TELEGRAF_UID:TELEGRAF_GID; influxdb as PUID:PGID with its two appdata binds;
+# monitoring-net and proxy-net external and the stack's own internal network joined only by socket-proxy and
+# telegraf; host allowlist paths read-only and only on their service; telegraf's DOCKER_HOST is
+# SOCKET_PROXY_HOST; ports loopback only with influxdb 8086 on 127.0.0.1; Grafana, InfluxDB and
+# speedtest-tracker routed on web only under HOME_DOMAIN with home-only and no Authelia; the socket proxy's
+# allowGET regex allows the design paths including stats and refuses everything else; and no example secret
+# value sits in any service environment.
+- name: Run docker compose config in the deployed monitoring stack folder
+  ansible.builtin.command:
+    argv:
+      - docker
+      - compose
+      - config
+    chdir: "{{ verify_monitoring_deploy_dir }}"
+  register: verify_monitoring_compose_plain
+  changed_when: false
+  failed_when: false
+
+- name: Render docker compose config as JSON in the deployed monitoring stack folder
+  ansible.builtin.command:
+    argv:
+      - docker
+      - compose
+      - config
+      - --format
+      - json
+    chdir: "{{ verify_monitoring_deploy_dir }}"
+  register: verify_monitoring_compose_json
+  changed_when: false
+  failed_when: false
+
+- name: Docker compose config passes on the deployed monitoring stack with the example .env
+  ansible.builtin.assert:
+    that:
+      - verify_monitoring_compose_plain.rc == 0
+      - verify_monitoring_compose_json.rc == 0
+    fail_msg: >-
+      docker compose config must exit 0 in {{ verify_monitoring_deploy_dir }} with the monitoring stack and the
+      example .env; exit {{ verify_monitoring_compose_plain.rc }}, stderr
+      {{ verify_monitoring_compose_plain.stderr | default('') }}
+
+- name: Parse the monitoring docker compose config JSON
+  ansible.builtin.set_fact:
+    verify_monitoring_config: >-
+      {{ (verify_monitoring_compose_json.stdout | from_json)
+         if (verify_monitoring_compose_json.rc | default(1) == 0
+             and (verify_monitoring_compose_json.stdout | default('') | trim | length > 0))
+         else {} }}
+
+- name: Normalize the monitoring compose config services, labels, environment, volumes, ports and networks
+  ansible.builtin.set_fact:
+    verify_monitoring_config_services: >-
+      {%- set out = {} -%}
+      {%- for svc_name, svc in (verify_monitoring_config.get('services', {})
+            if verify_monitoring_config is mapping else {}).items() -%}
+      {%- set labels = {} -%}
+      {%- set raw_labels = svc.get('labels', {}) -%}
+      {%- if raw_labels is mapping -%}
+      {%- for key, value in raw_labels.items() -%}
+      {%- set _ = labels.update({key: ('' if value is none else value | string)}) -%}
+      {%- endfor -%}
+      {%- elif raw_labels is sequence and raw_labels is not string -%}
+      {%- for line in raw_labels -%}
+      {%- if line is string and '=' in line -%}
+      {%- set _ = labels.update({line.split('=', 1)[0]: line.split('=', 1)[1]}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- set environment = {} -%}
+      {%- set raw_env = svc.get('environment', {}) -%}
+      {%- if raw_env is mapping -%}
+      {%- for key, value in raw_env.items() -%}
+      {%- set _ = environment.update({key: ('' if value is none else value | string)}) -%}
+      {%- endfor -%}
+      {%- elif raw_env is sequence and raw_env is not string -%}
+      {%- for line in raw_env -%}
+      {%- if line is string and '=' in line -%}
+      {%- set _ = environment.update({line.split('=', 1)[0]: line.split('=', 1)[1]}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- set networks = {} -%}
+      {%- set raw_nets = svc.get('networks', {}) -%}
+      {%- if raw_nets is mapping -%}
+      {%- for nname, ncfg in raw_nets.items() -%}
+      {%- set _ = networks.update({nname: (ncfg if ncfg is mapping else {})}) -%}
+      {%- endfor -%}
+      {%- elif raw_nets is sequence and raw_nets is not string -%}
+      {%- for nname in raw_nets -%}
+      {%- set _ = networks.update({nname: {}}) -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- set volumes = [] -%}
+      {%- for vol in svc.get('volumes', []) -%}
+      {%- if vol is mapping -%}
+      {%- set _ = volumes.append({'type': (vol.get('type', '') | string),
+            'source': (vol.get('source', '') | string),
+            'target': (vol.get('target', '') | string),
+            'read_only': (vol.get('read_only', false) | bool)}) -%}
+      {%- elif vol is string -%}
+      {%- set vparts = vol.split(':') -%}
+      {%- if vparts | length >= 2 -%}
+      {%- set vrest = vparts[2:] | join(':') -%}
+      {%- set _ = volumes.append({'type': '', 'source': vparts[0], 'target': vparts[1],
+            'read_only': ('ro' in vrest.split(','))}) -%}
+      {%- else -%}
+      {%- set _ = volumes.append({'type': 'volume', 'source': '', 'target': vparts[0],
+            'read_only': false}) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set ports = [] -%}
+      {%- for port in svc.get('ports', []) -%}
+      {%- if port is mapping -%}
+      {%- set _ = ports.append({'published': (port.get('published', '') | string),
+            'target': (port.get('target', '') | string),
+            'protocol': (port.get('protocol', 'tcp') | string),
+            'host_ip': (port.get('host_ip', '') | string)}) -%}
+      {%- elif port is string -%}
+      {%- set protocol = (port.split('/')[1] if '/' in port else 'tcp') -%}
+      {%- set main = port.split('/')[0] -%}
+      {%- set pparts = main.split(':') -%}
+      {%- if pparts | length >= 3 -%}
+      {%- set _ = ports.append({'host_ip': pparts[0], 'published': pparts[1],
+            'target': pparts[2], 'protocol': protocol}) -%}
+      {%- elif pparts | length == 2 -%}
+      {%- set _ = ports.append({'host_ip': '', 'published': pparts[0],
+            'target': pparts[1], 'protocol': protocol}) -%}
+      {%- else -%}
+      {%- set _ = ports.append({'host_ip': '', 'published': '',
+            'target': pparts[0], 'protocol': protocol}) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set depends = [] -%}
+      {%- set raw_dep = svc.get('depends_on', {}) -%}
+      {%- if raw_dep is mapping -%}
+      {%- set depends = raw_dep.keys() | list -%}
+      {%- elif raw_dep is sequence and raw_dep is not string -%}
+      {%- set depends = raw_dep | map('string') | list -%}
+      {%- endif -%}
+      {%- set _ = out.update({svc_name: {
+            'labels': labels, 'environment': environment, 'networks': networks,
+            'volumes': volumes, 'ports': ports, 'depends_on': depends,
+            'image': (svc.get('image', '') | string),
+            'user': (svc.get('user', '') | string),
+            'privileged': (svc.get('privileged', false) | bool),
+            'raw': svc}}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: Read the admin user's uid and gids for the Telegraf id checks
+  ansible.builtin.command:
+    argv:
+      - getent
+      - passwd
+      - "{{ users_admin_name }}"
+  register: verify_monitoring_admin_passwd
+  changed_when: false
+  failed_when: false
+
+- name: Read the admin user's numeric gids
+  ansible.builtin.command:
+    argv:
+      - id
+      - -G
+      - "{{ users_admin_name }}"
+  register: verify_monitoring_admin_groups
+  changed_when: false
+  failed_when: false
+
+- name: Record the admin user's uid and gids
+  ansible.builtin.set_fact:
+    verify_monitoring_admin_uid: >-
+      {{ (verify_monitoring_admin_passwd.stdout | default('')).split(':')[2] | default('0') | int }}
+    verify_monitoring_admin_gids: >-
+      {{ (verify_monitoring_admin_groups.stdout | default('')).split() | map('int') | list }}
+
+- name: The monitoring config has exactly its five services, none privileged, and pinned images
+  ansible.builtin.assert:
+    that:
+      - verify_monitoring_config_services.keys() | list | sort
+        == ['grafana', 'influxdb', 'socket-proxy', 'speedtest-tracker', 'telegraf']
+      - verify_monitoring_config_privileged_services | length == 0
+      - verify_monitoring_config_image_violations | length == 0
+      - >-
+        (verify_monitoring_config_services.get('socket-proxy', {}).get('image', '')
+         is search('wollomatic/socket-proxy:'))
+    fail_msg: >-
+      the monitoring compose config must define exactly influxdb, telegraf, grafana, speedtest-tracker and
+      socket-proxy, no service may be privileged (PRD #12 drops Telegraf's), socket-proxy must use
+      wollomatic/socket-proxy and every image must be pinned by tag and digest; services
+      {{ verify_monitoring_config_services.keys() | list }}, privileged
+      {{ verify_monitoring_config_privileged_services }}, image problems
+      {{ verify_monitoring_config_image_violations }}, socket-proxy image
+      {{ verify_monitoring_config_services.get('socket-proxy', {}).get('image', '<missing>') }}
+  vars:
+    verify_monitoring_config_privileged_services: >-
+      {%- set found = [] -%}
+      {%- for name, svc in verify_monitoring_config_services.items() -%}
+      {%- if svc.privileged | bool
+            or ((svc.get('raw', {}).get('privileged', false) | string | lower) == 'true') -%}
+      {%- set _ = found.append(name) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found }}
+    verify_monitoring_config_image_violations: >-
+      {%- set bad = [] -%}
+      {%- set pinned = '^.+:[^:@/]+@sha256:[0-9a-f]{64}$' -%}
+      {%- for name, svc in verify_monitoring_config_services.items() -%}
+      {%- if svc.image is not match(pinned) -%}
+      {%- set _ = bad.append(name ~ ' image ' ~ svc.image ~ ' is not <name>:<tag>@sha256:<64 hex>') -%}
+      {%- elif svc.image is search(':latest@') -%}
+      {%- set _ = bad.append(name ~ ' image uses the latest tag') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: Check the monitoring config networks and internal network members
+  ansible.builtin.set_fact:
+    verify_monitoring_config_networks: >-
+      {{ (verify_monitoring_config.get('networks') or {})
+         if verify_monitoring_config is mapping else {} }}
+    verify_monitoring_config_internal_networks: >-
+      {%- set names = [] -%}
+      {%- for nname, ncfg in ((verify_monitoring_config.get('networks') or {})
+            if verify_monitoring_config is mapping else {}).items() -%}
+      {%- if ncfg is mapping and (ncfg.get('internal', false) | bool)
+            and not (ncfg.get('external', false) | bool) -%}
+      {%- set _ = names.append(nname) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ names }}
+
+- name: Record the monitoring internal network's name
+  ansible.builtin.set_fact:
+    verify_monitoring_config_internal_name: >-
+      {{ (verify_monitoring_config_internal_networks | first) | default('') }}
+
+- name: Check the services joining the monitoring internal network
+  ansible.builtin.set_fact:
+    verify_monitoring_config_internal_joiners: >-
+      {%- set joiners = [] -%}
+      {%- set internal = verify_monitoring_config_internal_name -%}
+      {%- for name, svc in verify_monitoring_config_services.items() -%}
+      {%- if internal | length > 0 and internal in svc.networks.keys() -%}
+      {%- set _ = joiners.append(name) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ joiners | sort }}
+
+- name: The monitoring config declares monitoring-net and proxy-net external and one internal network
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_monitoring_config_networks.get('monitoring-net', {}) is mapping
+        and (verify_monitoring_config_networks.get('monitoring-net', {}).get('external', false) | bool)
+      - >-
+        verify_monitoring_config_networks.get('proxy-net', {}) is mapping
+        and (verify_monitoring_config_networks.get('proxy-net', {}).get('external', false) | bool)
+      - verify_monitoring_config_internal_networks | length == 1
+      - >-
+        'proxy-net' in verify_monitoring_config_services.get(
+          'speedtest-tracker', {}).get('networks', {}).keys()
+    fail_msg: >-
+      the monitoring stack must declare monitoring-net and proxy-net external: true (the shared networks) and
+      one own network with internal: true, and speedtest-tracker must join proxy-net (PRD #12); networks
+      {{ verify_monitoring_config_networks }}, internal networks
+      {{ verify_monitoring_config_internal_networks }}, speedtest-tracker networks
+      {{ verify_monitoring_config_services.get('speedtest-tracker', {}).get('networks', {}).keys() | list }}
+
+- name: Only socket-proxy and telegraf join the monitoring internal network, and the socket proxy joins nothing else
+  ansible.builtin.assert:
+    that:
+      - verify_monitoring_config_internal_name | length > 0
+      - verify_monitoring_config_internal_joiners == ['socket-proxy', 'telegraf']
+      - >-
+        verify_monitoring_config_services.get('socket-proxy', {}).get('networks', {}).keys() | list
+        == [verify_monitoring_config_internal_name]
+      - >-
+        verify_monitoring_config_services.get('telegraf', {}).get('networks', {}).keys() | sort
+        == ['monitoring-net', verify_monitoring_config_internal_name] | sort
+    fail_msg: >-
+      the stack's own internal: true network must be joined by exactly socket-proxy and telegraf (no other
+      service), socket-proxy must join no other network, and telegraf must join only monitoring-net and the
+      internal network (PRD #12, D13(a)); internal network
+      {{ verify_monitoring_config_internal_name }}, joiners
+      {{ verify_monitoring_config_internal_joiners }}, socket-proxy networks
+      {{ verify_monitoring_config_services.get('socket-proxy', {}).get('networks', {}).keys() | list }},
+      telegraf networks
+      {{ verify_monitoring_config_services.get('telegraf', {}).get('networks', {}).keys() | list }}
+
+- name: The monitoring Telegraf user is the dedicated TELEGRAF_UID:TELEGRAF_GID differing from admin and PUID
+  ansible.builtin.assert:
+    that:
+      - verify_monitoring_admin_passwd.rc | default(1) == 0
+      - verify_monitoring_admin_groups.rc | default(1) == 0
+      - >-
+        (verify_monitoring_env_map.TELEGRAF_UID | default('')) is match('^[0-9]+$')
+      - >-
+        (verify_monitoring_env_map.TELEGRAF_GID | default('')) is match('^[0-9]+$')
+      - (verify_monitoring_env_map.TELEGRAF_UID | int) > 0
+      - (verify_monitoring_env_map.TELEGRAF_GID | int) > 0
+      - (verify_monitoring_env_map.TELEGRAF_UID | int) != (verify_monitoring_env_map.PUID | int)
+      - (verify_monitoring_env_map.TELEGRAF_UID | int) != (verify_monitoring_admin_uid | int)
+      - (verify_monitoring_env_map.TELEGRAF_UID | int) != 0
+      - (verify_monitoring_env_map.TELEGRAF_GID | int) != (verify_monitoring_env_map.PGID | int)
+      - (verify_monitoring_env_map.TELEGRAF_GID | int) != 0
+      - (verify_monitoring_env_map.TELEGRAF_GID | int) not in (verify_monitoring_admin_gids | map('int') | list)
+      - >-
+        verify_monitoring_config_services.get('telegraf', {}).get('user', '')
+        == ((verify_monitoring_env_map.TELEGRAF_UID | default(''))
+            ~ ':' ~ (verify_monitoring_env_map.TELEGRAF_GID | default('')))
+      - >-
+        verify_monitoring_config_services.get('telegraf', {}).get('user', '')
+        != (verify_monitoring_env_map.PUID ~ ':' ~ verify_monitoring_env_map.PGID)
+    fail_msg: >-
+      telegraf must run unprivileged as the dedicated TELEGRAF_UID:TELEGRAF_GID
+      ({{ verify_monitoring_env_map.TELEGRAF_UID | default('<missing>') }}:{{
+      verify_monitoring_env_map.TELEGRAF_GID | default('<missing>') }}), never PUID:PGID or 0, with the uid
+      differing from PUID ({{ verify_monitoring_env_map.PUID | default('<missing>') }}) and the admin user's
+      uid ({{ verify_monitoring_admin_uid }}), and the gid differing from PGID
+      ({{ verify_monitoring_env_map.PGID | default('<missing>') }}) and every admin group gid
+      ({{ verify_monitoring_admin_gids }}, PRD #12); found telegraf user
+      {{ verify_monitoring_config_services.get('telegraf', {}).get('user', '<missing>') }}
+
+- name: Check the influxdb appdata binds against the layout
+  ansible.builtin.set_fact:
+    verify_monitoring_influxdb_binds: >-
+      {%- set found = [] -%}
+      {%- set appdata = verify_monitoring_env_map.APPDATA | default('/srv/appdata') -%}
+      {%- for vol in verify_monitoring_config_services.get('influxdb', {}).get('volumes', []) -%}
+      {%- if vol.source == appdata ~ '/influxdb2' and vol.target == '/var/lib/influxdb2' -%}
+      {%- set _ = found.append('influxdb2') -%}
+      {%- elif vol.source == appdata ~ '/influxdb2-config' and vol.target == '/etc/influxdb2' -%}
+      {%- set _ = found.append('influxdb2-config') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found | sort }}
+
+- name: Influxdb runs as PUID:PGID, mounts both appdata folders, and neither is an ownership exception
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_monitoring_config_services.get('influxdb', {}).get('user', '')
+        == (verify_monitoring_env_map.PUID ~ ':' ~ verify_monitoring_env_map.PGID)
+      - >-
+        verify_monitoring_config_services.get('influxdb', {}).get('user', '') != '1000:1000'
+      - verify_monitoring_influxdb_binds == ['influxdb2', 'influxdb2-config']
+      - "'influxdb2' not in verify_monitoring_ownership_exception_paths"
+      - "'influxdb2-config' not in verify_monitoring_ownership_exception_paths"
+    fail_msg: >-
+      influxdb must run as PUID:PGID ({{ verify_monitoring_env_map.PUID }}:{{ verify_monitoring_env_map.PGID }},
+      never the image's 1000:1000), bind ${APPDATA}/influxdb2 on /var/lib/influxdb2 and
+      ${APPDATA}/influxdb2-config on /etc/influxdb2, and neither influxdb2 nor influxdb2-config may be in
+      backup_restore_ownership_exceptions of inventories/example/; found user
+      {{ verify_monitoring_config_services.get('influxdb', {}).get('user', '<missing>') }}, binds
+      {{ verify_monitoring_influxdb_binds }}, ownership exception paths
+      {{ verify_monitoring_ownership_exception_paths }}
+
+- name: Check the resolved monitoring allowlist mounts and telegraf's config mount
+  ansible.builtin.set_fact:
+    verify_monitoring_allowlist_mounts: >-
+      {%- set out = {} -%}
+      {%- set sources = {
+            'DOCKER_SOCKET': verify_monitoring_env_map.DOCKER_SOCKET | default(''),
+            'HOST_PROC': verify_monitoring_env_map.HOST_PROC | default(''),
+            'HOST_SYS': verify_monitoring_env_map.HOST_SYS | default(''),
+            'HOST_OS_RELEASE': verify_monitoring_env_map.HOST_OS_RELEASE | default(''),
+            'HOST_ROOTFS': verify_monitoring_env_map.HOST_ROOTFS | default(''),
+            'HOME_SERVER_STATE_DIR': verify_monitoring_env_map.HOME_SERVER_STATE_DIR | default('')} -%}
+      {%- for var, source in sources.items() -%}
+      {%- set mounts = [] -%}
+      {%- for name, svc in verify_monitoring_config_services.items() -%}
+      {%- for vol in svc.volumes -%}
+      {%- if source | length > 0 and vol.source == source -%}
+      {%- set _ = mounts.append({'service': name, 'target': vol.target,
+            'read_only': vol.read_only | bool}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- set _ = out.update({var: mounts}) -%}
+      {%- endfor -%}
+      {{ out }}
+    verify_monitoring_telegraf_conf_mounts: >-
+      {%- set found = [] -%}
+      {%- for vol in verify_monitoring_config_services.get('telegraf', {}).get('volumes', []) -%}
+      {%- if vol.source == (verify_monitoring_deploy_dir ~ '/telegraf/telegraf.conf') -%}
+      {%- set _ = found.append(vol) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found }}
+    verify_monitoring_grafana_provisioning_mounts: >-
+      {%- set found = [] -%}
+      {%- for vol in verify_monitoring_config_services.get('grafana', {}).get('volumes', []) -%}
+      {%- if vol.read_only | bool
+            and (vol.target == '/etc/grafana/provisioning/alerting'
+                 or vol.target.startswith('/etc/grafana/provisioning/alerting/')
+                 or vol.target in ['/etc/grafana/provisioning', '/etc/grafana'])
+            and vol.source.startswith(verify_monitoring_deploy_dir ~ '/') -%}
+      {%- set _ = found.append(vol) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found }}
+    verify_monitoring_config_volume_violations: >-
+      {%- set bad = [] -%}
+      {%- set appdata = verify_monitoring_env_map.APPDATA | default('/srv/appdata') -%}
+      {%- set allowlist = [verify_monitoring_env_map.DOCKER_SOCKET | default(''),
+            verify_monitoring_env_map.HOST_PROC | default(''),
+            verify_monitoring_env_map.HOST_SYS | default(''),
+            verify_monitoring_env_map.HOST_OS_RELEASE | default(''),
+            verify_monitoring_env_map.HOST_ROOTFS | default(''),
+            verify_monitoring_env_map.HOME_SERVER_STATE_DIR | default('')] -%}
+      {%- for name, svc in verify_monitoring_config_services.items() -%}
+      {%- for vol in svc.volumes -%}
+      {%- set source = vol.source -%}
+      {%- if source.startswith(appdata ~ '/') -%}
+      {%- elif source.startswith(verify_monitoring_deploy_dir ~ '/') -%}
+      {%- elif source in allowlist -%}
+      {%- if not vol.read_only -%}
+      {%- set _ = bad.append(name ~ ' ' ~ source ~ ' must be read-only') -%}
+      {%- endif -%}
+      {%- elif vol.type == 'volume' or vol.type == 'tmpfs' -%}
+      {%- else -%}
+      {%- set _ = bad.append(name ~ ' volume source ' ~ source ~ ' (' ~ vol.type
+            ~ ') is not ${APPDATA}/<path>, a stack file, a named volume or an allowlist path') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ bad }}
+    verify_monitoring_telegraf_sock_sources: >-
+      {%- set bad = [] -%}
+      {%- for vol in verify_monitoring_config_services.get('telegraf', {}).get('volumes', []) -%}
+      {%- if vol.source == (verify_monitoring_env_map.DOCKER_SOCKET | default(''))
+            or vol.source.endswith('.sock') -%}
+      {%- set _ = bad.append(vol.source) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: Record which services mount each resolved monitoring allowlist path
+  ansible.builtin.set_fact:
+    verify_monitoring_allowlist_services: >-
+      {%- set out = {} -%}
+      {%- for var, mounts in verify_monitoring_allowlist_mounts.items() -%}
+      {%- set services = [] -%}
+      {%- for mount in mounts -%}
+      {%- set _ = services.append(mount.service) -%}
+      {%- endfor -%}
+      {%- set _ = out.update({var: services | unique | sort}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: Every resolved monitoring mount is allowed and read-only, with the socket only on socket-proxy
+  ansible.builtin.assert:
+    that:
+      - verify_monitoring_config_volume_violations | length == 0
+      - verify_monitoring_allowlist_mounts['DOCKER_SOCKET'] | length == 1
+      - verify_monitoring_allowlist_mounts['DOCKER_SOCKET'][0].service == 'socket-proxy'
+      - verify_monitoring_allowlist_mounts['DOCKER_SOCKET'][0].read_only | bool
+      - >-
+        ['HOST_PROC', 'HOST_SYS', 'HOST_OS_RELEASE', 'HOST_ROOTFS', 'HOME_SERVER_STATE_DIR']
+        | map('extract', verify_monitoring_allowlist_services) | list
+        == [['telegraf'], ['telegraf'], ['telegraf'], ['telegraf'], ['telegraf']]
+      - >-
+        (verify_monitoring_allowlist_mounts['HOST_ROOTFS'] | map(attribute='target') | list)
+        == ['/hostfs']
+      - >-
+        (verify_monitoring_allowlist_mounts['HOME_SERVER_STATE_DIR']
+         | map(attribute='target') | list) == ['/var/lib/home-server']
+      - verify_monitoring_telegraf_sock_sources | length == 0
+      - verify_monitoring_telegraf_conf_mounts | length == 1
+      - verify_monitoring_telegraf_conf_mounts[0].read_only | bool
+      - verify_monitoring_grafana_provisioning_mounts | length > 0
+    fail_msg: >-
+      the resolved monitoring mounts must keep every allowlist path read-only, with ${DOCKER_SOCKET} on
+      socket-proxy alone, ${HOST_PROC}, ${HOST_SYS}, ${HOST_OS_RELEASE}, ${HOST_ROOTFS} (on /hostfs) and
+      ${HOME_SERVER_STATE_DIR} (on /var/lib/home-server) on telegraf alone, telegraf with no .sock source and
+      ./telegraf/telegraf.conf mounted read-only, and grafana's provisioning files mounted read-only at
+      /etc/grafana/provisioning/alerting; problems {{ verify_monitoring_config_volume_violations }}, allowlist
+      mounts {{ verify_monitoring_allowlist_mounts }}, telegraf .sock sources
+      {{ verify_monitoring_telegraf_sock_sources }}, telegraf.conf mounts
+      {{ verify_monitoring_telegraf_conf_mounts }}, grafana provisioning mounts
+      {{ verify_monitoring_grafana_provisioning_mounts }}
+
+- name: The telegraf environment matches its mounts and reaches Docker through SOCKET_PROXY_HOST
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_monitoring_config_services.get('telegraf', {}).get('environment', {}).get('DOCKER_HOST', '')
+        == (verify_monitoring_example_env.get('SOCKET_PROXY_HOST', ''))
+      - >-
+        verify_monitoring_config_services.get('telegraf', {}).get('environment', {}).get('HOST_PROC', '')
+        == (verify_monitoring_allowlist_mounts['HOST_PROC'] | first | default({})).get('target', '')
+      - >-
+        verify_monitoring_config_services.get('telegraf', {}).get('environment', {}).get('HOST_SYS', '')
+        == (verify_monitoring_allowlist_mounts['HOST_SYS'] | first | default({})).get('target', '')
+    fail_msg: >-
+      telegraf's environment must set DOCKER_HOST to SOCKET_PROXY_HOST
+      ({{ verify_monitoring_example_env.get('SOCKET_PROXY_HOST', '<missing>') }}) and HOST_PROC/HOST_SYS to the
+      container paths the env's mounts resolve to ({{ verify_monitoring_allowlist_mounts }}); found telegraf
+      environment {{ verify_monitoring_config_services.get('telegraf', {}).get('environment', {}) }}
+
+- name: Check the monitoring published ports bind only 127.0.0.1 and influxdb publishes 8086 there
+  ansible.builtin.set_fact:
+    verify_monitoring_port_violations: >-
+      {%- set bad = [] -%}
+      {%- for name, svc in verify_monitoring_config_services.items() -%}
+      {%- for port in svc.ports -%}
+      {%- if port.host_ip != '127.0.0.1' -%}
+      {%- set _ = bad.append(name ~ ' ' ~ port.published ~ '/' ~ port.protocol ~ ' binds '
+            ~ (port.host_ip | default('<all addresses>', true)) ~ ', not 127.0.0.1') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ bad }}
+    verify_monitoring_influxdb_ports_8086: >-
+      {%- set found = [] -%}
+      {%- for port in verify_monitoring_config_services.get('influxdb', {}).get('ports', []) -%}
+      {%- if port.published == '8086' and port.host_ip == '127.0.0.1' -%}
+      {%- set _ = found.append(port) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found }}
+
+- name: Every published monitoring port is on 127.0.0.1, and influxdb publishes 8086 there
+  ansible.builtin.assert:
+    that:
+      - verify_monitoring_port_violations | length == 0
+      - verify_monitoring_influxdb_ports_8086 | length > 0
+    fail_msg: >-
+      every published port of every monitoring service must bind host_ip 127.0.0.1 (D6), and influxdb must
+      publish 8086 on 127.0.0.1 for Home Assistant on the host network; port problems
+      {{ verify_monitoring_port_violations }}, influxdb 8086 ports
+      {{ verify_monitoring_influxdb_ports_8086 }}, influxdb ports
+      {{ verify_monitoring_config_services.get('influxdb', {}).get('ports', []) }}
+
+- name: Extract the resolved monitoring Traefik routers from the service labels
+  ansible.builtin.set_fact:
+    verify_monitoring_config_routers: >-
+      {%- set out = {} -%}
+      {%- for svc_name, svc in verify_monitoring_config_services.items() -%}
+      {%- set routers = {} -%}
+      {%- for key, value in svc.labels.items() -%}
+      {%- if key is match('^traefik\\.http\\.routers\\.[^.]+\\..+$') -%}
+      {%- set rest = key | regex_replace('^traefik\\.http\\.routers\\.', '') -%}
+      {%- set rname = rest.split('.', 1)[0] -%}
+      {%- set attr = rest.split('.', 1)[1] -%}
+      {%- if rname not in routers -%}
+      {%- set _ = routers.update({rname: {}}) -%}
+      {%- endif -%}
+      {%- set _ = routers[rname].update({attr: value | string}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set _ = out.update({svc_name: routers}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: Check the monitoring service routing labels and every router entrypoint
+  ansible.builtin.set_fact:
+    verify_monitoring_routing_violations: >-
+      {%- set bad = [] -%}
+      {%- set home_domain = verify_monitoring_example_env.get('HOME_DOMAIN', '') -%}
+      {%- set routed = ['grafana', 'influxdb', 'speedtest-tracker'] -%}
+      {%- for svc_name, svc in verify_monitoring_config_services.items() -%}
+      {%- for rname, rlabels in verify_monitoring_config_routers.get(svc_name, {}).items() -%}
+      {%- set ep = (rlabels.get('entrypoints', '') | string) | trim -%}
+      {%- if 'websecure' in (ep | lower) -%}
+      {%- set _ = bad.append(svc_name ~ ' router ' ~ rname ~ ' names websecure') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- for svc_name in routed -%}
+      {%- set svc = verify_monitoring_config_services.get(svc_name, {}) -%}
+      {%- if (svc.labels.get('traefik.enable', '') | lower) != 'true' -%}
+      {%- set _ = bad.append(svc_name ~ ' does not set traefik.enable=true') -%}
+      {%- endif -%}
+      {%- set routers = verify_monitoring_config_routers.get(svc_name, {}) -%}
+      {%- if routers | length == 0 -%}
+      {%- set _ = bad.append(svc_name ~ ' has no Traefik router label') -%}
+      {%- endif -%}
+      {%- for rname, rlabels in routers.items() -%}
+      {%- set label = svc_name ~ ' router ' ~ rname -%}
+      {%- set ep = (rlabels.get('entrypoints', '') | string) | trim -%}
+      {%- if ep != 'web' -%}
+      {%- set _ = bad.append(label ~ ' entrypoints is ' ~ ep ~ ', not web only') -%}
+      {%- endif -%}
+      {%- set rule = (rlabels.get('rule', '') | trim) -%}
+      {%- set host_args = rule | regex_findall('Host\\(([^)]*)\\)') -%}
+      {%- set hosts = [] -%}
+      {%- for arg in host_args -%}
+      {%- for token in arg.split(',') -%}
+      {%- set host = token | trim
+            | regex_replace('^[`]+', '') | regex_replace('[`]+$', '')
+            | regex_replace('^"+', '') | regex_replace('"+$', '')
+            | regex_replace("^'+", '') | regex_replace("'+$", '') -%}
+      {%- if host | length > 0 -%}
+      {%- set _ = hosts.append(host) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- if hosts | length == 0 -%}
+      {%- set _ = bad.append(label ~ ' rule ' ~ rule ~ ' has no Host(...)') -%}
+      {%- endif -%}
+      {%- for host in hosts -%}
+      {%- if home_domain | length == 0 or not host.endswith('.' ~ home_domain) -%}
+      {%- set _ = bad.append(label ~ ' host ' ~ host ~ ' is not under HOME_DOMAIN ' ~ home_domain) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set tokens = (rlabels.get('middlewares', '') | string).split(',')
+            | map('trim') | reject('equalto', '') | list -%}
+      {%- set bases = tokens | map('regex_replace', '@.*$', '') | map('lower') | list -%}
+      {%- if 'home-only' not in bases -%}
+      {%- set _ = bad.append(label ~ ' is missing the home-only middleware') -%}
+      {%- endif -%}
+      {%- for token in tokens -%}
+      {%- if token | lower is search('authelia') -%}
+      {%- set _ = bad.append(label ~ ' uses the Authelia middleware ' ~ token) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: Grafana, InfluxDB and speedtest-tracker are on web only under HOME_DOMAIN with home-only and no Authelia
+  ansible.builtin.assert:
+    that:
+      - verify_monitoring_routing_violations | length == 0
+    fail_msg: >-
+      grafana, influxdb and speedtest-tracker each need traefik.enable=true and a router on the web entrypoint
+      only (never websecure), with a Host(...) under HOME_DOMAIN
+      ({{ verify_monitoring_example_env.get('HOME_DOMAIN', '<missing>') }}), the home-only middleware and no
+      Authelia middleware; problems {{ verify_monitoring_routing_violations }}
+
+- name: Parse the monitoring socket proxy command
+  ansible.builtin.set_fact:
+    verify_monitoring_socket_command: >-
+      {%- set raw = verify_monitoring_config_services.get('socket-proxy', {}).get('raw', {})
+            .get('command', []) -%}
+      {%- if raw is sequence and raw is not string -%}
+      {{ raw | map('string') | list }}
+      {%- elif raw is string -%}
+      {{ raw.split() }}
+      {%- else -%}
+      {{ [] }}
+      {%- endif -%}
+
+- name: Parse the monitoring socket proxy allowGET regex and check for other method flags
+  ansible.builtin.set_fact:
+    verify_monitoring_socket_allow_get: >-
+      {%- set found = [] -%}
+      {%- for flag in verify_monitoring_socket_command -%}
+      {%- if (flag | string) is match('^-allowGET=(.+)$') -%}
+      {%- set _ = found.append((flag | string).split('=', 1)[1]) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found }}
+    verify_monitoring_socket_other_allow_flags: >-
+      {%- set found = [] -%}
+      {%- for flag in verify_monitoring_socket_command -%}
+      {%- if (flag | string) is match('^-allow([A-Za-z]+)=') -%}
+      {%- set method = (flag | string).split('=', 1)[0][6:] -%}
+      {%- if method not in ['GET', 'from'] -%}
+      {%- set _ = found.append(flag | string) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found }}
+
+- name: The monitoring socket proxy allows only GET with one allowGET regex, no other method flag
+  ansible.builtin.assert:
+    that:
+      - verify_monitoring_socket_allow_get | length == 1
+      - verify_monitoring_socket_allow_get[0] | length > 0
+      - verify_monitoring_socket_other_allow_flags | length == 0
+    fail_msg: >-
+      the monitoring socket proxy (wollomatic/socket-proxy, configured by command flags like the proxy stack)
+      must have exactly one non-empty -allowGET=<regex> and no other method allow flag (-allowPOST, -allowPUT,
+      -allowDELETE, -allowHEAD, ...), so it allows only GET; found command
+      {{ verify_monitoring_socket_command }}, allowGET
+      {{ verify_monitoring_socket_allow_get }}, other allow flags
+      {{ verify_monitoring_socket_other_allow_flags }}
+
+- name: Anchor the monitoring socket proxy allowGET regex and match the design path table
+  ansible.builtin.set_fact:
+    verify_monitoring_socket_get_pattern: >-
+      {%- if verify_monitoring_socket_allow_get | length == 1 -%}
+      {{ '^(?:' ~ verify_monitoring_socket_allow_get[0] ~ ')$' }}
+      {%- else -%}
+      {{ '' }}
+      {%- endif -%}
+    verify_monitoring_socket_allowed_cases:
+      - /_ping
+      - /version
+      - /info
+      - /containers/json
+      - /containers/abc123/json
+      - /containers/abc123/stats
+      - /networks
+      - /networks/abc
+      - /events
+      - /v1.47/containers/json
+      - /v1.47/containers/abc/stats
+    verify_monitoring_socket_forbidden_cases:
+      - /containers/abc/archive
+      - /v1.47/containers/abc/archive
+      - /containers/abc/export
+      - /containers/abc/logs
+      - /containers/abc/attach
+      - /containers/abc/attach/ws
+      - /containers/abc/top
+      - /containers/abc/changes
+      - /containers/abc/json/../archive
+      - //containers/abc/archive
+      - /images/json
+      - /containers/abc/stats/x
+
+- name: Match the monitoring socket proxy path table against the anchored allowGET regex
+  ansible.builtin.set_fact:
+    verify_monitoring_socket_get_allow_violations: >-
+      {%- set bad = [] -%}
+      {%- for case in verify_monitoring_socket_allowed_cases -%}
+      {%- if verify_monitoring_socket_get_pattern | length == 0
+            or (case | string) is not match(verify_monitoring_socket_get_pattern) -%}
+      {%- set _ = bad.append(case | string) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+    verify_monitoring_socket_get_forbid_violations: >-
+      {%- set bad = [] -%}
+      {%- for case in verify_monitoring_socket_forbidden_cases -%}
+      {%- if verify_monitoring_socket_get_pattern | length > 0
+            and (case | string) is match(verify_monitoring_socket_get_pattern) -%}
+      {%- set _ = bad.append(case | string) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: The monitoring socket proxy allowGET regex allows the design GET paths including stats
+  ansible.builtin.assert:
+    that:
+      - verify_monitoring_socket_get_pattern | length > 0
+      - verify_monitoring_socket_get_allow_violations | length == 0
+    fail_msg: >-
+      the monitoring socket proxy's single -allowGET regex (anchored as ^(?:REGEX)$) must match /_ping,
+      /version, /info, /containers/json, /containers/{id}/json, /containers/{id}/stats, /networks,
+      /networks/{id} and /events with the optional /v1.NN prefix; not matched:
+      {{ verify_monitoring_socket_get_allow_violations }} (regex
+      {{ verify_monitoring_socket_get_pattern }})
+
+- name: The monitoring socket proxy allowGET regex refuses archive, export, logs, attach, top and odd paths
+  ansible.builtin.assert:
+    that:
+      - verify_monitoring_socket_get_pattern | length > 0
+      - verify_monitoring_socket_get_forbid_violations | length == 0
+    fail_msg: >-
+      the monitoring socket proxy's -allowGET regex must refuse archive (versioned too), export, logs, attach,
+      attach/ws, top, changes, /containers/{id}/json/../archive, //containers/abc/archive, /images/json and
+      /containers/abc/stats/x; wrongly allowed:
+      {{ verify_monitoring_socket_get_forbid_violations }} (regex
+      {{ verify_monitoring_socket_get_pattern }})
+
+- name: Check no example secret value reaches any monitoring service environment
+  ansible.builtin.set_fact:
+    verify_monitoring_secret_env_violations: >-
+      {%- set bad = [] -%}
+      {%- set secrets = [] -%}
+      {%- for secret in verify_monitoring_example_secret_files -%}
+      {%- set content = (secret.content | default('')) | string -%}
+      {%- if content | length > 0 -%}
+      {%- set _ = secrets.append(content) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- for name, svc in verify_monitoring_config_services.items() -%}
+      {%- for key, value in svc.environment.items() -%}
+      {%- for secret in secrets -%}
+      {%- if secret in value -%}
+      {%- set _ = bad.append(name ~ ' environment ' ~ key) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ bad | unique | list }}
+
+- name: No example secret value appears in any monitoring service's environment
+  ansible.builtin.assert:
+    that:
+      - verify_monitoring_example_secret_files | length >= 5
+      - verify_monitoring_secret_env_violations | length == 0
+    fail_msg: >-
+      every monitoring secret (INFLUXDB_PASSWORD, TELEGRAF_INFLUXDB_TOKEN, SPEEDTEST_APP_KEY, the speedtest
+      mail password and GRAFANA_INFLUXDB_TOKEN) must reach its service as a secret file under
+      compose_stacks_secret_files.monitoring, never as an environment value: none of their example values may
+      appear in any resolved service environment (PRD #12); offending environments
+      {{ verify_monitoring_secret_env_violations }}, example secret files
+      {{ verify_monitoring_example_secret_files | map(attribute='name') | list }}

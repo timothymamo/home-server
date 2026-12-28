@@ -15,6 +15,38 @@
     verify_home_automation_raw_text: >-
       {{ lookup('ansible.builtin.file', verify_home_automation_repo_root ~ '/stacks/home_automation/compose.yaml') }}
 
+- name: Check the home_automation raw compose.yaml for file inclusion, privilege and secret references
+  ansible.builtin.include_tasks: tasks/check_compose_static.yml
+  vars:
+    check_compose_static_label: "{{ verify_home_automation_repo_root }}/stacks/home_automation/compose.yaml"
+    check_compose_static_text: "{{ verify_home_automation_raw_text }}"
+    check_compose_static_allowed_privileged: ['homeassistant', 'esphome']
+    check_compose_static_violations_base: []
+
+- name: The home_automation raw compose.yaml uses no include or extends.file and only accepted privileged services
+  ansible.builtin.assert:
+    that:
+      - check_compose_static_violations | default([]) | length == 0
+    fail_msg: >-
+      stacks/home_automation/compose.yaml may not use a top-level include: or a service extends: with a file:
+      (a service pulled in from another file would dodge the static checks), and may set privileged: true only
+      on homeassistant and esphome; problems: {{ check_compose_static_violations | default([]) }}
+
+- name: Check the home_automation raw compose.yaml for secret-named variable references
+  ansible.builtin.include_tasks: tasks/check_secret_references.yml
+  vars:
+    check_secret_references_label: "{{ verify_home_automation_repo_root }}/stacks/home_automation/compose.yaml"
+    check_secret_references_text: "{{ verify_home_automation_raw_text }}"
+    check_secret_references_violations_base: []
+
+- name: The home_automation raw compose.yaml references no secret-named variable
+  ansible.builtin.assert:
+    that:
+      - check_secret_references_violations | default([]) | length == 0
+    fail_msg: >-
+      stacks/home_automation/compose.yaml may not reference a secret-named variable anywhere (a secret belongs
+      in a secret file); problems: {{ check_secret_references_violations | default([]) }}
+
 - name: The home_automation raw compose.yaml holds no Jinja, literal domain, address or time zone
   ansible.builtin.assert:
     that:

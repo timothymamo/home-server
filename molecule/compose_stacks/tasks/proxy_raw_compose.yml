@@ -31,34 +31,65 @@
       {%- endfor -%}
       {{ files }}
 
-- name: Find any privileged service outside the D14(a) accepted debt in any stack's Compose file
+# The static check over every stack's Compose file: no top-level include: and no service extends: with a file:
+# (a service pulled in from another file would dodge these checks), and no service privileged: true outside the
+# D14(a) accepted debt (home_automation's homeassistant and esphome).
+- name: Reset the accumulated static Compose violations
   ansible.builtin.set_fact:
-    verify_all_stack_unexpected_privileged_services: >-
-      {%- set allowed = ['home_automation/homeassistant', 'home_automation/esphome'] -%}
-      {%- set found = [] -%}
-      {%- for path, content in verify_proxy_all_compose_raw.items() -%}
-      {%- set stack = path | regex_replace('^.*/stacks/([^/]+)/compose\\.yaml$', '\\1') -%}
-      {%- set parsed = content | from_yaml -%}
-      {%- set services = parsed.get('services', {}) if parsed is mapping else {} -%}
-      {%- for svc_name, svc in services.items() if svc is mapping -%}
-      {%- if (svc.get('privileged', false) | string | lower) == 'true'
-            and (stack ~ '/' ~ svc_name) not in allowed -%}
-      {%- set _ = found.append(stack ~ '/' ~ svc_name ~ ' (' ~ path ~ ')') -%}
-      {%- endif -%}
-      {%- endfor -%}
-      {%- endfor -%}
-      {{ found }}
+    verify_all_stack_static_compose_accumulated: []
 
-- name: No service in any stack's Compose file is privileged outside the D14(a) accepted debt
+- name: Check every stack's Compose file for file inclusion and unexpected privileged services
+  ansible.builtin.include_tasks: tasks/check_compose_static.yml
+  loop: "{{ verify_proxy_all_compose_raw | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  vars:
+    check_compose_static_label: "{{ item.key }}"
+    check_compose_static_text: "{{ item.value }}"
+    check_compose_static_allowed_privileged: >-
+      {{ ['homeassistant', 'esphome']
+         if item.key is search('/stacks/home_automation/compose\\.yaml$') else [] }}
+    check_compose_static_violations_base: "{{ verify_all_stack_static_compose_accumulated }}"
+
+- name: Collect the static Compose violations across every stack
+  ansible.builtin.set_fact:
+    verify_all_stack_static_compose_violations: "{{ check_compose_static_accumulated | default([]) }}"
+
+- name: No stack's Compose file uses include or extends.file, and no service is privileged outside the debt
   ansible.builtin.assert:
     that:
       - verify_proxy_all_compose_paths | length > 0
-      - verify_all_stack_unexpected_privileged_services | length == 0
+      - verify_all_stack_static_compose_violations | length == 0
     fail_msg: >-
-      no service in any stacks/*/compose.yaml may set privileged: true outside the D14(a) accepted debt,
-      which is home_automation's homeassistant and esphome keyed by stack and service
-      (home_automation/homeassistant, home_automation/esphome); unexpected privileged services found:
-      {{ verify_all_stack_unexpected_privileged_services }}
+      no stacks/*/compose.yaml may use a top-level include: or a service extends: with a file: (a service
+      pulled in from another file would dodge the static checks), and no service may set privileged: true
+      outside the D14(a) accepted debt, which is home_automation's homeassistant and esphome; problems:
+      {{ verify_all_stack_static_compose_violations }}
+
+- name: Define the compose static-check fixtures
+  ansible.builtin.set_fact:
+    verify_compose_static_fixtures:
+      - name: top-level-include
+        expected: include
+        text: |
+          include:
+            - other.yaml
+          services: {}
+      - name: service-extends-file
+        expected: extends
+        text: |
+          services:
+            fixture:
+              extends:
+                file: x.yaml
+                service: base
+
+- name: Run the static Compose check on the fixture strings
+  ansible.builtin.include_tasks: tasks/compose_static_fixture_case.yml
+  loop: "{{ verify_compose_static_fixtures }}"
+  loop_control:
+    loop_var: compose_static_fixture
+    label: "{{ compose_static_fixture.name }}"
 
 # The check over every stack's Compose file: each traefik.http.routers.<name> has exactly one
 # traefik.http.routers.<name>.entrypoints label, whose value is web or websecure.
@@ -126,63 +157,60 @@
       {{ verify_all_stack_router_entrypoints.violations }} (files:
       {{ verify_proxy_all_compose_paths }})
 
-- name: Check no stack's Compose command or label references a secret-named variable
+- name: Reset the accumulated secret-reference violations
   ansible.builtin.set_fact:
-    verify_all_stack_secret_reference_violations: >-
-      {%- set bad = [] -%}
-      {%- set var_pattern = '\$\{([A-Za-z_][A-Za-z0-9_]*)(?:[:?!+=-][^}$]*)?\}|\$([A-Za-z_][A-Za-z0-9_]*)' -%}
-      {%- set secret_name_pattern = '(?i)(password|passwd|passphrase|secret|token|credential|'
-            ~ 'private_key|api_key|apikey|hash|(^|[_.-])pass([_.-]|$)|(^|_)key($|_))' -%}
-      {%- for path, content in verify_proxy_all_compose_raw.items() -%}
-      {%- set parsed = content | from_yaml -%}
-      {%- set services = parsed.get('services', {}) if parsed is mapping else {} -%}
-      {%- for svc_name, svc in services.items() if svc is mapping -%}
-      {%- set command = svc.get('command', []) -%}
-      {%- set command_items = command if (command is sequence and command is not string) else [command] -%}
-      {%- for item in command_items if item is not none -%}
-      {%- for var_match in (item | string) | regex_findall(var_pattern) -%}
-      {%- set var_name = var_match[0] if var_match[0] else var_match[1] -%}
-      {%- if var_name is search(secret_name_pattern) -%}
-      {%- set _ = bad.append(path ~ ' (' ~ svc_name ~ ') command references ${' ~ var_name ~ '}') -%}
-      {%- endif -%}
-      {%- endfor -%}
-      {%- endfor -%}
-      {%- set raw_labels = svc.get('labels', {}) -%}
-      {%- set label_values = [] -%}
-      {%- if raw_labels is mapping -%}
-      {%- for k, v in raw_labels.items() -%}
-      {%- set _ = label_values.append('' if v is none else v | string) -%}
-      {%- endfor -%}
-      {%- elif raw_labels is sequence and raw_labels is not string -%}
-      {%- for line in raw_labels -%}
-      {%- if line is string -%}
-      {%- set _ = label_values.append(line.split('=', 1)[1] if '=' in line else '') -%}
-      {%- endif -%}
-      {%- endfor -%}
-      {%- endif -%}
-      {%- for value in label_values -%}
-      {%- for var_match in value | regex_findall(var_pattern) -%}
-      {%- set var_name = var_match[0] if var_match[0] else var_match[1] -%}
-      {%- if var_name is search(secret_name_pattern) -%}
-      {%- set _ = bad.append(path ~ ' (' ~ svc_name ~ ') label value references ${' ~ var_name ~ '}') -%}
-      {%- endif -%}
-      {%- endfor -%}
-      {%- endfor -%}
-      {%- endfor -%}
-      {%- endfor -%}
-      {{ bad }}
+    verify_all_stack_secret_reference_accumulated: []
 
-- name: No stack's Compose command or label references a secret-named variable
+- name: Check every stack's Compose file for secret-named variable references
+  ansible.builtin.include_tasks: tasks/check_secret_references.yml
+  loop: "{{ verify_proxy_all_compose_raw | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  vars:
+    check_secret_references_label: "{{ item.key }}"
+    check_secret_references_text: "{{ item.value }}"
+    check_secret_references_violations_base: "{{ verify_all_stack_secret_reference_accumulated }}"
+
+- name: Collect the secret-reference violations across every stack
+  ansible.builtin.set_fact:
+    verify_all_stack_secret_reference_violations: "{{ check_secret_references_accumulated | default([]) }}"
+
+- name: No stack's Compose file references a secret-named variable
   ansible.builtin.assert:
     that:
       - verify_proxy_all_compose_paths | length > 0
       - verify_all_stack_secret_reference_violations | length == 0
     fail_msg: >-
-      no stacks/*/compose.yaml command: item or label value may reference a variable whose name matches
-      PASSWORD, PASSWD, PASSPHRASE, SECRET, TOKEN, CREDENTIAL, PRIVATE_KEY, API_KEY or APIKEY, a name
-      containing HASH, KEY as a whole _ component, or PASS as a whole component (a secret belongs in a
-      secret file, not in the command line or a label docker inspect shows); found
+      no stacks/*/compose.yaml string value may reference a variable whose name matches PASSWORD, PASSWD,
+      PASSPHRASE, SECRET, TOKEN, CREDENTIAL, PRIVATE_KEY, API_KEY or APIKEY, a name containing HASH, KEY as a
+      whole _ component, or PASS as a whole component (a secret belongs in a secret file, not in a command,
+      label, environment value or any other value Compose renders); found
       {{ verify_all_stack_secret_reference_violations }}
+
+- name: Define the secret-reference matcher fixtures
+  ansible.builtin.set_fact:
+    verify_secret_reference_fixtures:
+      - name: secret-outer-nested-greeting
+        expected_variable: DUCKDNS_TOKEN
+        text: |
+          services:
+            fixture:
+              command:
+                - echo ${DUCKDNS_TOKEN:-${GREETING}}
+      - name: greeting-outer-nested-secret
+        expected_variable: DUCKDNS_TOKEN
+        text: |
+          services:
+            fixture:
+              labels:
+                - fixture.label=${GREETING:-${DUCKDNS_TOKEN}}
+
+- name: Run the secret-reference check on the fixture strings
+  ansible.builtin.include_tasks: tasks/secret_reference_fixture_case.yml
+  loop: "{{ verify_secret_reference_fixtures }}"
+  loop_control:
+    loop_var: secret_reference_fixture
+    label: "{{ secret_reference_fixture.name }}"
 
 - name: Read and parse the proxy stack's raw compose.yaml
   ansible.builtin.set_fact:

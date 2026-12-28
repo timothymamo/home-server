@@ -110,7 +110,9 @@ jobs:
       # scenario. The revisions reach the script through the environment, never through the run text. A failing
       # script fails the job, and with it make check.
       # If the base or head commit cannot be resolved (a base that moved or was force-pushed while queued), the
-      # job fails and make check goes red rather than skipping; re-running the workflow picks up the new SHAs.
+      # job fails and make check goes red rather than skipping. A re-run (all or failed jobs) reuses the event's
+      # SHAs and fails the same way; only a new pull_request event (a new push to the PR, or close and reopen)
+      # brings new ones.
       - name: Decide
         id: decide
         env:

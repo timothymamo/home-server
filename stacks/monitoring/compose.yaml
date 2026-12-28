@@ -86,8 +86,9 @@ services:
       - ${HOST_SYS}:/host/sys:ro
       - ${HOST_OS_RELEASE}:/host/etc/os-release:ro
       # Not recursive (#89): the filesystems mounted under the host's / (the NAS's shares) stay out of the
-      # container. Their mount points are then empty folders of / in /hostfs, so the disk input reports /'s
-      # figures for them, not the shares' (ignore_mount_points or ignore_fs in telegraf.conf leaves them out).
+      # container. Their mount points are then empty folders of / in /hostfs, which would give /'s figures
+      # under the shares' tags: telegraf.conf's disk input ignores their filesystem type, cifs, so it reports
+      # no figures for the shares.
       - type: bind
         source: ${HOST_ROOTFS}
         target: /hostfs

@@ -56,6 +56,10 @@ compose_stacks_compose_modifier_pattern: '(?<![$])(?:[$][$])*[$][{][A-Za-z_][A-Z
 # A URI with an empty authority, scheme:///path, anywhere in an enabled stack's compose.yaml (environment, labels,
 # command): a literal host path (file:///etc/passwd, unix:///var/run/docker.sock) the allowlist never sees.
 compose_stacks_compose_uri_pattern: '[A-Za-z][A-Za-z0-9+.-]*:///'
+# A file: or unix: URI in any other form, a path after one slash or after an authority (file:/etc/passwd,
+# file://localhost/etc/passwd, unix:/run/x.sock), anywhere in the same document: a literal host path too. The
+# :/// form is left to the pattern above; any case of the scheme counts, and a longer scheme (profile:/x) never.
+compose_stacks_compose_host_path_uri_pattern: '(?i)(?<![A-Za-z0-9+.-])(?:file|unix):(?:/(?!//)|//[^/])'
 compose_stacks_dedicated_gids_refused: >-
   {{ [0, compose_stacks_service_gid | int, compose_stacks_appdata_gid | int]
      + ([compose_stacks_docker_gid | int] if compose_stacks_docker_gid | length > 0 else [])
@@ -430,6 +434,10 @@ compose_stacks_variable_problems: >-
   {%- if compose_stacks_source_text is search(compose_stacks_compose_uri_pattern) -%}
   the stack {{ compose_stacks_stack }}'s compose.yaml holds a scheme:/// URI (file:///..., unix:///...), a literal
   host path outside the host-path allowlist;{{ ' ' }}
+  {%- endif -%}
+  {%- if compose_stacks_source_text is search(compose_stacks_compose_host_path_uri_pattern) -%}
+  the stack {{ compose_stacks_stack }}'s compose.yaml holds a host-path URI (file:/..., file://host/..., unix:/...),
+  a literal host path outside the host-path allowlist;{{ ' ' }}
   {%- endif -%}
   {%- endfor -%}
 

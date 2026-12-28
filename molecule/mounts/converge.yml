@@ -101,6 +101,15 @@
       - name: suid-upper
         option: SUID
         option_key: SUID
+      - name: noperm
+        option: noperm
+        option_key: noperm
+      - name: guest
+        option: guest
+        option_key: guest
+      - name: sec-none
+        option: "sec=none"
+        option_key: sec
   tasks:
     - name: Apply the mounts role
       ansible.builtin.include_role:

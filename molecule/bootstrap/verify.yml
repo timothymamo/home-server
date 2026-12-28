@@ -20,6 +20,8 @@
       - /opt/bootstrap-test/results/no-key/modes/var-lib-home-server
       - /opt/bootstrap-test/results/no-key/modes/checkout
       - /opt/bootstrap-test/results/no-key/modes/opt-home-server
+      - /opt/bootstrap-test/results/no-key/requirements.sha256
+      - /opt/bootstrap-test/results/no-key/requirements.sha256.stat
       - /opt/bootstrap-test/results/key-rerun/rc
       - /opt/bootstrap-test/results/key-rerun/out
       - /opt/bootstrap-test/results/key-rerun/age.key
@@ -388,6 +390,28 @@
           - >-
             verify_bootstrap_files['/opt/bootstrap-test/results/no-key/modes/opt-home-server'].split()
             == ['True', 'True', '0', '0', '0755']
+
+    - name: Stat the requirements fixture with its sha256 checksum
+      ansible.builtin.stat:
+        path: /opt/bootstrap-test/fixtures/requirements.yml
+        checksum_algorithm: sha256
+      register: verify_bootstrap_requirements_fixture_stat
+
+    - name: The first step writes the requirements stamp path, owner, mode and fixture sha256
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-key/requirements.sha256.stat'].split()
+            == ['True', 'True', '0', '0', '0644']
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-key/requirements.sha256']
+            == (verify_bootstrap_requirements_fixture_stat.stat.checksum ~ '\n')
+        fail_msg: >-
+          bootstrap.sh must write the requirements stamp at /var/lib/home-server/requirements.sha256 as a
+          root-owned regular file with mode 0644 holding the fixture requirements.yml's sha256 and a newline;
+          stat {{ verify_bootstrap_files['/opt/bootstrap-test/results/no-key/requirements.sha256.stat'] }},
+          stamp {{ verify_bootstrap_files['/opt/bootstrap-test/results/no-key/requirements.sha256'] | trim }},
+          fixture sha256 {{ verify_bootstrap_requirements_fixture_stat.stat.checksum | default('<missing>') }}
 
     - name: The no-key run's output never shows the private key
       ansible.builtin.assert:

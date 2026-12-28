@@ -348,6 +348,12 @@ def no_key():
         ("/opt/home-server", "opt-home-server"),
     ]:
         case.save("modes/" + name, case.modes_line(path))
+    stamp = "/var/lib/home-server/requirements.sha256"
+    stamp_info = stat_of(stamp)
+    case.save("requirements.sha256.stat",
+              line(stamp_info["exists"], stamp_info["isreg"], stamp_info["uid"],
+                   stamp_info["gid"], stamp_info["mode"]))
+    case.snapshot(stamp, "requirements.sha256")
 
 
 def key_rerun():

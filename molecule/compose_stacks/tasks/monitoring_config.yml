@@ -688,7 +688,7 @@
   ansible.builtin.set_fact:
     verify_monitoring_socket_get_pattern: >-
       {%- if verify_monitoring_socket_allow_get | length == 1 -%}
-      {{ '^(?:' ~ verify_monitoring_socket_allow_get[0] ~ ')$' }}
+      {{ '^' ~ verify_monitoring_socket_allow_get[0] ~ '$' }}
       {%- else -%}
       {{ '' }}
       {%- endif -%}
@@ -717,6 +717,10 @@
       - //containers/abc/archive
       - /images/json
       - /containers/abc/stats/x
+      - /x/containers/json
+      - /_pingx
+      - /_ping/../containers/x/archive
+      - /v1.47/_pingx
 
 - name: Match the monitoring socket proxy path table against the anchored allowGET regex
   ansible.builtin.set_fact:
@@ -745,7 +749,7 @@
       - verify_monitoring_socket_get_pattern | length > 0
       - verify_monitoring_socket_get_allow_violations | length == 0
     fail_msg: >-
-      the monitoring socket proxy's single -allowGET regex (anchored as ^(?:REGEX)$) must match /_ping,
+      the monitoring socket proxy's single -allowGET regex (anchored as ^REGEX$) must match /_ping,
       /version, /info, /containers/json, /containers/{id}/json, /containers/{id}/stats, /networks,
       /networks/{id} and /events with the optional /v1.NN prefix; not matched:
       {{ verify_monitoring_socket_get_allow_violations }} (regex
@@ -758,8 +762,9 @@
       - verify_monitoring_socket_get_forbid_violations | length == 0
     fail_msg: >-
       the monitoring socket proxy's -allowGET regex must refuse archive (versioned too), export, logs, attach,
-      attach/ws, top, changes, /containers/{id}/json/../archive, //containers/abc/archive, /images/json and
-      /containers/abc/stats/x; wrongly allowed:
+      attach/ws, top, changes, /containers/{id}/json/../archive, //containers/abc/archive, /images/json,
+      /containers/abc/stats/x, /x/containers/json, /_pingx, /_ping/../containers/x/archive and /v1.47/_pingx;
+      wrongly allowed:
       {{ verify_monitoring_socket_get_forbid_violations }} (regex
       {{ verify_monitoring_socket_get_pattern }})
 

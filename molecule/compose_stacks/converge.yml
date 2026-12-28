@@ -269,6 +269,114 @@
           - compose_stacks_secret_file_groups
         forbidden_values:
           - changeme-not-a-gid
+      - name: secret-file-groups-docker-gid
+        env:
+          GREETING: hello-example
+        secret_file_groups:
+          hello: [1999]
+        expect_patterns:
+          - hello
+          - compose_stacks_secret_file_groups
+        forbidden_values:
+          - "1999"
+      - name: monitoring-telegraf-uid-zero
+        stack: monitoring
+        env:
+          TELEGRAF_UID: 0
+          TELEGRAF_GID: 65530
+        expect_patterns:
+          - monitoring
+          - TELEGRAF_UID
+        forbidden_values: []
+      - name: monitoring-telegraf-gid-zero
+        stack: monitoring
+        env:
+          TELEGRAF_UID: 65530
+          TELEGRAF_GID: 0
+        expect_patterns:
+          - monitoring
+          - TELEGRAF_GID
+        forbidden_values: []
+      - name: monitoring-telegraf-uid-not-a-number
+        stack: monitoring
+        env:
+          TELEGRAF_UID: changeme-not-a-uid
+          TELEGRAF_GID: 65530
+        expect_patterns:
+          - monitoring
+          - TELEGRAF_UID
+        forbidden_values:
+          - changeme-not-a-uid
+      - name: monitoring-telegraf-gid-not-a-number
+        stack: monitoring
+        env:
+          TELEGRAF_UID: 65530
+          TELEGRAF_GID: changeme-not-a-gid
+        expect_patterns:
+          - monitoring
+          - TELEGRAF_GID
+        forbidden_values:
+          - changeme-not-a-gid
+      - name: monitoring-telegraf-uid-puid
+        stack: monitoring
+        env:
+          TELEGRAF_UID: 2000
+          TELEGRAF_GID: 65530
+        expect_patterns:
+          - monitoring
+          - TELEGRAF_UID
+        forbidden_values:
+          - "2000"
+      - name: monitoring-telegraf-gid-pgid
+        stack: monitoring
+        env:
+          TELEGRAF_UID: 65530
+          TELEGRAF_GID: 2000
+        expect_patterns:
+          - monitoring
+          - TELEGRAF_GID
+        forbidden_values:
+          - "2000"
+      - name: monitoring-telegraf-gid-appdata-gid
+        stack: monitoring
+        env:
+          TELEGRAF_UID: 65530
+          TELEGRAF_GID: 2001
+        expect_patterns:
+          - monitoring
+          - TELEGRAF_GID
+        forbidden_values:
+          - "2001"
+      - name: monitoring-telegraf-gid-docker-gid
+        stack: monitoring
+        env:
+          TELEGRAF_UID: 65530
+          TELEGRAF_GID: 1999
+        expect_patterns:
+          - monitoring
+          - TELEGRAF_GID
+        forbidden_values:
+          - "1999"
+      - name: monitoring-telegraf-uid-existing-account
+        stack: monitoring
+        env:
+          TELEGRAF_UID: 1000
+          TELEGRAF_GID: 65530
+        expect_patterns:
+          - monitoring
+          - TELEGRAF_UID
+        forbidden_values:
+          - "1000"
+      - name: monitoring-telegraf-gid-existing-group
+        stack: monitoring
+        env:
+          TELEGRAF_UID: 65530
+          TELEGRAF_GID: 1000
+        expect_patterns:
+          - monitoring
+          - TELEGRAF_GID
+        forbidden_values:
+          - "1000"
       - name: deploy-without-media-net-subnet
         env:
           GREETING: hello-example

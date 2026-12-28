@@ -491,6 +491,20 @@
       {%- endfor -%}
       {%- endfor -%}
       {{ found }}
+    verify_monitoring_telegraf_docker_label_includes: >-
+      {%- set found = [] -%}
+      {%- for block in verify_monitoring_telegraf_blocks
+            if block.name == 'inputs.docker' -%}
+      {%- for arr in block.body | regex_findall('(?s)docker_label_include\\s*=\\s*\\[([^\\]]*)\\]') -%}
+      {%- for label in arr | regex_findall('"([^"]*)"') -%}
+      {%- set _ = found.append(label) -%}
+      {%- endfor -%}
+      {%- for label in arr | regex_findall("'([^']*)'") -%}
+      {%- set _ = found.append(label) -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ found }}
 
 - name: The monitoring telegraf.conf has the InfluxDB URL, full-run stamp filestat and Docker input
   ansible.builtin.assert:
@@ -541,6 +555,18 @@
       {%- endif -%}
       {%- endfor -%}
       {{ bad }}
+
+- name: The monitoring telegraf.conf Docker input includes only the Compose project and service labels
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_monitoring_telegraf_docker_label_includes
+        == ['com.docker.compose.project', 'com.docker.compose.service']
+    fail_msg: >-
+      stacks/monitoring/telegraf/telegraf.conf's [[inputs.docker]] must set docker_label_include to exactly
+      ["com.docker.compose.project", "com.docker.compose.service"], never an empty list (every container label,
+      including Traefik rules with the home domain, would land in InfluxDB as tags); found
+      {{ verify_monitoring_telegraf_docker_label_includes }}
 
 - name: Find the monitoring Grafana provisioning files on the controller
   ansible.builtin.find:

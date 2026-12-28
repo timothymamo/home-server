@@ -54,6 +54,11 @@ HTTP without Authelia; from outside, Plex is reached through Plex Relay, with no
 - [x] Then, in `docker compose config`, gluetun and every \*arr service that uses Transmission (`sonarr`,
   `sonarr-4k`, `radarr`, `radarr-4k`) share `media-net`, and gluetun publishes no port: they reach
   Transmission at gluetun's name on `media-net`, port 9091 (issue #13's comment).
+- [x] Then every service of the stack has `security_opt: [no-new-privileges:true]`, `transmission` and `plex`
+  included, and gluetun's control server listens on `127.0.0.1:8000` alone (`HTTP_CONTROL_SERVER_ADDRESS`).
+- [x] Then Transmission's `USER` and Notifiarr's `DN_UI_PASSWORD` use Compose's required form
+  (`${TRANSMISSION_USERNAME:?...}`, `${NOTIFIARR_UI_PASSWORD:?...}`), and `docker compose config` fails,
+  naming `TRANSMISSION_USERNAME`, when it is missing or empty in `.env`: no service starts with a blank login.
 - [ ] Then `.github/renovate.json5` has the two `packageRules`, and Renovate's config validation passes.
 - [x] Given the `compose_stacks` scenario with the stack enabled, then its `.env` holds exactly the variables
   above, mode `0600`.
@@ -84,7 +89,18 @@ HTTP without Authelia; from outside, Plex is reached through Plex Relay, with no
   its own Docker network, `media-net`, so Traefik and the four \*arr services reach Transmission at
   `gluetun:9091` there, and nothing else does (gluetun publishes no port). Recorded here; the maintainer's
   apply (the download client tests above) proves it on the host. If a test fails there, the fix is
-  `FIREWALL_INPUT_PORTS=9091` on gluetun, never a published port.
+  `FIREWALL_INPUT_PORTS=9091` on gluetun, never a published port. gluetun's HTTP control server (its API,
+  port 8000, which can read and change the VPN's state) is bound to `127.0.0.1:8000`
+  (`HTTP_CONTROL_SERVER_ADDRESS`), so it answers only inside gluetun's own namespace (gluetun and
+  Transmission), never another container on `media-net`.
+- **no-new-privileges on every service:** `transmission` and `plex` set it too. linuxserver's images start as
+  root under s6 and drop to `PUID`:`PGID` with `s6-setuidgid`, which needs no setuid binary, so the flag does
+  not stop that drop (the other linuxserver services of the stack already run with it).
+- **Logins fail closed:** `TRANSMISSION_USERNAME` (Transmission's `USER`) and `NOTIFIARR_UI_PASSWORD`
+  (Notifiarr's `DN_UI_PASSWORD`) are in Compose's required form (`${NAME:?...}`), so a missing or empty value
+  stops `docker compose` instead of starting the UI without its login. Notifiarr's two secrets are in its
+  container's environment, which Traefik can read through the socket proxy (`GET containers/<id>/json`), so a
+  compromise of Traefik yields them ([security model](../docs/design/security-model.md#accepted-risk-plain-http-at-home-and-over-the-vpn)).
 - **Secrets as files:** gluetun's WireGuard private key (`VPN_WIREGUARD_PRIVATE_KEY`) is the secret file
   `secrets/wireguard_private_key` (root, `0600`; gluetun runs as root), read through
   `WIREGUARD_PRIVATE_KEY_SECRETFILE`; Transmission's password (`TRANSMISSION_PASSWORD`) is

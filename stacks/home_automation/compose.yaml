@@ -52,8 +52,9 @@ services:
     # Authelia on the router alone would not.
     environment:
       TZ: ${TZ}
-      USERNAME: ${ESPHOME_USERNAME}
-      PASSWORD: ${ESPHOME_PASSWORD}
+      # The required form: a missing or empty value stops Compose, so the dashboard never starts without a login.
+      USERNAME: ${ESPHOME_USERNAME:?ESPHOME_USERNAME is required, the dashboard login}
+      PASSWORD: ${ESPHOME_PASSWORD:?ESPHOME_PASSWORD is required, the dashboard login}
     volumes:
       - ${APPDATA}/esphome/config:/config
     labels:

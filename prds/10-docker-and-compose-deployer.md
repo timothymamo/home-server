@@ -79,8 +79,10 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
   on (the default). The scenarios, and the example inventory's site scenario, set it off, so molecule never
   loads `community.docker`, which is not installed for the tests (the tools pin ansible-core alone); those tasks
   are proved by the maintainer's apply.
-- New real value for the secrets backend: `compose_stacks_media_net_subnet`, `media-net`'s pinned subnet
-  (`198.51.100.0/24` in `inventories/example/`), required with `compose_stacks_deploy` on. The stack PRDs
+- New real values for the secrets backend: `compose_stacks_media_net_subnet`, `media-net`'s pinned subnet
+  (`198.51.100.0/24` in `inventories/example/`), and `compose_stacks_proxy_net_subnet`, `proxy-net`'s pinned
+  subnet (`198.18.0.0/24`; #81, so Traefik's fixed address lies inside it), both required with
+  `compose_stacks_deploy` on. The stack PRDs
   (#11 to #14) add each stack's `compose_stacks_env` and `compose_stacks_secret_files`. The `docker` role adds
   none.
 - `community.docker` is installed by `bootstrap.sh` with the other collections of `requirements.yml`. The

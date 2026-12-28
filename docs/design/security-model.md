@@ -213,15 +213,21 @@ maintainer accepts that risk, for these reasons:
   encrypted by WireGuard up to the host, and none of these names is reachable from the internet, so the
   exposure is to a device already on the home network.
 - **What it would reveal.** A device on the home network that is compromised or hostile could read or replay
-  the services' logins and session cookies (Grafana, InfluxDB, fail2ban-ui, the \*arr services, Home
-  Assistant), and so act in those services. It would gain no route to the internet-facing name, which stays on
+  the services' logins and session cookies (Grafana, InfluxDB, the \*arr services, Transmission, Notifiarr,
+  Home Assistant, ESPHome), and so act in those services. It would gain no route to the internet-facing name, which stays on
   HTTPS behind Authelia. For most services that is the limit: their own data and secrets.
 - **The exceptions: Home Assistant, ESPHome and fail2ban-ui.** A session on Home Assistant or ESPHome's
   dashboard is worth **root on the host**. ESPHome runs privileged on the host network and compiles and runs
   code (external components, PlatformIO scripts) for whoever is logged in to its dashboard, on its router or
   on port 6052; its dashboard login (`ESPHOME_USERNAME` and `ESPHOME_PASSWORD`, #81) is the control, chosen
   over Authelia because it covers the direct port on the host network too, which a router's middleware would
-  not. Its password travels over plain HTTP at home like every other login here, and ESPHome's privileged host
+  not. The Compose file takes both in the required form (`${ESPHOME_USERNAME:?...}`), so a missing or empty
+  value stops `docker compose` instead of starting the dashboard with no login: the login fails closed. The
+  password is in the container's environment, which Traefik can read through the socket proxy
+  (`GET containers/<id>/json`, which the proxy allows for discovery), so a compromise of Traefik yields it;
+  Notifiarr's two secrets (`NOTIFIARR_API_KEY`, `NOTIFIARR_UI_PASSWORD`, which its image reads from its
+  environment alone) are exposed the same way. Its password travels over plain HTTP at home like every other
+  login here, and ESPHome's privileged host
   network stays accepted debt, recorded in [PRD #14](../../prds/14-home-automation-stack.md), until the
   hardening PRD that follows #16 ([D14](decisions.md#decisions-for-the-maintainer)).
   Home Assistant runs privileged, on the host network, with `NET_ADMIN`, and its administrator can add a

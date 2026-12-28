@@ -60,7 +60,11 @@ outside, Home Assistant is reached through Nabu Casa's cloud relay, with no port
   addresses, port 6052, on the host network, and it compiles and runs code (external components, PlatformIO
   scripts) in a privileged container, so any device at home was root on the host. The stack now passes
   `USERNAME` and `PASSWORD` from `.env` (`ESPHOME_USERNAME`, real data, and `ESPHOME_PASSWORD`, a secret, both
-  in the secrets backend), which ESPHome reads from its environment alone. The login, not Authelia on the
+  in the secrets backend), which ESPHome reads from its environment alone. Both are in Compose's required form
+  (`${ESPHOME_USERNAME:?...}`, `${ESPHOME_PASSWORD:?...}`), so the login fails closed: a missing or empty value
+  stops `docker compose` rather than starting the dashboard with no login. The password sits in the
+  container's environment, which Traefik can read through the socket proxy (`GET containers/<id>/json`), so a
+  compromise of Traefik yields it (accepted debt, as for Notifiarr's secrets in PRD #13). The login, not Authelia on the
   router, because it also covers the direct port 6052 on the host network, which a router's middleware would
   not, and needs no HTTPS name. Left as accepted debt: whoever is logged in is root on the host, and the login
   travels over plain HTTP at home ([security model](../docs/design/security-model.md#accepted-risk-plain-http-at-home-and-over-the-vpn));

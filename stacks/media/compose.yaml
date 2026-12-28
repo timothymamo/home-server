@@ -12,7 +12,13 @@
 # Traefik's router and the four *arr services (their download client: gluetun, port 9091) reach it there.
 # gluetun's firewall keeps the old file's setting, which sets neither FIREWALL_INPUT_PORTS nor
 # FIREWALL_OUTBOUND_SUBNETS: gluetun accepts input from the subnet of its own Docker network (media-net), and
-# nothing reaches it from anywhere else (PRD #13).
+# nothing reaches it from anywhere else (PRD #13). Its HTTP control server (port 8000, which reads and changes the
+# VPN's state) listens on the loopback alone: only gluetun and Transmission, in its namespace, reach it.
+#
+# Every service sets no-new-privileges, transmission and plex included: linuxserver's s6 drops to PUID:PGID with
+# a setuid call as root, never through a setuid binary, which the flag would stop. The logins a service takes
+# from .env are in Compose's required form (${NAME:?...}), so a missing or empty value stops Compose instead of
+# starting the service without its login.
 #
 # Kept as accepted debt (D14(a), listed in PRD #13): plex's host network and gluetun's NET_ADMIN.
 
@@ -37,6 +43,8 @@ services:
       WIREGUARD_PRIVATE_KEY_SECRETFILE: /run/secrets/wireguard_private_key
       # Server list updater: https://github.com/qdm12/gluetun-wiki/blob/main/setup/servers.md
       UPDATER_PERIOD: 24h
+      # The control server on the loopback alone, never on media-net (see the firewall note above).
+      HTTP_CONTROL_SERVER_ADDRESS: 127.0.0.1:8000
     secrets:
       - wireguard_private_key
     volumes:
@@ -64,11 +72,13 @@ services:
       PUID: ${PUID}
       PGID: ${PGID}
       TZ: ${TZ}
-      USER: ${TRANSMISSION_USERNAME}
+      USER: ${TRANSMISSION_USERNAME:?TRANSMISSION_USERNAME is required, the web UI login}
       # linuxserver's FILE__ prefix: PASS is read from the secret file (root, the service account's group, 0640).
       FILE__PASS: /run/secrets/transmission_password
     secrets:
       - transmission_password
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - ${APPDATA}/transmission:/config
       - ${MEDIA_ROOT}/torrents:/data/torrents
@@ -134,6 +144,7 @@ services:
     hostname: sonarr-4k
     depends_on:
       - prowlarr
+      - transmission
       - sabnzbd
     environment:
       PUID: ${PUID}
@@ -191,6 +202,7 @@ services:
     hostname: radarr-4k
     depends_on:
       - prowlarr
+      - transmission
       - sabnzbd
     environment:
       PUID: ${PUID}
@@ -359,6 +371,8 @@ services:
       - ${APPDATA}/plex:/config
       - ${MEDIA_ROOT}/media:/data/media
       - ${PLEX_TRANSCODE_DIR}:/tmp/transcoding
+    security_opt:
+      - no-new-privileges:true
     labels:
       - traefik.enable=true
       - traefik.http.routers.plex.rule=Host(`plex.${HOME_DOMAIN}`)
@@ -432,7 +446,7 @@ services:
     environment:
       TZ: ${TZ}
       DN_API_KEY: ${NOTIFIARR_API_KEY}
-      DN_UI_PASSWORD: ${NOTIFIARR_UI_PASSWORD}
+      DN_UI_PASSWORD: ${NOTIFIARR_UI_PASSWORD:?NOTIFIARR_UI_PASSWORD is required, the web UI login}
     volumes:
       - ${APPDATA}/notifiarr:/config
       - ${HOST_MACHINE_ID}:/etc/machine-id:ro

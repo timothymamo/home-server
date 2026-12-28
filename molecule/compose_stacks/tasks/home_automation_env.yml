@@ -1,0 +1,120 @@
+---
+# The deployed home_automation stack's folder and .env (PRD #14 Variables): the role copies the stack to
+# /opt/home-server/stacks/home_automation and renders its .env from the example inventory's
+# compose_stacks_env.home_automation plus the keys the role adds for every stack (PUID, PGID, APPDATA and
+# DOCKER_GID), root-owned 0600. The PRD lists exactly TZ, APPDATA, HOME_DOMAIN, HA_SERIAL_DEVICE and
+# HOST_DBUS_DIR and no HA_INFLUXDB_* or other key.
+- name: Stat the deployed home_automation stack's folder and .env
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ verify_home_automation_deploy_dir }}"
+    - "{{ verify_home_automation_deploy_dir }}/.env"
+  register: verify_home_automation_env_stats
+  loop_control:
+    label: "{{ item }}"
+
+- name: The deployed home_automation stack folder exists and its .env is root-owned 0600
+  ansible.builtin.assert:
+    that:
+      - verify_home_automation_env_stats.results[0].stat.exists
+      - verify_home_automation_env_stats.results[0].stat.isdir
+      - verify_home_automation_env_stats.results[1].stat.exists
+      - verify_home_automation_env_stats.results[1].stat.isreg
+      - verify_home_automation_env_stats.results[1].stat.uid == 0
+      - verify_home_automation_env_stats.results[1].stat.mode == '0600'
+    fail_msg: >-
+      the compose_stacks role must copy the home_automation stack to {{ verify_home_automation_deploy_dir }} and
+      render its .env as a root-owned file with mode 0600; found
+      {{ verify_home_automation_env_stats.results[1].stat | default({}) }}
+
+- name: Read the deployed home_automation stack's .env
+  ansible.builtin.slurp:
+    src: "{{ verify_home_automation_deploy_dir }}/.env"
+  register: verify_home_automation_env_slurp
+  no_log: true
+
+- name: Decode the home_automation .env into lines and a key/value mapping
+  ansible.builtin.set_fact:
+    verify_home_automation_env_content: "{{ verify_home_automation_env_slurp.content | b64decode }}"
+    verify_home_automation_env_lines: "{{ (verify_home_automation_env_slurp.content | b64decode).splitlines() }}"
+  no_log: true
+
+- name: Map the home_automation .env values by key (unquoting single-quoted values)
+  ansible.builtin.set_fact:
+    verify_home_automation_env_map: >-
+      {%- set mapping = {} -%}
+      {%- for line in verify_home_automation_env_lines -%}
+      {%- if '=' in line and not line.startswith('#') -%}
+      {%- set key = line.split('=', 1)[0] -%}
+      {%- set raw = line.split('=', 1)[1] -%}
+      {%- if raw.startswith("'") and raw.endswith("'") and raw | length >= 2 -%}
+      {%- set value = raw[1:-1] -%}
+      {%- else -%}
+      {%- set value = raw -%}
+      {%- endif -%}
+      {%- set _ = mapping.update({key: value}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ mapping }}
+  no_log: true
+
+- name: The home_automation .env holds exactly the PRD 14 variables and the role's keys, with no HA_INFLUXDB_*
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_home_automation_fixed_env_keys
+        | reject('in', verify_home_automation_env_map.keys() | list) | list | length == 0
+      - verify_home_automation_unexpected_env_keys | length == 0
+      - >-
+        verify_home_automation_env_map.keys() | select('search', '^HA_INFLUXDB')
+        | list | length == 0
+    fail_msg: >-
+      the home_automation .env must hold exactly TZ, APPDATA, HOME_DOMAIN, HA_SERIAL_DEVICE and HOST_DBUS_DIR
+      (PRD #14) plus the role's own PUID, PGID, APPDATA and DOCKER_GID, and no HA_INFLUXDB_* or other key;
+      missing
+      {{ verify_home_automation_fixed_env_keys | reject('in', verify_home_automation_env_map.keys() | list) | list }},
+      unexpected {{ verify_home_automation_unexpected_env_keys }}, present keys
+      {{ verify_home_automation_env_map.keys() | list | sort }}
+
+- name: The home_automation .env has a non-empty value for every variable
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_home_automation_env_map | dict2items | selectattr('value', 'equalto', '') | list | length == 0
+    fail_msg: >-
+      the home_automation .env must set a value for every variable; empty values:
+      {{ verify_home_automation_env_map | dict2items | selectattr('value', 'equalto', '')
+         | map(attribute='key') | list }}
+
+- name: The home_automation .env APPDATA, PUID, PGID and DOCKER_GID are the role's service and appdata values
+  ansible.builtin.assert:
+    that:
+      - verify_home_automation_env_map.APPDATA == verify_home_automation_appdata
+      - verify_home_automation_env_map.PUID == verify_users_service_uid | string
+      - verify_home_automation_env_map.PGID == verify_users_service_gid | string
+      - verify_home_automation_env_map.DOCKER_GID is defined
+      - verify_home_automation_env_map.DOCKER_GID is match('^[0-9]+$')
+      - (verify_home_automation_env_map.DOCKER_GID | int) > 0
+    fail_msg: >-
+      the home_automation .env must carry the role-added APPDATA={{ verify_home_automation_appdata }},
+      PUID={{ verify_users_service_uid }}, PGID={{ verify_users_service_gid }} and a numeric DOCKER_GID above 0;
+      found APPDATA={{ verify_home_automation_env_map.APPDATA | default('<missing>') }},
+      PUID={{ verify_home_automation_env_map.PUID | default('<missing>') }},
+      PGID={{ verify_home_automation_env_map.PGID | default('<missing>') }},
+      DOCKER_GID={{ verify_home_automation_env_map.DOCKER_GID | default('<missing>') }}
+
+- name: The home_automation .env holds the example inventory's TZ, domain, serial device and D-Bus directory
+  ansible.builtin.assert:
+    that:
+      - verify_home_automation_env_map.TZ == verify_home_automation_expected_tz
+      - verify_home_automation_env_map.HOME_DOMAIN == 'home.arpa'
+      - verify_home_automation_env_map.HA_SERIAL_DEVICE == '/dev/serial/by-id/usb-EXAMPLE-if00'
+      - verify_home_automation_env_map.HOST_DBUS_DIR == '/run/dbus'
+    fail_msg: >-
+      the home_automation .env must hold the example inventory's values: TZ={{ verify_home_automation_expected_tz }},
+      HOME_DOMAIN=home.arpa, HA_SERIAL_DEVICE=/dev/serial/by-id/usb-EXAMPLE-if00, HOST_DBUS_DIR=/run/dbus; found
+      TZ={{ verify_home_automation_env_map.TZ | default('<missing>') }},
+      HOME_DOMAIN={{ verify_home_automation_env_map.HOME_DOMAIN | default('<missing>') }},
+      HA_SERIAL_DEVICE={{ verify_home_automation_env_map.HA_SERIAL_DEVICE | default('<missing>') }},
+      HOST_DBUS_DIR={{ verify_home_automation_env_map.HOST_DBUS_DIR | default('<missing>') }}

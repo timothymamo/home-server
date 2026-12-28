@@ -25,18 +25,18 @@ outside, Home Assistant is reached through Nabu Casa's cloud relay, with no port
 | Mounts | `${APPDATA}/homeassistant` and `${APPDATA}/esphome/config` per the design's [appdata layout](../docs/design/compose-stacks.md#appdata-layout); host paths only from the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist): `HOST_DBUS_DIR` (read-only, as the old `/run/dbus` mount) | |
 | Devices | `HA_SERIAL_DEVICE`, the Zigbee stick by its `/dev/serial/by-id/` link (example `/dev/serial/by-id/usb-EXAMPLE-if00`; the old file names `/dev/ttyACM0`) | Bluetooth beyond the old `dbus` mount; a Z-Wave stick (none attached); the GPU |
 | Exposure | Traefik's routers to both services on the HTTP entrypoint only, on names under `${HOME_DOMAIN}`, with the proxy stack's `home-only` middleware; Nabu Casa's cloud relay from outside (configured in Home Assistant's config data) | A port forward; Authelia |
-| Variables | `.env`: `TZ`, `APPDATA`, `HOME_DOMAIN`, `HA_SERIAL_DEVICE`, `HOST_DBUS_DIR` | Home Assistant's own secrets (its `secrets.yaml`, in its config data) |
+| Variables | `.env`: `TZ`, `APPDATA`, `HOME_DOMAIN`, `HA_SERIAL_DEVICE`, `HOST_DBUS_DIR`, beside the `PUID`, `PGID` and `DOCKER_GID` the deployer adds to every stack | Home Assistant's own secrets (its `secrets.yaml`, in its config data) |
 
 ## Acceptance criteria
 
-- [ ] Given `stacks/home_automation/compose.yaml`, then `docker compose config` passes with the example
+- [x] Given `stacks/home_automation/compose.yaml`, then `docker compose config` passes with the example
   values, both services use `network_mode: host`, and neither has a `depends_on`.
-- [ ] Then the device line reads `${HA_SERIAL_DEVICE}`, and the only host path outside `${APPDATA}` is
+- [x] Then the device line reads `${HA_SERIAL_DEVICE}`, and the only host path outside `${APPDATA}` is
   `${HOST_DBUS_DIR}`, mounted `:ro`; each `${APPDATA}` source is a row of the appdata layout.
-- [ ] Then every image is pinned by tag and digest.
-- [ ] Then each service's `privileged`, host networking and added capabilities (`homeassistant`:
+- [x] Then every image is pinned by tag and digest.
+- [x] Then each service's `privileged`, host networking and added capabilities (`homeassistant`:
   `NET_ADMIN`, `NET_RAW`) are listed in this PRD as kept, accepted debt per D14(a).
-- [ ] Then the stack's Traefik routers are on the HTTP entrypoint only, on names under `${HOME_DOMAIN}`, with
+- [x] Then the stack's Traefik routers are on the HTTP entrypoint only, on names under `${HOME_DOMAIN}`, with
   the `home-only` middleware and without Authelia; none is on the HTTPS entrypoint (D12(a)).
 - [ ] Given the `compose_stacks` scenario with all four stacks enabled, then they deploy in the order proxy,
   monitoring, media, home automation.
@@ -46,17 +46,33 @@ outside, Home Assistant is reached through Nabu Casa's cloud relay, with no port
 
 ## Milestones
 
-1. [ ] `stacks/home_automation/` and its example values.
+1. [x] `stacks/home_automation/` and its example values.
 
 ## Decisions and open questions
 
 - D14(a) of the [design](../docs/design/decisions.md#decisions-for-the-maintainer), decided: both services
-  keep `privileged: true` and host networking as today, as accepted debt, narrowed to the device and
-  capabilities needed in a later hardening PRD. A privileged container on the host network is as good as root
-  on the host ([security model](../docs/design/security-model.md#containers-with-host-access)).
+  keep `privileged: true` and host networking as today, and `homeassistant` keeps its added capabilities
+  `NET_ADMIN` and `NET_RAW` (`esphome` adds none), as accepted debt, narrowed to the device and capabilities
+  needed in a later hardening PRD. A privileged container on the host network is as good as root on the host
+  ([security model](../docs/design/security-model.md#containers-with-host-access)).
+- Carried over from the old setup as the same accepted debt: ESPHome's dashboard has no login at all (no
+  `USERNAME` or `PASSWORD`) and listens on all addresses, port 6052, on the host network. It compiles and runs
+  code (external components, PlatformIO scripts) in a privileged container, so any device at home is root on
+  the host, without any session ([security model](../docs/design/security-model.md)). The later hardening PRD
+  narrows its privileges and may enable the login.
 - Home Assistant's port (8123) and ESPHome's are open on the host network to the home network and the VPN,
   as today; the router forwards neither. Home Assistant's `http:` settings (`use_x_forwarded_for`,
   `trusted_proxies`) and its Nabu Casa link are its config data, restored as they are.
+- Home Assistant's `http.trusted_proxies` lists only Traefik's own address as Home Assistant sees it, never a
+  whole subnet and never the home subnets, and `use_x_forwarded_for` is on only with that: widened, it would
+  let a device at home that reaches 8123 directly, or a co-tenant of a trusted subnet (authelia, fail2ban-ui,
+  wg-easy, ...), forge `X-Forwarded-For` and get past `ip_ban_enabled`. Traefik reaches Home Assistant through
+  `host.docker.internal`, so Home Assistant sees the source address of Traefik's interface on whichever network
+  carries Traefik's default route (proxy-net, media-net or monitoring-net; Docker picks one unless
+  `gw_priority` is set); proxy-net's subnet is not pinned and the proxy stack gives Traefik no fixed address.
+  The maintainer reads that address from Home Assistant's log at the apply and checks it in the restored config
+  data. It can change when the networks are recreated, until the proxy stack pins Traefik's address (a
+  follow-up).
 - Home Assistant and ESPHome run as root in their images, so their appdata is on the ownership plan's
   [exception list](../docs/design/ownership.md#ownership-exceptions): owner root, the appdata group reading,
   never the service account's, because write access to either configuration is root on the host. The
@@ -70,5 +86,6 @@ outside, Home Assistant is reached through Nabu Casa's cloud relay, with no port
 - The old appdata holds folders of the commented-out `zigbee2mqtt` and `mosquitto` and of two voice services
   that are not in the old Compose file. They stay on the NAS's snapshot and are not restored
   ([unmapped folders](../docs/design/ownership.md#unmapped-folders)); bringing one back is that service's PR.
-- The stack has no `.env` key beyond the list above: the old `.env-example`'s `HA_INFLUXDB_*` reach no
+- The stack has no stack-specific `.env` key beyond the list above (the deployer adds `PUID`, `PGID`,
+  `APPDATA` and `DOCKER_GID` to every stack's `.env`): the old `.env-example`'s `HA_INFLUXDB_*` reach no
   service (#12).

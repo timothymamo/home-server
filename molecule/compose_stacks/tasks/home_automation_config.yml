@@ -1,0 +1,439 @@
+---
+# Assertions over the deployed home_automation stack's docker compose config output with the example .env
+# (PRD #14): config passes; exactly homeassistant and esphome are on the host network with no depends_on and
+# homeassistant keeps container_name; every image is pinned by tag and digest; both services stay privileged,
+# homeassistant's cap_add is exactly NET_ADMIN and NET_RAW and esphome has none; the resolved mounts are
+# ${APPDATA}/homeassistant and ${APPDATA}/esphome/config both on /config plus the read-only ${HOST_DBUS_DIR} on
+# /run/dbus on homeassistant; homeassistant's only device resolves to ${HA_SERIAL_DEVICE} on /dev/ttyACM0; and
+# every resolved Traefik router is on web only
+# under HOME_DOMAIN with home-only and no Authelia, its service URL pointing at host.docker.internal.
+- name: Run docker compose config in the deployed home_automation stack folder
+  ansible.builtin.command:
+    argv:
+      - docker
+      - compose
+      - config
+    chdir: "{{ verify_home_automation_deploy_dir }}"
+  register: verify_home_automation_compose_plain
+  changed_when: false
+  failed_when: false
+
+- name: Render docker compose config as JSON in the deployed home_automation stack folder
+  ansible.builtin.command:
+    argv:
+      - docker
+      - compose
+      - config
+      - --format
+      - json
+    chdir: "{{ verify_home_automation_deploy_dir }}"
+  register: verify_home_automation_compose_json
+  changed_when: false
+  failed_when: false
+
+- name: Docker compose config passes on the deployed home_automation stack with the example .env
+  ansible.builtin.assert:
+    that:
+      - verify_home_automation_compose_plain.rc == 0
+      - verify_home_automation_compose_json.rc == 0
+    fail_msg: >-
+      docker compose config must exit 0 in {{ verify_home_automation_deploy_dir }} with the home_automation stack
+      and the example .env; exit {{ verify_home_automation_compose_plain.rc }}, stderr
+      {{ verify_home_automation_compose_plain.stderr | default('') }}
+
+- name: Parse the home_automation docker compose config JSON
+  ansible.builtin.set_fact:
+    verify_home_automation_config: >-
+      {{ (verify_home_automation_compose_json.stdout | from_json)
+         if (verify_home_automation_compose_json.rc | default(1) == 0
+             and (verify_home_automation_compose_json.stdout | default('') | trim | length > 0))
+         else {} }}
+
+- name: Normalize the home_automation compose config services, labels, volumes and devices
+  ansible.builtin.set_fact:
+    verify_home_automation_config_services: >-
+      {%- set out = {} -%}
+      {%- for svc_name, svc in (verify_home_automation_config.get('services', {})
+            if verify_home_automation_config is mapping else {}).items() -%}
+      {%- set labels = {} -%}
+      {%- set raw_labels = svc.get('labels', {}) -%}
+      {%- if raw_labels is mapping -%}
+      {%- for key, value in raw_labels.items() -%}
+      {%- set _ = labels.update({key: ('' if value is none else value | string)}) -%}
+      {%- endfor -%}
+      {%- elif raw_labels is sequence and raw_labels is not string -%}
+      {%- for line in raw_labels -%}
+      {%- if line is string and '=' in line -%}
+      {%- set _ = labels.update({line.split('=', 1)[0]: line.split('=', 1)[1]}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- set volumes = [] -%}
+      {%- for vol in svc.get('volumes', []) -%}
+      {%- if vol is mapping -%}
+      {%- set _ = volumes.append({'type': (vol.get('type', '') | string),
+            'source': (vol.get('source', '') | string),
+            'target': (vol.get('target', '') | string),
+            'read_only': (vol.get('read_only', false) | bool)}) -%}
+      {%- elif vol is string -%}
+      {%- set vparts = vol.split(':') -%}
+      {%- if vparts | length >= 2 -%}
+      {%- set vrest = vparts[2:] | join(':') -%}
+      {%- set _ = volumes.append({'type': '', 'source': vparts[0], 'target': vparts[1],
+            'read_only': ('ro' in vrest.split(','))}) -%}
+      {%- else -%}
+      {%- set _ = volumes.append({'type': 'volume', 'source': '', 'target': vparts[0],
+            'read_only': false}) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set devices = [] -%}
+      {%- for dev in svc.get('devices', []) -%}
+      {%- if dev is mapping -%}
+      {%- set _ = devices.append({'source': (dev.get('source', '') | string),
+            'target': (dev.get('target', '') | string),
+            'permissions': (dev.get('permissions', '') | string)}) -%}
+      {%- elif dev is string -%}
+      {%- set dparts = dev.split(':') -%}
+      {%- set _ = devices.append({'source': dparts[0],
+            'target': (dparts[1] if dparts | length > 1 else ''),
+            'permissions': (dparts[2] if dparts | length > 2 else '')}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set cap_add = [] -%}
+      {%- set raw_cap = svc.get('cap_add', []) -%}
+      {%- if raw_cap is sequence and raw_cap is not string -%}
+      {%- set cap_add = raw_cap | map('string') | list -%}
+      {%- elif raw_cap is string -%}
+      {%- set cap_add = [raw_cap] -%}
+      {%- endif -%}
+      {%- set depends = [] -%}
+      {%- set raw_dep = svc.get('depends_on', none) -%}
+      {%- if raw_dep is mapping -%}
+      {%- set depends = raw_dep.keys() | list -%}
+      {%- elif raw_dep is sequence and raw_dep is not string -%}
+      {%- set depends = raw_dep | list -%}
+      {%- elif raw_dep is string -%}
+      {%- set depends = [raw_dep] -%}
+      {%- endif -%}
+      {%- set _ = out.update({svc_name: {
+            'labels': labels, 'volumes': volumes, 'devices': devices, 'cap_add': cap_add,
+            'depends_on': depends, 'image': (svc.get('image', '') | string),
+            'network_mode': (svc.get('network_mode', '') | string),
+            'container_name': (svc.get('container_name', '') | string),
+            'privileged': (svc.get('privileged', false) | bool),
+            'raw': svc}}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: The home_automation config has exactly homeassistant and esphome on the host network
+  ansible.builtin.assert:
+    that:
+      - verify_home_automation_config_services.keys() | list | sort == ['esphome', 'homeassistant']
+      - verify_home_automation_config_services.homeassistant.network_mode == 'host'
+      - verify_home_automation_config_services.esphome.network_mode == 'host'
+      - verify_home_automation_config_services.homeassistant.container_name == 'homeassistant'
+      - verify_home_automation_config_services.homeassistant.depends_on | length == 0
+      - verify_home_automation_config_services.esphome.depends_on | length == 0
+    fail_msg: >-
+      the home_automation compose config must define exactly homeassistant and esphome with network_mode: host,
+      homeassistant with container_name: homeassistant, and neither with depends_on; found services
+      {{ verify_home_automation_config_services.keys() | list }}, homeassistant network_mode
+      {{ verify_home_automation_config_services.get('homeassistant', {}).get('network_mode', '<missing>') }},
+      esphome network_mode
+      {{ verify_home_automation_config_services.get('esphome', {}).get('network_mode', '<missing>') }},
+      homeassistant container_name
+      {{ verify_home_automation_config_services.get('homeassistant', {}).get('container_name', '<missing>') }},
+      depends_on homeassistant
+      {{ verify_home_automation_config_services.get('homeassistant', {}).get('depends_on', []) }}, esphome
+      {{ verify_home_automation_config_services.get('esphome', {}).get('depends_on', []) }}
+
+- name: Check the home_automation config images, privilege and capabilities
+  ansible.builtin.assert:
+    that:
+      - verify_home_automation_config_image_violations | length == 0
+      - verify_home_automation_config_services.homeassistant.privileged | bool
+      - verify_home_automation_config_services.esphome.privileged | bool
+      - verify_home_automation_config_services.homeassistant.cap_add | sort == ['NET_ADMIN', 'NET_RAW'] | sort
+      - verify_home_automation_config_services.esphome.cap_add | length == 0
+    fail_msg: >-
+      the home_automation compose config must keep every image pinned as <name>:<tag>@sha256:<64 hex>,
+      privileged: true on both services, homeassistant's cap_add exactly NET_ADMIN and NET_RAW and esphome's
+      empty (PRD #14, D14(a)); image problems {{ verify_home_automation_config_image_violations }},
+      homeassistant privileged
+      {{ verify_home_automation_config_services.homeassistant.privileged | default('<missing>') }}, cap_add
+      {{ verify_home_automation_config_services.homeassistant.cap_add | default([]) }}, esphome privileged
+      {{ verify_home_automation_config_services.esphome.privileged | default('<missing>') }}, cap_add
+      {{ verify_home_automation_config_services.esphome.cap_add | default([]) }}
+  vars:
+    verify_home_automation_config_image_violations: >-
+      {%- set bad = [] -%}
+      {%- set pinned = '^.+:[^:@/]+@sha256:[0-9a-f]{64}$' -%}
+      {%- for name, svc in verify_home_automation_config_services.items() -%}
+      {%- if svc.image is not match(pinned) -%}
+      {%- set _ = bad.append(name ~ ' image ' ~ svc.image ~ ' is not <name>:<tag>@sha256:<64 hex>') -%}
+      {%- elif svc.image is search(':latest@') -%}
+      {%- set _ = bad.append(name ~ ' image uses the latest tag') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: Check the resolved home_automation mounts and devices
+  ansible.builtin.set_fact:
+    verify_home_automation_config_appdata_sources: >-
+      {%- set out = {} -%}
+      {%- set appdata = verify_home_automation_env_map.APPDATA | default('/srv/appdata') -%}
+      {%- for name, svc in verify_home_automation_config_services.items() -%}
+      {%- set sources = [] -%}
+      {%- for vol in svc.volumes -%}
+      {%- if vol.source.startswith(appdata ~ '/') -%}
+      {%- set _ = sources.append(vol.source) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set _ = out.update({name: sources | sort}) -%}
+      {%- endfor -%}
+      {{ out }}
+    verify_home_automation_config_appdata_targets: >-
+      {%- set out = {} -%}
+      {%- set appdata = verify_home_automation_env_map.APPDATA | default('/srv/appdata') -%}
+      {%- for name, svc in verify_home_automation_config_services.items() -%}
+      {%- set targets = [] -%}
+      {%- for vol in svc.volumes -%}
+      {%- if vol.source.startswith(appdata ~ '/') -%}
+      {%- set _ = targets.append(vol.target) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set _ = out.update({name: targets | sort}) -%}
+      {%- endfor -%}
+      {{ out }}
+    verify_home_automation_config_dbus_mounts: >-
+      {%- set found = [] -%}
+      {%- set dbus = verify_home_automation_env_map.HOST_DBUS_DIR | default('/run/dbus') -%}
+      {%- for name, svc in verify_home_automation_config_services.items() -%}
+      {%- for vol in svc.volumes -%}
+      {%- if vol.source == dbus -%}
+      {%- set _ = found.append({'service': name, 'read_only': vol.read_only,
+            'target': vol.target}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ found }}
+    verify_home_automation_config_volume_violations: >-
+      {%- set bad = [] -%}
+      {%- set appdata = verify_home_automation_env_map.APPDATA | default('/srv/appdata') -%}
+      {%- set dbus = verify_home_automation_env_map.HOST_DBUS_DIR | default('/run/dbus') -%}
+      {%- set expected_appdata = {'homeassistant': appdata ~ '/homeassistant',
+            'esphome': appdata ~ '/esphome/config'} -%}
+      {%- for name, svc in verify_home_automation_config_services.items() -%}
+      {%- for vol in svc.volumes -%}
+      {%- set source = vol.source -%}
+      {%- if source.startswith(appdata ~ '/') -%}
+      {%- set relative = source[appdata | length + 1:] -%}
+      {%- if source != expected_appdata.get(name, '') or '../' in relative -%}
+      {%- set _ = bad.append(name ~ ' ' ~ source
+            ~ ' is not the appdata row of the layout for that service') -%}
+      {%- endif -%}
+      {%- if vol.target != '/config' -%}
+      {%- set _ = bad.append(name ~ ' mounts ' ~ source ~ ' on ' ~ vol.target
+            ~ ', not the container-side /config') -%}
+      {%- endif -%}
+      {%- elif source == dbus -%}
+      {%- if name != 'homeassistant' -%}
+      {%- set _ = bad.append(name ~ ' mounts ' ~ dbus ~ ', which belongs to homeassistant alone') -%}
+      {%- endif -%}
+      {%- if not vol.read_only -%}
+      {%- set _ = bad.append(name ~ ' mounts ' ~ dbus ~ ' without read_only') -%}
+      {%- endif -%}
+      {%- if vol.target != '/run/dbus' -%}
+      {%- set _ = bad.append(name ~ ' mounts ' ~ dbus ~ ' on ' ~ vol.target
+            ~ ', not /run/dbus') -%}
+      {%- endif -%}
+      {%- else -%}
+      {%- set _ = bad.append(name ~ ' volume source ' ~ source
+            ~ ' is not its ${APPDATA} row or ${HOST_DBUS_DIR}') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ bad }}
+    verify_home_automation_config_device_violations: >-
+      {%- set bad = [] -%}
+      {%- set expected = verify_home_automation_env_map.HA_SERIAL_DEVICE | default('') -%}
+      {%- for name, svc in verify_home_automation_config_services.items() -%}
+      {%- if name == 'homeassistant' -%}
+      {%- if svc.devices | length != 1 -%}
+      {%- set _ = bad.append('homeassistant must have exactly one device; found '
+            ~ (svc.devices | length)) -%}
+      {%- else -%}
+      {%- set dev = svc.devices[0] -%}
+      {%- if expected | length == 0 or dev.source != expected -%}
+      {%- set _ = bad.append('homeassistant device source is ' ~ dev.source
+            ~ ', not HA_SERIAL_DEVICE ' ~ expected) -%}
+      {%- endif -%}
+      {%- if dev.target != '/dev/ttyACM0' -%}
+      {%- set _ = bad.append('homeassistant device target is '
+            ~ (dev.target | default('<empty>', true))
+            ~ ', not /dev/ttyACM0 where the restored Zigbee configuration expects the stick') -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- elif svc.devices | length != 0 -%}
+      {%- set _ = bad.append(name ~ ' declares devices, but only homeassistant gets HA_SERIAL_DEVICE') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: The home_automation config resolves its appdata mounts, the read-only D-Bus mount and the serial device
+  ansible.builtin.assert:
+    that:
+      - verify_home_automation_config_appdata_sources.homeassistant
+        == [(verify_home_automation_env_map.APPDATA | default('/srv/appdata')) ~ '/homeassistant']
+      - verify_home_automation_config_appdata_sources.esphome
+        == [(verify_home_automation_env_map.APPDATA | default('/srv/appdata')) ~ '/esphome/config']
+      - verify_home_automation_config_appdata_targets.homeassistant == ['/config']
+      - verify_home_automation_config_appdata_targets.esphome == ['/config']
+      - verify_home_automation_config_dbus_mounts | length == 1
+      - verify_home_automation_config_dbus_mounts[0].service == 'homeassistant'
+      - verify_home_automation_config_dbus_mounts[0].read_only | bool
+      - verify_home_automation_config_dbus_mounts[0].target == '/run/dbus'
+      - verify_home_automation_config_volume_violations | length == 0
+      - verify_home_automation_config_device_violations | length == 0
+    fail_msg: >-
+      the home_automation compose config must resolve ${APPDATA}/homeassistant on homeassistant and
+      ${APPDATA}/esphome/config on esphome, both on the container-side target /config, and the read-only
+      ${HOST_DBUS_DIR} (resolved to
+      {{ verify_home_automation_env_map.HOST_DBUS_DIR | default('/run/dbus') }}) on /run/dbus on homeassistant
+      alone, and homeassistant's only device must resolve to HA_SERIAL_DEVICE
+      ({{ verify_home_automation_env_map.HA_SERIAL_DEVICE | default('<missing>') }}) on /dev/ttyACM0 with
+      esphome having none; appdata sources {{ verify_home_automation_config_appdata_sources }}, appdata targets
+      {{ verify_home_automation_config_appdata_targets }}, D-Bus mounts
+      {{ verify_home_automation_config_dbus_mounts }}, volume problems
+      {{ verify_home_automation_config_volume_violations }}, device problems
+      {{ verify_home_automation_config_device_violations }}
+
+- name: Extract the resolved Traefik routers and service URLs from the home_automation config
+  ansible.builtin.set_fact:
+    verify_home_automation_config_routers: >-
+      {%- set out = {} -%}
+      {%- for svc_name, svc in verify_home_automation_config_services.items() -%}
+      {%- set routers = {} -%}
+      {%- for key, value in svc.labels.items() -%}
+      {%- if key is match('^traefik\\.http\\.routers\\.[^.]+\\..+$') -%}
+      {%- set rest = key | regex_replace('^traefik\\.http\\.routers\\.', '') -%}
+      {%- set rname = rest.split('.', 1)[0] -%}
+      {%- set attr = rest.split('.', 1)[1] -%}
+      {%- if rname not in routers -%}
+      {%- set _ = routers.update({rname: {}}) -%}
+      {%- endif -%}
+      {%- set _ = routers[rname].update({attr: value | string}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set _ = out.update({svc_name: routers}) -%}
+      {%- endfor -%}
+      {{ out }}
+    verify_home_automation_config_service_urls: >-
+      {%- set out = {} -%}
+      {%- for svc_name, svc in verify_home_automation_config_services.items() -%}
+      {%- set urls = [] -%}
+      {%- for key, value in svc.labels.items() -%}
+      {%- if key is match('^traefik\\.http\\.services\\.[^.]+\\..+$') -%}
+      {%- set rest = key | regex_replace('^traefik\\.http\\.services\\.', '') -%}
+      {%- set attr = rest.split('.', 1)[1] -%}
+      {%- if attr == 'loadbalancer.server.url' -%}
+      {%- set _ = urls.append(value | string) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set _ = out.update({svc_name: urls}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: Check the resolved home_automation Traefik routers and host-gateway service URLs
+  ansible.builtin.set_fact:
+    verify_home_automation_config_router_violations: >-
+      {%- set bad = [] -%}
+      {%- set home_domain = verify_home_automation_env_map.HOME_DOMAIN | default('') -%}
+      {%- for svc_name, svc in verify_home_automation_config_services.items() -%}
+      {%- if (svc.labels.get('traefik.enable', '') | lower) != 'true' -%}
+      {%- set _ = bad.append(svc_name ~ ' does not set traefik.enable=true') -%}
+      {%- endif -%}
+      {%- set routers = verify_home_automation_config_routers.get(svc_name, {}) -%}
+      {%- if routers | length == 0 -%}
+      {%- set _ = bad.append(svc_name ~ ' has no Traefik router label') -%}
+      {%- endif -%}
+      {%- for rname, rlabels in routers.items() -%}
+      {%- set label = svc_name ~ ' router ' ~ rname -%}
+      {%- set ep = (rlabels.get('entrypoints', '') | string) -%}
+      {%- if ep | length == 0 -%}
+      {%- set _ = bad.append(label ~ ' has no entrypoints label (must be web explicitly)') -%}
+      {%- elif ep != 'web' -%}
+      {%- set _ = bad.append(label ~ ' entrypoints is ' ~ ep ~ ', not web only') -%}
+      {%- endif -%}
+      {%- for attr in rlabels.keys() -%}
+      {%- if attr == 'tls' or attr.startswith('tls.') -%}
+      {%- set _ = bad.append(label ~ ' has TLS label ' ~ attr) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set rule = (rlabels.get('rule', '') | trim) -%}
+      {%- if rule | length == 0 -%}
+      {%- set _ = bad.append(label ~ ' has no Host rule') -%}
+      {%- else -%}
+      {%- set host_args = rule | regex_findall('Host\\(([^)]*)\\)') -%}
+      {%- set host_tokens = [] -%}
+      {%- for arg in host_args -%}
+      {%- for token in arg.split(',') -%}
+      {%- set host = token | trim
+            | regex_replace('^[`]+', '') | regex_replace('[`]+$', '')
+            | regex_replace('^"+', '') | regex_replace('"+$', '')
+            | regex_replace("^'+", '') | regex_replace("'+$", '') -%}
+      {%- if host | length > 0 -%}
+      {%- set _ = host_tokens.append(host) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- if host_tokens | length == 0 -%}
+      {%- set _ = bad.append(label ~ ' rule ' ~ rule ~ ' has no Host(...) with a host') -%}
+      {%- endif -%}
+      {%- for host in host_tokens -%}
+      {%- if home_domain | length == 0 or not host.endswith('.' ~ home_domain) -%}
+      {%- set _ = bad.append(label ~ ' host ' ~ host ~ ' is not under HOME_DOMAIN ' ~ home_domain) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- set raw_mw = (rlabels.get('middlewares', '') | string) -%}
+      {%- set tokens = raw_mw.split(',') | map('trim') | reject('equalto', '') | list -%}
+      {%- set bases = tokens | map('regex_replace', '@.*$', '') | map('lower') | list -%}
+      {%- if 'home-only' not in bases -%}
+      {%- set _ = bad.append(label ~ ' is missing the home-only middleware (middlewares=' ~ raw_mw ~ ')') -%}
+      {%- endif -%}
+      {%- for token in tokens -%}
+      {%- if token | lower is search('authelia') -%}
+      {%- set _ = bad.append(label ~ ' uses the Authelia middleware ' ~ token) -%}
+      {%- elif token | lower is search('https|redirect') -%}
+      {%- set _ = bad.append(label ~ ' uses a redirect or HTTPS middleware ' ~ token) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- set urls = verify_home_automation_config_service_urls.get(svc_name, []) -%}
+      {%- if urls | length == 0 -%}
+      {%- set _ = bad.append(svc_name
+            ~ ' has no traefik.http.services.<name>.loadbalancer.server.url label') -%}
+      {%- endif -%}
+      {%- for url in urls -%}
+      {%- set url_host = (url | regex_findall('^https?://([^/:]+)') | first | default('')) -%}
+      {%- if url_host != 'host.docker.internal' -%}
+      {%- set _ = bad.append(svc_name ~ ' Traefik service url ' ~ url
+            ~ ' does not point at host.docker.internal') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: Every resolved home_automation router is on web only under HOME_DOMAIN with home-only and no Authelia
+  ansible.builtin.assert:
+    that:
+      - verify_home_automation_config_router_violations | length == 0
+    fail_msg: >-
+      every resolved home_automation router must be on the web entrypoint explicitly and only web without TLS,
+      on a Host under HOME_DOMAIN ({{ verify_home_automation_env_map.HOME_DOMAIN | default('<missing>') }}),
+      with the home-only middleware and no Authelia (or redirect/HTTPS) middleware, and each service's Traefik
+      service URL must point at host.docker.internal; problems
+      {{ verify_home_automation_config_router_violations }}

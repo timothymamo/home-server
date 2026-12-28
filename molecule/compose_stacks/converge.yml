@@ -17,13 +17,13 @@
       ansible.builtin.include_role:
         name: compose_stacks
 
-# The proxy instance deploys the repository's stacks/proxy and stacks/home_automation folders with the example
-# inventory's values loaded straight from inventories/example/host_vars/homeserver.yml (not copied into the
-# scenario), as the host's playbook passes them. The proxy stack is enabled before home_automation, the design's
-# deployment order (proxy, monitoring, media, home automation); the role processes compose_stacks_enabled in
-# its given order (roles/compose_stacks/defaults/main.yml), which the assertion below pins. compose_stacks_deploy
-# stays false: no Docker daemon runs in the container.
-- name: Converge the proxy instance with the proxy and home_automation stacks and the example inventory's values
+# The proxy instance deploys the repository's stacks/proxy, stacks/media and stacks/home_automation folders
+# with the example inventory's values loaded straight from inventories/example/host_vars/homeserver.yml (not
+# copied into the scenario), as the host's playbook passes them. The stacks are enabled in the design's
+# deployment order (proxy, media, home automation here; monitoring joins between proxy and media when written);
+# the role processes compose_stacks_enabled in its given order (roles/compose_stacks/defaults/main.yml), which
+# the assertion below pins. compose_stacks_deploy stays false: no Docker daemon runs in the container.
+- name: Converge the proxy instance with the proxy, media and home_automation stacks and example values
   hosts: compose_proxy
   gather_facts: false
   vars:
@@ -38,12 +38,13 @@
       ansible.builtin.include_role:
         name: docker
 
-    - name: Apply the compose_stacks role with the proxy and home_automation stacks enabled
+    - name: Apply the compose_stacks role with the proxy, media and home_automation stacks enabled
       ansible.builtin.include_role:
         name: compose_stacks
       vars:
         compose_stacks_enabled:
           - proxy
+          - media
           - home_automation
         compose_stacks_absent: []
         compose_stacks_deploy: false
@@ -52,21 +53,24 @@
         compose_stacks_service_gid: "{{ users_service_gid }}"
         compose_stacks_appdata_gid: "{{ users_appdata_gid }}"
 
-    - name: The compose_stacks role processes the enabled stacks in the order proxy, then home_automation
+    - name: The compose_stacks role processes the enabled stacks in the order proxy, media, home_automation
       ansible.builtin.assert:
         that:
           - >-
             (compose_stacks_copied | default({'results': []})).results
-            | map(attribute='compose_stacks_stack') | list == ['proxy', 'home_automation']
+            | map(attribute='compose_stacks_stack') | list == ['proxy', 'media', 'home_automation']
         fail_msg: >-
-          the compose_stacks role must process compose_stacks_enabled in order: proxy, then home_automation
-          (ADR 0011, PRD #14); it processed
+          the compose_stacks role must process compose_stacks_enabled in the design's order (proxy,
+          monitoring, media, home automation; ADR 0011, PRD #14, PRD #13): here proxy, media, home_automation;
+          it processed
           {{ (compose_stacks_copied | default({'results': []})).results
              | map(attribute='compose_stacks_stack') | list }}
 
-# The symlink instance starts with PLEX_TRANSCODE_DIR a symlink and a marker inside its target: the role must
-# fail and leave the symlink, its target and every path it would otherwise create unchanged. The failure is
-# rescued on each converge so molecule's idempotence run covers it too and reports no change.
+# The symlink instance starts with PLEX_TRANSCODE_DIR a symlink and a marker inside its target (both the
+# scenario stack's /var/cache/home-server/transcode and the media stack's
+# /var/cache/home-server/plex-transcode): the role must fail and leave each symlink, its target and every path
+# it would otherwise create unchanged. The failure is rescued on each converge so molecule's idempotence run
+# covers it too and reports no change.
 - name: Refuse a symlinked PLEX_TRANSCODE_DIR
   hosts: compose_symlink
   gather_facts: false
@@ -100,6 +104,14 @@
           the compose_stacks role must fail with a message naming the symlink, PLEX_TRANSCODE_DIR or
           /var/cache/home-server/transcode when PLEX_TRANSCODE_DIR is a symlink; error:
           {{ compose_symlink_error | default('') }}
+
+    - name: Load the example inventory's host values for the media PLEX_TRANSCODE_DIR symlink case
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../inventories/example/host_vars/homeserver.yml"
+      no_log: true
+
+    - name: Check the compose_stacks role refuses a symlinked media PLEX_TRANSCODE_DIR
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/media_symlink_case.yml"
 
 # Each refusal case runs the role on its own instance with unique stacks, appdata and cache paths, so that a
 # refused run's failure message (naming the stack and key, never the value) and the paths it must not create

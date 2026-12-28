@@ -713,6 +713,32 @@
       127.0.0.1 only too (its WireGuard WG_PORT/udp on every address is the exception). Problems:
       {{ verify_proxy_ui_port_violations }}
 
+- name: The proxy config gives fail2ban-ui no Traefik router and reaches it only on 127.0.0.1:8095
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_proxy_norm_configs.base.services.get('fail2ban-ui', {}).get('labels', {}).keys()
+        | select('match', '^traefik\.http\.routers\.') | list | length == 0
+      - >-
+        (verify_proxy_norm_configs.base.services.get('fail2ban-ui', {}).get('labels', {})
+         .get('traefik.enable', '') | string | lower) != 'true'
+      - verify_proxy_fail2ban_ui_ports | length == 1
+      - verify_proxy_fail2ban_ui_port.get('host_ip', '') == '127.0.0.1'
+      - verify_proxy_fail2ban_ui_port.get('published', '') == '8095'
+      - verify_proxy_fail2ban_ui_port.get('protocol', '') == 'tcp'
+    fail_msg: >-
+      fail2ban-ui has no login of its own (the security model's exposure notes) and must have no Traefik router
+      (no traefik.http.routers.* label and traefik.enable not true) and be reached only on the IPv4 loopback
+      127.0.0.1:8095/tcp for fail2ban's callback (issue #85); found labels
+      {{ verify_proxy_norm_configs.base.services.get('fail2ban-ui', {}).get('labels', {}) }}, ports
+      {{ verify_proxy_fail2ban_ui_ports }}
+  vars:
+    verify_proxy_fail2ban_ui_ports: >-
+      {{ verify_proxy_norm_configs.base.services.get('fail2ban-ui', {}).get('ports', []) }}
+    verify_proxy_fail2ban_ui_port: >-
+      {{ verify_proxy_fail2ban_ui_ports[0]
+         if verify_proxy_fail2ban_ui_ports | length > 0 else {} }}
+
 - name: Check home-only middleware source range and router classification in each compose config mode
   ansible.builtin.set_fact:
     verify_proxy_home_only_source: >-
@@ -915,8 +941,7 @@
       {%- set lname = (entry.name | string) | lower -%}
       {%- set lservice = service | lower -%}
       {%- set is_dashboard = (service == 'api@internal') -%}
-      {%- set is_fail2ban_ui = ('fail2ban' in lname) or ('fail2ban' in lservice) -%}
-      {%- if not (is_dashboard or is_fail2ban_ui) -%}
+      {%- if not is_dashboard -%}
       {%- set _ = bad.append(entry.name ~ ' (service ' ~ service ~ ')') -%}
       {%- endif -%}
       {%- endfor -%}
@@ -1066,15 +1091,14 @@
       false); found true {{ verify_proxy_dashboard_routers_by_mode.true | map(attribute='name') | list }},
       false {{ verify_proxy_dashboard_routers_by_mode.false | map(attribute='name') | list }}
 
-- name: With TRAEFIK_DASHBOARD false only the dashboard's and fail2ban-ui's routers may be home-only on web
+- name: With TRAEFIK_DASHBOARD false only the dashboard's router may be home-only on web
   ansible.builtin.assert:
     that:
       - verify_proxy_web_home_only_unexpected_false | length == 0
     fail_msg: >-
       with TRAEFIK_DASHBOARD=false the router labels may stay present (Traefik serves nothing without the
-      API), but no router other than the dashboard's (service api@internal) and fail2ban-ui's may be on the
-      web entrypoint with home-only; unexpected web home-only routers
-      {{ verify_proxy_web_home_only_unexpected_false }}
+      API), but no router other than the dashboard's (service api@internal) may be on the web entrypoint with
+      home-only; unexpected web home-only routers {{ verify_proxy_web_home_only_unexpected_false }}
 
 - name: The dashboard router is on web, under HOME_DOMAIN, with home-only and no Authelia
   ansible.builtin.assert:

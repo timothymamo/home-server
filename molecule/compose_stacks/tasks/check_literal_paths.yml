@@ -1,0 +1,311 @@
+---
+# The host-path literal scan over every stack's compose.yaml plus its known-bad and known-good fixtures
+# (issue #81): only host-path keys are checked - short-syntax volume sources, long-syntax bind source and
+# devices' host side - so container-side paths in commands, labels or environment values (PathPrefix(/api),
+# /bin/true) are never scanned. A host side must be ${VAR} (or ${VAR}/segments with no . or .. segment), a
+# ./relative path without . or .. components, or a named volume declared under the Compose file's top-level
+# volumes. Bare $NAME, .., ., a relative path without ./, literal absolute paths and bad components are
+# violations. The scan applies to every stack under stacks/ (proxy, home_automation, media).
+- name: Find every stack's compose.yaml on the controller
+  ansible.builtin.find:
+    paths: "{{ playbook_dir }}/../../stacks"
+    patterns: compose.yaml
+    recurse: true
+    depth: 2
+    file_type: file
+  delegate_to: localhost
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  register: verify_literal_path_compose_found
+
+- name: Parse every stack's compose.yaml on the controller
+  ansible.builtin.set_fact:
+    verify_literal_path_compose_paths: >-
+      {{ verify_literal_path_compose_found.files | default([]) | map(attribute='path') | sort }}
+    verify_literal_path_stacks: >-
+      {%- set out = {} -%}
+      {%- for path in verify_literal_path_compose_found.files | default([])
+            | map(attribute='path') | sort -%}
+      {%- set stack = path | regex_replace('^.*/stacks/([^/]+)/compose\\.yaml$', '\\1') -%}
+      {%- set _ = out.update({stack: (lookup('ansible.builtin.file', path) | from_yaml)}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: The stack folders proxy, home_automation and media are all present for the host-path scan
+  ansible.builtin.assert:
+    that:
+      - >-
+        ['home_automation', 'media', 'proxy']
+        | reject('in', verify_literal_path_stacks.keys() | list) | list | length == 0
+    fail_msg: >-
+      the host-path scan must cover every stack written so far - proxy, home_automation and media under
+      stacks/ (issue #81); found stacks {{ verify_literal_path_stacks.keys() | list | sort }}
+
+- name: Define the known-bad and known-good host-path scan fixtures
+  ansible.builtin.set_fact:
+    verify_literal_path_fixtures:
+      - label: "bad source .."
+        group: bad
+        compose:
+          services:
+            svc:
+              volumes:
+                - "..:/config"
+      - label: "bad source ."
+        group: bad
+        compose:
+          services:
+            svc:
+              volumes:
+                - ".:/config"
+      - label: "bad bare $APPDATA/x"
+        group: bad
+        compose:
+          services:
+            svc:
+              volumes:
+                - "$APPDATA/x:/config"
+      - label: "bad ${APPDATA}x/../.."
+        group: bad
+        compose:
+          services:
+            svc:
+              volumes:
+                - "${APPDATA}x/../..:/config"
+      - label: "bad relative data:/x"
+        group: bad
+        compose:
+          services:
+            svc:
+              volumes:
+                - "data:/x"
+      - label: "bad literal /srv/x"
+        group: bad
+        compose:
+          services:
+            svc:
+              volumes:
+                - "/srv/x:/config"
+      - label: "bad long-syntax bind source ../x"
+        group: bad
+        compose:
+          services:
+            svc:
+              volumes:
+                - type: bind
+                  source: "../x"
+                  target: /config
+      - label: "bad .. component in a relative path"
+        group: bad
+        compose:
+          services:
+            svc:
+              volumes:
+                - "./../x:/config"
+      - label: "bad device /dev/sda"
+        group: bad
+        compose:
+          services:
+            svc:
+              devices:
+                - "/dev/sda:/dev/sda"
+      - label: "good ${APPDATA}/x"
+        group: good
+        compose:
+          services:
+            svc:
+              volumes:
+                - "${APPDATA}/x:/config"
+      - label: "good named volume"
+        group: good
+        compose:
+          services:
+            svc:
+              volumes:
+                - "named:/data"
+          volumes:
+            named: {}
+      - label: "good ./relative path"
+        group: good
+        compose:
+          services:
+            svc:
+              volumes:
+                - "./config:/config"
+      - label: "good long-syntax bind ${APPDATA}/x"
+        group: good
+        compose:
+          services:
+            svc:
+              volumes:
+                - type: bind
+                  source: "${APPDATA}/x"
+                  target: /config
+      - label: "good container-side paths"
+        group: good
+        compose:
+          services:
+            svc:
+              image: example.invalid/svc:1.0
+              command:
+                - /bin/true
+              labels:
+                - "traefik.http.middlewares.api.plugin=PathPrefix(/api)"
+              environment:
+                TARGET: /config
+              working_dir: /app
+              volumes:
+                - "/data"
+      - label: "good allowlist device ${TUN_DEVICE}"
+        group: good
+        compose:
+          services:
+            svc:
+              devices:
+                - "${TUN_DEVICE}:/dev/net/tun"
+
+- name: Scan actual stacks and fixtures for host-path literal paths
+  ansible.builtin.set_fact:
+    verify_literal_path_actual_labels: "{{ verify_literal_path_stacks.keys() | list | sort }}"
+    literal_path_case_results: >-
+      {%- set results = [] -%}
+      {%- macro check_path(bad, named, label, source, kind) -%}
+      {%- set source_text = source if source is string else (source | default('') | string) -%}
+      {%- set prefix = label ~ ' ' ~ kind ~ ' source ' ~ source_text -%}
+      {%- if source_text | length == 0 -%}
+      {%- set _ = bad.append(prefix ~ ' is empty') -%}
+      {%- else -%}
+      {%- if source_text is search('(^|[^$])\\$[A-Za-z_][A-Za-z0-9_]*') -%}
+      {%- set _ = bad.append(prefix ~ ' uses a bare $NAME variable, not ${...}') -%}
+      {%- endif -%}
+      {%- for expression in source_text | regex_findall('\\$\\{[^}]*\\}') -%}
+      {%- if expression[2:-1] is not match('^[A-Z_][A-Z0-9_]*$') -%}
+      {%- set _ = bad.append(prefix ~ ' has an invalid variable expression ' ~ expression) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- if source_text.startswith('${') -%}
+      {%- set remainder = source_text | regex_replace('\\$\\{[^}]*\\}', 'VAR') -%}
+      {%- if remainder is not match('^VAR(/[^/]+)*$') -%}
+      {%- set _ = bad.append(prefix ~ ' has text after a variable or a bad shape') -%}
+      {%- else -%}
+      {%- for segment in remainder.split('/')[1:] -%}
+      {%- if segment in ['.', '..'] -%}
+      {%- set _ = bad.append(prefix ~ ' has a ' ~ segment ~ ' path component') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- elif source_text in ['.', '..'] -%}
+      {%- set _ = bad.append(prefix ~ ' is the bare ' ~ source_text ~ ' path') -%}
+      {%- elif source_text.startswith('./') -%}
+      {%- set relative = source_text[2:] -%}
+      {%- if relative | length == 0 -%}
+      {%- set _ = bad.append(prefix ~ ' is a bare ./ path') -%}
+      {%- else -%}
+      {%- for segment in relative.split('/') -%}
+      {%- if segment in ['.', '..', ''] -%}
+      {%- set _ = bad.append(prefix ~ ' has a bad path component') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- elif source_text.startswith('/') or source_text.startswith('~')
+            or source_text.startswith('../') -%}
+      {%- set _ = bad.append(prefix ~ ' is a literal absolute or escaping path') -%}
+      {%- elif source_text is match('^[A-Za-z0-9][A-Za-z0-9_.-]*$') -%}
+      {%- if source_text not in named.keys() -%}
+      {%- set _ = bad.append(prefix
+            ~ ' is a relative path without ./ or an undeclared named volume') -%}
+      {%- endif -%}
+      {%- elif '/' in source_text -%}
+      {%- set _ = bad.append(prefix ~ ' is a relative path without ./') -%}
+      {%- else -%}
+      {%- set _ = bad.append(prefix
+            ~ ' is not a ${VARIABLE}, a ./relative path or a named volume') -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endmacro -%}
+      {%- macro scan_compose(results, label, group, compose) -%}
+      {%- set bad = [] -%}
+      {%- set mapping = compose if compose is mapping else {} -%}
+      {%- set raw_named = mapping.get('volumes') -%}
+      {%- set named = raw_named if raw_named is mapping else {} -%}
+      {%- set raw_services = mapping.get('services') -%}
+      {%- set services = raw_services if raw_services is mapping else {} -%}
+      {%- for svc_name, svc in services.items() if svc is mapping -%}
+      {%- for vol in svc.get('volumes', []) -%}
+      {%- if vol is mapping -%}
+      {%- set vol_type = vol.get('type', 'bind') | string -%}
+      {%- if vol_type in ['bind', ''] and vol.get('source') is defined -%}
+      {%- set _ = check_path(bad, named, svc_name, vol.get('source'), 'bind volume') -%}
+      {%- endif -%}
+      {%- elif vol is string and ':' in vol -%}
+      {%- set _ = check_path(bad, named, svc_name, vol.split(':')[0], 'volume') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- for dev in svc.get('devices', []) -%}
+      {%- if dev is mapping -%}
+      {%- set _ = check_path(bad, named, svc_name, dev.get('source', ''), 'device') -%}
+      {%- elif dev is string -%}
+      {%- set _ = check_path(bad, named, svc_name, dev.split(':')[0], 'device') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- set _ = results.append({'label': label, 'group': group, 'violations': bad}) -%}
+      {%- endmacro -%}
+      {%- for stack, compose in verify_literal_path_stacks.items() -%}
+      {%- set _ = scan_compose(results, stack, 'stack', compose) -%}
+      {%- endfor -%}
+      {%- for fixture in verify_literal_path_fixtures -%}
+      {%- set _ = scan_compose(results, fixture.label, fixture.group, fixture.compose) -%}
+      {%- endfor -%}
+      {{ results }}
+
+- name: Collect the host-path scan results by group
+  ansible.builtin.set_fact:
+    verify_literal_path_stack_problems: >-
+      {%- set bad = [] -%}
+      {%- for result in literal_path_case_results
+            if result.group == 'stack' and (result.violations | length) > 0 -%}
+      {%- set _ = bad.append(result.label ~ ': ' ~ (result.violations | join('; '))) -%}
+      {%- endfor -%}
+      {{ bad }}
+    verify_literal_path_bad_accepted: >-
+      {%- set bad = [] -%}
+      {%- for result in literal_path_case_results
+            if result.group == 'bad' and (result.violations | length) == 0 -%}
+      {%- set _ = bad.append(result.label) -%}
+      {%- endfor -%}
+      {{ bad }}
+    verify_literal_path_good_rejected: >-
+      {%- set bad = [] -%}
+      {%- for result in literal_path_case_results
+            if result.group == 'good' and (result.violations | length) > 0 -%}
+      {%- set _ = bad.append(result.label ~ ': ' ~ (result.violations | join('; '))) -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: Every stack's host-path keys hold no literal path and the scan accepts and rejects its fixtures
+  ansible.builtin.assert:
+    that:
+      - >-
+        ['home_automation', 'media', 'proxy']
+        | reject('in', verify_literal_path_actual_labels) | list | length == 0
+      - >-
+        literal_path_case_results | selectattr('group', 'equalto', 'stack') | list | length
+        == verify_literal_path_actual_labels | length
+      - >-
+        literal_path_case_results | selectattr('group', 'equalto', 'bad') | list | length == 9
+      - >-
+        literal_path_case_results | selectattr('group', 'equalto', 'good') | list | length == 6
+      - verify_literal_path_stack_problems | length == 0
+      - verify_literal_path_bad_accepted | length == 0
+      - verify_literal_path_good_rejected | length == 0
+    fail_msg: >-
+      every stack's compose.yaml host-path keys (short-syntax volume sources, long-syntax bind source and
+      devices host side) must hold no literal path: only ${VAR} (or ${VAR}/segments), ./relative paths and
+      declared named volumes, never .., ., bare $NAME, relative paths without ./, or literal host paths; and
+      the scan must reject every known-bad fixture and accept every known-good one, including container-side
+      paths such as PathPrefix(/api) and /bin/true in a command (issue #81); stack problems
+      {{ verify_literal_path_stack_problems }}, bad fixtures accepted
+      {{ verify_literal_path_bad_accepted }}, good fixtures rejected
+      {{ verify_literal_path_good_rejected }}

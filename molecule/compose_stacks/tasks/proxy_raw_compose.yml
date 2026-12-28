@@ -276,6 +276,20 @@
          | reject('in', verify_proxy_raw_services.keys() | list) | list }}, image problems:
       {{ verify_proxy_raw_image_violations }}
 
+- name: The proxy raw compose.yaml gives fail2ban-ui no Traefik router
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_proxy_raw_services.get('fail2ban-ui', {}).get('labels', {}).keys()
+        | select('match', '^traefik\.http\.routers\.') | list | length == 0
+      - >-
+        (verify_proxy_raw_services.get('fail2ban-ui', {}).get('labels', {})
+         .get('traefik.enable', '') | string | lower) != 'true'
+    fail_msg: >-
+      fail2ban-ui has no login of its own and must not be exposed through Traefik (issue #85): its raw
+      compose.yaml labels must have no traefik.http.routers.* label and must not set traefik.enable=true;
+      found labels {{ verify_proxy_raw_services.get('fail2ban-ui', {}).get('labels', {}) }}
+
 - name: Find the raw proxy socket proxy service and check the raw volume sources
   ansible.builtin.set_fact:
     verify_proxy_raw_socket_services: >-

@@ -1,0 +1,51 @@
+---
+# The media stack's writable host-path allowlist folder (PRD #13): with the media stack enabled,
+# PLEX_TRANSCODE_DIR defaults to /var/cache/home-server/plex-transcode, and the compose_stacks role creates
+# its parent /var/cache/home-server as root:root 0755 and the folder itself as the media stack's PUID:PGID
+# with mode 0700 (docs/design/compose-stacks.md#host-path-allowlist).
+- name: Stat the media PLEX_TRANSCODE_DIR parent and folder
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /var/cache/home-server
+    - "{{ verify_media_env_map.PLEX_TRANSCODE_DIR | default('/var/cache/home-server/plex-transcode') }}"
+  register: verify_media_transcode_stats
+  loop_control:
+    label: "{{ item }}"
+
+- name: Map the media transcode path stats by path
+  ansible.builtin.set_fact:
+    verify_media_transcode_stat_map: >-
+      {{ verify_media_transcode_stat_map | default({}) | combine({item.item: item.stat}) }}
+  loop: "{{ verify_media_transcode_stats.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: PLEX_TRANSCODE_DIR defaults to /var/cache/home-server/plex-transcode and is created PUID:PGID 0700
+  ansible.builtin.assert:
+    that:
+      - verify_media_env_map.PLEX_TRANSCODE_DIR | default('') == '/var/cache/home-server/plex-transcode'
+      - verify_media_transcode_stat_map['/var/cache/home-server'].exists
+      - verify_media_transcode_stat_map['/var/cache/home-server'].isdir
+      - verify_media_transcode_stat_map['/var/cache/home-server'].uid == 0
+      - verify_media_transcode_stat_map['/var/cache/home-server'].gid == 0
+      - verify_media_transcode_stat_map['/var/cache/home-server'].mode == '0755'
+      - >-
+        verify_media_transcode_stat_map['/var/cache/home-server/plex-transcode'].exists
+      - >-
+        verify_media_transcode_stat_map['/var/cache/home-server/plex-transcode'].isdir
+      - >-
+        verify_media_transcode_stat_map['/var/cache/home-server/plex-transcode'].uid
+        == verify_users_service_uid
+      - >-
+        verify_media_transcode_stat_map['/var/cache/home-server/plex-transcode'].gid
+        == verify_users_service_gid
+      - >-
+        verify_media_transcode_stat_map['/var/cache/home-server/plex-transcode'].mode
+        == '0700'
+    fail_msg: >-
+      with the media stack enabled the compose_stacks role must create PLEX_TRANSCODE_DIR
+      /var/cache/home-server/plex-transcode as the service account
+      {{ verify_users_service_uid }}:{{ verify_users_service_gid }} with mode 0700 and its parent
+      /var/cache/home-server as root:root 0755 (PRD #13, docs/design/compose-stacks.md#host-path-allowlist);
+      found {{ verify_media_transcode_stat_map | default({}) }}

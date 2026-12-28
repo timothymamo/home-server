@@ -2,7 +2,8 @@
 # Builds the starting state the compose_stacks role must take over: the fixed accounts and groups (the admin
 # user at uid 1000 in the appdata group, the service account 2000:2000, the appdata group 2001), the stacks
 # folder with the untouched other/ marker and the old/ folder for compose_stacks_absent, and on the symlink
-# instance /var/cache/home-server/transcode as a symlink to a target holding a marker file.
+# instance /var/cache/home-server/transcode and /var/cache/home-server/plex-transcode as symlinks to targets
+# holding marker files.
 - name: Prepare the accounts and groups
   hosts: all
   gather_facts: false
@@ -137,4 +138,26 @@
       ansible.builtin.file:
         src: /var/tmp/transcode-target
         dest: /var/cache/home-server/transcode
+        state: link
+
+    - name: Create the media symlink's target folder
+      ansible.builtin.file:
+        path: /var/tmp/media-transcode-target
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Create the marker file inside the media symlink's target
+      ansible.builtin.copy:
+        content: changeme-media-target-marker-10
+        dest: /var/tmp/media-transcode-target/marker.txt
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Create the media PLEX_TRANSCODE_DIR as a symlink to the media target folder
+      ansible.builtin.file:
+        src: /var/tmp/media-transcode-target
+        dest: /var/cache/home-server/plex-transcode
         state: link

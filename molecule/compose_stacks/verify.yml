@@ -834,9 +834,80 @@
       - HOME_DOMAIN
       - HA_SERIAL_DEVICE
       - HOST_DBUS_DIR
+      - ESPHOME_USERNAME
+      - ESPHOME_PASSWORD
     verify_home_automation_unexpected_env_keys: >-
       {{ verify_home_automation_env_map.keys()
          | reject('in', verify_home_automation_fixed_env_keys) | list }}
+    verify_media_repo_root: "{{ playbook_dir }}/../.."
+    verify_media_deploy_dir: /opt/home-server/stacks/media
+    verify_media_appdata: /srv/appdata
+    verify_media_example_env: "{{ (compose_stacks_env | default({})).get('media', {}) }}"
+    verify_media_example_secret_files: >-
+      {{ (compose_stacks_secret_files | default({})).get('media', []) }}
+    verify_media_expected_tz: "{{ packages_timezone | default('Europe/Amsterdam') }}"
+    verify_media_appdata_rows:
+      - gluetun
+      - transmission
+      - sabnzbd
+      - sonarr
+      - sonarr-4k
+      - radarr
+      - radarr-4k
+      - lidarr
+      - chaptarr
+      - prowlarr
+      - bazarr/config
+      - plex
+      - tautulli
+      - audiobookshelf
+      - notifiarr
+    verify_media_expected_services:
+      - gluetun
+      - transmission
+      - sabnzbd
+      - sonarr
+      - sonarr-4k
+      - radarr
+      - radarr-4k
+      - lidarr
+      - chaptarr
+      - prowlarr
+      - flaresolverr
+      - bazarr
+      - plex
+      - tautulli
+      - audiobookshelf
+      - notifiarr
+    verify_media_fixed_env_keys:
+      - TZ
+      - APPDATA
+      - PUID
+      - PGID
+      - DOCKER_GID
+      - MEDIA_ROOT
+      - HOME_DOMAIN
+      - HOST_MACHINE_ID
+      - PLEX_TRANSCODE_DIR
+      - TUN_DEVICE
+      - VPN_SERVER_COUNTRIES
+      - VPN_SERVER_CITIES
+      - TRANSMISSION_USERNAME
+      - NOTIFIARR_API_KEY
+      - NOTIFIARR_UI_PASSWORD
+    verify_media_unexpected_env_keys: >-
+      {{ verify_media_env_map.keys()
+         | reject('in', verify_media_fixed_env_keys) | list }}
+    verify_media_wireguard_secrets: >-
+      {{ verify_media_example_secret_files | selectattr('name', 'search', '(?i)wireguard') | list }}
+    verify_media_transmission_secrets: >-
+      {{ verify_media_example_secret_files | selectattr('name', 'search', '(?i)transmission') | list }}
+    verify_media_wireguard_secret: >-
+      {{ verify_media_wireguard_secrets[0]
+         if verify_media_wireguard_secrets | length > 0 else {} }}
+    verify_media_transmission_secret: >-
+      {{ verify_media_transmission_secrets[0]
+         if verify_media_transmission_secrets | length > 0 else {} }}
     verify_proxy_example_env: "{{ (compose_stacks_env | default({})).get('proxy', {}) }}"
     verify_proxy_example_secret_files: >-
       {{ (compose_stacks_secret_files | default({})).get('proxy', []) }}
@@ -874,6 +945,7 @@
       - DOCKER_SOCKET
       - DOCKER_GID
       - SOCKET_PROXY_HOST
+      - TRAEFIK_PROXY_NET_ADDRESS
     verify_proxy_optional_env_keys: []
     verify_proxy_required_env_keys: >-
       {{ verify_proxy_fixed_env_keys | reject('in', verify_proxy_optional_env_keys) | list }}
@@ -905,6 +977,9 @@
 
     - name: Check the proxy and all stacks' raw Compose files
       ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/proxy_raw_compose.yml"
+
+    - name: Check every stack's host-path keys for literal paths
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/check_literal_paths.yml"
 
     - name: Check the example HOME_SUBNETS contents and reserved subnets
       ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/proxy_home_subnets.yml"
@@ -981,6 +1056,9 @@
     - name: Check the proxy stack's docker compose config output
       ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/proxy_config.yml"
 
+    - name: Check Traefik's fixed proxy-net address and gateway priority
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/proxy_traefik_address.yml"
+
     - name: Check the deployed home_automation .env
       ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/home_automation_env.yml"
 
@@ -993,6 +1071,18 @@
     - name: Check the home_automation stack's deploy order
       ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/home_automation_order.yml"
 
+    - name: Check the deployed media .env and secret files
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/media_env.yml"
+
+    - name: Check the media stack's raw Compose file
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/media_raw_compose.yml"
+
+    - name: Check the media stack's docker compose config output
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/media_config.yml"
+
+    - name: Check the media PLEX_TRANSCODE_DIR folder
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/media_transcode.yml"
+
 # Verifies the symlink instance: the role failed before changing anything, so the symlink still points at the
 # unchanged target, /var/cache/home-server is unchanged, and neither the stack folder nor the appdata root was
 # created.
@@ -1004,6 +1094,9 @@
     verify_symlink_path: /var/cache/home-server/transcode
     verify_symlink_target: /var/tmp/transcode-target
     verify_symlink_marker_content: changeme-target-marker-10
+    verify_media_symlink_path: /var/cache/home-server/plex-transcode
+    verify_media_symlink_target: /var/tmp/media-transcode-target
+    verify_media_symlink_marker_content: changeme-media-target-marker-10
   tasks:
     - name: Stat the symlink, its parent, its target and the paths the role must not create
       ansible.builtin.stat:
@@ -1013,7 +1106,11 @@
         - "{{ verify_symlink_path }}"
         - "{{ verify_symlink_target }}"
         - "{{ verify_symlink_target }}/marker.txt"
+        - "{{ verify_media_symlink_path }}"
+        - "{{ verify_media_symlink_target }}"
+        - "{{ verify_media_symlink_target }}/marker.txt"
         - /opt/home-server/stacks/hello
+        - /opt/home-server/stacks/media
         - /srv/appdata
       register: verify_symlink_stats
       loop_control:
@@ -1031,6 +1128,12 @@
       ansible.builtin.slurp:
         src: "{{ verify_symlink_target }}/marker.txt"
       register: verify_symlink_marker_slurp
+      failed_when: false
+
+    - name: Read the marker file inside the media symlink's target
+      ansible.builtin.slurp:
+        src: "{{ verify_media_symlink_target }}/marker.txt"
+      register: verify_media_symlink_marker_slurp
       failed_when: false
 
     - name: A symlinked PLEX_TRANSCODE_DIR fails before changing the symlink, its target or the stack paths
@@ -1057,4 +1160,28 @@
           when PLEX_TRANSCODE_DIR is a symlink the compose_stacks role must fail and change nothing: the
           symlink must still point at {{ verify_symlink_target }} with its marker intact, and neither
           /opt/home-server/stacks/hello nor /srv/appdata may exist; found
+          {{ verify_symlink_stat_map | default({}) }}
+
+    - name: A symlinked media PLEX_TRANSCODE_DIR fails before changing the symlink, its target or the stack paths
+      ansible.builtin.assert:
+        that:
+          - verify_symlink_stat_map[verify_media_symlink_path].exists
+          - verify_symlink_stat_map[verify_media_symlink_path].islnk
+          - >-
+            verify_symlink_stat_map[verify_media_symlink_path].lnk_target
+            == verify_media_symlink_target
+          - verify_symlink_stat_map[verify_media_symlink_target].exists
+          - verify_symlink_stat_map[verify_media_symlink_target].isdir
+          - >-
+            verify_symlink_stat_map[verify_media_symlink_target ~ '/marker.txt'].exists
+          - >-
+            (verify_media_symlink_marker_slurp.content | default('')) | b64decode
+            == verify_media_symlink_marker_content
+          - not verify_symlink_stat_map['/opt/home-server/stacks/media'].exists
+          - not verify_symlink_stat_map['/srv/appdata'].exists
+        fail_msg: >-
+          when the media stack's PLEX_TRANSCODE_DIR (/var/cache/home-server/plex-transcode) is a symlink the
+          compose_stacks role must fail and change nothing: the symlink must still point at
+          {{ verify_media_symlink_target }} with its marker intact, and neither
+          /opt/home-server/stacks/media nor /srv/appdata may exist; found
           {{ verify_symlink_stat_map | default({}) }}

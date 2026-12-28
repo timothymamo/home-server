@@ -116,9 +116,22 @@
       {%- elif raw_dep is string -%}
       {%- set depends = [raw_dep] -%}
       {%- endif -%}
+      {%- set environment = {} -%}
+      {%- set raw_env = svc.get('environment', {}) -%}
+      {%- if raw_env is mapping -%}
+      {%- for key, value in raw_env.items() -%}
+      {%- set _ = environment.update({key | string: ('' if value is none else value | string)}) -%}
+      {%- endfor -%}
+      {%- elif raw_env is sequence and raw_env is not string -%}
+      {%- for line in raw_env -%}
+      {%- if line is string and '=' in line -%}
+      {%- set _ = environment.update({line.split('=', 1)[0]: line.split('=', 1)[1]}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
       {%- set _ = out.update({svc_name: {
-            'labels': labels, 'volumes': volumes, 'devices': devices, 'cap_add': cap_add,
-            'depends_on': depends, 'image': (svc.get('image', '') | string),
+            'labels': labels, 'environment': environment, 'volumes': volumes, 'devices': devices,
+            'cap_add': cap_add, 'depends_on': depends, 'image': (svc.get('image', '') | string),
             'network_mode': (svc.get('network_mode', '') | string),
             'container_name': (svc.get('container_name', '') | string),
             'privileged': (svc.get('privileged', false) | bool),
@@ -147,6 +160,23 @@
       depends_on homeassistant
       {{ verify_home_automation_config_services.get('homeassistant', {}).get('depends_on', []) }}, esphome
       {{ verify_home_automation_config_services.get('esphome', {}).get('depends_on', []) }}
+
+- name: The home_automation config gives esphome its ESPHOME_USERNAME and ESPHOME_PASSWORD login
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_home_automation_config_services.get('esphome', {}).get('environment', {})
+        .get('USERNAME', '') == verify_home_automation_env_map.ESPHOME_USERNAME
+      - >-
+        verify_home_automation_config_services.get('esphome', {}).get('environment', {})
+        .get('PASSWORD', '') == verify_home_automation_env_map.ESPHOME_PASSWORD
+      - verify_home_automation_env_map.ESPHOME_USERNAME | default('') | length > 0
+      - verify_home_automation_env_map.ESPHOME_PASSWORD | default('') | length > 0
+    fail_msg: >-
+      ESPHome's own dashboard login (issue #81) must be passed to esphome as USERNAME from ESPHOME_USERNAME
+      ({{ verify_home_automation_env_map.ESPHOME_USERNAME | default('<missing>') }}) and PASSWORD from
+      ESPHOME_PASSWORD; found esphome environment
+      {{ verify_home_automation_config_services.get('esphome', {}).get('environment', {}) }}
 
 - name: Check the home_automation config images, privilege and capabilities
   ansible.builtin.assert:

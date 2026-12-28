@@ -196,16 +196,17 @@ maintainer accepts that risk, for these reasons:
 - **The exceptions: Home Assistant, fail2ban-ui and ESPHome.** A session on Home Assistant or fail2ban-ui
   is worth **root on the host**, and ESPHome needs no session: its dashboard has **no login at all: any device
   at home is root on the host**. It runs privileged on the host network and compiles and runs code (external
-  components, PlatformIO scripts) for whoever reaches port 6052, accepted debt carried over from the old setup
-  until the later hardening PRD ([PRD #14](../../prds/14-home-automation-stack.md)).
+  components, PlatformIO scripts) for whoever reaches port 6052: accepted debt carried over from the old setup
+  and recorded in [PRD #14](../../prds/14-home-automation-stack.md), until the hardening PRD that follows #16
+  ([D14](decisions.md#decisions-for-the-maintainer)).
   Home Assistant runs privileged, on the host network, with `NET_ADMIN`, and its administrator can add a
   `shell_command` or an integration that runs code in that container; fail2ban-ui drives fail2ban, which runs
   on the host network with `NET_ADMIN` and `NET_RAW` and whose configuration names the commands its actions
   run. So a cleartext Home Assistant or fail2ban-ui session read on the home network is a path to the host
   itself, its secrets included, not only to that service. The maintainer accepts this risk as stated here.
-- **What keeps it small.** The services keep their own logins; no admin UI publishes a port beyond loopback;
-  the HTTP routers accept only the home and VPN subnets; Authelia is never put on an HTTP route, so no doc
-  claims a protection HTTP cannot give.
+- **What keeps it small.** The services keep their own logins, except ESPHome's dashboard (above); no admin
+  UI publishes a port beyond loopback; the HTTP routers accept only the home and VPN subnets; Authelia is never
+  put on an HTTP route, so no doc claims a protection HTTP cannot give.
 - **What would change it.** A device on the home network that is not trusted (a guest network bridged into
   it, IoT devices on the same segment), or a service that holds something worth more than its own data,
   reopens the decision.

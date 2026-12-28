@@ -63,10 +63,16 @@ outside, Home Assistant is reached through Nabu Casa's cloud relay, with no port
 - Home Assistant's port (8123) and ESPHome's are open on the host network to the home network and the VPN,
   as today; the router forwards neither. Home Assistant's `http:` settings (`use_x_forwarded_for`,
   `trusted_proxies`) and its Nabu Casa link are its config data, restored as they are.
-- Home Assistant's `http.trusted_proxies` lists only proxy-net's subnet (or Traefik's fixed address), never the
-  home subnets, and `use_x_forwarded_for` is on only with that: widened, it would let a device at home that
-  reaches 8123 directly forge `X-Forwarded-For` and get past `ip_ban_enabled`. The maintainer checks it in the
-  restored config data at the apply.
+- Home Assistant's `http.trusted_proxies` lists only Traefik's own address as Home Assistant sees it, never a
+  whole subnet and never the home subnets, and `use_x_forwarded_for` is on only with that: widened, it would
+  let a device at home that reaches 8123 directly, or a co-tenant of a trusted subnet (authelia, fail2ban-ui,
+  wg-easy, ...), forge `X-Forwarded-For` and get past `ip_ban_enabled`. Traefik reaches Home Assistant through
+  `host.docker.internal`, so Home Assistant sees the source address of Traefik's interface on whichever network
+  carries Traefik's default route (proxy-net, media-net or monitoring-net; Docker picks one unless
+  `gw_priority` is set); proxy-net's subnet is not pinned and the proxy stack gives Traefik no fixed address.
+  The maintainer reads that address from Home Assistant's log at the apply and checks it in the restored config
+  data. It can change when the networks are recreated, until the proxy stack pins Traefik's address (a
+  follow-up).
 - Home Assistant and ESPHome run as root in their images, so their appdata is on the ownership plan's
   [exception list](../docs/design/ownership.md#ownership-exceptions): owner root, the appdata group reading,
   never the service account's, because write access to either configuration is root on the host. The

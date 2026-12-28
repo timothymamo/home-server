@@ -20,7 +20,9 @@ compose_stacks_absent: []
 # one with characters other than letters, digits and _ . / : @ % + , = - is written single-quoted, so Compose
 # reads it literally, and may not hold a single quote or a backslash. PLEX_TRANSCODE_DIR, when an enabled stack
 # sets it, is the allowlist's writable folder (docs/design/compose-stacks.md#host-path-allowlist): the role
-# creates it, a folder directly under compose_stacks_cache_dir, and fails if it is a symlink.
+# creates it, a folder directly under compose_stacks_cache_dir, and fails if it is a symlink. HOME_SUBNETS, when a
+# stack sets it, is the home-only allowlist: comma-separated IPv4 and IPv6 CIDRs, none a /0 and none overlapping
+# Docker's address pool (172.16.0.0/12) or a shared network's subnet; the role refuses any other value.
 compose_stacks_env: {}
 
 # Secrets rendered as files in a stack's secrets/ folder, for a service that reads a secret from a file (Compose

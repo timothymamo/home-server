@@ -1329,6 +1329,27 @@
         expected_failed_task: "Check where the pinned subnets and the fixed addresses lie"
         forbidden_values:
           - not-an-ip
+      - name: proxy-net-ip-range-not-a-cidr
+        env:
+          GREETING: hello-example
+        deploy: true
+        media_net_subnet: "192.0.2.0/24"
+        proxy_net_subnet: "198.51.100.0/24"
+        proxy_net_ip_range: "not-a-cidr"
+        networks:
+          - name: proxy-net
+            subnet: "198.51.100.0/24"
+            ip_range: "not-a-cidr"
+          - name: media-net
+            subnet: "192.0.2.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - compose_stacks_proxy_net_ip_range
+        expected_violation: >-
+          is required as an IPv4 CIDR
+        expected_failed_task: "Check proxy-net's IP range"
+        forbidden_values:
+          - not-a-cidr
   tasks:
     - name: Run each compose_stacks refusal case
       ansible.builtin.include_tasks: tasks/refuse_case.yml

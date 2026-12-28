@@ -6,5 +6,7 @@ services:
       GREETING: ${GREETING}
       REQUIRED_VALUE: ${REQUIRED_VALUE:?REQUIRED_VALUE must be set}
       ESCAPED_LITERAL: $${GREETING}
+      CONFIG_PATH: "CONFIG_FILE:/data/x"
     labels:
       - "fixture.url=http://fixture:8080"
+      - "fixture.path=my_file:/x"

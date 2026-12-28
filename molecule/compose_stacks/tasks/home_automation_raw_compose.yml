@@ -227,6 +227,29 @@
       {%- endfor -%}
       {{ parts | join(' ') }}
 
+- name: Normalize esphome's entrypoint and command lists from the home_automation raw compose.yaml
+  ansible.builtin.set_fact:
+    verify_home_automation_esphome_entrypoint: >-
+      {%- set svc = verify_home_automation_services.get('esphome', {}).get('raw', {})
+            if verify_home_automation_services is mapping else {} -%}
+      {%- set svc = svc if svc is mapping else {} -%}
+      {%- set value = svc.get('entrypoint', []) -%}
+      {%- if value is sequence and value is not string -%}
+      {{ value | map('string') | list }}
+      {%- else -%}
+      {{ [] }}
+      {%- endif -%}
+    verify_home_automation_esphome_command: >-
+      {%- set svc = verify_home_automation_services.get('esphome', {}).get('raw', {})
+            if verify_home_automation_services is mapping else {} -%}
+      {%- set svc = svc if svc is mapping else {} -%}
+      {%- set value = svc.get('command', []) -%}
+      {%- if value is sequence and value is not string -%}
+      {{ value | map('string') | list }}
+      {%- else -%}
+      {{ [] }}
+      {%- endif -%}
+
 - name: The home_automation raw compose.yaml defines exactly homeassistant and esphome on the host network
   ansible.builtin.assert:
     that:
@@ -291,6 +314,40 @@
       /run/secrets/esphome_password
       {{ '/run/secrets/esphome_password' in verify_home_automation_esphome_entrypoint_text }} and PASSWORD
       {{ verify_home_automation_esphome_entrypoint_text is search('PASSWORD') }}
+
+- name: The home_automation raw compose.yaml pins esphome's fail-closed entrypoint wrapper and default command
+  ansible.builtin.assert:
+    that:
+      - verify_home_automation_esphome_entrypoint | length == 4
+      - verify_home_automation_esphome_entrypoint[0] == '/bin/sh'
+      - verify_home_automation_esphome_entrypoint[1] == '-c'
+      - verify_home_automation_esphome_entrypoint[3] == 'esphome'
+      - verify_home_automation_esphome_command == ['dashboard', '/config']
+      - >-
+        verify_home_automation_esphome_entrypoint_script
+        is search('\\[ -s /run/secrets/esphome_password \\]')
+      - >-
+        verify_home_automation_esphome_entrypoint_script
+        is search('\\|\\| \\{ echo [^}]*; exit 1; \\}')
+      - >-
+        'PASSWORD="$$(cat /run/secrets/esphome_password)"'
+        in verify_home_automation_esphome_entrypoint_script
+      - >-
+        'export PASSWORD' in verify_home_automation_esphome_entrypoint_script
+      - >-
+        'exec /entrypoint.sh "$$@"' in verify_home_automation_esphome_entrypoint_script
+    fail_msg: >-
+      stacks/home_automation/compose.yaml must pin esphome's entrypoint to the four-item list
+      [/bin/sh, -c, <fail-closed guard script>, esphome] where the script checks
+      [ -s /run/secrets/esphome_password ], exits 1 in the || branch when it is missing or empty, sets
+      PASSWORD="$$(cat /run/secrets/esphome_password)" and exports it, then execs /entrypoint.sh "$$@" with
+      esphome as argv[0], and its command must be exactly [dashboard, /config] (issue #81); found entrypoint
+      {{ verify_home_automation_esphome_entrypoint }} and command
+      {{ verify_home_automation_esphome_command }}
+  vars:
+    verify_home_automation_esphome_entrypoint_script: >-
+      {{ verify_home_automation_esphome_entrypoint[2]
+         if verify_home_automation_esphome_entrypoint | length > 2 else '' }}
 
 - name: Check the home_automation volumes, appdata sources and D-Bus mount
   ansible.builtin.set_fact:

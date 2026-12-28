@@ -1,6 +1,7 @@
 ---
-# Static checks over stacks/media/compose.yaml (PRD #13): exactly the sixteen media services; no Jinja; every
-# image pinned by tag and digest; no service has ports or privileged; depends_on stays inside the stack;
+# Static checks over stacks/media/compose.yaml (PRD #13): exactly the sixteen media services; no Jinja, no
+# include or extends.file and no secret-named variable reference; every image pinned by tag and digest; no
+# service has ports or privileged; depends_on stays inside the stack;
 # transmission has network_mode: service:gluetun and plex network_mode: host; gluetun's cap_add is only
 # NET_ADMIN and its only device is ${TUN_DEVICE}; every volume source starts with ${APPDATA}/ or ${MEDIA_ROOT},
 # except notifiarr's read-only ${HOST_MACHINE_ID} and plex's ${PLEX_TRANSCODE_DIR}; every ${APPDATA}/<path> is
@@ -28,6 +29,38 @@
       {%- set _ = bad.append('Jinja braces') -%}
       {%- endif -%}
       {{ bad | length == 0 }}
+
+- name: Check the media raw compose.yaml for file inclusion, privilege and secret references
+  ansible.builtin.include_tasks: tasks/check_compose_static.yml
+  vars:
+    check_compose_static_label: "{{ verify_media_repo_root }}/stacks/media/compose.yaml"
+    check_compose_static_text: "{{ verify_media_raw_text }}"
+    check_compose_static_allowed_privileged: []
+    check_compose_static_violations_base: []
+
+- name: The media raw compose.yaml uses no include or extends.file and no privileged service
+  ansible.builtin.assert:
+    that:
+      - check_compose_static_violations | default([]) | length == 0
+    fail_msg: >-
+      stacks/media/compose.yaml may not use a top-level include: or a service extends: with a file: (a service
+      pulled in from another file would dodge the static checks), and no media service may set privileged: true;
+      problems: {{ check_compose_static_violations | default([]) }}
+
+- name: Check the media raw compose.yaml for secret-named variable references
+  ansible.builtin.include_tasks: tasks/check_secret_references.yml
+  vars:
+    check_secret_references_label: "{{ verify_media_repo_root }}/stacks/media/compose.yaml"
+    check_secret_references_text: "{{ verify_media_raw_text }}"
+    check_secret_references_violations_base: []
+
+- name: The media raw compose.yaml references no secret-named variable
+  ansible.builtin.assert:
+    that:
+      - check_secret_references_violations | default([]) | length == 0
+    fail_msg: >-
+      stacks/media/compose.yaml may not reference a secret-named variable anywhere (a secret belongs in a
+      secret file); problems: {{ check_secret_references_violations | default([]) }}
 
 - name: Normalize the media raw services for static checks
   ansible.builtin.set_fact:

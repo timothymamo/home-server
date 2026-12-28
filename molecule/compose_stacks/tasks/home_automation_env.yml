@@ -121,10 +121,13 @@
       HA_SERIAL_DEVICE={{ verify_home_automation_env_map.HA_SERIAL_DEVICE | default('<missing>') }},
       HOST_DBUS_DIR={{ verify_home_automation_env_map.HOST_DBUS_DIR | default('<missing>') }}
 
-- name: The home_automation stack declares the ESPHome password as a secret file
+- name: The home_automation stack declares the ESPHome password as its only secret file
   ansible.builtin.assert:
     that:
       - verify_home_automation_esphome_secrets | length == 1
+      - >-
+        verify_home_automation_example_secret_files | map(attribute='name') | sort
+        == ['esphome_password']
     fail_msg: >-
       compose_stacks_secret_files.home_automation must declare exactly one secret file named esphome_password
       for ESPHome's dashboard login, never as a .env variable (issue #81); found secret files

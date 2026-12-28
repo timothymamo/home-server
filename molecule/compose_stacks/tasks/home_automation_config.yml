@@ -233,6 +233,57 @@
       {%- endfor -%}
       {{ bad }}
 
+- name: Normalize the resolved esphome entrypoint and command from the home_automation config
+  ansible.builtin.set_fact:
+    verify_home_automation_config_esphome_entrypoint: >-
+      {%- set svc = verify_home_automation_config_services.get('esphome', {}).get('raw', {})
+            if verify_home_automation_config_services is mapping else {} -%}
+      {%- set svc = svc if svc is mapping else {} -%}
+      {%- set value = svc.get('entrypoint', []) -%}
+      {%- if value is sequence and value is not string -%}
+      {{ value | map('string') | list }}
+      {%- else -%}
+      {{ [] }}
+      {%- endif -%}
+    verify_home_automation_config_esphome_command: >-
+      {%- set svc = verify_home_automation_config_services.get('esphome', {}).get('raw', {})
+            if verify_home_automation_config_services is mapping else {} -%}
+      {%- set svc = svc if svc is mapping else {} -%}
+      {%- set value = svc.get('command', []) -%}
+      {%- if value is sequence and value is not string -%}
+      {{ value | map('string') | list }}
+      {%- else -%}
+      {{ [] }}
+      {%- endif -%}
+
+- name: The resolved home_automation esphome entrypoint unescapes its guard script and passes its arguments
+  ansible.builtin.assert:
+    that:
+      - verify_home_automation_config_esphome_entrypoint | length == 4
+      - verify_home_automation_config_esphome_entrypoint[0] == '/bin/sh'
+      - verify_home_automation_config_esphome_entrypoint[1] == '-c'
+      - verify_home_automation_config_esphome_entrypoint[3] == 'esphome'
+      - verify_home_automation_config_esphome_command == ['dashboard', '/config']
+      - >-
+        verify_home_automation_config_esphome_entrypoint_script
+        is search('\\[ -s /run/secrets/esphome_password \\]')
+      - >-
+        'PASSWORD="$(cat /run/secrets/esphome_password)"'
+        in verify_home_automation_config_esphome_entrypoint_script
+      - >-
+        'exec /entrypoint.sh "$@"'
+        in verify_home_automation_config_esphome_entrypoint_script
+    fail_msg: >-
+      the resolved home_automation esphome entrypoint must keep the fail-closed
+      /run/secrets/esphome_password guard and the default command dashboard /config after Compose
+      interpolation, with $$ unescaped to $ so the shell reads the secret file and forwards its arguments;
+      found entrypoint {{ verify_home_automation_config_esphome_entrypoint }} and command
+      {{ verify_home_automation_config_esphome_command }}
+  vars:
+    verify_home_automation_config_esphome_entrypoint_script: >-
+      {{ verify_home_automation_config_esphome_entrypoint[2]
+         if verify_home_automation_config_esphome_entrypoint | length > 2 else '' }}
+
 - name: Check the home_automation config images, privilege and capabilities
   ansible.builtin.assert:
     that:

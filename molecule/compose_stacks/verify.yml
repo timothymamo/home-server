@@ -1161,6 +1161,9 @@
         - name: esphome-username-missing
           mode: missing
           variable: ESPHOME_USERNAME
+        - name: esphome-username-empty
+          mode: empty
+          variable: ESPHOME_USERNAME
       loop_control:
         loop_var: required_env_case
         label: "{{ required_env_case.name }}"

@@ -281,7 +281,7 @@ commit_staged "base changes roles/x.yml"
 git -C "${repo}" checkout -q pr
 write_file docs/a.md $'changed\n'
 commit_staged "pr changes docs/a.md"
-git -C "${repo}" -c user.name="Fixture Author" -c user.email="fixture@example.com" merge -q --no-ff --no-commit main >/dev/null
+git -C "${repo}" -c user.name="Fixture Author" -c user.email="fixture@example.com" merge -q --no-ff --no-commit main >/dev/null 2>&1
 write_file roles/x.yml $'edited during the merge\n'
 commit_staged "merge main into pr, editing roles/x.yml"
 run_decision merge-commit-changes-tested-path run main pr

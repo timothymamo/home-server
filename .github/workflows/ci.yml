@@ -5,9 +5,14 @@ name: CI
 # that is shellcheck, actionlint, gitleaks and dev/secret-vars.sh, then the language pack's lint, vulnerability
 # scan and extra checks, Makefile and mk/lang.mk); a job lists the scenarios (make test-scenarios: every
 # molecule/<name>/ that holds a molecule.yml), and a matrix runs each in a job of its own (make test
-# SCENARIO=<name>), so a new scenario joins by itself. The final job, named make check, is the one the ruleset
-# requires: it needs all the others and fails unless every one succeeded (a failed, cancelled or skipped job
-# fails it too). Linux runners only: macOS minutes cost ten times as much.
+# SCENARIO=<name>), so a new scenario joins by itself. A decision job (changes, #65) lets a pull request that
+# touches only paths no molecule scenario reads skip the scenario jobs: on pull_request it runs
+# .github/scripts/ci-skip-decision.sh on the pull request's base and head, which prints skip only when every
+# changed path is on its allowlist; every other event runs everything. The lint job always runs. The final job,
+# named make check, is the one the ruleset requires: it needs all the others and succeeds only when lint and
+# changes succeeded and either the decision was run and the scenario jobs succeeded, or the decision was skip and
+# the scenario jobs were skipped (anything failed or cancelled fails it). Linux runners only: macOS minutes cost
+# ten times as much.
 #
 # shellcheck is the release pinned below, the VM's (agents-host's lima/base.yaml), downloaded and checked by
 # SHA-256, so CI reports what the VM's make check does; actionlint and gitleaks are the releases
@@ -87,8 +92,54 @@ jobs:
       - name: make check-lint
         run: make check-lint
 
+  changes:
+    name: decide whether to run the molecule scenarios
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      molecule: ${{ steps.decide.outputs.molecule }}
+    steps:
+      # fetch-depth: 0: the script diffs from the merge base of the pull request's base and head.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # Only a pull request may skip; any event other than pull_request (today only a push to main) runs every
+      # scenario. The revisions reach the script through the environment, never through the run text. A failing
+      # script fails the job, and with it make check.
+      # If the base or head commit cannot be resolved (a base that moved or was force-pushed while queued), the
+      # job fails and make check goes red rather than skipping. A re-run (all or failed jobs) reuses the event's
+      # SHAs and fails the same way; only a new pull_request event (a new push to the PR, or close and reopen)
+      # brings new ones.
+      - name: Decide
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            decision="$(.github/scripts/ci-skip-decision.sh "${BASE_SHA}" "${HEAD_SHA}")"
+          else
+            decision=run
+          fi
+          case "${decision}" in
+            run | skip) ;;
+            *)
+              echo "::error file=.github/workflows/ci.yml::the skip decision is neither run nor skip"
+              exit 1
+              ;;
+          esac
+          echo "molecule=${decision}" >> "${GITHUB_OUTPUT}"
+          echo "molecule: ${decision}"
+
   scenarios:
     name: list the molecule scenarios
+    needs: changes
+    if: needs.changes.outputs.molecule == 'run'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -113,7 +164,8 @@ jobs:
 
   molecule:
     name: molecule (${{ matrix.scenario }})
-    needs: scenarios
+    needs: [changes, scenarios]
+    if: needs.changes.outputs.molecule == 'run'
     runs-on: ubuntu-latest
     # The longest scenario runs in about 10 minutes here (packages installs from Debian's mirrors).
     timeout-minutes: 30
@@ -150,18 +202,29 @@ jobs:
   check:
     # The required check: its name is the one the ruleset names, so it must stay "make check".
     name: make check
-    needs: [lint, scenarios, molecule]
+    needs: [lint, changes, scenarios, molecule]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Every job of make check succeeded
+      # Success only when lint and changes succeeded and either the decision was run and both scenario jobs
+      # succeeded, or it was skip and both were skipped. A missing job, a failure or a cancellation fails it.
+      - name: Every job of make check succeeded or was rightly skipped
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail
           echo "${NEEDS}" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          if ! echo "${NEEDS}" | jq -e 'length > 0 and all(.[]; .result == "success")' > /dev/null; then
-            echo "::error file=.github/workflows/ci.yml::make check failed: every job above must succeed"
+          echo "decision: $(echo "${NEEDS}" | jq -r '.changes.outputs.molecule // "none"')"
+          if ! echo "${NEEDS}" | jq -e '
+            .lint.result == "success"
+            and .changes.result == "success"
+            and (
+              (.changes.outputs.molecule == "run"
+                and .scenarios.result == "success" and .molecule.result == "success")
+              or (.changes.outputs.molecule == "skip"
+                and .scenarios.result == "skipped" and .molecule.result == "skipped")
+            )' > /dev/null; then
+            echo "::error file=.github/workflows/ci.yml::make check failed: lint and changes must succeed, and the molecule jobs must succeed (run) or be skipped (skip)"
             exit 1
           fi

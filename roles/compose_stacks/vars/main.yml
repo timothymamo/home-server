@@ -58,8 +58,9 @@ compose_stacks_compose_modifier_pattern: '(?<![$])(?:[$][$])*[$][{][A-Za-z_][A-Z
 compose_stacks_compose_uri_pattern: '[A-Za-z][A-Za-z0-9+.-]*:///'
 # A file: or unix: URI in any other form, a path after one slash or after an authority (file:/etc/passwd,
 # file://localhost/etc/passwd, unix:/run/x.sock), anywhere in the same document: a literal host path too. The
-# :/// form is left to the pattern above; any case of the scheme counts, and a longer scheme (profile:/x) never.
-compose_stacks_compose_host_path_uri_pattern: '(?i)(?<![A-Za-z0-9+.-])(?:file|unix):(?:/(?!//)|//[^/])'
+# :/// form is left to the pattern above; any case of the scheme counts, and a longer scheme or a name ending in
+# file or unix (profile:/x, CONFIG_FILE:/data/x, my_file:/x) never.
+compose_stacks_compose_host_path_uri_pattern: '(?i)(?<![A-Za-z0-9+._-])(?:file|unix):(?:/(?!//)|//[^/])'
 compose_stacks_dedicated_gids_refused: >-
   {{ [0, compose_stacks_service_gid | int, compose_stacks_appdata_gid | int]
      + ([compose_stacks_docker_gid | int] if compose_stacks_docker_gid | length > 0 else [])

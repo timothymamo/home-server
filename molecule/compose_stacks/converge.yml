@@ -148,14 +148,6 @@
         env:
           GREETING: hello-example
           REQUIRED_VALUE: hello-example
-      # Default and fallback modifiers have a value when the key is absent from the env, so the missing-key
-      # check must not refuse them.
-      - name: modifier-default-in-environment
-        stack: with_modifier_default_env
-        env: {}
-      - name: modifier-fallback-in-labels
-        stack: with_modifier_fallback_labels
-        env: {}
       - name: secret-file-groups-max-accepted
         env:
           GREETING: hello-example
@@ -433,6 +425,22 @@
         expect_patterns:
           - undefined
         expected_failed_task: "Check each stack's variables and secret files"
+        forbidden_values: []
+      - name: modifier-default-in-environment
+        stack: with_modifier_default_env
+        env:
+          GREETING: hello-example
+        expect_patterns:
+          - with_modifier_default_env
+        expected_violation: variable modifier
+        forbidden_values: []
+      - name: modifier-fallback-in-labels
+        stack: with_modifier_fallback_labels
+        env:
+          GREETING: hello-example
+        expect_patterns:
+          - with_modifier_fallback_labels
+        expected_violation: variable modifier
         forbidden_values: []
       - name: missing-braced-key
         stack: with_missing_braced_key

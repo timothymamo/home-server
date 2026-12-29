@@ -28,21 +28,24 @@
 #   matching ^[ugo]+=[rwX]*$, none whose who-part holds o granting w (so no octal, a, +, -, s or t).
 #   Refuse a source or target that is /, or either inside the other. Refuse a hard link (a non-folder whose
 #   inode has another name) or a device node, FIFO or socket already in the target, before anything is changed
-#   (again after step 2's stale-entry pass, which, like the cleanup below, never touches one). Set the target itself to
-#   root:BACKUP_RESTORE_GROUP, 0750, then refuse an exception whose path in the source is, or passes through, a
-#   symlink, does not exist, or whose realpath is not below the source: all before anything is copied.
-#   2. rsync --archive --chown=0:0 --chmod=Dgo-w,Do=,Fug-s,Fa-x,Fgo-w,Fo= --numeric-ids --no-devices
+#   (again after each of step 2's stale-entry passes, which, like the cleanup below, never touch one). Set the
+#   target itself to root:BACKUP_RESTORE_GROUP, 0750, then refuse an exception whose path in the source is, or
+#   passes through, a symlink, does not exist, or whose realpath is not below the source: all before anything is
+#   copied.
+#   2. Make every entry the target already holds root:root and closed like a copied entry, a folder before what it
+#      holds, never descending into a folder whose chown fails (refused if one cannot be), so every folder is
+#      root:root and closed before the copy and nobody else can add or swap an entry while rsync runs. Then
+#      rsync --archive --chown=0:0 --chmod=Dgo-w,Do=,Fug-s,Fa-x,Fgo-w,Fo= --numeric-ids --no-devices
 #      --no-specials --exclude='/.home-server-executables*' from the source into the target: every entry it
 #      creates or updates root:root, no file with a setuid, setgid or execute bit, no group write or other access
 #      on anything, and no device node, socket or FIFO. Then reset the target itself to root:BACKUP_RESTORE_GROUP,
-#      0750, and make every entry the target already held and the source does not (no --delete) root:root and
-#      closed the same way, a folder before what it holds, never descending into a folder whose chown fails
-#      (refused if one cannot be). The same exception check
+#      0750, and run the stale-entry pass again over what the copy left (no --delete). The same exception check
 #      again, on the target, before any owner changes.
-#   From the copy on, a run that stops before the end (an error, a refusal, a signal) sets the target itself back
-#   to root:BACKUP_RESTORE_GROUP 0750, clears setuid and setgid on every regular file and group and other write
-#   on every file and folder, never descending into a folder not owned by root and never changing a hard link;
-#   owners stay as copied, and folders may stay readable by others until a restore
+#   From the first stale-entry pass on, a run that stops before the end (an error, a refusal, a signal) sets the
+#   target itself back to root:BACKUP_RESTORE_GROUP 0750, clears setuid and setgid on every regular file and
+#   group and other write on every file and folder, a folder closed before it is descended into, never descending
+#   into a folder not owned by root and never changing a hard link;
+#   owners stay as they were or as copied, and folders may stay readable by others until a restore
 #   completes. A second signal during that cleanup is ignored; a SIGKILL or a power loss is not caught.
 #   3. find -P <target> -mindepth 1 -exec chown -h OWNER:GROUP {} +: no symlink is followed. Step 4's file modes
 #      and executables pass run before it, while every entry is still root:root and no folder is writable by
@@ -306,12 +309,13 @@ lock_target() {
   chmod -- 0750 "${target}" || return 1
 }
 
-# A restore that stops once the copy has started (an error, a failed check, a signal) leaves the target itself
-# root:GROUP 0750, no setuid or setgid on a regular file, and no group or other write on a file or folder.
-# Owners stay as copied, and folders may stay readable by others until a restore completes. A second HUP, INT
+# A restore that stops once it has begun changing entries below the target (the stale-entry pass before the
+# copy, the copy, or any step after it; an error, a failed check, a signal) leaves the target itself root:GROUP
+# 0750, no setuid or setgid on a regular file, and no group or other write on a file or folder. Owners stay as
+# they were or as copied, and folders may stay readable by others until a restore completes. A second HUP, INT
 # or TERM during this cleanup is ignored; a SIGKILL or a power loss cuts it short, and the restore must then be
 # run again before the marker is removed.
-copy_started=""
+changes_started=""
 on_exit() {
   # A second signal that lands before the next line still runs its own trap (exit 129, 130 or 143) and may cut
   # this cleanup short, as a SIGKILL would: the window is a few instructions wide and is not tested (issue #58,
@@ -319,16 +323,20 @@ on_exit() {
   trap '' HUP INT TERM
   trap - EXIT
   local status=$1
-  if [ "${status}" -ne 0 ] && [ -n "${copy_started}" ]; then
+  if [ "${status}" -ne 0 ] && [ -n "${changes_started}" ]; then
+    # "The copy" is all of step 2, the stale-entry pass before rsync included: the wording is the one the log has
+    # always had.
     log "the restore stopped after the copy began: closing the modes below ${target}"
     lock_target || status=1
-    # A folder not owned by root (its stale-entry chown failed, or step 3 has run) is pruned: its owner could
-    # swap what it holds for a symlink that chmod would follow. A file with another name (a hard link) is left
-    # alone: its inode may sit outside the target.
+    # One find, a folder before what it holds (-exec ... \; finishes before find reads the folder). A folder not
+    # owned by root (its stale-entry chown failed, or step 3 has run) is pruned: its owner could swap what it
+    # holds for a symlink that chmod would follow. A root-owned folder that group or others can write is closed
+    # first (go-w) and only then descended into, so by the time an entry in it is changed nobody but root can
+    # swap it; one whose chmod fails is pruned. A file with another name (a hard link) is left alone: its inode
+    # may sit outside the target.
     find -P "${target}" -mindepth 1 \( -type d ! -user 0 -prune \) -o \
-      \( -type f -links 1 -perm /6000 -exec chmod -- ug-s {} + \) || status=1
-    find -P "${target}" -mindepth 1 \( -type d ! -user 0 -prune \) -o \
-      \( \( -type d -o \( -type f -links 1 \) \) -perm /0022 -exec chmod -- go-w {} + \) || status=1
+      \( -type d -perm /0022 \( -exec chmod -- go-w {} \; -o -prune \) \) -o \
+      \( -type f -links 1 -perm /6022 -exec chmod -- ug-s,go-w {} + \) || status=1
   fi
   exit "${status}"
 }
@@ -336,9 +344,10 @@ on_exit() {
 # A hard link (a non-folder whose inode has another name, which may be outside the target) or a device node, FIFO
 # or socket already in the target refuses the restore: rsync would update a hard link's attributes in place, on
 # the shared inode, and every later chown or chmod would too, and the copy never makes a special file (it skips
-# them), so one there is not the source's. It runs before anything is changed (the copy, on_exit and every chown
-# or chmod below the target), and again after the stale-entry pass, when every entry is root:root and nobody else
-# can create one. The entry is named with %q, so a byte of its name cannot forge a log line.
+# them), so one there is not the source's. It runs before anything is changed (the target itself, the stale-entry
+# pass, the copy, on_exit and every chown or chmod below the target), and again after each stale-entry pass, when
+# every entry is root:root and nobody else can create one. The entry is named with %q, so a byte of its name
+# cannot forge a log line.
 refuse_links_and_specials() {
   local entry
   entry="$(find -P "${target}" -mindepth 1 ! -type d -links +1 -print -quit)"
@@ -393,12 +402,43 @@ if [ -e "${src}/${executables_manifest}" ] || [ -L "${src}/${executables_manifes
   remove_manifest_copy
 fi
 
-# 2. The copy, then the target itself.
+# The entries the target already holds that are not root:root or not closed (on a restore run again over an
+# earlier one, an entry the source no longer holds, or one step 3 gave the service account): each made root:root
+# and closed like a copied entry, a folder before what it holds. find -P visits a folder before it reads what it
+# holds, and each -exec ... \; finishes before the next entry, so by the time an entry is changed every folder
+# above it is root-owned and nobody else can write in it: nobody else can swap the entry for a symlink between
+# find's check and chown -h or chmod (chmod runs only on a folder or a regular file, chown -h never follows a
+# symlink). A folder whose chown -h fails is pruned: find never descends into a folder another user still owns,
+# whose entries that user could swap. A hard link or a special file is never touched here (refuse_links_and_specials
+# then refuses it). A failed command leaves find's exit status 0, so the checks after it refuse the restore if any
+# entry is a hard link or a special file, or is still not root:root or still open.
+#
+# It runs before the copy, so that every folder of the target is root:root and closed while rsync runs: rsync then
+# updates no entry in a folder another user can write, and nobody else can add or swap an entry while it runs. It
+# runs again after the copy for the entries rsync leaves (the copy has no --delete); with the target closed before
+# the copy, that pass finds nothing in the usual run.
+stale_entry=(
+  \( ! -user 0 -o ! -group 0 -o \( -type d -perm /0027 \) -o \( -type f -perm /6137 \) \)
+)
+close_stale_entries() {
+  find -P "${target}" -mindepth 1 "${stale_entry[@]}" \( -type d -o -links 1 \) \
+    ! \( -type b -o -type c -o -type p -o -type s \) \
+    \( -exec chown -h -- 0:0 {} \; -o -prune -false \) \
+    \( -type d -exec chmod -- go-w,o= {} \; -o -type f -exec chmod -- ug-s,a-x,go-w,o= {} \; -o -true \)
+  refuse_links_and_specials
+  if [ -n "$(find -P "${target}" -mindepth 1 "${stale_entry[@]}" -print -quit)" ]; then
+    die "an entry already in ${target} could not be made root:root and closed"
+  fi
+}
+
+# 2. The entries already in the target, the copy, then the target itself. on_exit is armed before the first change
+# below the target (the stale-entry pass), once the manifest's temporary copy is gone.
 trap 'on_exit $?' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-copy_started=yes
+changes_started=yes
+close_stale_entries
 log "copying ${src}/ into ${target}/"
 # The manifest and any stale temporary file of it (.home-server-executables.XXXXXX, which an interrupted backup
 # can leave) stay out of the target. Every entry the copy creates or updates is root:root (--chown=0:0), whoever
@@ -410,28 +450,7 @@ log "copying ${src}/ into ${target}/"
 rsync --archive --chown=0:0 --chmod=Dgo-w,Do=,Fug-s,Fa-x,Fgo-w,Fo= --numeric-ids --no-devices --no-specials \
   --exclude="/${executables_manifest}*" -- "${src}/" "${target}/"
 lock_target
-
-# The entries the target already held and the source does not (the copy has no --delete, so it leaves them as
-# they were): each made root:root and closed like a copied entry, a folder before what it holds. find -P visits a
-# folder before it reads what it holds, and each -exec ... \; finishes before the next entry, so by the time an
-# entry is changed every folder above it is root-owned and nobody else can write in it: nobody else can swap the
-# entry for a symlink between find's check and chown -h or chmod (chmod runs only on a folder or a regular file,
-# chown -h never follows a symlink). A folder whose chown -h fails is pruned: find never descends into a folder
-# another user still owns, whose entries that user could swap. A hard link or a special file is never touched
-# here (refuse_links_and_specials then refuses it). A failed command leaves find's exit status 0, so the checks
-# after it refuse the restore if any entry is a hard link or a special file, or is still not root:root or still
-# open.
-stale_entry=(
-  \( ! -user 0 -o ! -group 0 -o \( -type d -perm /0027 \) -o \( -type f -perm /6137 \) \)
-)
-find -P "${target}" -mindepth 1 "${stale_entry[@]}" \( -type d -o -links 1 \) \
-  ! \( -type b -o -type c -o -type p -o -type s \) \
-  \( -exec chown -h -- 0:0 {} \; -o -prune -false \) \
-  \( -type d -exec chmod -- go-w,o= {} \; -o -type f -exec chmod -- ug-s,a-x,go-w,o= {} \; -o -true \)
-refuse_links_and_specials
-if [ -n "$(find -P "${target}" -mindepth 1 "${stale_entry[@]}" -print -quit)" ]; then
-  die "an entry already in ${target} could not be made root:root and closed"
-fi
+close_stale_entries
 
 # The exceptions' paths again, as copied: the target may have held a symlink of its own.
 check_exception_paths "${target}"

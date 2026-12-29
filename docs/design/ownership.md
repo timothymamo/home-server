@@ -157,15 +157,20 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
 
    The copy has no `--delete`, so an entry `/srv/appdata` already held and the source does not keep (on a
    restore run again over an earlier one) stays as it was: its owner (`backup_restore_owner`, say) and its
-   mode. Before anything else, every such entry (not `root:root`, or a folder with group write or any access
-   for others, or a file with setuid, setgid, an execute bit, group write or any access for others) is made
+   mode. So **before the copy** (once step 1's checks have passed and `/srv/appdata` itself is locked), every
+   entry already there that is not `root:root`, or is a folder with group write or any access for others, or a
+   file with setuid, setgid, an execute bit, group write or any access for others, is made
    `root:root` with `chown -h` and then closed like a copied entry, a folder before what it holds:
    `find -P` visits a folder before it reads what it holds and runs `-exec ... \;` one entry at a time, so
    when an entry is changed every folder above it is already `root`-owned and closed, and nobody else can
    swap the entry for a symlink between `find`'s check and the change (`chmod` runs only on a folder or a
    regular file). A folder whose `chown -h` fails is pruned, so `find` never descends into a folder another
    user still owns, whose entries that user could swap. A `find -P` after it refuses the restore if any such
-   entry is left.
+   entry is left, before anything is copied. So while rsync runs every folder of `/srv/appdata` is already
+   `root:root` and closed: rsync updates no entry in a folder another user can write, and nobody else can add
+   or swap an entry under it mid-copy (there is no such window left on the entries already in the target). The
+   same pass, and the same refusal, run again after the copy and the reset of `/srv/appdata` itself, over what
+   the copy left (it has no `--delete`); in the usual run it then finds nothing.
 
    A hard link (any entry but a folder whose inode has another name, which may be outside `/srv/appdata`) or
    a device node, FIFO or socket already in `/srv/appdata` refuses the restore, naming the entry with
@@ -173,8 +178,8 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
    every later `chown` or `chmod`, and the copy never makes a special file (`--no-devices --no-specials`), so
    one there is not the source's. The check (`find -P /srv/appdata -mindepth 1 ! -type d -links +1` and
    `\( -type b -o -type c -o -type p -o -type s \)`) runs first in step 1, before `/srv/appdata` itself is
-   locked and before anything below it is changed, and again after the pass above, when every entry is
-   `root:root` and nobody else can make one; that pass, and the cleanup of a restore that stops (step 5),
+   locked and before anything below it is changed, and again after each run of the pass above, when every entry
+   is `root:root` and nobody else can make one; that pass, and the cleanup of a restore that stops (step 5),
    never touch such an entry. From here on, every
    entry below `/srv/appdata` is `root:root`, no folder is writable by anyone but root, and no file has a
    setuid, setgid or execute bit.
@@ -217,11 +222,13 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
    of its components below `/srv/appdata`, is a symlink, when it does not exist in the restored copy, or when
    its `realpath` is not under `/srv/appdata`; all these are checked in the source before the copy (step 1)
    and again in the restored copy before step 4's file modes and step 3, so a refusal changes no owner or
-   mode. From the copy on, a restore
+   mode. From step 2's first pass over the entries already there on, a restore
    that stops before the end (an error, a refusal, a signal) sets `/srv/appdata` back to
    `root:<backup_restore_group>` `0750`, clears setuid and setgid on every regular file and strips group and
    other write from every file and folder, but never descends into a folder not owned by root (whose owner
-   could swap what it holds for a symlink) and never changes a hard link. Owners stay as copied, and folders may stay readable by others
+   could swap what it holds for a symlink), closes a root-owned folder that group or others can write
+   (`chmod go-w`, one at a time) before it descends into it, pruning one whose `chmod` fails, and never
+   changes a hard link. Owners stay as they were or as copied, and folders may stay readable by others
    until a restore completes; a second `HUP`, `INT` or `TERM` during that cleanup is ignored. A restore
    killed outright (`SIGKILL`, a power loss) runs no cleanup at all, so it must be run again, to its end,
    before the marker is removed. Then `find -P /srv/appdata/<path> -exec chown -h <owner>:<group> {} +`

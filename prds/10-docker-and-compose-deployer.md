@@ -57,7 +57,7 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
 - [x] Converged twice, the second run reports no change.
 - [x] Given a stack listed in neither `compose_stacks_enabled` nor `compose_stacks_absent`, then the role
   leaves it alone.
-- [ ] Given an enabled stack whose `compose.yaml` reads a variable (`$NAME`, `${NAME}` or `${NAME:?message}`)
+- [x] Given an enabled stack whose `compose.yaml` reads a variable (`$NAME`, `${NAME}` or `${NAME:?message}`)
   that is neither a key of its `compose_stacks_env` nor one the role writes itself (`PUID`, `PGID`, `APPDATA`,
   `DOCKER_GID`), then the role fails before it changes anything, naming the stack and the key, never a value
   (issue #99): Compose would read a missing key as empty, and `${NAME:?message}` stops it only after the

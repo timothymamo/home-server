@@ -118,9 +118,11 @@
             if backup_executable is not string
             or backup_executable is search(backup_executable_line_pattern)
             or backup_executable.startswith('/')
+            or backup_executable.startswith('#')
             or backup_executable.split('/') | select('in', ['', '.', '..']) | list | length > 0 -%}
       backup_restore_executables entry {{ backup_executable }} must be a path relative to the restore target on one
-      line, without an empty, . or .. component;{{ ' ' }}
+      line, not starting with # (the restore reads such a line as a comment), without an empty, . or ..
+      component;{{ ' ' }}
       {%- endfor -%}
       {%- endif -%}
 

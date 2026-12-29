@@ -185,6 +185,7 @@
   ansible.builtin.set_fact:
     restore_swapped_component_chown_paths: >-
       {{ (restore_swapped_component_chown_log.content | b64decode).splitlines()
+         | map('regex_replace', '^[^ ]+ ', '')
          | select('match', '^[.]') | list }}
 
 - name: The swapped-component hand-over chowns only entries below the target and never the target itself

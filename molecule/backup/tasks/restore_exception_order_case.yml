@@ -6,6 +6,8 @@
 #
 # Run 1: a 0 0 -, a/b 4000 4001 -, a/b/c 0 0 -, in that order. The later child a/b wins over a inside a/b (and its
 # child), a/b/c returns to 0:0, the rest of a stays 0:0, and entries outside a belong to the service account.
+# The chown log pins the hand-over path order: each path once, deepest regions first and the rest last.
+
 - name: Reset the restore exception-order workspace
   ansible.builtin.file:
     path: /var/tmp/backup-test/restore/exception-order
@@ -26,6 +28,7 @@
     - { path: /var/tmp/backup-test/restore/exception-order/run1/source/a/b/c }
     - { path: /var/tmp/backup-test/restore/exception-order/run1/source/outside }
     - { path: /var/tmp/backup-test/restore/exception-order/run1/target }
+    - { path: /var/tmp/backup-test/restore/exception-order/run1/bin }
     - { path: /var/tmp/backup-test/restore/exception-order/run1/logs }
   changed_when: false
   loop_control:
@@ -62,12 +65,23 @@
   loop_control:
     label: "{{ item.dest }}"
 
+- name: Install the chown log stub first on PATH for the exception-order run 1
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/files/chown-chmod-swap-stub.sh"
+    dest: /var/tmp/backup-test/restore/exception-order/run1/bin/chown
+    owner: root
+    group: root
+    mode: "0755"
+  changed_when: false
+
 - name: Run the restore script with the exception-order run 1 exceptions
   ansible.builtin.command:
     argv:
       - /usr/local/sbin/home-server-restore
       - /var/tmp/backup-test/restore/exception-order/run1/source
   environment:
+    PATH: >-
+      /var/tmp/backup-test/restore/exception-order/run1/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin
     BACKUP_RESTORE_TARGET: /var/tmp/backup-test/restore/exception-order/run1/target
     BACKUP_RESTORE_OWNER: "3000"
     BACKUP_RESTORE_GROUP: "3001"
@@ -75,6 +89,7 @@
     BACKUP_RESTORE_EXCEPTIONS_FILE: /var/tmp/backup-test/restore/exception-order/run1/exceptions
     BACKUP_RESTORE_EXECUTABLES_FILE: /var/tmp/backup-test/restore/exception-order/run1/executables
     BACKUP_LOG_DIR: /var/tmp/backup-test/restore/exception-order/run1/logs
+    STUB_CHOWN_LOG: /var/tmp/backup-test/restore/exception-order/run1/chown.log
   register: restore_exception_order_run1_run
   changed_when: false
   failed_when: false
@@ -127,9 +142,49 @@
   loop_control:
     label: "{{ item.item.path }}"
 
+- name: Read the exception-order run 1 chown log
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/restore/exception-order/run1/chown.log
+  register: restore_exception_order_run1_chown_log
+
+- name: Record the exception-order run 1 hand-over paths and regions in chown order
+  ansible.builtin.set_fact:
+    restore_exception_order_run1_chown_paths: >-
+      {{ (restore_exception_order_run1_chown_log.content | b64decode).splitlines()
+         | map('regex_replace', '^[^ ]+ ', '')
+         | select('match', '^[.]') | list }}
+    restore_exception_order_run1_chown_regions: >-
+      {{ ((restore_exception_order_run1_chown_log.content | b64decode).splitlines()
+           | map('regex_replace', '^[^ ]+ ', '')
+           | select('match', '^[.]') | list)
+          | map('regex_replace', '^[.]/a/b/c($|/.*)', 'c')
+          | map('regex_replace', '^[.]/a/b($|/.*)', 'b')
+          | map('regex_replace', '^[.]/a($|/.*)', 'a')
+          | map('regex_replace', '^[.]/(top[.]txt$|outside($|/.*))', 'rest')
+          | list }}
+
+- name: Exception order run 1 hands each path over once, deepest regions first and the rest last
+  ansible.builtin.assert:
+    that:
+      - "'.' not in restore_exception_order_run1_chown_paths"
+      - >-
+        (restore_exception_order_run1_chown_paths | length) ==
+        (restore_exception_order_run1_chown_paths | unique | length)
+      - >-
+        restore_exception_order_run1_chown_regions ==
+        ['c', 'c', 'b', 'b', 'a', 'a', 'rest', 'rest', 'rest']
+    fail_msg: >-
+      the restore's hand-over must chown every entry below the target exactly once, deepest exception region
+      first (a/b/c, then a/b, then a) and the rest of the target last, so no pass chowns a path through a folder
+      already handed to another account (issue #102): run 1 regions in chown order are {{
+      restore_exception_order_run1_chown_regions }}, paths are {{ restore_exception_order_run1_chown_paths }},
+      expected c c b b a a rest rest rest; rc={{ restore_exception_order_run1_run.rc }}, stderr={{
+      restore_exception_order_run1_run.stderr }}
+
 # Run 2: a/b 4000 4001 - then a 0 0 - then a/note.txt 4000 4001 u=rw,g=,o=. The later parent a covers the earlier
 # child a/b whole, so a/b and what holds end 0:0; the later single-file exception a/note.txt keeps 4000:4001 and its
-# 0600 mode; entries outside a belong to the service account.
+# 0600 mode; entries outside a belong to the service account. The chown log pins that the covered a/b region is
+# skipped (every path once) and that only a/note.txt is ever chowned to 4000:4001.
 - name: Create the exception-order run 2 source, target and log folders
   ansible.builtin.file:
     path: "{{ item.path }}"
@@ -142,6 +197,7 @@
     - { path: /var/tmp/backup-test/restore/exception-order/run2/source/a }
     - { path: /var/tmp/backup-test/restore/exception-order/run2/source/a/b }
     - { path: /var/tmp/backup-test/restore/exception-order/run2/target }
+    - { path: /var/tmp/backup-test/restore/exception-order/run2/bin }
     - { path: /var/tmp/backup-test/restore/exception-order/run2/logs }
   changed_when: false
   loop_control:
@@ -176,12 +232,23 @@
   loop_control:
     label: "{{ item.dest }}"
 
+- name: Install the chown log stub first on PATH for the exception-order run 2
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/files/chown-chmod-swap-stub.sh"
+    dest: /var/tmp/backup-test/restore/exception-order/run2/bin/chown
+    owner: root
+    group: root
+    mode: "0755"
+  changed_when: false
+
 - name: Run the restore script with the exception-order run 2 exceptions
   ansible.builtin.command:
     argv:
       - /usr/local/sbin/home-server-restore
       - /var/tmp/backup-test/restore/exception-order/run2/source
   environment:
+    PATH: >-
+      /var/tmp/backup-test/restore/exception-order/run2/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin
     BACKUP_RESTORE_TARGET: /var/tmp/backup-test/restore/exception-order/run2/target
     BACKUP_RESTORE_OWNER: "3000"
     BACKUP_RESTORE_GROUP: "3001"
@@ -189,6 +256,7 @@
     BACKUP_RESTORE_EXCEPTIONS_FILE: /var/tmp/backup-test/restore/exception-order/run2/exceptions
     BACKUP_RESTORE_EXECUTABLES_FILE: /var/tmp/backup-test/restore/exception-order/run2/executables
     BACKUP_LOG_DIR: /var/tmp/backup-test/restore/exception-order/run2/logs
+    STUB_CHOWN_LOG: /var/tmp/backup-test/restore/exception-order/run2/chown.log
   register: restore_exception_order_run2_run
   changed_when: false
   failed_when: false
@@ -234,3 +302,213 @@
   loop: "{{ restore_exception_order_run2_stats.results }}"
   loop_control:
     label: "{{ item.item.path }}"
+
+- name: Read the exception-order run 2 chown log
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/restore/exception-order/run2/chown.log
+  register: restore_exception_order_run2_chown_log
+
+- name: Record the exception-order run 2 hand-over paths and the 4000:4001 paths in chown order
+  ansible.builtin.set_fact:
+    restore_exception_order_run2_chown_paths: >-
+      {{ (restore_exception_order_run2_chown_log.content | b64decode).splitlines()
+         | map('regex_replace', '^[^ ]+ ', '')
+         | select('match', '^[.]') | list }}
+    restore_exception_order_run2_handed_4000_4001: >-
+      {{ (restore_exception_order_run2_chown_log.content | b64decode).splitlines()
+         | select('match', '^4000:4001 ')
+         | map('regex_replace', '^[^ ]+ ', '') | list }}
+
+- name: Exception order run 2 skips the covered child region and hands each path over once
+  ansible.builtin.assert:
+    that:
+      - "'.' not in restore_exception_order_run2_chown_paths"
+      - >-
+        (restore_exception_order_run2_chown_paths | length) ==
+        (restore_exception_order_run2_chown_paths | unique | length)
+      - >-
+        restore_exception_order_run2_handed_4000_4001 ==
+        ['./a/note.txt']
+    fail_msg: >-
+      the restore's hand-over must skip an exception a later one covers whole, so no path is chowned twice and no
+      path under ./a/b is ever chowned to 4000:4001 (only ./a/note.txt is): run 2 paths in chown order are {{
+      restore_exception_order_run2_chown_paths }}, paths chowned to 4000:4001 are {{
+      restore_exception_order_run2_handed_4000_4001 }}, expected only ./a/note.txt; rc={{
+      restore_exception_order_run2_run.rc }}, stderr={{ restore_exception_order_run2_run.stderr }}
+
+# Run 3: a/b 4000 4001 -, x 5000 5001 -, a/b/c 0 0 -. The exception list's order and its reverse both differ from
+# the depth-descending hand-over order, so neither list order nor reverse list order can pass as deepest-first: the
+# regions must be a/b/c, then a/b, then x, then the rest of the target. No exception is covered in this run.
+- name: Create the exception-order run 3 source, target, bin and log folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: 0
+    group: 0
+    mode: "0755"
+  loop:
+    - { path: /var/tmp/backup-test/restore/exception-order/run3/source }
+    - { path: /var/tmp/backup-test/restore/exception-order/run3/source/a }
+    - { path: /var/tmp/backup-test/restore/exception-order/run3/source/a/b }
+    - { path: /var/tmp/backup-test/restore/exception-order/run3/source/a/b/c }
+    - { path: /var/tmp/backup-test/restore/exception-order/run3/source/x }
+    - { path: /var/tmp/backup-test/restore/exception-order/run3/source/outside }
+    - { path: /var/tmp/backup-test/restore/exception-order/run3/target }
+    - { path: /var/tmp/backup-test/restore/exception-order/run3/bin }
+    - { path: /var/tmp/backup-test/restore/exception-order/run3/logs }
+  changed_when: false
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Install the chown log stub first on PATH for the exception-order run 3
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/files/chown-chmod-swap-stub.sh"
+    dest: /var/tmp/backup-test/restore/exception-order/run3/bin/chown
+    owner: root
+    group: root
+    mode: "0755"
+  changed_when: false
+
+- name: Create the exception-order run 3 source files, marker and lists
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: 0
+    group: 0
+    mode: "0644"
+  loop:
+    - dest: /var/tmp/backup-test/restore/exception-order/run3/source/a/other.txt
+      content: "other\n"
+    - dest: /var/tmp/backup-test/restore/exception-order/run3/source/a/b/child.txt
+      content: "child\n"
+    - dest: /var/tmp/backup-test/restore/exception-order/run3/source/a/b/c/deep.txt
+      content: "deep\n"
+    - dest: /var/tmp/backup-test/restore/exception-order/run3/source/x/file.txt
+      content: "x\n"
+    - dest: /var/tmp/backup-test/restore/exception-order/run3/source/top.txt
+      content: "top\n"
+    - dest: /var/tmp/backup-test/restore/exception-order/run3/source/outside/keep.txt
+      content: "keep\n"
+    - dest: /var/tmp/backup-test/restore/exception-order/run3/restore-pending
+      content: "changeme\n"
+    - dest: /var/tmp/backup-test/restore/exception-order/run3/exceptions
+      content: |
+        a/b 4000 4001 -
+        x 5000 5001 -
+        a/b/c 0 0 -
+    - dest: /var/tmp/backup-test/restore/exception-order/run3/executables
+      content: "# none\n"
+  changed_when: false
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Run the restore script with the exception-order run 3 exceptions
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - /var/tmp/backup-test/restore/exception-order/run3/source
+  environment:
+    PATH: >-
+      /var/tmp/backup-test/restore/exception-order/run3/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin
+    BACKUP_RESTORE_TARGET: /var/tmp/backup-test/restore/exception-order/run3/target
+    BACKUP_RESTORE_OWNER: "3000"
+    BACKUP_RESTORE_GROUP: "3001"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/restore/exception-order/run3/restore-pending
+    BACKUP_RESTORE_EXCEPTIONS_FILE: /var/tmp/backup-test/restore/exception-order/run3/exceptions
+    BACKUP_RESTORE_EXECUTABLES_FILE: /var/tmp/backup-test/restore/exception-order/run3/executables
+    BACKUP_LOG_DIR: /var/tmp/backup-test/restore/exception-order/run3/logs
+    STUB_CHOWN_LOG: /var/tmp/backup-test/restore/exception-order/run3/chown.log
+  register: restore_exception_order_run3_run
+  changed_when: false
+  failed_when: false
+
+- name: Stat every entry of the exception-order run 3 target
+  ansible.builtin.stat:
+    path: "{{ item.path }}"
+  loop:
+    - { path: /var/tmp/backup-test/restore/exception-order/run3/target, kind: dir,
+        uid: 0, gid: 3001, mode: "0750" }
+    - { path: /var/tmp/backup-test/restore/exception-order/run3/target/a, kind: dir,
+        uid: 3000, gid: 3001, mode: "2750" }
+    - { path: /var/tmp/backup-test/restore/exception-order/run3/target/a/other.txt, kind: reg,
+        uid: 3000, gid: 3001, mode: "0640" }
+    - { path: /var/tmp/backup-test/restore/exception-order/run3/target/a/b, kind: dir,
+        uid: 4000, gid: 4001, mode: "2750" }
+    - { path: /var/tmp/backup-test/restore/exception-order/run3/target/a/b/child.txt, kind: reg,
+        uid: 4000, gid: 4001, mode: "0640" }
+    - { path: /var/tmp/backup-test/restore/exception-order/run3/target/a/b/c, kind: dir,
+        uid: 0, gid: 0, mode: "2750" }
+    - { path: /var/tmp/backup-test/restore/exception-order/run3/target/a/b/c/deep.txt, kind: reg,
+        uid: 0, gid: 0, mode: "0640" }
+    - { path: /var/tmp/backup-test/restore/exception-order/run3/target/x, kind: dir,
+        uid: 5000, gid: 5001, mode: "2750" }
+    - { path: /var/tmp/backup-test/restore/exception-order/run3/target/x/file.txt, kind: reg,
+        uid: 5000, gid: 5001, mode: "0640" }
+    - { path: /var/tmp/backup-test/restore/exception-order/run3/target/top.txt, kind: reg,
+        uid: 3000, gid: 3001, mode: "0640" }
+    - { path: /var/tmp/backup-test/restore/exception-order/run3/target/outside, kind: dir,
+        uid: 3000, gid: 3001, mode: "2750" }
+    - { path: /var/tmp/backup-test/restore/exception-order/run3/target/outside/keep.txt, kind: reg,
+        uid: 3000, gid: 3001, mode: "0640" }
+  register: restore_exception_order_run3_stats
+  changed_when: false
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Exception order run 3 keeps each exception's owner and the default modes
+  ansible.builtin.assert:
+    that:
+      - restore_exception_order_run3_run.rc == 0
+      - item.stat.exists
+      - (item.stat.isdir if item.item.kind == 'dir' else item.stat.isreg)
+      - item.stat.uid == item.item.uid
+      - item.stat.gid == item.item.gid
+      - item.stat.mode == item.item.mode
+    fail_msg: >-
+      the restore script must hand each entry to the owner and group of the last exception whose path is the
+      entry or above it (or OWNER:GROUP when none covers it), leaving a deeper exception's entries alone and
+      giving the rest of the tree the default modes; run 3: {{ item.item.path }} must be {{ item.item.kind }}
+      {{ item.item.uid }}:{{ item.item.gid }} {{ item.item.mode }}, found {{ item.stat | default({}) }};
+      rc={{ restore_exception_order_run3_run.rc }}, stderr={{ restore_exception_order_run3_run.stderr }}
+  loop: "{{ restore_exception_order_run3_stats.results }}"
+  loop_control:
+    label: "{{ item.item.path }}"
+
+- name: Read the exception-order run 3 chown log
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/restore/exception-order/run3/chown.log
+  register: restore_exception_order_run3_chown_log
+
+- name: Record the exception-order run 3 hand-over paths and regions in chown order
+  ansible.builtin.set_fact:
+    restore_exception_order_run3_chown_paths: >-
+      {{ (restore_exception_order_run3_chown_log.content | b64decode).splitlines()
+         | map('regex_replace', '^[^ ]+ ', '')
+         | select('match', '^[.]') | list }}
+    restore_exception_order_run3_chown_regions: >-
+      {{ ((restore_exception_order_run3_chown_log.content | b64decode).splitlines()
+           | map('regex_replace', '^[^ ]+ ', '')
+           | select('match', '^[.]') | list)
+          | map('regex_replace', '^[.]/a/b/c($|/.*)', 'c')
+          | map('regex_replace', '^[.]/a/b($|/.*)', 'b')
+          | map('regex_replace', '^[.]/x($|/.*)', 'x')
+          | map('regex_replace', '^[.]/(a($|/.*)|top[.]txt$|outside($|/.*))', 'rest')
+          | list }}
+
+- name: Exception order run 3 hands each path over once, deepest regions first and the rest last
+  ansible.builtin.assert:
+    that:
+      - "'.' not in restore_exception_order_run3_chown_paths"
+      - >-
+        (restore_exception_order_run3_chown_paths | length) ==
+        (restore_exception_order_run3_chown_paths | unique | length)
+      - >-
+        restore_exception_order_run3_chown_regions ==
+        ['c', 'c', 'b', 'b', 'x', 'x', 'rest', 'rest', 'rest', 'rest', 'rest']
+    fail_msg: >-
+      the restore's hand-over must order exception regions by depth (deepest path first), not by their order in
+      the exceptions file or its reverse, and hand the rest of the target over last, so a shallow-first or
+      reverse-list order cannot chown a path through a folder already handed to another account (issue #102):
+      run 3 regions in chown order are {{ restore_exception_order_run3_chown_regions }}, paths are {{
+      restore_exception_order_run3_chown_paths }}, expected c c b b x x rest rest rest rest rest; rc={{
+      restore_exception_order_run3_run.rc }}, stderr={{ restore_exception_order_run3_run.stderr }}

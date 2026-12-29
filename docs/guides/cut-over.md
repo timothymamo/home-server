@@ -358,17 +358,20 @@ missed (the restore made it `0640`, as it does every file no list names), give i
 restore strips its execute bit again. A file below an exception stays without an execute bit
 after every restore; if its service needs one, chmod it by hand the same way, after each restore.
 
-**InfluxDB's configuration** (#12): copy step 4's folder into `influxdb2-config`, set its owner as the restore
-does (the service account, the appdata group, folders `2750`, files `u=rw,g=r,o=` (`0640`, the mode
-the [restore's exceptions](../design/ownership.md#restore) give a non-executable file)), and check it is not empty:
+**InfluxDB's configuration** (#12): copy step 4's folder into `influxdb2-config`, set its modes and owner in
+the [restore's](../design/ownership.md#restore) order, and check it is not empty. First the modes, while the
+copy is still root's: folders `2750`, files `u=rw,g=r,o=` (`0640`, the mode the restore's exceptions give a
+non-executable file). Then, last, the owner: the service account and the appdata group, handed over by
+`find -P -depth`, a folder after everything it holds. Once a folder belongs to the service account, no command
+changes anything through it again (the checks below only read):
 
 ```
 sudo ls -A /mnt/nas/backup/<host folder>/influxdb2-config-volume
 sudo mkdir -p /srv/appdata/influxdb2-config
 sudo rsync -a --no-devices --no-specials /mnt/nas/backup/<host folder>/influxdb2-config-volume/ /srv/appdata/influxdb2-config/
-sudo find -P /srv/appdata/influxdb2-config -exec chown -h 2000:2001 {} +
 sudo find -P /srv/appdata/influxdb2-config -type d -exec chmod 2750 {} +
 sudo find -P /srv/appdata/influxdb2-config -type f -exec chmod u=rw,g=r,o= {} +
+sudo find -P /srv/appdata/influxdb2-config -depth -exec chown -h 2000:2001 {} +
 sudo find /srv/appdata/influxdb2-config -mindepth 1 | head -n 3    # not empty: prints a path
 sudo stat -c '%u:%g %A' /srv/appdata/influxdb2-config               # 2000:2001 drwxr-s---
 sudo find /srv/appdata/influxdb2-config -type f -exec stat -c '%u:%g %A %n' {} +   # 2000:2001 -rw-r----- each

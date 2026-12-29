@@ -65,10 +65,10 @@ Check too, in your clone:
   off).
 - Every stack's values are in the encrypted file: compare your inventory's keys with `inventories/example/`'s,
   key by key, for each stack under `compose_stacks_env` and `compose_stacks_secret_files`. The `compose_stacks`
-  role renders the keys it is given and checks their values, but a key missing from the inventory is simply
-  absent from the stack's `.env`: Compose then reads it as empty. Only `TELEGRAF_UID`, `TELEGRAF_GID`,
-  `ESPHOME_USERNAME` and `TRANSMISSION_USERNAME` are in Compose's required `${NAME:?}` form, and even they fail
-  only the stack's deploy, after the role has written its files.
+  role refuses, before it writes anything, every variable an enabled stack's Compose file reads that neither
+  the stack's `compose_stacks_env` nor the role itself sets (`PUID`, `PGID`, `APPDATA`, `DOCKER_GID`), naming
+  the stack and the key, so a missing `compose_stacks_env` key stops the run instead of reaching Compose as
+  empty: compare all the same, so the run does not stop on a key at the cut-over.
 - The pinned subnets and fixed addresses lie where the `compose_stacks` role requires (it refuses anything
   else before it changes anything, naming the variable, never the value):
   - `compose_stacks_media_net_subnet`, `compose_stacks_proxy_net_subnet` and the proxy stack's
@@ -338,18 +338,22 @@ every other folder (`sonarr` here).
 
 The backup share shows every file with its mount's `file_mode` (`0600`), so the restore gives every file
 `0640` (the appdata group reads it) and `u+x,g+x` (`0750`) to each file of `backup_restore_executables`
-(step 3); its log names each entry it skipped (missing, a folder, a symlink). Compare with the list of
-executable files step 3 recorded:
+(step 3); its log names each entry it skipped (missing, a folder, a symlink). The exceptions then set their own
+modes over that: every exception of step 1's list sets one, so no file below an exception keeps an execute
+bit (the exception's mode is the whole mode), and below `traefik` and `fail2ban-ui` (`u=rwX,go=`) every file
+is `0600`, which the group does not read. Compare with the list of executable files step 3 recorded:
 
 ```
-sudo find /srv/appdata -type f -perm /111 | sort      # step 3's list, as step 10 maps it
-sudo find /srv/appdata -type f ! -perm -g+r           # prints nothing: the appdata group reads every file
+sudo find /srv/appdata -type f -perm /111 | sort      # step 3's list, as step 10 maps it, less the exceptions' paths
+sudo find /srv/appdata \( -path /srv/appdata/traefik -o -path /srv/appdata/fail2ban-ui \) -prune \
+  -o -type f ! -perm -g+r -print                      # prints nothing: the group reads every file but those
 ```
 
-Only as a fallback, for a file the list missed, give it back by hand with
-`sudo chmod u+x,g+x /srv/appdata/<path>`, and add it to `backup_restore_executables` for the next restore. A
-file under an exception that sets a mode stays without an execute bit (the exception's mode is the whole mode);
-chmod it by hand the same way.
+The second `find` leaves out the exceptions whose mode grants the group nothing (`go=`), whose files are
+`0600` by design; add any such path you put in step 1's list. Only as a fallback, for a file the list
+missed, give it back by hand with `sudo chmod u+x,g+x /srv/appdata/<path>`, and add it to
+`backup_restore_executables` for the next restore. A file below an exception stays without an execute bit
+after every restore; if its service needs one, chmod it by hand the same way, after each restore.
 
 **InfluxDB's configuration** (#12): copy step 4's folder into `influxdb2-config`, set its owner as the restore
 does (the service account, the appdata group, folders `2750`, files `u=rw,g=r,o=` (`0640`, the mode

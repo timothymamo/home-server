@@ -1,0 +1,179 @@
+---
+# Case 13d: a source whose files and folders are owned by uid 2000 and gid 2001, not root: the restore exits 0
+# and yields the same result as for a root-owned source, with every entry owned by the restore owner and group
+# (3000:3001), a plain file 0640, folders 2750 and a manifest-listed file 0750.
+- name: Reset the restore source-owner workspace
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/restore/source-owner
+    state: absent
+  changed_when: false
+
+- name: Create the restore source-owner source, target and log folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /var/tmp/backup-test/restore/source-owner/source, owner: 2000, group: 2001, mode: "0775" }
+    - { path: /var/tmp/backup-test/restore/source-owner/source/nested, owner: 2000, group: 2001, mode: "0775" }
+    - { path: /var/tmp/backup-test/restore/source-owner/source/bin, owner: 2000, group: 2001, mode: "0770" }
+    - { path: /var/tmp/backup-test/restore/source-owner/target, owner: 0, group: 0, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/source-owner/logs, owner: 0, group: 0, mode: "0755" }
+  changed_when: false
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Create the restore source-owner source files, manifest, marker and lists
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/restore/source-owner/source/top.txt
+      content: "top-level file\n"
+      owner: 2000
+      group: 2001
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/source-owner/source/nested/file.txt
+      content: "nested file\n"
+      owner: 2000
+      group: 2001
+      mode: "0600"
+    - dest: /var/tmp/backup-test/restore/source-owner/source/bin/tool.sh
+      content: "#!/bin/sh\n"
+      owner: 2000
+      group: 2001
+      mode: "0600"
+    - dest: /var/tmp/backup-test/restore/source-owner/source/.home-server-executables
+      content: "bin/tool.sh\n"
+      owner: 2000
+      group: 2001
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/source-owner/restore-pending
+      content: "changeme\n"
+      owner: 0
+      group: 0
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/source-owner/exceptions
+      content: "# none\n"
+      owner: 0
+      group: 0
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/source-owner/executables
+      content: "# none\n"
+      owner: 0
+      group: 0
+      mode: "0644"
+  changed_when: false
+
+- name: Run the restore script with a source owned by uid 2000 and gid 2001
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - /var/tmp/backup-test/restore/source-owner/source
+  environment:
+    BACKUP_RESTORE_TARGET: /var/tmp/backup-test/restore/source-owner/target
+    BACKUP_RESTORE_OWNER: "3000"
+    BACKUP_RESTORE_GROUP: "3001"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/restore/source-owner/restore-pending
+    BACKUP_RESTORE_EXCEPTIONS_FILE: /var/tmp/backup-test/restore/source-owner/exceptions
+    BACKUP_RESTORE_EXECUTABLES_FILE: /var/tmp/backup-test/restore/source-owner/executables
+    BACKUP_LOG_DIR: /var/tmp/backup-test/restore/source-owner/logs
+  register: restore_source_owner_run
+  changed_when: false
+  failed_when: false
+
+- name: Stat the restored target and entries of the source-owner case
+  ansible.builtin.stat:
+    path: "{{ item.path }}"
+  loop:
+    - path: /var/tmp/backup-test/restore/source-owner/target
+      kind: dir
+      mode: "0750"
+      uid: 0
+      gid: 3001
+    - path: /var/tmp/backup-test/restore/source-owner/target/top.txt
+      kind: reg
+      mode: "0640"
+      uid: 3000
+      gid: 3001
+    - path: /var/tmp/backup-test/restore/source-owner/target/nested
+      kind: dir
+      mode: "2750"
+      uid: 3000
+      gid: 3001
+    - path: /var/tmp/backup-test/restore/source-owner/target/nested/file.txt
+      kind: reg
+      mode: "0640"
+      uid: 3000
+      gid: 3001
+    - path: /var/tmp/backup-test/restore/source-owner/target/bin
+      kind: dir
+      mode: "2750"
+      uid: 3000
+      gid: 3001
+    - path: /var/tmp/backup-test/restore/source-owner/target/bin/tool.sh
+      kind: reg
+      mode: "0750"
+      uid: 3000
+      gid: 3001
+  register: restore_source_owner_stats
+  changed_when: false
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: List every entry below the source-owner restore target
+  ansible.builtin.find:
+    paths: /var/tmp/backup-test/restore/source-owner/target
+    recurse: true
+    file_type: any
+    hidden: true
+  register: restore_source_owner_find
+  changed_when: false
+
+- name: Collect the entries below the source-owner target without the target itself
+  ansible.builtin.set_fact:
+    restore_source_owner_entries: >-
+      {{ restore_source_owner_find.files
+         | rejectattr('path', 'equalto',
+                      '/var/tmp/backup-test/restore/source-owner/target') | list }}
+
+- name: The restore of a source owned by uid 2000 and gid 2001 exits 0 and sets the restore modes and owners
+  ansible.builtin.assert:
+    that:
+      - restore_source_owner_run.rc == 0
+      - item.stat.exists
+      - (item.stat.isreg if item.item.kind == 'reg' else item.stat.isdir)
+      - item.stat.uid == item.item.uid
+      - item.stat.gid == item.item.gid
+      - item.stat.mode == item.item.mode
+    fail_msg: >-
+      the restore script must yield the same result for a source owned by 2000:2001 as for a root-owned source:
+      target root:3001 0750, plain files 0640, folders 2750, a manifest-listed file 0750, all below the target
+      owned by 3000:3001; rc={{ restore_source_owner_run.rc }}, stderr={{ restore_source_owner_run.stderr }},
+      {{ item.item.path }} expected {{ item.item.kind }} {{ item.item.uid }}:{{ item.item.gid }}
+      {{ item.item.mode }}, found {{ item.stat | default({}) }}
+  loop: "{{ restore_source_owner_stats.results }}"
+  loop_control:
+    label: "{{ item.item.path }}"
+
+- name: No restored entry keeps the source uid or gid and the source manifest is not copied
+  ansible.builtin.assert:
+    that:
+      - restore_source_owner_entries | length == 5
+      - restore_source_owner_entries | selectattr('uid', 'equalto', 2000) | list | length == 0
+      - restore_source_owner_entries | selectattr('gid', 'equalto', 2001) | list | length == 0
+      - >-
+        restore_source_owner_entries | map(attribute='path')
+        | select('equalto',
+                 '/var/tmp/backup-test/restore/source-owner/target/.home-server-executables')
+        | list | length == 0
+    fail_msg: >-
+      the restore script must give every restored entry the restore owner and group and must not copy the source
+      manifest; entries={{ restore_source_owner_entries | map(attribute='path') | list }}, owners={{
+      restore_source_owner_entries | map(attribute='uid') | list }}:{{
+      restore_source_owner_entries | map(attribute='gid') | list }}

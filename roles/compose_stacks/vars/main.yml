@@ -428,6 +428,18 @@ compose_stacks_variable_problems: >-
   Compose file or the other id of its pair ({{ compose_stacks_pair | join(', ') }}) needs;{{ ' ' }}
   {%- endfor -%}
   {%- endfor -%}
+  {#- Every other variable the compose.yaml reads, $NAME, ${NAME} or ${NAME:?message} (by the same scan), is a
+      key of the stack's compose_stacks_env or one the role writes into its .env itself: Compose would take a
+      missing one for empty (${NAME:?message} stops it only once it runs, after the role changed the host). The
+      dedicated ids' keys are named above. -#}
+  {%- for compose_stacks_key in compose_stacks_source_text
+        | regex_findall(compose_stacks_compose_reference_prefix ~ '([A-Za-z_][A-Za-z0-9_]*)') | unique
+        if compose_stacks_key not in compose_stacks_vars
+        and compose_stacks_key not in compose_stacks_env_reserved
+        and compose_stacks_key not in compose_stacks_env_dedicated_uid_keys + compose_stacks_env_dedicated_gid_keys -%}
+  the stack {{ compose_stacks_stack }}'s compose.yaml reads {{ compose_stacks_key }}, which neither its
+  compose_stacks_env nor the role sets;{{ ' ' }}
+  {%- endfor -%}
   {%- if compose_stacks_source_text is search(compose_stacks_compose_modifier_pattern) -%}
   the stack {{ compose_stacks_stack }}'s compose.yaml uses a variable modifier (${NAME:-...}, ${NAME-...},
   ${NAME:+...} and the like), which hides a missing value: only ${NAME} and ${NAME:?message};{{ ' ' }}

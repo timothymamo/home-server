@@ -76,3 +76,13 @@ backup_restore_group: ""
 # or names) and optionally mode, a symbolic mode of comma-separated clauses each [ugo]+=[rwX]* with no o write
 # (u=rwX,go=), never octal. Empty by default: the real list is the maintainer's, in the cut-over (#16).
 backup_restore_ownership_exceptions: []
+
+# The files, relative to backup_restore_target, that the restore makes executable again (u+x,g+x), written to
+# /etc/home-server/restore-executables. The backup share is mounted with file_mode=0600, so a restored file
+# comes back without its execute bits; the restore gives them back to each file listed here and to each file the
+# backup recorded in the copy's .home-server-executables (docs/design/ownership.md#restore). Each entry a
+# relative path on one line, not starting with # (the restore reads such a line as a comment), without an
+# empty, . or .. component. An entry that is not a regular file in the
+# restored tree (missing, a folder, a symlink or behind one) is skipped with a log line. Empty by default: the
+# old setup's executables are the maintainer's, in the cut-over (#16).
+backup_restore_executables: []

@@ -1,0 +1,182 @@
+---
+# Case 13c: a source whose .home-server-executables is a folder holding inner.txt: the restore exits 0, logs that
+# the manifest is ignored, restores the rest normally (top.txt 0640 for the restore owner) and does not copy the
+# folder into the target. The temporary copy the restore makes of the manifest is removed, so neither /tmp nor
+# /run keeps a .home-server-executables copy or a new entry after the restore runs.
+- name: Reset the restore manifest-folder workspace
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/restore/manifest-folder
+    state: absent
+  changed_when: false
+
+- name: Create the restore manifest-folder source, target and log folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/restore/manifest-folder/source
+    - /var/tmp/backup-test/restore/manifest-folder/source/.home-server-executables
+    - /var/tmp/backup-test/restore/manifest-folder/target
+    - /var/tmp/backup-test/restore/manifest-folder/logs
+  changed_when: false
+
+- name: Create the restore manifest-folder source file, folder content, marker and lists
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/restore/manifest-folder/source/top.txt
+      content: "top-level file\n"
+      mode: "0600"
+    - dest: /var/tmp/backup-test/restore/manifest-folder/source/.home-server-executables/inner.txt
+      content: "inner file\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/manifest-folder/restore-pending
+      content: "changeme\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/manifest-folder/exceptions
+      content: "# none\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/manifest-folder/executables
+      content: "# none\n"
+      mode: "0644"
+  changed_when: false
+
+- name: List the entries in the temp and run folders before the manifest-folder restore
+  ansible.builtin.command:
+    argv:
+      - find
+      - /tmp
+      - /run
+      - -mindepth
+      - "1"
+      - -maxdepth
+      - "1"
+      - -not
+      - -path
+      - /tmp/ansible_*
+      - -not
+      - -path
+      - /tmp/.ansible*
+      - -print
+  register: restore_manifest_folder_tmp_before
+  changed_when: false
+
+- name: Run the restore script with a source manifest that is a folder
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - /var/tmp/backup-test/restore/manifest-folder/source
+  environment:
+    BACKUP_RESTORE_TARGET: /var/tmp/backup-test/restore/manifest-folder/target
+    BACKUP_RESTORE_OWNER: "3000"
+    BACKUP_RESTORE_GROUP: "3001"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/restore/manifest-folder/restore-pending
+    BACKUP_RESTORE_EXCEPTIONS_FILE: /var/tmp/backup-test/restore/manifest-folder/exceptions
+    BACKUP_RESTORE_EXECUTABLES_FILE: /var/tmp/backup-test/restore/manifest-folder/executables
+    BACKUP_LOG_DIR: /var/tmp/backup-test/restore/manifest-folder/logs
+  register: restore_manifest_folder_run
+  changed_when: false
+  failed_when: false
+
+- name: List the entries in the temp and run folders after the manifest-folder restore
+  ansible.builtin.command:
+    argv:
+      - find
+      - /tmp
+      - /run
+      - -mindepth
+      - "1"
+      - -maxdepth
+      - "1"
+      - -not
+      - -path
+      - /tmp/ansible_*
+      - -not
+      - -path
+      - /tmp/.ansible*
+      - -print
+  register: restore_manifest_folder_tmp_after
+  changed_when: false
+
+- name: Find any executables manifest copy left in the temp and run folders
+  ansible.builtin.command:
+    argv:
+      - find
+      - /tmp
+      - /run
+      - -name
+      - .home-server-executables
+      - -print
+  register: restore_manifest_folder_leftover
+  changed_when: false
+
+- name: Stat the restored file and the targeted manifest name in the manifest-folder case
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /var/tmp/backup-test/restore/manifest-folder/target/top.txt
+    - /var/tmp/backup-test/restore/manifest-folder/target/.home-server-executables
+  register: restore_manifest_folder_stats
+  changed_when: false
+
+- name: List every entry below the restore manifest-folder target
+  ansible.builtin.find:
+    paths: /var/tmp/backup-test/restore/manifest-folder/target
+    recurse: true
+    file_type: any
+    hidden: true
+  register: restore_manifest_folder_find
+  changed_when: false
+
+- name: Collect the entries below the manifest-folder target without the target itself
+  ansible.builtin.set_fact:
+    restore_manifest_folder_entries: >-
+      {{ restore_manifest_folder_find.files
+         | rejectattr('path', 'equalto',
+                      '/var/tmp/backup-test/restore/manifest-folder/target') | list }}
+
+- name: The restore ignores a folder manifest, restores top.txt 0640 and keeps the folder out of the target
+  ansible.builtin.assert:
+    that:
+      - restore_manifest_folder_run.rc == 0
+      - restore_manifest_folder_stats.results[0].stat.exists
+      - restore_manifest_folder_stats.results[0].stat.isreg
+      - restore_manifest_folder_stats.results[0].stat.uid == 3000
+      - restore_manifest_folder_stats.results[0].stat.gid == 3001
+      - restore_manifest_folder_stats.results[0].stat.mode == "0640"
+      - not restore_manifest_folder_stats.results[1].stat.exists
+      - restore_manifest_folder_entries | length == 1
+      - >-
+        restore_manifest_folder_entries | map(attribute='path')
+        | select('equalto', '/var/tmp/backup-test/restore/manifest-folder/target/top.txt')
+        | list | length == 1
+      - "'is not a regular file' in restore_manifest_folder_run.stderr"
+      - "'ignored' in restore_manifest_folder_run.stderr"
+    fail_msg: >-
+      the restore script must ignore a .home-server-executables folder in the source, log that the manifest is
+      not a regular file and ignored, still restore top.txt as a 0640 file owned by 3000:3001, and not copy the
+      folder or inner.txt into the target; rc={{ restore_manifest_folder_run.rc }}, stderr={{
+      restore_manifest_folder_run.stderr }}, top.txt stat={{
+      restore_manifest_folder_stats.results[0].stat | default({}) }}, target entries={{
+      restore_manifest_folder_entries | map(attribute='path') | list }}
+
+- name: The restore removes its manifest copy and leaves no new temp or run folder entry after the restore
+  ansible.builtin.assert:
+    that:
+      - restore_manifest_folder_leftover.stdout_lines | length == 0
+      - >-
+        (restore_manifest_folder_tmp_before.stdout_lines | sort)
+        == (restore_manifest_folder_tmp_after.stdout_lines | sort)
+    fail_msg: >-
+      the restore script must remove its temporary copy of .home-server-executables, including when the source
+      manifest is a folder, and leave no new entry in /tmp or /run; leftover manifest copies={{
+      restore_manifest_folder_leftover.stdout_lines }}, before={{
+      restore_manifest_folder_tmp_before.stdout_lines | sort }}, after={{
+      restore_manifest_folder_tmp_after.stdout_lines | sort }}

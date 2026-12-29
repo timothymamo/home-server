@@ -20,6 +20,8 @@
 # The destination check runs again right before the copy, after the wait for the pull lock. rsync then gets the
 # resolved "$dest/", never the variable as written, --no-devices --no-specials, and
 # --max-delete=BACKUP_MAX_DELETE, so a destination that passed the checks by mistake cannot be emptied.
+# After the copy it writes .home-server-executables at the destination's top, the source's executable files, which
+# the share's file_mode=0600 does not keep and home-server-restore makes executable again.
 #
 # The services of BACKUP_QUIESCE (<stack>:<service> pairs) are stopped with docker compose -p <stack> stop
 # <service> before the copy and restarted (docker compose -p <stack> restart <service>) after it on every way out
@@ -40,8 +42,10 @@ readonly pull_lock_wait_seconds=7200
 readonly config_keys=(
   BACKUP_SOURCE BACKUP_DESTINATION BACKUP_DESTINATION_MOUNT BACKUP_LOG_DIR BACKUP_LOG_RETENTION_DAYS
   BACKUP_MAX_DELETE BACKUP_RESTORE_MARKER BACKUP_QUIESCE BACKUP_RESTORE_TARGET BACKUP_RESTORE_OWNER
-  BACKUP_RESTORE_GROUP BACKUP_RESTORE_EXCEPTIONS_FILE
+  BACKUP_RESTORE_GROUP BACKUP_RESTORE_EXCEPTIONS_FILE BACKUP_RESTORE_EXECUTABLES_FILE
 )
+# The executables manifest at the destination's top, which home-server-restore reads (see the copy below).
+readonly executables_manifest=.home-server-executables
 
 log_file=""
 stopped=()
@@ -297,11 +301,13 @@ if [ "${dest}" != "${checked_dest}" ]; then
 fi
 
 # --no-devices --no-specials, as in the restore: a device node, socket or FIFO a container planted in its
-# appdata is never created on the share, where it could break the nightly copy.
-log "rsync --archive --delete --no-devices --no-specials --max-delete=${BACKUP_MAX_DELETE} ${src}/ ${dest}/"
+# appdata is never created on the share, where it could break the nightly copy. The exclude, anchored at the
+# top, keeps the executables manifest out of the copy and, rsync deleting no excluded file without
+# --delete-excluded, keeps the destination's own manifest from --delete until it is replaced below.
+log "rsync --archive --delete --no-devices --no-specials --max-delete=${BACKUP_MAX_DELETE} --exclude=/${executables_manifest} ${src}/ ${dest}/"
 set +e
 rsync --archive --delete --numeric-ids --no-devices --no-specials --max-delete="${BACKUP_MAX_DELETE}" \
-  -- "${src}/" "${dest}/" 2>&1 | log_stream
+  --exclude="/${executables_manifest}" -- "${src}/" "${dest}/" 2>&1 | log_stream
 rsync_status=${PIPESTATUS[0]}
 set -e
 if [ "${rsync_status}" -ne 0 ]; then
@@ -311,3 +317,27 @@ if [ "${rsync_status}" -ne 0 ]; then
   die "rsync failed with exit status ${rsync_status}"
 fi
 log "copy complete"
+
+# The executables manifest (issue #99): the share is mounted with file_mode=0600, so the copy keeps no execute
+# bit, and home-server-restore gives u+x,g+x back to each file listed here. One path per line, relative to the
+# source, of every regular file of the source with any execute bit, never following a symlink. A name holding a
+# line break cannot be written on one line: it is skipped with a warning (backup_restore_executables cannot
+# list it either; the maintainer sets its mode by hand after a restore). Written to a temporary file beside it,
+# then moved over the old one, so a run that stops leaves the last complete manifest (and a temporary file
+# the next run's --delete removes).
+manifest_tmp="$(mktemp -- "${dest}/${executables_manifest}.XXXXXX")"
+while IFS= read -r -d '' name; do
+  case "${name}" in
+    "${executables_manifest}") continue ;;
+    *$'\n'*)
+      log "warning: the executable $(printf '%q' "${name}") has a line break in its name: not in ${executables_manifest}"
+      continue
+      ;;
+  esac
+  printf '%s\n' "${name}" >>"${manifest_tmp}"
+done < <(find -P "${src}" -mindepth 1 -type f -perm /0111 -printf '%P\0')
+if ! wait "$!"; then
+  die "could not list the executables of ${src}: ${dest}/${executables_manifest} is left as it was"
+fi
+mv -f -- "${manifest_tmp}" "${dest}/${executables_manifest}"
+log "wrote ${dest}/${executables_manifest}"

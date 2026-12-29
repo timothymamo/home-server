@@ -1,0 +1,7 @@
+# Managed by the home-server backup role (roles/backup): edits here are put back by the next run.
+# The files the restore makes executable again (u+x,g+x; docs/design/ownership.md#restore), read by
+# /usr/local/sbin/home-server-restore beside the copy's own .home-server-executables: one path relative to the
+# restore target per line.
+{% for backup_executable in backup_restore_executables %}
+{{ backup_executable }}
+{% endfor %}

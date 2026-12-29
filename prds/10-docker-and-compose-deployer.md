@@ -57,6 +57,11 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
 - [x] Converged twice, the second run reports no change.
 - [x] Given a stack listed in neither `compose_stacks_enabled` nor `compose_stacks_absent`, then the role
   leaves it alone.
+- [x] Given an enabled stack whose `compose.yaml` reads a variable (`$NAME`, `${NAME}` or `${NAME:?message}`)
+  that is neither a key of its `compose_stacks_env` nor one the role writes itself (`PUID`, `PGID`, `APPDATA`,
+  `DOCKER_GID`), then the role fails before it changes anything, naming the stack and the key, never a value
+  (issue #99): Compose would read a missing key as empty, and `${NAME:?message}` stops it only after the
+  role has written the stack's files.
 - [ ] The maintainer's apply: after a reboot Docker starts only once `findmnt` shows the shares, and the test
   stack's container (if deployed on the host) runs.
 
@@ -128,6 +133,9 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
   the file, group or record separator (U+001C to U+001E), NEL (U+0085) or the Unicode line and paragraph
   separators (U+2028, U+2029), which a reader may take for the
   end of a line; a value that needs quoting may not hold a single quote or a backslash.
+- Every variable an enabled stack's `compose.yaml` reads is a key of its `compose_stacks_env` or one the role
+  writes into its `.env` itself (`PUID`, `PGID`, `APPDATA`, `DOCKER_GID`): the role refuses any other in its
+  variables' check, before anything changes, naming the stack and the key (issue #99).
 - A pinned subnet (`compose_stacks_media_net_subnet`, `compose_stacks_proxy_net_subnet`, a `subnet` of `compose_stacks_networks`) is a strict IPv4
   CIDR: octets 0 to 255, prefix 0 to 32, and its network's own address with no host bit set (`198.51.100.1/24`
   is refused for `198.51.100.0/24`); the message never shows the value. The check uses Jinja alone

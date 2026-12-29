@@ -13,6 +13,23 @@
       {{ (playbook_dir ~ '/../../stacks') if (compose_accept_case.src | default('scenario')) == 'repository'
          else (playbook_dir ~ '/stacks') }}
 
+# The test stack hello's Compose file reads several variables: an acceptance case supplies the ones it does not
+# vary, and its own env wins.
+- name: Set the acceptance case's stack variables
+  no_log: true
+  ansible.builtin.set_fact:
+    compose_accept_env: >-
+      {{ (compose_accept_env_default | combine(compose_accept_case.env | default({})))
+         if compose_accept_stack == 'hello'
+         else (compose_accept_case.env | default({})) }}
+  vars:
+    compose_accept_env_default:
+      GREETING: hello-example
+      DOMAIN: example.com
+      SECRET_TOKEN: changeme-secret-marker-11
+      QUOTED_VALUE: hello-example
+      PLEX_TRANSCODE_DIR: "{{ compose_accept_cache }}/transcode"
+
 - name: Check the compose_stacks role accepts the case
   block:
     - name: Apply the compose_stacks role for the acceptance case
@@ -42,7 +59,7 @@
         compose_stacks_proxy_net_ip_range: >-
           {{ compose_accept_case.proxy_net_ip_range | default('198.18.0.0/25') }}
         compose_stacks_env: >-
-          {{ {compose_accept_stack: (compose_accept_case.env | default({}))} }}
+          {{ {compose_accept_stack: compose_accept_env} }}
         compose_stacks_secret_files: "{{ compose_accept_case.secret_files | default({}) }}"
         compose_stacks_secret_file_groups: >-
           {{ compose_accept_case.secret_file_groups | default({}) }}

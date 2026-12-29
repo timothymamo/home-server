@@ -1,0 +1,143 @@
+---
+# Case 18c: a non-empty target before the restore holds stale/, a folder with a file that is absent from the
+# source and owned by 2000:2001: the restore exits 0 and leaves no stale entry behind nor with its old owner or
+# loose modes, so stale/ is 3000:3001 2750 and stale/old.txt is 3000:3001 0640, like every other restored entry.
+- name: Reset the restore stale-target workspace
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/restore/stale-target
+    state: absent
+  changed_when: false
+
+- name: Create the restore stale-target source, target, stale folder and log folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /var/tmp/backup-test/restore/stale-target/source, owner: 2000, group: 2001,
+        mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/stale-target/target, owner: 0, group: 0, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/stale-target/target/stale, owner: 2000, group: 2001,
+        mode: "0777" }
+    - { path: /var/tmp/backup-test/restore/stale-target/logs, owner: 0, group: 0, mode: "0755" }
+  changed_when: false
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Create the restore stale-target fresh file, stale file, marker and lists
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/restore/stale-target/source/fresh.txt
+      content: "fresh file\n"
+      owner: 2000
+      group: 2001
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/stale-target/target/stale/old.txt
+      content: "stale file\n"
+      owner: 2000
+      group: 2001
+      mode: "0666"
+    - dest: /var/tmp/backup-test/restore/stale-target/restore-pending
+      content: "changeme\n"
+      owner: 0
+      group: 0
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/stale-target/exceptions
+      content: "# none\n"
+      owner: 0
+      group: 0
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/stale-target/executables
+      content: "# none\n"
+      owner: 0
+      group: 0
+      mode: "0644"
+  changed_when: false
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Run the restore script over the target that already holds stale entries
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - /var/tmp/backup-test/restore/stale-target/source
+  environment:
+    BACKUP_RESTORE_TARGET: /var/tmp/backup-test/restore/stale-target/target
+    BACKUP_RESTORE_OWNER: "3000"
+    BACKUP_RESTORE_GROUP: "3001"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/restore/stale-target/restore-pending
+    BACKUP_RESTORE_EXCEPTIONS_FILE: /var/tmp/backup-test/restore/stale-target/exceptions
+    BACKUP_RESTORE_EXECUTABLES_FILE: /var/tmp/backup-test/restore/stale-target/executables
+    BACKUP_LOG_DIR: /var/tmp/backup-test/restore/stale-target/logs
+  register: restore_stale_target_run
+  changed_when: false
+  failed_when: false
+
+- name: Stat the restored stale-target entries
+  ansible.builtin.stat:
+    path: "{{ item.path }}"
+  loop:
+    - { path: /var/tmp/backup-test/restore/stale-target/target, kind: dir, uid: 0, gid: 3001,
+        mode: "0750" }
+    - { path: /var/tmp/backup-test/restore/stale-target/target/fresh.txt, kind: reg, uid: 3000,
+        gid: 3001, mode: "0640" }
+    - { path: /var/tmp/backup-test/restore/stale-target/target/stale, kind: dir, uid: 3000,
+        gid: 3001, mode: "2750" }
+    - { path: /var/tmp/backup-test/restore/stale-target/target/stale/old.txt, kind: reg, uid: 3000,
+        gid: 3001, mode: "0640" }
+  register: restore_stale_target_stats
+  changed_when: false
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: List every entry below the stale-target restore target
+  ansible.builtin.find:
+    paths: /var/tmp/backup-test/restore/stale-target/target
+    recurse: true
+    file_type: any
+    hidden: true
+  register: restore_stale_target_find
+  changed_when: false
+
+- name: Collect the entries below the stale target without the target itself
+  ansible.builtin.set_fact:
+    restore_stale_target_entries: >-
+      {{ restore_stale_target_find.files
+         | rejectattr('path', 'equalto', '/var/tmp/backup-test/restore/stale-target/target') | list }}
+
+- name: The restore exits 0 and gives the stale entries and the fresh file the restore owners and modes
+  ansible.builtin.assert:
+    that:
+      - restore_stale_target_run.rc == 0
+      - item.stat.exists
+      - (item.stat.isreg if item.item.kind == 'reg' else item.stat.isdir)
+      - item.stat.uid == item.item.uid
+      - item.stat.gid == item.item.gid
+      - item.stat.mode == item.item.mode
+    fail_msg: >-
+      the restore script must give an entry already in the target and absent from the source the same owner,
+      group and mode as every other entry: stale/ 3000:3001 2750 and stale/old.txt 3000:3001 0640, fresh.txt
+      3000:3001 0640 and the target itself root:3001 0750; rc={{ restore_stale_target_run.rc }},
+      stderr={{ restore_stale_target_run.stderr }}, {{ item.item.path }} expected {{ item.item.kind }}
+      {{ item.item.uid }}:{{ item.item.gid }} {{ item.item.mode }}, found {{ item.stat | default({}) }}
+  loop: "{{ restore_stale_target_stats.results }}"
+  loop_control:
+    label: "{{ item.item.path }}"
+
+- name: No entry below the stale target keeps the source uid or gid
+  ansible.builtin.assert:
+    that:
+      - restore_stale_target_entries | selectattr('uid', 'equalto', 2000) | list | length == 0
+      - restore_stale_target_entries | selectattr('gid', 'equalto', 2001) | list | length == 0
+    fail_msg: >-
+      the restore script must give stale entries absent from the source the restore owner and group instead of
+      keeping their old 2000:2001 owner; entries={{ restore_stale_target_entries | map(attribute='path') | list }},
+      owners={{ restore_stale_target_entries | map(attribute='uid') | list }}:{{
+      restore_stale_target_entries | map(attribute='gid') | list }}

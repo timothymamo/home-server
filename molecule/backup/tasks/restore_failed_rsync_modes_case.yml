@@ -1,0 +1,178 @@
+---
+# Case 18b: a source holding a 4755 setuid file and a 2755 setgid file owned by 2000:2001, with an rsync stub
+# first on PATH that copies both files with the real rsync (passing the restore's own args, so its --chmod
+# applies), records both copied files' owner and mode, then fails: the restore exits non-zero, leaves no
+# root-owned regular file with setuid or setgid (no -perm /6000 regular file) in the target, and the stub's
+# record shows the copy itself left both files 0:0 640 (so the --chmod and not a later cleanup did it).
+- name: Reset the restore failed-rsync workspace
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/restore/failed-rsync
+    state: absent
+  changed_when: false
+
+- name: Create the restore failed-rsync source, target, stub bin and log folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /var/tmp/backup-test/restore/failed-rsync/source, owner: 2000, group: 2001,
+        mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/failed-rsync/target, owner: 0, group: 0, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/failed-rsync/bin, owner: 0, group: 0, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/failed-rsync/logs, owner: 0, group: 0, mode: "0755" }
+  changed_when: false
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Install the rsync stub that copies both entries and fails for the failed-rsync case
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/files/rsync-fail-mid-copy-stub.sh"
+    dest: /var/tmp/backup-test/restore/failed-rsync/bin/rsync
+    owner: root
+    group: root
+    mode: "0755"
+  changed_when: false
+
+- name: Create the restore failed-rsync source files, marker and lists
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/restore/failed-rsync/source/setuid-file
+      content: "setuid file\n"
+      owner: 2000
+      group: 2001
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/failed-rsync/source/setgid-file
+      content: "setgid file\n"
+      owner: 2000
+      group: 2001
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/failed-rsync/restore-pending
+      content: "changeme\n"
+      owner: 0
+      group: 0
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/failed-rsync/exceptions
+      content: "# none\n"
+      owner: 0
+      group: 0
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/failed-rsync/executables
+      content: "# none\n"
+      owner: 0
+      group: 0
+      mode: "0644"
+  changed_when: false
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Ensure the failed-rsync setuid and setgid source files keep their bits on the filesystem
+  ansible.builtin.file:
+    path: "/var/tmp/backup-test/restore/failed-rsync/source/{{ item.name }}"
+    owner: 2000
+    group: 2001
+    mode: "{{ item.mode }}"
+  loop:
+    - { name: setuid-file, mode: "4755" }
+    - { name: setgid-file, mode: "2755" }
+  changed_when: false
+
+- name: Stat the failed-rsync setuid and setgid source files
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /var/tmp/backup-test/restore/failed-rsync/source/setuid-file
+    - /var/tmp/backup-test/restore/failed-rsync/source/setgid-file
+  register: restore_failed_rsync_source_stats
+  changed_when: false
+
+- name: The failed-rsync source holds setuid and setgid regular files, so the assertions below are not vacuous
+  ansible.builtin.assert:
+    that:
+      - restore_failed_rsync_source_stats.results[0].stat.isreg
+      - restore_failed_rsync_source_stats.results[0].stat.isuid
+      - restore_failed_rsync_source_stats.results[1].stat.isreg
+      - restore_failed_rsync_source_stats.results[1].stat.isgid
+    fail_msg: >-
+      the failed-rsync source must hold a setuid regular file (setuid-file) and a setgid regular file
+      (setgid-file) so the stub's recorded copy modes are not vacuous; found
+      {{ restore_failed_rsync_source_stats.results | map(attribute='stat') | list }}
+
+- name: Run the restore script with the rsync stub that fails after a partial copy
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - /var/tmp/backup-test/restore/failed-rsync/source
+  environment:
+    PATH: "/var/tmp/backup-test/restore/failed-rsync/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_RESTORE_TARGET: /var/tmp/backup-test/restore/failed-rsync/target
+    BACKUP_RESTORE_OWNER: "3000"
+    BACKUP_RESTORE_GROUP: "3001"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/restore/failed-rsync/restore-pending
+    BACKUP_RESTORE_EXCEPTIONS_FILE: /var/tmp/backup-test/restore/failed-rsync/exceptions
+    BACKUP_RESTORE_EXECUTABLES_FILE: /var/tmp/backup-test/restore/failed-rsync/executables
+    BACKUP_LOG_DIR: /var/tmp/backup-test/restore/failed-rsync/logs
+    STUB_MODE_RECORD: /var/tmp/backup-test/restore/failed-rsync/mode-record
+  register: restore_failed_rsync_run
+  changed_when: false
+  failed_when: false
+
+- name: List every entry below the failed-rsync target
+  ansible.builtin.find:
+    paths: /var/tmp/backup-test/restore/failed-rsync/target
+    recurse: true
+    file_type: any
+    hidden: true
+  register: restore_failed_rsync_find
+  changed_when: false
+
+- name: Read the owner and mode record the rsync stub wrote before the failed copy was closed
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/restore/failed-rsync/mode-record
+  register: restore_failed_rsync_mode_record
+  changed_when: false
+
+- name: Collect the entries below the failed-rsync target and the stub's mode record lines
+  ansible.builtin.set_fact:
+    restore_failed_rsync_entries: >-
+      {{ restore_failed_rsync_find.files
+         | rejectattr('path', 'equalto', '/var/tmp/backup-test/restore/failed-rsync/target') | list }}
+    restore_failed_rsync_mode_lines: >-
+      {{ (restore_failed_rsync_mode_record.content | b64decode).splitlines() }}
+
+- name: A restore whose rsync fails mid-copy copies with modes stripped and leaves no setuid or setgid file
+  ansible.builtin.assert:
+    that:
+      - restore_failed_rsync_run.rc != 0
+      - >-
+        'the restore stopped after the copy began: closing the modes'
+        in restore_failed_rsync_run.stderr
+      - "'setuid-file 0:0 640' in restore_failed_rsync_mode_lines"
+      - "'setgid-file 0:0 640' in restore_failed_rsync_mode_lines"
+      - restore_failed_rsync_mode_lines | length == 2
+      - >-
+        restore_failed_rsync_entries
+        | selectattr('path', 'equalto',
+                     '/var/tmp/backup-test/restore/failed-rsync/target/setuid-file')
+        | selectattr('isreg') | selectattr('uid', 'equalto', 0) | list | length == 1
+      - >-
+        restore_failed_rsync_entries | selectattr('isreg') | selectattr('uid', 'equalto', 0)
+        | selectattr('isuid') | list | length == 0
+      - >-
+        restore_failed_rsync_entries | selectattr('isreg') | selectattr('uid', 'equalto', 0)
+        | selectattr('isgid') | list | length == 0
+    fail_msg: >-
+      a restore whose rsync fails mid-copy must exit non-zero, say it is closing the modes below the target,
+      keep the partially copied root-owned setuid file in place, leave no root-owned regular file with setuid
+      or setgid (no -perm /6000 regular file), and strip the modes in the copy itself through --chmod so the
+      stub's recorded copy modes are setuid-file 0:0 640 and setgid-file 0:0 640; rc={{
+      restore_failed_rsync_run.rc }}, recorded={{ restore_failed_rsync_mode_lines }}, stderr={{
+      restore_failed_rsync_run.stderr }}, target entries={{
+      restore_failed_rsync_entries | map(attribute='path') | list }}

@@ -18,10 +18,12 @@
 #   BACKUP_SOURCE, BACKUP_DESTINATION, BACKUP_DESTINATION_MOUNT, BACKUP_LOG_DIR,
 #   BACKUP_LOG_RETENTION_DAYS, BACKUP_MAX_DELETE, BACKUP_RESTORE_MARKER,
 #   BACKUP_QUIESCE, BACKUP_RESTORE_TARGET, BACKUP_RESTORE_OWNER, BACKUP_RESTORE_GROUP,
-#   BACKUP_RESTORE_EXCEPTIONS_FILE
+#   BACKUP_RESTORE_EXCEPTIONS_FILE, BACKUP_RESTORE_EXECUTABLES_FILE
 # BACKUP_QUIESCE is a space-separated list of <stack>:<service> pairs (empty when none).
 # /etc/home-server/restore-exceptions (override with BACKUP_RESTORE_EXCEPTIONS_FILE) holds one exception per line:
 #   <path relative to the restore target> <owner> <group> <mode or "-">
+# /etc/home-server/restore-executables (override with BACKUP_RESTORE_EXECUTABLES_FILE) holds one path relative to
+# the restore target per line, blank lines and # comments ignored.
 # The backup script writes each run's log to $BACKUP_LOG_DIR/backup-YYYYMMDD-HHMMSS.log and prunes files there
 # older than BACKUP_LOG_RETENTION_DAYS. Both scripts find rsync and docker by name on PATH. The full contract
 # this scenario pins is in verify.yml's top comment.
@@ -67,6 +69,8 @@ provisioner:
             owner: 0
             group: 0
             mode: "u=rwX,go="
+        backup_restore_executables:
+          - from-list.sh
 
 verifier:
   name: ansible

@@ -53,6 +53,7 @@ own, through a PR you merge once its checks pass ([Add a secret](add-a-secret.md
 | `users_service_uid`, `users_service_gid` | `2000`, `2000` (A17) | `main.yml`, written out even though they equal the `users` role's defaults, so a later change of a default never moves the host's ids |
 | `users_appdata_gid` | `2001` (A17) | `main.yml`, as above |
 | `backup_restore_ownership_exceptions` | The [plan's list](../design/ownership.md#ownership-exceptions): `traefik` and `fail2ban-ui` (`0`, `0`, `u=rwX,go=`), `fail2ban-lsio` (`911`, `2001`, `u=rwX,g=rX,o=`), `homeassistant` and `esphome/config` (`0`, `2001`, `u=rwX,g=rX,o=`), `grafana` (`472`, `2001`, `u=rwX,g=rX,o=`); the shape is `inventories/example/`'s | `main.yml` (not real data) |
+| `backup_restore_executables` | The old host's executable files, which step 3 lists: each path relative to `/srv/appdata`, as step 10 maps it (the [restore](../design/ownership.md#restore) gives each `u+x,g+x`); the shape is `inventories/example/`'s | `main.yml` (not real data), merged before step 8 |
 | `HA_SERIAL_DEVICE` (`compose_stacks_env.home_automation`) | The Zigbee stick's `/dev/serial/by-id/` link (`ls -l /dev/serial/by-id/` on the old host) | Encrypted |
 | `MEDIA_ROOT` (`compose_stacks_env.media`) | The media folder inside the data share: `/mnt/nas/data/<folder>`, the folder the old host mounts as its `nas/data` | Encrypted |
 | `backup_destination` | A **new** folder for the new host inside `/mnt/nas/backup/<host folder>`, never the old backup folder, which keeps the [unmapped folders](../design/ownership.md#unmapped-folders) | Encrypted |
@@ -64,10 +65,10 @@ Check too, in your clone:
   off).
 - Every stack's values are in the encrypted file: compare your inventory's keys with `inventories/example/`'s,
   key by key, for each stack under `compose_stacks_env` and `compose_stacks_secret_files`. The `compose_stacks`
-  role renders the keys it is given and checks their values, but a key missing from the inventory is simply
-  absent from the stack's `.env`: Compose then reads it as empty. Only `TELEGRAF_UID`, `TELEGRAF_GID`,
-  `ESPHOME_USERNAME` and `TRANSMISSION_USERNAME` are in Compose's required `${NAME:?}` form, and even they fail
-  only the stack's deploy, after the role has written its files.
+  role refuses, before it writes anything, every variable an enabled stack's Compose file reads that neither
+  the stack's `compose_stacks_env` nor the role itself sets (`PUID`, `PGID`, `APPDATA`, `DOCKER_GID`), naming
+  the stack and the key, so a missing `compose_stacks_env` key stops the run instead of reaching Compose as
+  empty: compare all the same, so the run does not stop on a key at the cut-over.
 - The pinned subnets and fixed addresses lie where the `compose_stacks` role requires (it refuses anything
   else before it changes anything, naming the variable, never the value):
   - `compose_stacks_media_net_subnet`, `compose_stacks_proxy_net_subnet` and the proxy stack's
@@ -125,8 +126,14 @@ Also record, for later checks, what the old host's appdata holds where a check b
 
 ```
 ls -la ~/config/wireguard                       # wg-easy's database: step 12 compares
-find ~/config -type f -perm /111 | sort         # executable files: step 11 compares
+find ~/config -type f -perm /111 | sort         # executable files: backup_restore_executables, step 11 compares
 ```
+
+The old backup keeps no execute bit (the share's `file_mode`) and holds no `.home-server-executables`, the
+list the new backup writes for later restores, so the first restore takes its executables from
+`backup_restore_executables` alone: put every path the `find` printed in it (step 1's table), relative to
+`/srv/appdata` as step 10 maps it, in a commit merged before step 8, whose host play writes it to
+`/etc/home-server/restore-executables`.
 
 Rollback: nothing changed.
 
@@ -329,9 +336,27 @@ prints is a stop: fix the list or the source and restore again. The last command
 `homeassistant` and `esphome/config`, `472:2001 drwxr-s---` for `grafana`, and `2000:2001 drwxr-s---` for
 every other folder (`sonarr` here).
 
-The backup share shows every file with its mount's `file_mode`, so the restored files come back without an
-execute bit. Compare with the list of executable files step 3 recorded: a file a service has to run (a script
-in a service's config) gets it back with `sudo chmod u+x /srv/appdata/<path>`.
+The backup share shows every file with its mount's `file_mode` (`0600`), so the restore gives every file
+`0640` (the appdata group reads it) and `u+x,g+x` (`0750`) to each file of `backup_restore_executables`
+(step 3); its log names each entry it skipped (missing, a folder, a symlink). A restored file's execute bits
+come only from that list (and, on a later restore, the backup's `.home-server-executables`): the restore strips
+every execute bit a source file has, so a file neither lists ends `0640`, whatever the share showed. The exceptions then set their own
+modes over that: every exception of step 1's list sets one, so no file below an exception keeps an execute
+bit (the exception's mode is the whole mode), and below `traefik` and `fail2ban-ui` (`u=rwX,go=`) every file
+is `0600`, which the group does not read. Compare with the list of executable files step 3 recorded:
+
+```
+sudo find /srv/appdata -type f -perm /111 | sort      # step 3's list, as step 10 maps it, less the exceptions' paths
+sudo find /srv/appdata \( -path /srv/appdata/traefik -o -path /srv/appdata/fail2ban-ui \) -prune \
+  -o -type f ! -perm -g+r -print                      # prints nothing: the group reads every file but those
+```
+
+The second `find` leaves out the exceptions whose mode grants the group nothing (`go=`), whose files are
+`0600` by design; add any such path you put in step 1's list. Only as a fallback, for a file the list
+missed (the restore made it `0640`, as it does every file no list names), give it back by hand with
+`sudo chmod u+x,g+x /srv/appdata/<path>`, and add it to `backup_restore_executables`: without that, the next
+restore strips its execute bit again. A file below an exception stays without an execute bit
+after every restore; if its service needs one, chmod it by hand the same way, after each restore.
 
 **InfluxDB's configuration** (#12): copy step 4's folder into `influxdb2-config`, set its owner as the restore
 does (the service account, the appdata group, folders `2750`, files `u=rw,g=r,o=` (`0640`, the mode

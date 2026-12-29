@@ -1,0 +1,150 @@
+---
+# Case 19b: a target that already holds a character device node (dev0, mknod c 1 3) before the restore runs: the
+# restore must refuse with a message and leave the node's owner alone. Rootless nerdctl has no CAP_MKNOD, so the
+# node is created only where mknod succeeds; the run and assertions are skipped otherwise (docker in CI allows
+# mknod, as restore_specials_case.yml notes).
+- name: Reset the restore target-chardev workspace
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/restore/target-chardev
+    state: absent
+  changed_when: false
+
+- name: Create the restore target-chardev source, target and log folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/restore/target-chardev/source
+    - /var/tmp/backup-test/restore/target-chardev/target
+    - /var/tmp/backup-test/restore/target-chardev/logs
+  changed_when: false
+
+- name: Create the restore target-chardev fresh source file, marker and lists
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - dest: /var/tmp/backup-test/restore/target-chardev/source/fresh.txt
+      content: "fresh file\n"
+    - dest: /var/tmp/backup-test/restore/target-chardev/restore-pending
+      content: "changeme\n"
+    - dest: /var/tmp/backup-test/restore/target-chardev/exceptions
+      content: "# none\n"
+    - dest: /var/tmp/backup-test/restore/target-chardev/executables
+      content: "# none\n"
+  changed_when: false
+  loop_control:
+    label: "{{ item.dest }}"
+
+# Rootless nerdctl has no CAP_MKNOD and refuses mknod with EPERM (docker in CI allows it), so this task must
+# not fail the case; the refusal assertion below runs only when the node was actually created.
+- name: Create a character device node in the restore target when the container allows mknod
+  ansible.builtin.command:
+    argv:
+      - mknod
+      - /var/tmp/backup-test/restore/target-chardev/target/dev0
+      - c
+      - "1"
+      - "3"
+  register: restore_target_chardev_mknod
+  changed_when: false
+  failed_when: false
+
+- name: Stat the character device node already in the restore target when mknod succeeded
+  ansible.builtin.stat:
+    path: /var/tmp/backup-test/restore/target-chardev/target/dev0
+  register: restore_target_chardev_before
+  changed_when: false
+  when: restore_target_chardev_mknod.rc == 0
+
+- name: The target-chardev case starts with a root-owned character device node, so the assertion is not vacuous
+  ansible.builtin.assert:
+    that:
+      - restore_target_chardev_before.stat.exists
+      - restore_target_chardev_before.stat.ischr
+      - restore_target_chardev_before.stat.uid == 0
+      - restore_target_chardev_before.stat.gid == 0
+    fail_msg: >-
+      the target-chardev case must start with a root-owned character device node at target/dev0; found
+      {{ restore_target_chardev_before.stat | default({}) }}
+  when: restore_target_chardev_mknod.rc == 0
+
+- name: Run the restore script over the target that already holds a character device node
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - /var/tmp/backup-test/restore/target-chardev/source
+  environment:
+    BACKUP_RESTORE_TARGET: /var/tmp/backup-test/restore/target-chardev/target
+    BACKUP_RESTORE_OWNER: "3000"
+    BACKUP_RESTORE_GROUP: "3001"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/restore/target-chardev/restore-pending
+    BACKUP_RESTORE_EXCEPTIONS_FILE: /var/tmp/backup-test/restore/target-chardev/exceptions
+    BACKUP_RESTORE_EXECUTABLES_FILE: /var/tmp/backup-test/restore/target-chardev/executables
+    BACKUP_LOG_DIR: /var/tmp/backup-test/restore/target-chardev/logs
+  register: restore_target_chardev_run
+  changed_when: false
+  failed_when: false
+  when: restore_target_chardev_mknod.rc == 0
+
+- name: Stat the character device node already in the restore target after the run
+  ansible.builtin.stat:
+    path: /var/tmp/backup-test/restore/target-chardev/target/dev0
+  register: restore_target_chardev_after
+  changed_when: false
+  when: restore_target_chardev_mknod.rc == 0
+
+- name: Stat the fresh source file that must not be copied into the target-chardev target
+  ansible.builtin.stat:
+    path: /var/tmp/backup-test/restore/target-chardev/target/fresh.txt
+  register: restore_target_chardev_fresh_after
+  changed_when: false
+  when: restore_target_chardev_mknod.rc == 0
+
+- name: List every entry below the target-chardev restore target
+  ansible.builtin.find:
+    paths: /var/tmp/backup-test/restore/target-chardev/target
+    recurse: true
+    file_type: any
+    hidden: true
+  register: restore_target_chardev_find
+  changed_when: false
+  when: restore_target_chardev_mknod.rc == 0
+
+- name: The restore refuses a character device node already in the target and leaves the rest below it unchanged
+  ansible.builtin.assert:
+    that:
+      - restore_target_chardev_run.rc != 0
+      - >-
+        'dev0' in restore_target_chardev_run.stderr
+        or 'device' in (restore_target_chardev_run.stderr | lower)
+        or 'special' in (restore_target_chardev_run.stderr | lower)
+        or 'character' in (restore_target_chardev_run.stderr | lower)
+      - restore_target_chardev_after.stat.exists
+      - restore_target_chardev_after.stat.ischr
+      - restore_target_chardev_after.stat.uid == 0
+      - restore_target_chardev_after.stat.gid == 0
+      - not restore_target_chardev_fresh_after.stat.exists
+      - >-
+        restore_target_chardev_find.files | map(attribute='path') | list
+        == ['/var/tmp/backup-test/restore/target-chardev/target/dev0']
+    fail_msg: >-
+      the restore script must refuse a character device node already in the target before copying anything
+      (non-zero rc and a message naming dev0 or its special file kind), leave the node owned root:root, and
+      copy nothing into the target (no fresh.txt, only dev0 below it); rc={{
+      restore_target_chardev_run.rc }}, stderr={{ restore_target_chardev_run.stderr }}, node stat={{
+      restore_target_chardev_after.stat | default({}) }}, fresh.txt exists={{
+      restore_target_chardev_fresh_after.stat.exists }}, target entries={{
+      restore_target_chardev_find.files | map(attribute='path') | list }}
+  when: restore_target_chardev_mknod.rc == 0
+
+- name: Note that the target-chardev case is skipped because the container refuses mknod
+  ansible.builtin.debug:
+    msg: "mknod is not permitted in this container; skipping the target-chardev refusal assertions"
+  when: restore_target_chardev_mknod.rc != 0

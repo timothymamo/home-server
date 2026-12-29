@@ -30,6 +30,8 @@
   loop:
     - dest: "/var/tmp/backup-test/restore/modes/{{ restore_mode_case.name }}/source/traefik/acme.json"
       content: "acme\n"
+    - dest: "/var/tmp/backup-test/restore/modes/{{ restore_mode_case.name }}/source/.home-server-executables"
+      content: "traefik/acme.json\n"
     - dest: "/var/tmp/backup-test/restore/modes/{{ restore_mode_case.name }}/restore-pending"
       content: "changeme\n"
     - dest: "/var/tmp/backup-test/restore/modes/{{ restore_mode_case.name }}/exceptions"

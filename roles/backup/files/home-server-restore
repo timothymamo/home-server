@@ -11,25 +11,54 @@
 #   <path relative to the target> <owner> <group> <mode, or - for none>
 # Empty lines and # comments are skipped.
 #
+# The files to make executable again (the share is mounted with file_mode=0600, and the restore strips every
+# execute bit a source file has, so a restored file is executable only when listed) come from two lists, one path relative to the target per line: BACKUP_RESTORE_EXECUTABLES_FILE
+# (/etc/home-server/restore-executables, backup_restore_executables; empty lines and # comments skipped, an entry
+# without the shape below refused before anything is copied), and .home-server-executables at the source's top,
+# which home-server-backup writes (rsync --archive --no-recursive copies it into a root-only temporary folder under
+# /run, removed with whatever it holds, and that copy is read only when a regular file, so a symlink there is
+# never followed and a folder is ignored with a log line; an entry without the shape below skipped
+# with a log line that writes the name with %q). The shape: not absolute, no empty, . or .. component. Neither that
+# manifest nor a stale temporary file of it (.home-server-executables*) is copied into the target.
+#
 # The steps, in order:
 #   1. Refuse unless BACKUP_RESTORE_MARKER exists: no stack and no backup runs during a restore.
 #   Then, before anything is copied, check every exception: its path relative, without . or .. or an empty
 #   component; its owner and group a number or a name; its mode one or more comma-separated clauses, each
 #   matching ^[ugo]+=[rwX]*$, none whose who-part holds o granting w (so no octal, a, +, -, s or t).
-#   Refuse a source or target that is /, or either inside the other. Set the target itself to
-#   root:BACKUP_RESTORE_GROUP, 0750, then refuse an exception whose path in the source is, or passes through, a
-#   symlink, does not exist, or whose realpath is not below the source: all before anything is copied.
-#   2. rsync --archive --no-devices --no-specials from the source into the target (no device node, socket or
-#      FIFO is created), then reset the target itself to root:BACKUP_RESTORE_GROUP, 0750. The same exception
-#      check again, on the target, before any owner changes.
-#   From the copy on, a run that stops before the end (an error, a refusal, a signal) sets the target itself back
-#   to root:BACKUP_RESTORE_GROUP 0750, clears setuid and setgid on every regular file and group and other write
-#   on every file and folder; owners stay as copied, and folders may stay readable by others until a restore
+#   Refuse a source or target that is /, or either inside the other. Refuse a hard link (a non-folder whose
+#   inode has another name) or a device node, FIFO or socket already in the target, before anything is changed
+#   (again after each of step 2's stale-entry passes, which, like the cleanup below, never touch one). Set the
+#   target itself to root:BACKUP_RESTORE_GROUP, 0750, then refuse an exception whose path in the source is, or
+#   passes through, a symlink, does not exist, or whose realpath is not below the source: all before anything is
+#   copied.
+#   2. Make every entry the target already holds root:root and closed like a copied entry, a folder before what it
+#      holds, never descending into a folder whose chown fails (refused if one cannot be), so every folder is
+#      root:root and closed before the copy and nobody else can add or swap an entry while rsync runs. Then
+#      rsync --archive --chown=0:0 --chmod=Dgo-w,Do=,Fug-s,Fa-x,Fgo-w,Fo= --numeric-ids --no-devices
+#      --no-specials --exclude='/.home-server-executables*' from the source into the target: every entry it
+#      creates or updates root:root, no file with a setuid, setgid or execute bit, no group write or other access
+#      on anything, and no device node, socket or FIFO. Then reset the target itself to root:BACKUP_RESTORE_GROUP,
+#      0750, and run the stale-entry pass again over what the copy left (no --delete). The same exception check
+#      again, on the target, before any owner changes.
+#   From the first stale-entry pass on, a run that stops before the end (an error, a refusal, a signal) sets the
+#   target itself back to root:BACKUP_RESTORE_GROUP 0750, clears setuid and setgid on every regular file and
+#   group and other write on every file and folder, a folder closed before it is descended into, never descending
+#   into a folder not owned by root and never changing a hard link;
+#   owners stay as they were or as copied, and folders may stay readable by others until a restore
 #   completes. A second signal during that cleanup is ignored; a SIGKILL or a power loss is not caught.
-#   3. find -P <target> -mindepth 1 -exec chown -h OWNER:GROUP {} +: no symlink is followed.
-#   4. Every folder 2750, group and other write taken from every file.
+#   3. find -P <target> -mindepth 1 -exec chown -h OWNER:GROUP {} +: no symlink is followed. Step 4's file modes
+#      and executables pass run before it, while every entry is still root:root and no folder is writable by
+#      anyone but root (step 2), so no other user can swap a component for a symlink while they walk it; step 4's
+#      folder modes follow it.
+#   4. Every folder 2750; every file 0640 (u+rw,g+r, no execute bit, no group write, no other access). A restored
+#      file's execute bits come only from the two executables lists: u+x,g+x on each entry of them
+#      that is a regular file in the target reached through no symlink; any other entry (missing, a folder, a
+#      symlink or behind one) is skipped with a log line naming it with %q.
 #   5. The exceptions in their order: find -P <path> -exec chown -h, and their mode with find -P ... chmod on
-#      folders and files alike. Never chown -R or chmod -R, which follow a symlink given on the command line.
+#      folders and files alike, after stripping every execute bit from the files below the path, so an exception's
+#      mode is the whole mode (its X makes folders searchable, never a file executable). Never chown -R or
+#      chmod -R, which follow a symlink given on the command line.
 #   6. setuid and setgid cleared on every regular file; folders keep their setgid bit.
 # It never removes the marker and never starts a stack: the maintainer does both after the restore.
 set -euo pipefail
@@ -39,8 +68,10 @@ readonly config_file=/etc/home-server/backup.env
 readonly config_keys=(
   BACKUP_SOURCE BACKUP_DESTINATION BACKUP_DESTINATION_MOUNT BACKUP_LOG_DIR BACKUP_LOG_RETENTION_DAYS
   BACKUP_MAX_DELETE BACKUP_RESTORE_MARKER BACKUP_QUIESCE BACKUP_RESTORE_TARGET BACKUP_RESTORE_OWNER
-  BACKUP_RESTORE_GROUP BACKUP_RESTORE_EXCEPTIONS_FILE
+  BACKUP_RESTORE_GROUP BACKUP_RESTORE_EXCEPTIONS_FILE BACKUP_RESTORE_EXECUTABLES_FILE
 )
+# The executables manifest home-server-backup writes at the top of its copy.
+readonly executables_manifest=.home-server-executables
 readonly id_pattern='^([0-9]+|[a-z_][a-z0-9_-]*)$'
 readonly component_pattern='^[A-Za-z0-9_@+-][A-Za-z0-9._@+-]*$'
 readonly clause_pattern='^([ugo]+)=([rwX]*)$'
@@ -118,6 +149,19 @@ valid_path() {
   done
 }
 
+# An executables entry: any name on one line (read by read -r, so no line break), not absolute, without an
+# empty, . or .. component. Looser than valid_path: an executable's name may hold any other byte.
+valid_executable() {
+  local path=$1 component
+  local -a components
+  [ -n "${path}" ] || return 1
+  case "${path}" in /* | */ | *//*) return 1 ;; esac
+  IFS=/ read -r -a components <<<"${path}"
+  for component in "${components[@]}"; do
+    case "${component}" in '' | . | ..) return 1 ;; esac
+  done
+}
+
 if [ "$#" -ne 1 ]; then
   echo "usage: home-server-restore <source>" >&2
   exit 2
@@ -176,6 +220,25 @@ while IFS= read -r line || [ -n "${line}" ]; do
   exception_groups+=("${fields[2]}")
   exception_modes+=("${fields[3]}")
 done <"${BACKUP_RESTORE_EXCEPTIONS_FILE}"
+
+# The executables list the role renders, all checked before anything is copied. Unset (a backup.env from before
+# the list existed) means none; set, the file must exist.
+executables=()
+BACKUP_RESTORE_EXECUTABLES_FILE="${BACKUP_RESTORE_EXECUTABLES_FILE:-}"
+if [ -n "${BACKUP_RESTORE_EXECUTABLES_FILE}" ]; then
+  if [ ! -f "${BACKUP_RESTORE_EXECUTABLES_FILE}" ]; then
+    die "the executables file ${BACKUP_RESTORE_EXECUTABLES_FILE} does not exist"
+  fi
+  line_number=0
+  while IFS= read -r line || [ -n "${line}" ]; do
+    line_number=$((line_number + 1))
+    case "${line}" in '' | '#'*) continue ;; esac
+    if ! valid_executable "${line}"; then
+      die "${BACKUP_RESTORE_EXECUTABLES_FILE}:${line_number}: the path ${line} must be relative, without an empty, . or .. component"
+    fi
+    executables+=("${line}")
+  done <"${BACKUP_RESTORE_EXECUTABLES_FILE}"
+fi
 
 # The source and the target: folders, neither / and neither inside the other. The target is created when missing
 # (on a reinstall /srv/appdata does not exist yet), but never through a symlink, and only once these refusals
@@ -246,12 +309,13 @@ lock_target() {
   chmod -- 0750 "${target}" || return 1
 }
 
-# A restore that stops once the copy has started (an error, a failed check, a signal) leaves the target itself
-# root:GROUP 0750, no setuid or setgid on a regular file, and no group or other write on a file or folder.
-# Owners stay as copied, and folders may stay readable by others until a restore completes. A second HUP, INT
+# A restore that stops once it has begun changing entries below the target (the stale-entry pass before the
+# copy, the copy, or any step after it; an error, a failed check, a signal) leaves the target itself root:GROUP
+# 0750, no setuid or setgid on a regular file, and no group or other write on a file or folder. Owners stay as
+# they were or as copied, and folders may stay readable by others until a restore completes. A second HUP, INT
 # or TERM during this cleanup is ignored; a SIGKILL or a power loss cuts it short, and the restore must then be
 # run again before the marker is removed.
-copy_started=""
+changes_started=""
 on_exit() {
   # A second signal that lands before the next line still runs its own trap (exit 129, 130 or 143) and may cut
   # this cleanup short, as a SIGKILL would: the window is a few instructions wide and is not tested (issue #58,
@@ -259,38 +323,172 @@ on_exit() {
   trap '' HUP INT TERM
   trap - EXIT
   local status=$1
-  if [ "${status}" -ne 0 ] && [ -n "${copy_started}" ]; then
+  if [ "${status}" -ne 0 ] && [ -n "${changes_started}" ]; then
+    # "The copy" is all of step 2, the stale-entry pass before rsync included: the wording is the one the log has
+    # always had.
     log "the restore stopped after the copy began: closing the modes below ${target}"
     lock_target || status=1
-    find -P "${target}" -mindepth 1 -type f -perm /6000 -exec chmod -- ug-s {} + || status=1
-    find -P "${target}" -mindepth 1 \( -type d -o -type f \) -perm /0022 -exec chmod -- go-w {} + || status=1
+    # One find, a folder before what it holds (-exec ... \; finishes before find reads the folder). A folder not
+    # owned by root (its stale-entry chown failed, or step 3 has run) is pruned: its owner could swap what it
+    # holds for a symlink that chmod would follow. A root-owned folder that group or others can write is closed
+    # first (go-w) and only then descended into, so by the time an entry in it is changed nobody but root can
+    # swap it; one whose chmod fails is pruned. A file with another name (a hard link) is left alone: its inode
+    # may sit outside the target.
+    find -P "${target}" -mindepth 1 \( -type d ! -user 0 -prune \) -o \
+      \( -type d -perm /0022 \( -exec chmod -- go-w {} \; -o -prune \) \) -o \
+      \( -type f -links 1 -perm /6022 -exec chmod -- ug-s,go-w {} + \) || status=1
   fi
   exit "${status}"
 }
 
+# A hard link (a non-folder whose inode has another name, which may be outside the target) or a device node, FIFO
+# or socket already in the target refuses the restore: rsync would update a hard link's attributes in place, on
+# the shared inode, and every later chown or chmod would too, and the copy never makes a special file (it skips
+# them), so one there is not the source's. It runs before anything is changed (the target itself, the stale-entry
+# pass, the copy, on_exit and every chown or chmod below the target), and again after each stale-entry pass, when
+# every entry is root:root and nobody else can create one. The entry is named with %q, so a byte of its name
+# cannot forge a log line.
+refuse_links_and_specials() {
+  local entry
+  entry="$(find -P "${target}" -mindepth 1 ! -type d -links +1 -print -quit)"
+  if [ -n "${entry}" ]; then
+    die "$(printf '%q' "${entry}") is a hard link (its inode has another name, maybe outside ${target}): nothing below the target is changed for it; replace it with a copy or remove it, then restore again"
+  fi
+  entry="$(find -P "${target}" -mindepth 1 \( -type b -o -type c -o -type p -o -type s \) -print -quit)"
+  if [ -n "${entry}" ]; then
+    die "$(printf '%q' "${entry}") is a device node, FIFO or socket (a special file), which a restore never makes: remove it, then restore again"
+  fi
+}
+
+refuse_links_and_specials
 lock_target
 check_exception_paths "${src}"
 
-# 2. The copy, then the target itself.
+# The source's executables manifest, read before the copy. It is data from the share, not the role: an entry
+# without the shape of valid_executable is skipped, never fatal, and a manifest that is not a regular file is
+# ignored. It is never opened by its path in the source, which could be swapped for a symlink between a check
+# and the open: rsync --archive --no-recursive (which copies a symlink as a symlink, never what it points to, and
+# a folder as nothing) copies it into a root-only temporary folder under /run, and only that copy is read, and
+# only when it is a regular file. The temporary folder is removed with whatever it holds.
+manifest_copy_dir=""
+remove_manifest_copy() {
+  if [ -n "${manifest_copy_dir}" ]; then
+    # The name comes from mktemp, never from the source.
+    rm -rf -- "${manifest_copy_dir:?}"
+    manifest_copy_dir=""
+  fi
+}
+if [ -e "${src}/${executables_manifest}" ] || [ -L "${src}/${executables_manifest}" ]; then
+  trap 'remove_manifest_copy' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  manifest_copy_dir="$(mktemp -d -p /run)"
+  if ! rsync --archive --no-recursive --no-devices --no-specials -- "${src}/${executables_manifest}" \
+    "${manifest_copy_dir}/"; then
+    log "warning: ${src}/${executables_manifest} could not be copied: ignored"
+  elif [ -L "${manifest_copy_dir}/${executables_manifest}" ] || [ ! -f "${manifest_copy_dir}/${executables_manifest}" ]; then
+    log "warning: ${src}/${executables_manifest} is not a regular file (a symlink, a folder or another kind): ignored"
+  else
+    while IFS= read -r line || [ -n "${line}" ]; do
+      [ -n "${line}" ] || continue
+      if ! valid_executable "${line}"; then
+        log "warning: ${executables_manifest}: skipping $(printf '%q' "${line}"): not a relative path without an empty, . or .. component"
+        continue
+      fi
+      executables+=("${line}")
+    done <"${manifest_copy_dir}/${executables_manifest}"
+  fi
+  remove_manifest_copy
+fi
+
+# The entries the target already holds that are not root:root or not closed (on a restore run again over an
+# earlier one, an entry the source no longer holds, or one step 3 gave the service account): each made root:root
+# and closed like a copied entry, a folder before what it holds. find -P visits a folder before it reads what it
+# holds, and each -exec ... \; finishes before the next entry, so by the time an entry is changed every folder
+# above it is root-owned and nobody else can write in it: nobody else can swap the entry for a symlink between
+# find's check and chown -h or chmod (chmod runs only on a folder or a regular file, chown -h never follows a
+# symlink). A folder whose chown -h fails is pruned: find never descends into a folder another user still owns,
+# whose entries that user could swap. A hard link or a special file is never touched here (refuse_links_and_specials
+# then refuses it). A failed command leaves find's exit status 0, so the checks after it refuse the restore if any
+# entry is a hard link or a special file, or is still not root:root or still open.
+#
+# It runs before the copy, so that every folder of the target is root:root and closed while rsync runs: rsync then
+# updates no entry in a folder another user can write, and nobody else can add or swap an entry while it runs. It
+# runs again after the copy for the entries rsync leaves (the copy has no --delete); with the target closed before
+# the copy, that pass finds nothing in the usual run.
+stale_entry=(
+  \( ! -user 0 -o ! -group 0 -o \( -type d -perm /0027 \) -o \( -type f -perm /6137 \) \)
+)
+close_stale_entries() {
+  find -P "${target}" -mindepth 1 "${stale_entry[@]}" \( -type d -o -links 1 \) \
+    ! \( -type b -o -type c -o -type p -o -type s \) \
+    \( -exec chown -h -- 0:0 {} \; -o -prune -false \) \
+    \( -type d -exec chmod -- go-w,o= {} \; -o -type f -exec chmod -- ug-s,a-x,go-w,o= {} \; -o -true \)
+  refuse_links_and_specials
+  if [ -n "$(find -P "${target}" -mindepth 1 "${stale_entry[@]}" -print -quit)" ]; then
+    die "an entry already in ${target} could not be made root:root and closed"
+  fi
+}
+
+# 2. The entries already in the target, the copy, then the target itself. on_exit is armed before the first change
+# below the target (the stale-entry pass), once the manifest's temporary copy is gone.
 trap 'on_exit $?' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-copy_started=yes
+changes_started=yes
+close_stale_entries
 log "copying ${src}/ into ${target}/"
-rsync --archive --numeric-ids --no-devices --no-specials -- "${src}/" "${target}/"
+# The manifest and any stale temporary file of it (.home-server-executables.XXXXXX, which an interrupted backup
+# can leave) stay out of the target. Every entry the copy creates or updates is root:root (--chown=0:0), whoever
+# owns it in the source, and gets its modes stripped in the copy itself (--chmod): no setuid, setgid or execute
+# bit and no group write or other access on a file, no group write or other access on a folder. So no root-owned
+# setuid or setgid file and no folder others can write ever exists in the target, even if the copy stops half
+# way; the target itself gets the source top's mode stripped the same way, until lock_target closes it.
+# A restored file's execute bits come only from the two executables lists (step 4).
+rsync --archive --chown=0:0 --chmod=Dgo-w,Do=,Fug-s,Fa-x,Fgo-w,Fo= --numeric-ids --no-devices --no-specials \
+  --exclude="/${executables_manifest}*" -- "${src}/" "${target}/"
 lock_target
+close_stale_entries
 
 # The exceptions' paths again, as copied: the target may have held a symlink of its own.
 check_exception_paths "${target}"
 
-# 3. The owners, never following a symlink.
+# 4, before 3. The file modes and the executables, before any owner changes: every entry is root:root and no
+# folder is writable by anyone but root (the copy and the pass above), so no other user can swap a component for
+# a symlink between a check and its chmod. The appdata group reads every file (the share gives each 0600), nobody
+# else has access, and no file keeps an execute bit: those come only from the two lists below.
+find -P "${target}" -mindepth 1 -type f -exec chmod -- a-x,u+rw,g+r,g-w,o= {} +
+
+# The executables of both lists: a regular file reached through no symlink, or skipped with a log line. Each name
+# is logged with %q, so a byte of it cannot forge a log line.
+make_executable() {
+  local path=$1 walked="${target}" component shown
+  local -a components
+  shown="$(printf '%q' "${path}")"
+  IFS=/ read -r -a components <<<"${path}"
+  for component in "${components[@]}"; do
+    walked="${walked}/${component}"
+    if [ -L "${walked}" ]; then
+      log "executable ${shown}: skipped, it is or passes through a symlink"
+      return 0
+    fi
+  done
+  if [ ! -f "${walked}" ]; then
+    log "executable ${shown}: skipped, not a regular file in ${target}"
+    return 0
+  fi
+  chmod -- u+x,g+x "${walked}"
+}
+for path in "${executables[@]+"${executables[@]}"}"; do
+  make_executable "${path}"
+done
+
+# 3. The owners, never following a symlink; then the rest of 4, every folder 2750.
 log "setting the owner ${BACKUP_RESTORE_OWNER}:${BACKUP_RESTORE_GROUP} below ${target}"
 find -P "${target}" -mindepth 1 -exec chown -h -- "${BACKUP_RESTORE_OWNER}:${BACKUP_RESTORE_GROUP}" {} +
-
-# 4. The modes.
 find -P "${target}" -mindepth 1 -type d -exec chmod -- 2750 {} +
-find -P "${target}" -mindepth 1 -type f -exec chmod -- go-w {} +
 
 # 5. The exceptions, in their order.
 for i in "${!exception_paths[@]}"; do
@@ -298,6 +496,7 @@ for i in "${!exception_paths[@]}"; do
   log "exception ${path}: owner ${exception_owners[$i]}:${exception_groups[$i]}, mode ${exception_modes[$i]}"
   find -P "${target}/${path}" -exec chown -h -- "${exception_owners[$i]}:${exception_groups[$i]}" {} +
   if [ "${exception_modes[$i]}" != "-" ]; then
+    find -P "${target}/${path}" -type f -perm /0111 -exec chmod -- a-x {} +
     find -P "${target}/${path}" \( -type d -o -type f \) -exec chmod -- "${exception_modes[$i]}" {} +
   fi
 done

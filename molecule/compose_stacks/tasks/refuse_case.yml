@@ -13,6 +13,23 @@
       {{ (playbook_dir ~ '/../../stacks') if (compose_refusal_case.src | default('scenario')) == 'repository'
          else (playbook_dir ~ '/stacks') }}
 
+# The test stack hello's Compose file reads several variables: a case that tests another refusal supplies them
+# so a missing-key refusal does not hide the refusal under test. A case's own env wins.
+- name: Set the refusal case's stack variables
+  no_log: true
+  ansible.builtin.set_fact:
+    compose_refusal_env: >-
+      {{ (compose_refusal_env_default | combine(compose_refusal_case.env | default({})))
+         if compose_refusal_stack == 'hello'
+         else (compose_refusal_case.env | default({})) }}
+  vars:
+    compose_refusal_env_default:
+      GREETING: hello-example
+      DOMAIN: example.com
+      SECRET_TOKEN: changeme-secret-marker-11
+      QUOTED_VALUE: hello-example
+      PLEX_TRANSCODE_DIR: "{{ compose_refusal_cache }}/transcode"
+
 - name: Check the compose_stacks role refuses the case
   block:
     - name: Apply the compose_stacks role for the refusal case
@@ -38,7 +55,7 @@
         compose_stacks_proxy_net_ip_range: >-
           {{ compose_refusal_case.proxy_net_ip_range | default('198.18.0.0/25') }}
         compose_stacks_env: >-
-          {{ {compose_refusal_stack: (compose_refusal_case.env | default({}))} }}
+          {{ {compose_refusal_stack: compose_refusal_env} }}
         compose_stacks_secret_files: >-
           {{ compose_refusal_undefined_secret_files
              if (compose_refusal_case.secret_files_undefined | default(false))

@@ -136,7 +136,8 @@
     compose_accept_cases:
       - name: commented-telegraf-ids
         stack: with_commented_ids
-        env: {}
+        env:
+          GREETING: hello-example
       - name: escaped-braced-telegraf-ids
         stack: with_escaped_braced_ids
         env: {}
@@ -226,7 +227,8 @@
           - /var/run/not-docker.sock
       - name: source-holds-secrets-entry
         stack: with_secrets
-        env: {}
+        env:
+          GREETING: hello-example
         expect_patterns:
           - with_secrets
           - secrets
@@ -441,6 +443,36 @@
         expect_patterns:
           - with_modifier_fallback_labels
         expected_violation: variable modifier
+        forbidden_values: []
+      - name: missing-braced-key
+        stack: with_missing_braced_key
+        env: {}
+        deploy: true
+        media_net_subnet: "198.51.100.0/24"
+        expect_patterns:
+          - with_missing_braced_key
+          - MISSING_KEY
+        expected_failed_task: "Check each stack's variables and secret files"
+        forbidden_values: []
+      - name: missing-bare-key
+        stack: with_missing_bare_key
+        env: {}
+        deploy: true
+        media_net_subnet: "198.51.100.0/24"
+        expect_patterns:
+          - with_missing_bare_key
+          - MISSING_BARE
+        expected_failed_task: "Check each stack's variables and secret files"
+        forbidden_values: []
+      - name: missing-required-key
+        stack: with_missing_required_key
+        env: {}
+        deploy: true
+        media_net_subnet: "198.51.100.0/24"
+        expect_patterns:
+          - with_missing_required_key
+          - MISSING_REQUIRED
+        expected_failed_task: "Check each stack's variables and secret files"
         forbidden_values: []
       - name: triple-slash-uri-in-environment
         stack: with_uri_env

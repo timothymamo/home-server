@@ -1,7 +1,8 @@
 ---
 # The backup role (PRD #15): rsync, the backup and restore scripts (/usr/local/sbin/home-server-backup and
-# home-server-restore), their settings in /etc/home-server/backup.env and the restore's ownership exceptions in
-# /etc/home-server/restore-exceptions (both root's, 0600), and the backup service and its timer. The scripts are
+# home-server-restore), their settings in /etc/home-server/backup.env, the restore's ownership exceptions in
+# /etc/home-server/restore-exceptions and its list of executables in /etc/home-server/restore-executables (all
+# root's, 0600), and the backup service and its timer. The scripts are
 # plain files, not templates, so shellcheck checks them as git holds them (make lint-core); every value they use
 # is in backup.env.
 #
@@ -30,6 +31,8 @@
     backup_stack_pattern: '^[a-z0-9][a-z0-9_-]*\Z'
     backup_service_pattern: '^[A-Za-z0-9][A-Za-z0-9_.-]*\Z'
     backup_clause_pattern: '^([ugo]+)=([rwX]*)\Z'
+    # Found in an entry that holds a line break or a NUL: the rendered file holds one path per line.
+    backup_executable_line_pattern: '[\n\r\x00]'
     backup_invalid: >-
       {%- if backup_destination is not defined or backup_destination is not string -%}
       backup_destination is required (this host's folder on the backup share);{{ ' ' }}
@@ -107,6 +110,21 @@
       {%- endif -%}
       {%- endfor -%}
       {%- endif -%}
+      {%- if backup_restore_executables is string or backup_restore_executables is mapping
+            or backup_restore_executables is not sequence -%}
+      backup_restore_executables must be a list;{{ ' ' }}
+      {%- else -%}
+      {%- for backup_executable in backup_restore_executables
+            if backup_executable is not string
+            or backup_executable is search(backup_executable_line_pattern)
+            or backup_executable.startswith('/')
+            or backup_executable.startswith('#')
+            or backup_executable.split('/') | select('in', ['', '.', '..']) | list | length > 0 -%}
+      backup_restore_executables entry {{ backup_executable }} must be a path relative to the restore target on one
+      line, not starting with # (the restore reads such a line as a comment), without an empty, . or ..
+      component;{{ ' ' }}
+      {%- endfor -%}
+      {%- endif -%}
 
 - name: Install rsync
   ansible.builtin.apt:
@@ -136,7 +154,7 @@
     - home-server-restore
 
 # backup.env names this host's folder on the NAS (real data): root's alone.
-- name: Write the scripts' settings and the restore's ownership exceptions
+- name: Write the scripts' settings, the restore's ownership exceptions and its executables
   ansible.builtin.template:
     src: "{{ item }}.j2"
     dest: "/etc/home-server/{{ item }}"
@@ -146,6 +164,7 @@
   loop:
     - backup.env
     - restore-exceptions
+    - restore-executables
 
 - name: Install the backup service and timer
   ansible.builtin.template:

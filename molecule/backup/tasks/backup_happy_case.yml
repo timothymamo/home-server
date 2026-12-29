@@ -21,6 +21,7 @@
   loop:
     - "{{ backup_source }}"
     - "{{ backup_source }}/nested"
+    - "{{ backup_source }}/bin"
     - "{{ backup_destination }}"
     - "{{ backup_log_dir }}"
   changed_when: false
@@ -31,10 +32,20 @@
     dest: "{{ backup_source }}/{{ item.path }}"
     owner: root
     group: root
-    mode: "0644"
+    mode: "{{ item.mode }}"
   loop:
-    - { path: top.txt, content: "top-level file\n" }
-    - { path: nested/deep.txt, content: "nested file\n" }
+    - { path: top.txt, content: "top-level file\n", mode: "0644" }
+    - { path: nested/deep.txt, content: "nested file\n", mode: "0644" }
+    - { path: bin/tool.sh, content: "#!/bin/sh\n", mode: "0755" }
+  changed_when: false
+
+- name: Create a happy-path source executable whose name holds a line break
+  ansible.builtin.copy:
+    content: "#!/bin/sh\n"
+    dest: "{{ backup_source }}/part-one\npart-two.sh"
+    owner: root
+    group: root
+    mode: "0755"
   changed_when: false
 
 - name: Seed an old and a recent log file in the backup log directory
@@ -87,10 +98,46 @@
   ansible.builtin.include_tasks: tasks/tree_snapshot.yml
   vars:
     tree_snapshot_path: "{{ backup_destination }}"
+    tree_snapshot_ignore:
+      - "{{ backup_destination }}/.home-server-executables"
 
 - name: Record the happy-path destination manifest
   ansible.builtin.set_fact:
     backup_happy_destination_manifest: "{{ tree_snapshot_manifest }}"
+
+- name: Stat the executables manifest at the happy-path destination
+  ansible.builtin.stat:
+    path: "{{ backup_destination }}/.home-server-executables"
+  register: backup_happy_manifest_stat
+  changed_when: false
+
+- name: Read the executables manifest at the happy-path destination
+  ansible.builtin.slurp:
+    src: "{{ backup_destination }}/.home-server-executables"
+  register: backup_happy_manifest_slurp
+  changed_when: false
+  failed_when: false
+
+- name: The backup writes the executables manifest listing only the executable source file
+  ansible.builtin.assert:
+    that:
+      - backup_happy_manifest_stat.stat.exists
+      - backup_happy_manifest_stat.stat.isreg
+      - >-
+        ((backup_happy_manifest_slurp.content | default('')) | b64decode).splitlines()
+        | map('regex_replace', '^(\./)?', '') | map('string') | list == ['bin/tool.sh']
+      - >-
+        ((backup_happy_manifest_slurp.content | default('')) | b64decode)
+        is not search('part-one')
+      - >-
+        ((backup_happy_manifest_slurp.content | default('')) | b64decode)
+        is not search('part-two[.]sh')
+    fail_msg: >-
+      the backup script must write .home-server-executables at the top of backup_destination, listing the
+      relative path of every regular source file with any execute bit (bin/tool.sh), no non-executable file
+      and no executable whose name holds a line break (neither part-one nor part-two.sh); stat
+      {{ backup_happy_manifest_stat.stat | default({}) }}, content
+      {{ ((backup_happy_manifest_slurp.content | default('')) | b64decode) | default('') }}
 
 - name: The happy-path destination matches the source
   ansible.builtin.assert:
@@ -139,3 +186,60 @@
       the backup script must write a dated backup-YYYYMMDD-HHMMSS.log in backup_log_dir and delete log files
       older than backup_log_retention_days days (backup-old.log) while keeping recent ones
       (backup-recent.log); found {{ backup_happy_log_find.files | map(attribute='path') | list }}
+
+- name: The backup logs a warning for an executable whose name holds a line break
+  ansible.builtin.assert:
+    that:
+      - >-
+        backup_happy_run.stderr
+        | regex_findall('(?m)^.*warning.*part-one.*part-two[.]sh.*$') | length >= 1
+    fail_msg: >-
+      the backup script must log a warning for the source executable whose name holds a line break
+      (part-one<newline>part-two.sh) when it leaves the name out of .home-server-executables; stderr={{
+      backup_happy_run.stderr }}
+
+- name: Create a stale executables manifest temporary file at the happy-path destination
+  ansible.builtin.copy:
+    content: "stale manifest\n"
+    dest: "{{ backup_destination }}/.home-server-executables.stale1"
+    owner: root
+    group: root
+    mode: "0644"
+  changed_when: false
+
+- name: Run the backup script a second time
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  register: backup_happy_second_run
+  changed_when: false
+  failed_when: false
+
+- name: Read the executables manifest after the second backup run
+  ansible.builtin.slurp:
+    src: "{{ backup_destination }}/.home-server-executables"
+  register: backup_happy_manifest_second_slurp
+  changed_when: false
+  failed_when: false
+
+- name: Stat the stale executables manifest temporary file after the second backup run
+  ansible.builtin.stat:
+    path: "{{ backup_destination }}/.home-server-executables.stale1"
+  register: backup_happy_stale_stat
+  changed_when: false
+
+- name: A second backup run keeps the executables manifest and its contents and removes a stale temporary file
+  ansible.builtin.assert:
+    that:
+      - backup_happy_second_run.rc == 0
+      - >-
+        ((backup_happy_manifest_second_slurp.content | default('')) | b64decode).splitlines()
+        | map('regex_replace', '^(\./)?', '') | map('string') | list == ['bin/tool.sh']
+      - not backup_happy_stale_stat.stat.exists
+    fail_msg: >-
+      a second backup run must exit 0, keep .home-server-executables at the top of backup_destination with the
+      executable source file bin/tool.sh still listed (rsync --delete must not remove or overwrite the
+      manifest), and remove a stale .home-server-executables.stale1 temporary file from the destination;
+      rc={{ backup_happy_second_run.rc }}, content
+      {{ ((backup_happy_manifest_second_slurp.content | default('')) | b64decode) | default('') }}, stale stat
+      {{ backup_happy_stale_stat.stat | default({}) }}

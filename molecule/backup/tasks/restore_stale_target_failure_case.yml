@@ -1,0 +1,165 @@
+---
+# Case 18d: a target pre-populated with stale/ (2000:2001 0777) and stale/old.txt (2000:2001 4777), both absent
+# from the source, restored with BACKUP_RESTORE_OWNER=nosuchuser. The name passes the owner pattern and fails only
+# at step 3's chown, after the stale-entry pass and before the folder modes: the restore exits non-zero, and the
+# stale pass has already made stale/ root:root 0750 (no group or other write, no other access) and
+# stale/old.txt root:root 0640 (no setuid, setgid or execute bit, no group write, no other access).
+- name: Reset the restore stale-target-failure workspace
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/restore/stale-target-failure
+    state: absent
+  changed_when: false
+
+- name: Create the restore stale-target-failure source, target, stale folder and log folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /var/tmp/backup-test/restore/stale-target-failure/source, owner: 2000, group: 2001,
+        mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/stale-target-failure/target, owner: 0, group: 0,
+        mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/stale-target-failure/target/stale, owner: 2000,
+        group: 2001, mode: "0777" }
+    - { path: /var/tmp/backup-test/restore/stale-target-failure/logs, owner: 0, group: 0,
+        mode: "0755" }
+  changed_when: false
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Create the restore stale-target-failure fresh file, stale file, marker and lists
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/restore/stale-target-failure/source/fresh.txt
+      content: "fresh file\n"
+      owner: 2000
+      group: 2001
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/stale-target-failure/target/stale/old.txt
+      content: "stale file\n"
+      owner: 2000
+      group: 2001
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/stale-target-failure/restore-pending
+      content: "changeme\n"
+      owner: 0
+      group: 0
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/stale-target-failure/exceptions
+      content: "# none\n"
+      owner: 0
+      group: 0
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/stale-target-failure/executables
+      content: "# none\n"
+      owner: 0
+      group: 0
+      mode: "0644"
+  changed_when: false
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Ensure the stale-target-failure stale file keeps its setuid and world-writable mode
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/restore/stale-target-failure/target/stale/old.txt
+    owner: 2000
+    group: 2001
+    mode: "4777"
+  changed_when: false
+
+- name: Stat the stale-target-failure stale entries before the restore runs
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /var/tmp/backup-test/restore/stale-target-failure/target/stale
+    - /var/tmp/backup-test/restore/stale-target-failure/target/stale/old.txt
+  register: restore_stale_failure_before_stats
+  changed_when: false
+
+- name: The stale-target-failure target starts with a 2000:2001 0777 folder and a 4777 stale file
+  ansible.builtin.assert:
+    that:
+      - restore_stale_failure_before_stats.results[0].stat.isdir
+      - restore_stale_failure_before_stats.results[0].stat.uid == 2000
+      - restore_stale_failure_before_stats.results[0].stat.gid == 2001
+      - restore_stale_failure_before_stats.results[0].stat.mode == "0777"
+      - restore_stale_failure_before_stats.results[1].stat.isreg
+      - restore_stale_failure_before_stats.results[1].stat.uid == 2000
+      - restore_stale_failure_before_stats.results[1].stat.gid == 2001
+      - restore_stale_failure_before_stats.results[1].stat.mode == "4777"
+      - restore_stale_failure_before_stats.results[1].stat.isuid
+    fail_msg: >-
+      the stale-target-failure target must start with stale/ owned 2000:2001 mode 0777 and stale/old.txt owned
+      2000:2001 mode 4777, so the assertion below is not vacuous; found
+      {{ restore_stale_failure_before_stats.results | map(attribute='stat') | list }}
+
+- name: Run the restore script with an owner that does not exist after the stale-entry pass
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - /var/tmp/backup-test/restore/stale-target-failure/source
+  environment:
+    BACKUP_RESTORE_TARGET: /var/tmp/backup-test/restore/stale-target-failure/target
+    BACKUP_RESTORE_OWNER: nosuchuser
+    BACKUP_RESTORE_GROUP: "3001"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/restore/stale-target-failure/restore-pending
+    BACKUP_RESTORE_EXCEPTIONS_FILE: /var/tmp/backup-test/restore/stale-target-failure/exceptions
+    BACKUP_RESTORE_EXECUTABLES_FILE: /var/tmp/backup-test/restore/stale-target-failure/executables
+    BACKUP_LOG_DIR: /var/tmp/backup-test/restore/stale-target-failure/logs
+  register: restore_stale_failure_run
+  changed_when: false
+  failed_when: false
+
+- name: Stat the stale-target-failure stale entries after the failed restore
+  ansible.builtin.stat:
+    path: "{{ item.path }}"
+  loop:
+    - { path: /var/tmp/backup-test/restore/stale-target-failure/target/stale }
+    - { path: /var/tmp/backup-test/restore/stale-target-failure/target/stale/old.txt }
+  register: restore_stale_failure_after_stats
+  changed_when: false
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: A failed restore after the stale pass leaves the stale entries root:root and closed
+  ansible.builtin.assert:
+    that:
+      - restore_stale_failure_run.rc != 0
+      - >-
+        'the restore stopped after the copy began: closing the modes'
+        in restore_stale_failure_run.stderr
+      - restore_stale_failure_after_stats.results[0].stat.isdir
+      - restore_stale_failure_after_stats.results[0].stat.uid == 0
+      - restore_stale_failure_after_stats.results[0].stat.gid == 0
+      - restore_stale_failure_after_stats.results[0].stat.mode == "0750"
+      - not restore_stale_failure_after_stats.results[0].stat.wgrp
+      - not restore_stale_failure_after_stats.results[0].stat.woth
+      - not restore_stale_failure_after_stats.results[0].stat.roth
+      - not restore_stale_failure_after_stats.results[0].stat.xoth
+      - restore_stale_failure_after_stats.results[1].stat.isreg
+      - restore_stale_failure_after_stats.results[1].stat.uid == 0
+      - restore_stale_failure_after_stats.results[1].stat.gid == 0
+      - restore_stale_failure_after_stats.results[1].stat.mode == "0640"
+      - not restore_stale_failure_after_stats.results[1].stat.isuid
+      - not restore_stale_failure_after_stats.results[1].stat.isgid
+      - not restore_stale_failure_after_stats.results[1].stat.xusr
+      - not restore_stale_failure_after_stats.results[1].stat.xgrp
+      - not restore_stale_failure_after_stats.results[1].stat.xoth
+      - not restore_stale_failure_after_stats.results[1].stat.wgrp
+      - not restore_stale_failure_after_stats.results[1].stat.woth
+      - not restore_stale_failure_after_stats.results[1].stat.roth
+    fail_msg: >-
+      a restore that fails after the stale-entry pass (BACKUP_RESTORE_OWNER=nosuchuser fails at step 3's chown)
+      must already have made stale/ root:root with no group or other write and no other access (0750) and
+      stale/old.txt root:root with no setuid, setgid or execute bit, no group write and no other access (0640);
+      rc={{ restore_stale_failure_run.rc }}, stderr={{ restore_stale_failure_run.stderr }}, stale dir={{
+      restore_stale_failure_after_stats.results[0].stat | default({}) }}, stale file={{
+      restore_stale_failure_after_stats.results[1].stat | default({}) }}

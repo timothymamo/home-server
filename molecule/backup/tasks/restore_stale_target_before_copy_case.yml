@@ -1,0 +1,144 @@
+---
+# Case 18e: a target pre-populated with stale/ (2000:2001 0777) and stale/old.txt (2000:2001 0666), absent from
+# the source, with an rsync stub first on PATH that records both before the main copy: the restore exits 0 and the
+# stub's record shows the stale entries were made root-owned and closed before the main rsync, making stale/
+# root:root 0750 and stale/old.txt root:root 0640.
+- name: Reset the restore stale-target-before-copy workspace
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/restore/stale-before-copy
+    state: absent
+  changed_when: false
+
+- name: Create the restore stale-target-before-copy source, target, stale, stub bin and log folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /var/tmp/backup-test/restore/stale-before-copy/source, owner: 2000, group: 2001,
+        mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/stale-before-copy/target, owner: 0, group: 0, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/stale-before-copy/target/stale, owner: 2000, group: 2001,
+        mode: "0777" }
+    - { path: /var/tmp/backup-test/restore/stale-before-copy/bin, owner: 0, group: 0, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/stale-before-copy/logs, owner: 0, group: 0, mode: "0755" }
+  changed_when: false
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Install the rsync stub that records the stale entries before the main copy
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/files/rsync-stale-precheck-stub.sh"
+    dest: /var/tmp/backup-test/restore/stale-before-copy/bin/rsync
+    owner: root
+    group: root
+    mode: "0755"
+  changed_when: false
+
+- name: Create the restore stale-target-before-copy fresh file, stale file, marker and lists
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/restore/stale-before-copy/source/fresh.txt
+      content: "fresh file\n"
+      owner: 2000
+      group: 2001
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/stale-before-copy/target/stale/old.txt
+      content: "stale file\n"
+      owner: 2000
+      group: 2001
+      mode: "0666"
+    - dest: /var/tmp/backup-test/restore/stale-before-copy/restore-pending
+      content: "changeme\n"
+      owner: 0
+      group: 0
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/stale-before-copy/exceptions
+      content: "# none\n"
+      owner: 0
+      group: 0
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/stale-before-copy/executables
+      content: "# none\n"
+      owner: 0
+      group: 0
+      mode: "0644"
+  changed_when: false
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Stat the stale-target-before-copy stale entries before the restore runs
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /var/tmp/backup-test/restore/stale-before-copy/target/stale
+    - /var/tmp/backup-test/restore/stale-before-copy/target/stale/old.txt
+  register: restore_stale_before_copy_before_stats
+  changed_when: false
+
+- name: The stale-target-before-copy target starts with a 2000:2001 0777 folder and a 0666 stale file
+  ansible.builtin.assert:
+    that:
+      - restore_stale_before_copy_before_stats.results[0].stat.isdir
+      - restore_stale_before_copy_before_stats.results[0].stat.uid == 2000
+      - restore_stale_before_copy_before_stats.results[0].stat.gid == 2001
+      - restore_stale_before_copy_before_stats.results[0].stat.mode == "0777"
+      - restore_stale_before_copy_before_stats.results[1].stat.isreg
+      - restore_stale_before_copy_before_stats.results[1].stat.uid == 2000
+      - restore_stale_before_copy_before_stats.results[1].stat.gid == 2001
+      - restore_stale_before_copy_before_stats.results[1].stat.mode == "0666"
+    fail_msg: >-
+      the stale-target-before-copy target must start with stale/ owned 2000:2001 mode 0777 and stale/old.txt
+      owned 2000:2001 mode 0666, so the stub's record is not vacuous; found
+      {{ restore_stale_before_copy_before_stats.results | map(attribute='stat') | list }}
+
+- name: Run the restore script with the rsync stub that records the stale entries before the main copy
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - /var/tmp/backup-test/restore/stale-before-copy/source
+  environment:
+    PATH: "/var/tmp/backup-test/restore/stale-before-copy/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin"
+    BACKUP_RESTORE_TARGET: /var/tmp/backup-test/restore/stale-before-copy/target
+    BACKUP_RESTORE_OWNER: "3000"
+    BACKUP_RESTORE_GROUP: "3001"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/restore/stale-before-copy/restore-pending
+    BACKUP_RESTORE_EXCEPTIONS_FILE: /var/tmp/backup-test/restore/stale-before-copy/exceptions
+    BACKUP_RESTORE_EXECUTABLES_FILE: /var/tmp/backup-test/restore/stale-before-copy/executables
+    BACKUP_LOG_DIR: /var/tmp/backup-test/restore/stale-before-copy/logs
+    STUB_STALE_RECORD: /var/tmp/backup-test/restore/stale-before-copy/stale-record
+  register: restore_stale_before_copy_run
+  changed_when: false
+  failed_when: false
+
+- name: Read the owner and mode record the rsync stub wrote before the main copy
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/restore/stale-before-copy/stale-record
+  register: restore_stale_before_copy_record
+  changed_when: false
+
+- name: Collect the stub's stale-entry record lines
+  ansible.builtin.set_fact:
+    restore_stale_before_copy_lines: >-
+      {{ (restore_stale_before_copy_record.content | b64decode).splitlines() }}
+
+- name: The restore closes stale target entries before the copy starts
+  ansible.builtin.assert:
+    that:
+      - restore_stale_before_copy_run.rc == 0
+      - "'stale 0:0 750' in restore_stale_before_copy_lines"
+      - "'stale/old.txt 0:0 640' in restore_stale_before_copy_lines"
+      - restore_stale_before_copy_lines | length == 2
+    fail_msg: >-
+      the restore script must close the stale target entries (owner root, group root, no group or other write on
+      the folder, no setuid, setgid, execute, group write or other access on the file) before the copy starts, so
+      the rsync stub records stale 0:0 750 and stale/old.txt 0:0 640 before the main rsync runs; rc={{
+      restore_stale_before_copy_run.rc }}, recorded={{ restore_stale_before_copy_lines }}, stderr={{
+      restore_stale_before_copy_run.stderr }}

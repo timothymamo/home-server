@@ -12,12 +12,13 @@
 #   /etc/systemd/system/home-server-backup.timer        OnCalendar=<backup_schedule>
 #   /etc/home-server/backup.env                         root:root, 0600, shell KEY=value lines
 #   /etc/home-server/restore-exceptions                 root:root, 0600
+#   /etc/home-server/restore-executables                root:root, 0600
 #
 # /etc/home-server/backup.env keys:
 #   BACKUP_SOURCE, BACKUP_DESTINATION, BACKUP_DESTINATION_MOUNT, BACKUP_LOG_DIR,
 #   BACKUP_LOG_RETENTION_DAYS, BACKUP_MAX_DELETE, BACKUP_RESTORE_MARKER,
 #   BACKUP_QUIESCE, BACKUP_RESTORE_TARGET, BACKUP_RESTORE_OWNER, BACKUP_RESTORE_GROUP,
-#   BACKUP_RESTORE_EXCEPTIONS_FILE
+#   BACKUP_RESTORE_EXCEPTIONS_FILE, BACKUP_RESTORE_EXECUTABLES_FILE
 # Every key is overridable by a same-named environment variable of the script's call, and the environment wins
 # over backup.env. BACKUP_QUIESCE is a space-separated list of <stack>:<service> pairs (empty for none). Both
 # scripts look up rsync and docker by name on PATH, never by absolute path, so the quiesce cases can put stubs
@@ -33,6 +34,10 @@
 # validated against docs/design/ownership.md#restore step 5 (comma-separated clauses each matching
 # ^[ugo]+=[rwX]*$, none granting o write) before the restore copies anything.
 #
+# /etc/home-server/restore-executables format: one path relative to the restore target per line; blank lines and
+# # comments are ignored; the role refuses an entry that is absolute, starts with #, holds a line break or has an
+# empty, . or .. component.
+#
 # The scenario runs the scripts for real inside the container: every case file below sets up fresh scratch
 # folders, runs the script with environment overrides, and asserts on the observable result.
 - name: Verify
@@ -45,6 +50,7 @@
     verify_backup_timer: /etc/systemd/system/home-server-backup.timer
     verify_backup_env_file: /etc/home-server/backup.env
     verify_restore_exceptions_file: /etc/home-server/restore-exceptions
+    verify_restore_executables_file: /etc/home-server/restore-executables
     verify_test_mount: /mnt/testshare
     verify_nested_mount: /mnt/testshare/other
     verify_not_mounted: /mnt/notmounted
@@ -63,6 +69,13 @@
           /var/tmp/backup-test/restore/before-target/target-inside-source-missing-target/source/missing-target
         error_token: "is inside the source"
         create_source: true
+    verify_restore_hardlink_cases:
+      - name: absent-from-source
+        workspace: /var/tmp/backup-test/restore/hardlink-absent
+        source_has_link: false
+      - name: present-in-source
+        workspace: /var/tmp/backup-test/restore/hardlink-present
+        source_has_link: true
   tasks:
     # --- Sanity check of the container's mount setup: the driver added both tmpfs mounts, and the second is a
     # separate file system below the first. ---
@@ -210,15 +223,16 @@
           {{ verify_backup_timer }} must set OnCalendar={{ backup_schedule }}; found
           {{ verify_backup_timer_on_calendar }}
 
-    - name: Stat backup.env and the restore-exceptions file
+    - name: Stat backup.env, the restore-exceptions file and the restore-executables file
       ansible.builtin.stat:
         path: "{{ item }}"
       loop:
         - "{{ verify_backup_env_file }}"
         - "{{ verify_restore_exceptions_file }}"
+        - "{{ verify_restore_executables_file }}"
       register: verify_config_stats
 
-    - name: The backup.env and restore-exceptions files are root-owned regular files of mode 0600
+    - name: The backup.env, restore-exceptions and restore-executables files are root-owned 0600 regular files
       ansible.builtin.assert:
         that:
           - item.stat.exists
@@ -227,37 +241,43 @@
           - item.stat.gid == 0
           - item.stat.mode == "0600"
         fail_msg: >-
-          {{ item.item }} must exist as a regular file owned by root:root with mode 0600 (it names this host's
-          folder on the NAS); found {{ item.stat | default({}) }}
+          {{ item.item }} must exist as a regular file owned by root:root with mode 0600 (backup.env names this
+          host's folder on the NAS); found {{ item.stat | default({}) }}
       loop: "{{ verify_config_stats.results }}"
       loop_control:
         label: "{{ item.item }}"
 
     # Every restore case overrides these files' values in its environment, so the rendered contents are
     # asserted here, from the scenario's group_vars: every line but the comments, in order.
-    - name: Read backup.env and the restore-exceptions file
+    - name: Read backup.env, the restore-exceptions file and the restore-executables file
       ansible.builtin.slurp:
         src: "{{ item }}"
       loop:
         - "{{ verify_backup_env_file }}"
         - "{{ verify_restore_exceptions_file }}"
+        - "{{ verify_restore_executables_file }}"
       register: verify_config_contents
 
-    - name: The rendered backup.env and restore-exceptions hold the scenario's values
+    - name: The rendered backup.env, restore-exceptions and restore-executables hold the scenario's values
       ansible.builtin.assert:
         that:
           - verify_backup_env_lines == verify_backup_env_expected
           - verify_restore_exceptions_lines == verify_restore_exceptions_expected
+          - verify_restore_executables_lines == ['from-list.sh']
         fail_msg: >-
-          backup.env must hold {{ verify_backup_env_expected }} and restore-exceptions
-          {{ verify_restore_exceptions_expected }} (comments aside); found {{ verify_backup_env_lines }} and
-          {{ verify_restore_exceptions_lines }}
+          backup.env must hold exactly {{ verify_backup_env_expected }}, restore-exceptions
+          {{ verify_restore_exceptions_expected }} and restore-executables ['from-list.sh'] (comments aside);
+          found {{ verify_backup_env_lines }}, {{ verify_restore_exceptions_lines }} and
+          {{ verify_restore_executables_lines }}
       vars:
         verify_backup_env_lines: >-
           {{ (verify_config_contents.results[0].content | b64decode).splitlines()
              | reject('match', '^#') | reject('equalto', '') | list }}
         verify_restore_exceptions_lines: >-
           {{ (verify_config_contents.results[1].content | b64decode).splitlines()
+             | reject('match', '^#') | reject('equalto', '') | list }}
+        verify_restore_executables_lines: >-
+          {{ (verify_config_contents.results[2].content | b64decode).splitlines()
              | reject('match', '^#') | reject('equalto', '') | list }}
         verify_backup_env_expected:
           - BACKUP_SOURCE=/var/tmp/backup-test/backup-happy/source
@@ -272,6 +292,7 @@
           - BACKUP_RESTORE_OWNER=3000
           - BACKUP_RESTORE_GROUP=3001
           - BACKUP_RESTORE_EXCEPTIONS_FILE=/etc/home-server/restore-exceptions
+          - BACKUP_RESTORE_EXECUTABLES_FILE=/etc/home-server/restore-executables
         verify_restore_exceptions_expected:
           - traefik 0 0 u=rwX,go=
 
@@ -324,6 +345,43 @@
     # --- Restore script cases (PRD #15 acceptance criteria). ---
     - name: The restore script restores owners, setgid folders, dotfiles, symlinks and exceptions
       ansible.builtin.include_tasks: tasks/restore_happy_case.yml
+
+    - name: The restore script does not read an executables manifest that is a symlink
+      ansible.builtin.include_tasks: tasks/restore_manifest_symlink_case.yml
+
+    - name: The restore script ignores a folder manifest and leaves no temporary manifest copy
+      ansible.builtin.include_tasks: tasks/restore_manifest_folder_case.yml
+
+    - name: The restore script restores a source owned by another uid and gid as the restore owner
+      ansible.builtin.include_tasks: tasks/restore_source_owner_case.yml
+
+    - name: The restore script clears setuid and setgid, closes loose modes and keeps listed executables
+      ansible.builtin.include_tasks: tasks/restore_source_modes_case.yml
+
+    - name: A restore whose rsync fails mid-copy leaves no root-owned setuid or setgid regular file
+      ansible.builtin.include_tasks: tasks/restore_failed_rsync_modes_case.yml
+
+    - name: The restore script gives stale target entries the restore owners and modes
+      ansible.builtin.include_tasks: tasks/restore_stale_target_case.yml
+
+    - name: A restore that fails after the stale-entry pass has already closed the stale entries
+      ansible.builtin.include_tasks: tasks/restore_stale_target_failure_case.yml
+
+    - name: The restore script closes stale target entries before the copy starts
+      ansible.builtin.include_tasks: tasks/restore_stale_target_before_copy_case.yml
+
+    - name: The restore script refuses a hard link in the target to a file outside it
+      ansible.builtin.include_tasks: tasks/restore_hardlink_target_case.yml
+      loop: "{{ verify_restore_hardlink_cases }}"
+      loop_control:
+        loop_var: restore_hardlink_case
+        label: "{{ restore_hardlink_case.name }}"
+
+    - name: The restore script refuses a character device node already in the target
+      ansible.builtin.include_tasks: tasks/restore_target_chardev_case.yml
+
+    - name: The restore script refuses a FIFO already in the target
+      ansible.builtin.include_tasks: tasks/restore_target_fifo_case.yml
 
     - name: The restore script refuses an octal exception mode
       ansible.builtin.include_tasks: tasks/restore_octal_mode_case.yml

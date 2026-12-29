@@ -41,7 +41,7 @@
 #      on anything, and no device node, socket or FIFO. Then reset the target itself to root:BACKUP_RESTORE_GROUP,
 #      0750, and run the stale-entry pass again over what the copy left (no --delete). The same exception check
 #      again, on the target, before any owner changes. Then refuse an owner or group of step 3 (OWNER, GROUP and
-#      every exception's) that is neither a number nor a name getent knows, before any mode changes.
+#      every exception's) that is neither a number nor a name getent knows, before step 4 changes any mode.
 #   From the first stale-entry pass on, a run that stops before the end (an error, a refusal, a signal) sets the
 #   target itself back to root:BACKUP_RESTORE_GROUP 0750, clears setuid and setgid on every regular file and
 #   group and other write on every file and folder, a folder closed before it is descended into, never descending
@@ -461,8 +461,8 @@ close_stale_entries
 # The exceptions' paths again, as copied: the target may have held a symlink of its own.
 check_exception_paths "${target}"
 
-# Every owner and group step 3 will give (a number, or a name the system knows), checked before any mode changes:
-# step 3 runs last, so an owner that does not exist stops the restore while every entry is as step 2 left it.
+# Every owner and group step 3 will give (a number, or a name the system knows), checked before step 4 changes any
+# mode: step 3 runs last, so an owner that does not exist stops the restore before steps 4 to 6 change anything.
 check_id() {
   local database=$1 id=$2
   if [[ ! "${id}" =~ ^[0-9]+$ ]] && ! getent -- "${database}" "${id}" >/dev/null; then
@@ -531,7 +531,9 @@ find -P "${target}" -type f -perm /6000 -exec chmod -- ug-s {} +
 # account's when none does, as when the exceptions ran in their order after a hand-over of the whole tree: a region
 # leaves out the paths of the later exceptions below it, and an exception a later one covers whole is skipped.
 # find runs in the target (cd), so its -path patterns hold no byte of the target's name; an exception's path has
-# no glob character (valid_path).
+# no glob character (valid_path). Under -depth, ! -path does not prune: a pass still walks (and never changes) the
+# regions already handed over. That fails safe: a component swapped there makes find error, set -e stops the
+# restore and on_exit closes the tree; and no service runs during a restore to swap one.
 hand_over() {
   local start=$1 min_depth=$2 owner=$3 excluded
   shift 3

@@ -628,17 +628,22 @@ The host's `python3` (ansible-pull's) reads the JSON, since the packages role in
 Check before you rely on the block: if step 11 left `influxdb2-config` empty (step 4 recorded the volume as
 empty), there is no `influx-configs`, so the CLI has no saved connection and no token, and the block's first
 command fails. Then give the CLI a config first: if the old operator token is recorded elsewhere, create one as
-the service account with it, the same way the block passes a token (`<old operator token>` stands for a
-command that prints it, never the token itself on the command line):
+the service account with it, the same way the block passes a token. `read -rs` takes the token from the
+terminal without showing it and without putting it in the shell's history; `printf` is a builtin, so no
+process's command line holds it; `unset` clears it:
 
 ```
 sudo test -s /srv/appdata/influxdb2-config/influx-configs && echo present    # nothing printed: no config
-<old operator token> | sudo docker exec -i influxdb sh -c 'read -r t && influx config create --active --config-name default --host-url http://localhost:8086 --token "$t" > /dev/null' && echo created
+read -rs old    # paste the old operator token, then Enter; nothing is shown
+printf '%s\n' "$old" | sudo docker exec -i influxdb sh -c 'read -r t && influx config create --active --config-name default --host-url http://localhost:8086 --token "$t" > /dev/null' && echo created
+unset old
 ```
 
-and run the block with `default` as `<config name>`. If the old operator token is recorded nowhere, create the
-new operator token in InfluxDB's UI as its admin user, put it into a config the same way, and delete the old
-token there (or with the block's `auth list` and `auth delete`).
+If `sudo` asks for your password, it reads it from the terminal, not from the pipe; the `sudo test` just
+before has cached it. Then run the block with `default` as `<config name>`. If the old operator token is
+recorded nowhere, create the new operator token in InfluxDB's UI as its admin user, put it into a config with
+the same `read -rs`, `printf` and `unset` lines (paste the new token at `read -rs`), and delete the old token
+there (or with the block's `auth list` and `auth delete`).
 
 ```
 sudo grep '^\[' /srv/appdata/influxdb2-config/influx-configs    # the config names, [default] or another; no token

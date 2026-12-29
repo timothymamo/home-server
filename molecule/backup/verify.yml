@@ -377,6 +377,9 @@
     - name: The restore script refuses a character device node already in the target
       ansible.builtin.include_tasks: tasks/restore_target_chardev_case.yml
 
+    - name: The restore script refuses a FIFO already in the target
+      ansible.builtin.include_tasks: tasks/restore_target_fifo_case.yml
+
     - name: The restore script refuses an octal exception mode
       ansible.builtin.include_tasks: tasks/restore_octal_mode_case.yml
 

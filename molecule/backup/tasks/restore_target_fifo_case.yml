@@ -1,0 +1,106 @@
+---
+# Case 19c: a target that already holds a FIFO (fifo0, mkfifo) before the restore runs: the restore must refuse
+# with a message and leave the FIFO's kind and owner alone. Unlike mknod, mkfifo needs no CAP_MKNOD, so this
+# case runs in every container and proves the special-file refusal of the restore target locally.
+- name: Reset the restore target-fifo workspace
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/restore/target-fifo
+    state: absent
+  changed_when: false
+
+- name: Create the restore target-fifo source, target and log folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/restore/target-fifo/source
+    - /var/tmp/backup-test/restore/target-fifo/target
+    - /var/tmp/backup-test/restore/target-fifo/logs
+  changed_when: false
+
+- name: Create the restore target-fifo fresh source file, marker and lists
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - dest: /var/tmp/backup-test/restore/target-fifo/source/fresh.txt
+      content: "fresh file\n"
+    - dest: /var/tmp/backup-test/restore/target-fifo/restore-pending
+      content: "changeme\n"
+    - dest: /var/tmp/backup-test/restore/target-fifo/exceptions
+      content: "# none\n"
+    - dest: /var/tmp/backup-test/restore/target-fifo/executables
+      content: "# none\n"
+  changed_when: false
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Create a FIFO in the restore target
+  ansible.builtin.command:
+    argv:
+      - mkfifo
+      - /var/tmp/backup-test/restore/target-fifo/target/fifo0
+  changed_when: false
+
+- name: Stat the FIFO already in the restore target before the run
+  ansible.builtin.stat:
+    path: /var/tmp/backup-test/restore/target-fifo/target/fifo0
+  register: restore_target_fifo_before
+  changed_when: false
+
+- name: The target-fifo case starts with a root-owned FIFO at target/fifo0, so the assertion is not vacuous
+  ansible.builtin.assert:
+    that:
+      - restore_target_fifo_before.stat.exists
+      - restore_target_fifo_before.stat.isfifo
+      - restore_target_fifo_before.stat.uid == 0
+      - restore_target_fifo_before.stat.gid == 0
+    fail_msg: >-
+      the target-fifo case must start with a root-owned FIFO at target/fifo0; found
+      {{ restore_target_fifo_before.stat | default({}) }}
+
+- name: Run the restore script over the target that already holds a FIFO
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - /var/tmp/backup-test/restore/target-fifo/source
+  environment:
+    BACKUP_RESTORE_TARGET: /var/tmp/backup-test/restore/target-fifo/target
+    BACKUP_RESTORE_OWNER: "3000"
+    BACKUP_RESTORE_GROUP: "3001"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/restore/target-fifo/restore-pending
+    BACKUP_RESTORE_EXCEPTIONS_FILE: /var/tmp/backup-test/restore/target-fifo/exceptions
+    BACKUP_RESTORE_EXECUTABLES_FILE: /var/tmp/backup-test/restore/target-fifo/executables
+    BACKUP_LOG_DIR: /var/tmp/backup-test/restore/target-fifo/logs
+  register: restore_target_fifo_run
+  changed_when: false
+  failed_when: false
+
+- name: Stat the FIFO already in the restore target after the run
+  ansible.builtin.stat:
+    path: /var/tmp/backup-test/restore/target-fifo/target/fifo0
+  register: restore_target_fifo_after
+  changed_when: false
+
+- name: The restore refuses a FIFO already in the target and keeps its kind and owner
+  ansible.builtin.assert:
+    that:
+      - restore_target_fifo_run.rc != 0
+      - >-
+        'fifo0' in restore_target_fifo_run.stderr
+        or 'fifo' in (restore_target_fifo_run.stderr | lower)
+        or 'special' in (restore_target_fifo_run.stderr | lower)
+      - restore_target_fifo_after.stat.exists
+      - restore_target_fifo_after.stat.isfifo
+      - restore_target_fifo_after.stat.uid == 0
+      - restore_target_fifo_after.stat.gid == 0
+    fail_msg: >-
+      the restore script must refuse a FIFO already in the target (non-zero rc and a message naming fifo0 or its
+      special file kind) and leave the FIFO owned root:root; rc={{ restore_target_fifo_run.rc }}, stderr={{
+      restore_target_fifo_run.stderr }}, FIFO stat={{ restore_target_fifo_after.stat | default({}) }}

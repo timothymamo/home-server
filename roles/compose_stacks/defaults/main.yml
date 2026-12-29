@@ -33,7 +33,8 @@ compose_stacks_absent: []
 # subnet, its WG_ADDRESS_V4 inside it, and its TRAEFIK_PROXY_NET_ADDRESS inside proxy-net's subnet and outside
 # its ip_range; neither address is its subnet's network, first host (Docker's gateway) or broadcast address. An
 # enabled stack's compose.yaml reads variables as ${NAME} or ${NAME:?message} only (no default or other
-# modifier), holds no scheme:/// URI, and is the only Compose file of its folder (no compose.override.yaml).
+# modifier), holds no host-path URI (file:/..., file://host/..., unix:/..., scheme:///...), and is the only
+# Compose file of its folder (no compose.override.yaml).
 compose_stacks_env: {}
 
 # Secrets rendered as files in a stack's secrets/ folder, for a service that reads a secret from a file (Compose

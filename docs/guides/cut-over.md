@@ -334,9 +334,10 @@ execute bit. Compare with the list of executable files step 3 recorded: a file a
 in a service's config) gets it back with `sudo chmod u+x /srv/appdata/<path>`.
 
 **InfluxDB's configuration** (#12): copy step 4's folder into `influxdb2-config`, set its owner as the restore
-does (the service account, the appdata group, folders `2750`, files `u=rw,g=r,o=` as the
-[restore's exceptions](../design/ownership.md#restore) set them, so `0640`, with no execute, setuid or setgid
-bit), and check it is not empty:
+does (the service account, the appdata group, folders `2750`, files `u=rw,g=r,o=`, so `0640`
+with no execute, setuid or setgid bit: the same symbolic mode the
+[restore's exceptions](../design/ownership.md#restore) use for files, though `influxdb2-config` is not one of
+them), and check it is not empty:
 
 ```
 sudo ls -A /mnt/nas/backup/<host folder>/influxdb2-config-volume
@@ -522,10 +523,11 @@ address range of the home network:
 
 ```
 sudo cat /etc/docker/daemon.json
-sudo docker network ls -q | xargs sudo docker network inspect --format '{{.Name}} {{range .IPAM.Config}}{{.Subnet}} {{end}}'
+sudo docker network ls -q | xargs sudo docker network inspect --format '{{.Name}} {{range .IPAM.Config}}{{.Subnet}} {{.IPRange}} {{end}}'
 ```
 
-`media-net` and `proxy-net` show their pinned subnets, no two networks share or overlap a range, and none
+`media-net` and `proxy-net` show their pinned subnets, `proxy-net` also its range,
+`compose_stacks_proxy_net_ip_range` (#91), no two networks share or overlap a range, and none
 overlaps `HOME_SUBNETS` or the WireGuard subnet. The role refuses a pinned subnet inside `172.16.0.0/12`
 (step 1), so a clash here means a network the role did not create: find what created it.
 
@@ -571,8 +573,8 @@ at home and over the VPN only, on plain HTTP; run each check from both.
 
 **Every service writes to its appdata.** After a day, `sudo find /srv/appdata -mindepth 2 -type f -newer
 /root/cut-over-full-run | cut -d/ -f4 | sort -u` names each folder a service has written to since step 17
-(which touched that file); every row of the restore table is among them once its service has done some work,
-(`traefik-logs` through Traefik's `access.log`, even when the restore had no such folder), but for two that
+(which touched that file); every row of the restore table but `fail2ban-run` (not restored) is among them once
+its service has done some work (`traefik-logs` through Traefik's `access.log`, even when the restore had no such folder), but for two that
 may be missing on a healthy host: `influxdb2-config` (InfluxDB's configuration, which it reads) and `traefik`
 (Traefik writes `acme.json` only when it issues or renews a certificate). Any other missing row is a question to check (has its service done anything yet? its
 `docker logs`?), not by itself a fault.
@@ -607,8 +609,7 @@ each there:
 - InfluxDB's password and tokens (`INFLUXDB_USER_PASSWORD`, `TELEGRAF_INFLUXDB_TOKEN`, `HA_INFLUXDB_TOKEN`,
   Grafana's datasource token) and the unused `TELEGRAF_DB_PASSWORD`.
 - InfluxDB's operator (all-access) token, which `influx-configs` in `/srv/appdata/influxdb2-config` holds
-  (copied from the old volume in steps 4 and 11): create a new one with `influx auth create --operator`, delete
-  the old one (`influx auth delete --id <old token's id>`), and put the new one in `influx-configs`.
+  (copied from the old volume in steps 4 and 11): the sequence below the list.
 - Transmission's (`TRANSMISSION_PASSWORD`), speedtest-tracker's (`SPEEDTEST_MAIL_PASSWORD`,
   `SPEEDTEST_APP_KEY`), Notifiarr's API key and UI password.
 - The NAS account the old `.smbcredentials` held, and the SSH key the old backup used to reach the NAS.
@@ -616,6 +617,39 @@ each there:
 
 `PIHOLE_PASSWORD` in the old repository's history was a dummy value: it is not on the list. Each new value
 reaches the host as [Add a secret](add-a-secret.md) says.
+
+**InfluxDB's operator token.** The `influx` CLI in the `influxdb` container reads `influx-configs` (the image's
+`INFLUX_CONFIGS_PATH`, `/etc/influxdb2/influx-configs`) and runs as the service account (the service's
+`user:`), so it keeps the file's owner. No command below prints a token, and none puts one on a command line,
+where `sudo` would log it: the new token goes from `influx auth create` to `influx config set` through a shell
+variable and a pipe. The host's `python3` (ansible-pull's) reads the JSON, since the packages role installs no
+`jq`.
+
+```
+sudo grep '^\[' /srv/appdata/influxdb2-config/influx-configs    # the config names, [default] or another; no token
+new=$(sudo docker exec influxdb influx auth create --operator --description 'operator, rotated at the cut-over' --json)
+printf '%s' "$new" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])'    # the new token's id: note it
+printf '%s' "$new" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])' \
+  | sudo docker exec -i influxdb sh -c 'read -r t && influx config set --config-name <config name> --token "$t" > /dev/null' \
+  && echo set
+unset new
+sudo docker exec influxdb influx auth list --json | python3 -c 'import json,sys
+for a in json.load(sys.stdin):
+    print(a["id"], a.get("status"), a.get("description"),
+          "operator" if all(not p["resource"].get("orgID") for p in a.get("permissions", [])) else "")'
+sudo docker exec influxdb influx auth delete --id <old token id> > /dev/null && echo deleted
+sudo docker exec influxdb influx auth list --json | python3 -c 'import json,sys; print([a["id"] for a in json.load(sys.stdin)])'
+sudo find /srv/appdata/influxdb2-config -type f ! -perm 0640        # prints nothing
+```
+
+`<config name>` is the name the first command printed, without its brackets. If `influx auth create` asks for
+an organisation, add `--org home` (or the organisation the restored data holds). The `auth list` after
+`config set` already runs on the new token, so its answer shows the new token works; it marks each token
+`operator` whose permissions name no organisation. The old token is the other `operator` row, never the id you
+noted, and never Telegraf's, Home Assistant's or Grafana's (rotated on their own above). `auth delete` would
+print the deleted token, hence its `> /dev/null`. The last `auth list` must not show the old id. If the `find`
+prints `influx-configs` (the CLI rewrote it with a mode of its own), re-run step 11's `chown` and `chmod`
+`find`s, then this `find` again.
 
 **Step 4's InfluxDB copy.** `influxdb2-config-volume` on the backup share holds the old operator token in
 plain text. The [rollback after the wipe](#rollback-after-the-wipe) needs it, so keep it until you no longer

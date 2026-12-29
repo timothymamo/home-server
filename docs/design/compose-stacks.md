@@ -173,8 +173,8 @@ group of the host (read with `getent`); `DOCKER_SOCKET`, when set, exactly
 `/var/run/docker.sock`; no enabled stack's source folder holding a `secrets` entry or another Compose file
 than `compose.yaml` (`compose.override.yaml`, which Compose would merge by itself, `compose.<name>.yaml` or
 `docker-compose*.yaml`); no enabled stack's `compose.yaml` using a variable modifier (`${NAME:-default}`,
-`${NAME-default}`, `${NAME:+...}`: only `${NAME}` and `${NAME:?message}`) or holding a `scheme:///` URI
-(`file:///...`), anywhere in the document), that `PLEX_TRANSCODE_DIR`
+`${NAME-default}`, `${NAME:+...}`: only `${NAME}` and `${NAME:?message}`) or holding a host-path URI
+(`file:/...`, `file://host/...`, `unix:/...`, `scheme:///...`), anywhere in the document), that `PLEX_TRANSCODE_DIR`
 and its parent are no symlink, that `compose_stacks_cache_dir`, when it exists, is owned by root and not
 world-writable, and that neither `compose_stacks_dir` nor an enabled stack's folder in it is a symlink (each
 read with `stat`, `follow: false`), before it changes anything; so, with `compose_stacks_deploy` on, does the check that reads the shared networks from

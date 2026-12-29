@@ -136,7 +136,8 @@
     compose_accept_cases:
       - name: commented-telegraf-ids
         stack: with_commented_ids
-        env: {}
+        env:
+          GREETING: hello-example
       - name: escaped-braced-telegraf-ids
         stack: with_escaped_braced_ids
         env: {}
@@ -226,7 +227,8 @@
           - /var/run/not-docker.sock
       - name: source-holds-secrets-entry
         stack: with_secrets
-        env: {}
+        env:
+          GREETING: hello-example
         expect_patterns:
           - with_secrets
           - secrets

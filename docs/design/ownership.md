@@ -141,31 +141,48 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
    the script reads that copy, only when it is a regular file, so no symlink in the source is followed and the
    file read is the file checked; a manifest of any other kind is ignored with a log line. The temporary
    folder is removed with whatever it holds before the copy below.
-2. `rsync --archive --chown=0:0 --numeric-ids --no-devices --no-specials --exclude='/.home-server-executables*'`
-   from the source (a snapshot or copy of the backup share) into `/srv/appdata`: every entry is created
-   `root:root` whatever owns it in the source (`--chown=0:0`), no device node, socket or FIFO from the NAS copy
-   is created on the host, and neither the backup's executables manifest (step 4) nor a temporary file a
-   stopped backup left beside it (`.home-server-executables.<random>`) is copied. `--archive` also
-   gives `/srv/appdata` itself the mode of the source's top folder (and `root:root`), so the script then resets
-   it explicitly: `chown 0:<backup_restore_group> /srv/appdata && chmod 0750 /srv/appdata` (its
-   [appdata](#appdata) owner and mode). The steps below use `-mindepth 1` and never touch it again.
+2. `rsync --archive --chown=0:0 --chmod=Dgo-w,Do=,Fug-s,Fa-x,Fgo-w,Fo= --numeric-ids --no-devices
+   --no-specials --exclude='/.home-server-executables*'` from the source (a snapshot or copy of the backup
+   share) into `/srv/appdata`: every entry it creates or updates is `root:root` whatever owns it in the source
+   (`--chown=0:0`), and its mode is stripped in the copy itself (`--chmod`): a file loses setuid, setgid,
+   every execute bit, group write and all access for others, a folder group write and all access for others.
+   So no `root`-owned setuid or setgid file and no folder anyone but root can write ever exists in
+   `/srv/appdata`, even while rsync runs or after it fails half way. No device node, socket or FIFO from the
+   NAS copy is created on the host, and neither the backup's executables manifest (step 4) nor a temporary
+   file a stopped backup left beside it (`.home-server-executables.<random>`) is copied. `--archive` also
+   gives `/srv/appdata` itself the mode of the source's top folder (stripped the same way, and `root:root`), so
+   the script then resets it explicitly: `chown 0:<backup_restore_group> /srv/appdata && chmod 0750
+   /srv/appdata` (its [appdata](#appdata) owner and mode). The steps below use `-mindepth 1` and never touch it
+   again.
+
+   The copy has no `--delete`, so an entry `/srv/appdata` already held and the source does not keep (on a
+   restore run again over an earlier one) stays as it was: its owner (`backup_restore_owner`, say) and its
+   mode. Before anything else, every such entry (not `root:root`, or a folder with group write or any access
+   for others, or a file with setuid, setgid, an execute bit, group write or any access for others) is made
+   `root:root` with `chown -h` and then closed like a copied entry, a folder before what it holds:
+   `find -P` visits a folder before it reads what it holds and runs `-exec ... \;` one entry at a time, so
+   when an entry is changed every folder above it is already `root`-owned and closed, and nobody else can
+   swap the entry for a symlink between `find`'s check and the change (`chmod` runs only on a folder or a
+   regular file). A `find -P` after it refuses the restore if any such entry is left. From here on, every
+   entry below `/srv/appdata` is `root:root`, no folder is writable by anyone but root, and no file has a
+   setuid, setgid or execute bit.
 3. `find /srv/appdata -mindepth 1 -exec chown -h <backup_restore_owner>:<backup_restore_group> {} +`: `find`
    never follows a symlink (its default, `-P`) and `chown -h` changes a symlink itself, never its target, so a
    symlink in the NAS copy that points outside `/srv/appdata` (to `/etc`, say) changes nothing outside it.
    Unlike a glob (`/srv/appdata/*`), it also reaches top-level dotfiles and does not fail on an empty folder.
-   Step 4's file modes and its executables pass run **before** this chown, while nothing below
-   `/srv/appdata` has a non-root owner yet (step 2's `--chown=0:0` copies every entry as `root:root`, whoever
-   owns it in the source): no other owner can swap a path's component for a symlink while they walk and
-   change it. Step 4's folder modes follow
-   the chown.
-4. Set every folder to `2750`, and give every file owner read and write and group read, with no group write
-   and no access for others (`find /srv/appdata -mindepth 1 -type d -exec chmod 2750 {} +`,
-   `find /srv/appdata -mindepth 1 -type f -exec chmod u+rw,g+r,g-w,o= {} +`; `find` does not follow
+   Step 4's file modes and its executables pass run **before** this chown, while every entry below
+   `/srv/appdata` is still `root:root` and no folder is writable by anyone but root (step 2, for copied and
+   earlier entries alike): no other user can swap a path's component for a symlink while they walk and
+   change it. Step 4's folder modes follow the chown.
+4. Set every folder to `2750`, and every file to `0640`: owner read and write, group read, no execute bit, no
+   group write and no access for others (`find /srv/appdata -mindepth 1 -type d -exec chmod 2750 {} +`,
+   `find /srv/appdata -mindepth 1 -type f -exec chmod a-x,u+rw,g+r,g-w,o= {} +`; `find` does not follow
    symlinks). The file modes and the executables pass below run before step 3's chown, the folder modes after
-   it. The backup share is mounted with `file_mode=0600` ([NAS mounts](#nas-mounts)), so every file of
-   its copy comes back `0600`, and so ends `0640`; an execute bit a copy kept stays. Then give `u+x,g+x` back
-   to the files the services run (issue #99), listed in two places, one path relative to `/srv/appdata` per
-   line:
+   it. The backup share is mounted with `file_mode=0600` ([NAS mounts](#nas-mounts)), so every file of its
+   copy comes back `0600` and without an execute bit anyway. A restored file's execute bits come **only**
+   from the two lists below: a source file with an execute bit that neither lists ends `0640`. Then give
+   `u+x,g+x` back to the files the services run (issue #99), listed in two places, one path relative to
+   `/srv/appdata` per line:
    - `.home-server-executables` at the top of the source: `home-server-backup` writes it after each copy,
      every regular file of `/srv/appdata` with an execute bit (found with `find -P`, so never through a
      symlink), and keeps it from its own `rsync --delete` with the same exclude. A name holding a line break

@@ -170,7 +170,10 @@ set by an enabled stack whose Compose file reads them (`$NAME` or `${NAME...`, o
 an escaping `$$`), each a decimal number from 1 to 65533 (as is each `compose_stacks_secret_file_groups` gid), the uid not `PUID`
 and held by no account of the host, the gid not `PGID`, the appdata gid or the docker group's gid and held by no
 group of the host (read with `getent`); `DOCKER_SOCKET`, when set, exactly
-`/var/run/docker.sock`; no enabled stack's source folder holding a `secrets` entry or another Compose file
+`/var/run/docker.sock`; every other variable an enabled stack's `compose.yaml` reads (by the same scan: `$NAME`,
+`${NAME}` or `${NAME:?message}`) a key of that stack's `compose_stacks_env` or one the role writes into its `.env`
+itself (`PUID`, `PGID`, `APPDATA`, `DOCKER_GID`), the message naming the stack and the key: Compose would take a
+missing one for empty, and `${NAME:?message}` stops it only after the role has changed the host; no enabled stack's source folder holding a `secrets` entry or another Compose file
 than `compose.yaml` (`compose.override.yaml`, which Compose would merge by itself, `compose.<name>.yaml` or
 `docker-compose*.yaml`); no enabled stack's `compose.yaml` using a variable modifier (`${NAME:-default}`,
 `${NAME-default}`, `${NAME:+...}`: only `${NAME}` and `${NAME:?message}`) or holding a host-path URI

@@ -19,7 +19,9 @@
 # handles a value of compose_stacks_env or compose_stacks_secret_files sets no_log: true. The host's groups and
 # accounts are read (getent, nothing changes) before the variables' check, which refuses a dedicated service's id
 # (TELEGRAF_UID, TELEGRAF_GID) or a stack's extra secret-file group that one of them holds, a dedicated id above
-# 65533, and a stack that sets one of the pair without the other or whose compose.yaml reads one it does not set.
+# 65533, and a stack that sets one of the pair without the other or whose compose.yaml reads one it does not set;
+# it refuses as well an enabled stack whose compose.yaml reads any other variable that neither its
+# compose_stacks_env nor the role's own .env lines (PUID, PGID, APPDATA, DOCKER_GID) set.
 
 - name: Check the ids the role sets
   ansible.builtin.assert:

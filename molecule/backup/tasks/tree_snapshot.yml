@@ -33,5 +33,6 @@
   vars:
     tree_snapshot_entries: >-
       {{ tree_snapshot_find.files | rejectattr('path', 'equalto', tree_snapshot_path)
+         | rejectattr('path', 'in', tree_snapshot_ignore | default([]))
          | sort(attribute='path') }}
     tree_snapshot_prefix_pattern: '^{{ tree_snapshot_path | regex_escape }}/'

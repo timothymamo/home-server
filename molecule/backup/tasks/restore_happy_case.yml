@@ -20,6 +20,7 @@
   loop:
     - { path: /var/tmp/backup-test/restore-happy/source, owner: 3000, group: 3001, mode: "0775" }
     - { path: /var/tmp/backup-test/restore-happy/source/nested, owner: 3000, group: 3001, mode: "0777" }
+    - { path: /var/tmp/backup-test/restore-happy/source/bin, owner: 3000, group: 3001, mode: "0770" }
     - { path: /var/tmp/backup-test/restore-happy/source/traefik, owner: 0, group: 0, mode: "0700" }
     - { path: "{{ backup_restore_target }}", owner: 0, group: 0, mode: "0755" }
     - { path: /var/tmp/backup-test/restore-happy/outside, owner: 0, group: 0, mode: "0700" }
@@ -40,7 +41,12 @@
     - { path: nested/file.txt, content: "nested file\n", mode: "0666" }
     - { path: .dotfile, content: "dotfile\n", mode: "0600" }
     - { path: setuid-file, content: "setuid file\n", mode: "4755" }
+    - { path: bin/tool.sh, content: "#!/bin/sh\n", mode: "0600" }
+    - { path: from-list.sh, content: "#!/bin/sh\n", mode: "0600" }
     - { path: traefik/acme.json, content: "acme\n", mode: "0600" }
+    - path: .home-server-executables
+      content: "bin/tool.sh\nlink-out\nnested\nmissing-file.txt\n"
+      mode: "0644"
   changed_when: false
 
 - name: Ensure the 4755 source file keeps its setuid bit on the filesystem
@@ -104,6 +110,30 @@
     - "{{ backup_restore_target }}"
     - /var/tmp/backup-test/restore-happy/outside/secret.txt
   register: restore_happy_target_stats
+  changed_when: false
+
+- name: Stat the restored files and folders with pinned modes
+  ansible.builtin.stat:
+    path: "{{ item.path }}"
+  loop:
+    - { path: "{{ backup_restore_target }}/top.txt", kind: reg, mode: "0640" }
+    - { path: "{{ backup_restore_target }}/.dotfile", kind: reg, mode: "0640" }
+    - { path: "{{ backup_restore_target }}/nested/file.txt", kind: reg, mode: "0640" }
+    - { path: "{{ backup_restore_target }}/bin/tool.sh", kind: reg, mode: "0750" }
+    - { path: "{{ backup_restore_target }}/from-list.sh", kind: reg, mode: "0750" }
+    - { path: "{{ backup_restore_target }}/traefik/acme.json", kind: reg, mode: "0640" }
+    - { path: "{{ backup_restore_target }}/nested", kind: dir, mode: "2750" }
+    - { path: "{{ backup_restore_target }}/bin", kind: dir, mode: "2750" }
+    - { path: "{{ backup_restore_target }}/traefik", kind: dir, mode: "2750" }
+  register: restore_happy_mode_stats
+  changed_when: false
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Stat the source manifest name below the restore target
+  ansible.builtin.stat:
+    path: "{{ backup_restore_target }}/.home-server-executables"
+  register: restore_happy_target_manifest_stat
   changed_when: false
 
 - name: List every restored entry below the restore target
@@ -255,3 +285,32 @@
          | first).gid == 3001
     fail_msg: >-
       the restore script must change the symlink itself to owner 3000 and group 3001 without following it
+
+- name: The restored files get group read, no other access, and the manifest and list executables get execute bits
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists
+      - (item.stat.isreg if item.item.kind == 'reg' else item.stat.isdir)
+      - item.stat.mode == item.item.mode
+    fail_msg: >-
+      the restore script must give every restored regular file group read with no other access (0640 for a
+      non-executable file), keep every folder 2750, and give u+x,g+x to each executable listed in the source
+      manifest (.home-server-executables) or backup_restore_executables (0750 for a 0640 file); {{ item.item.path
+      }} must be {{ item.item.kind }} {{ item.item.mode }}, found {{ item.stat | default({}) }}
+  loop: "{{ restore_happy_mode_stats.results }}"
+  loop_control:
+    label: "{{ item.item.path }}"
+
+- name: The restore skips manifest entries that are a symlink, a folder or missing and never copies the manifest
+  ansible.builtin.assert:
+    that:
+      - restore_happy_run.rc == 0
+      - not restore_happy_target_manifest_stat.stat.exists
+      - restore_happy_target_stats.results[1].stat.mode == "0600"
+    fail_msg: >-
+      the restore script must read .home-server-executables from the source without fatal error when an entry
+      is a symlink (link-out), a folder (nested) or missing (missing-file.txt), must not copy the manifest into
+      the target, and must leave the symlink target outside the target unchanged (0600); rc={{
+      restore_happy_run.rc }}, stderr={{ restore_happy_run.stderr }}, target manifest stat={{
+      restore_happy_target_manifest_stat.stat | default({}) }}, outside mode={{
+      restore_happy_target_stats.results[1].stat.mode | default('<missing>') }}

@@ -48,3 +48,11 @@
           check, with its own message naming the exception and the refused mode, not fail with a template
           error; failed task: {{ backup_mode_refusal_task | default('') }}, error:
           {{ backup_mode_refusal_error | default('') }}
+
+    - name: Check the backup role refuses each unsafe backup_restore_executables entry
+      ansible.builtin.include_tasks: tasks/executable_entry_refusal_case.yml
+      loop:
+        - "../etc/passwd"
+        - "/etc/passwd"
+      loop_control:
+        loop_var: backup_executable_unsafe_entry

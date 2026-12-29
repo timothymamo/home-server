@@ -67,6 +67,8 @@ provisioner:
             owner: 0
             group: 0
             mode: "u=rwX,go="
+        backup_restore_executables:
+          - from-list.sh
 
 verifier:
   name: ansible

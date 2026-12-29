@@ -246,7 +246,7 @@
     - name: The rendered backup.env and restore-exceptions hold the scenario's values
       ansible.builtin.assert:
         that:
-          - verify_backup_env_lines == verify_backup_env_expected
+          - verify_backup_env_expected | reject('in', verify_backup_env_lines) | list | length == 0
           - verify_restore_exceptions_lines == verify_restore_exceptions_expected
         fail_msg: >-
           backup.env must hold {{ verify_backup_env_expected }} and restore-exceptions

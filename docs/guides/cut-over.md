@@ -334,10 +334,8 @@ execute bit. Compare with the list of executable files step 3 recorded: a file a
 in a service's config) gets it back with `sudo chmod u+x /srv/appdata/<path>`.
 
 **InfluxDB's configuration** (#12): copy step 4's folder into `influxdb2-config`, set its owner as the restore
-does (the service account, the appdata group, folders `2750`, files `u=rw,g=r,o=`, so `0640`
-with no execute, setuid or setgid bit: the same symbolic mode the
-[restore's exceptions](../design/ownership.md#restore) use for files, though `influxdb2-config` is not one of
-them), and check it is not empty:
+does (the service account, the appdata group, folders `2750`, files `u=rw,g=r,o=` (`0640`, the mode
+the [restore's exceptions](../design/ownership.md#restore) give a non-executable file)), and check it is not empty:
 
 ```
 sudo ls -A /mnt/nas/backup/<host folder>/influxdb2-config-volume
@@ -527,8 +525,9 @@ sudo docker network ls -q | xargs sudo docker network inspect --format '{{.Name}
 ```
 
 `media-net` and `proxy-net` show their pinned subnets, `proxy-net` also its range,
-`compose_stacks_proxy_net_ip_range` (#91), no two networks share or overlap a range, and none
-overlaps `HOME_SUBNETS` or the WireGuard subnet. The role refuses a pinned subnet inside `172.16.0.0/12`
+`compose_stacks_proxy_net_ip_range` (#91), no two networks share or overlap a range, and no network
+other than the proxy stack's `wg` network overlaps `HOME_SUBNETS` (whose entry the WireGuard subnet is) or the
+WireGuard subnet. The role refuses a pinned subnet inside `172.16.0.0/12`
 (step 1), so a clash here means a network the role did not create: find what created it.
 
 **The backup.** Start one by hand, and check it wrote into the new folder and deleted nothing outside it:
@@ -620,17 +619,33 @@ reaches the host as [Add a secret](add-a-secret.md) says.
 
 **InfluxDB's operator token.** The `influx` CLI in the `influxdb` container reads `influx-configs` (the image's
 `INFLUX_CONFIGS_PATH`, `/etc/influxdb2/influx-configs`) and runs as the service account (the service's
-`user:`), so it keeps the file's owner. No command below prints a token, and none puts one on a command line,
-where `sudo` would log it: the new token goes from `influx auth create` to `influx config set` through a shell
-variable and a pipe. The host's `python3` (ansible-pull's) reads the JSON, since the packages role installs no
+`user:`), so it keeps the file's owner. No command below prints a token or puts one on the host's command line,
+where `sudo` would log it; the CLI in the container takes the new token as a flag for the moment `config set`
+runs. The new token goes from `influx auth create` to `influx config set` through a shell variable and a pipe.
+The host's `python3` (ansible-pull's) reads the JSON, since the packages role installs no
 `jq`.
+
+Check before you rely on the block: if step 11 left `influxdb2-config` empty (step 4 recorded the volume as
+empty), there is no `influx-configs`, so the CLI has no saved connection and no token, and the block's first
+command fails. Then give the CLI a config first: if the old operator token is recorded elsewhere, create one as
+the service account with it, the same way the block passes a token (`<old operator token>` stands for a
+command that prints it, never the token itself on the command line):
+
+```
+sudo test -s /srv/appdata/influxdb2-config/influx-configs && echo present    # nothing printed: no config
+<old operator token> | sudo docker exec -i influxdb sh -c 'read -r t && influx config create --active --config-name default --host-url http://localhost:8086 --token "$t" > /dev/null' && echo created
+```
+
+and run the block with `default` as `<config name>`. If the old operator token is recorded nowhere, create the
+new operator token in InfluxDB's UI as its admin user, put it into a config the same way, and delete the old
+token there (or with the block's `auth list` and `auth delete`).
 
 ```
 sudo grep '^\[' /srv/appdata/influxdb2-config/influx-configs    # the config names, [default] or another; no token
 new=$(sudo docker exec influxdb influx auth create --operator --description 'operator, rotated at the cut-over' --json)
 printf '%s' "$new" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])'    # the new token's id: note it
 printf '%s' "$new" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])' \
-  | sudo docker exec -i influxdb sh -c 'read -r t && influx config set --config-name <config name> --token "$t" > /dev/null' \
+  | sudo docker exec -i influxdb sh -c 'read -r t && influx config set --active --config-name <config name> --token "$t" > /dev/null' \
   && echo set
 unset new
 sudo docker exec influxdb influx auth list --json | python3 -c 'import json,sys
@@ -646,8 +661,9 @@ sudo find /srv/appdata/influxdb2-config -type f ! -perm 0640        # prints not
 an organisation, add `--org home` (or the organisation the restored data holds). The `auth list` after
 `config set` already runs on the new token, so its answer shows the new token works; it marks each token
 `operator` whose permissions name no organisation. The old token is the other `operator` row, never the id you
-noted, and never Telegraf's, Home Assistant's or Grafana's (rotated on their own above). `auth delete` would
-print the deleted token, hence its `> /dev/null`. The last `auth list` must not show the old id. If the `find`
+noted, and never Telegraf's, Home Assistant's or Grafana's (rotated on their own above). In case
+`auth delete` prints the deleted authorization, its output goes to `/dev/null`. `--active` in `config set`
+makes `<config name>` the config the following `auth list` and `auth delete` run on. The last `auth list` must not show the old id. If the `find`
 prints `influx-configs` (the CLI rewrote it with a mode of its own), re-run step 11's `chown` and `chmod`
 `find`s, then this `find` again.
 

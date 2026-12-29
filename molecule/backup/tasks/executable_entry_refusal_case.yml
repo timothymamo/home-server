@@ -1,15 +1,14 @@
 ---
-# One backup_restore_executables entry refusal case: applies the backup role with the unsafe entry and asserts
-# the role's own variable check refuses it with a message naming the entry. The block is rescued so molecule's
-# idempotence run covers the refusal too.
-- name: Check the backup role refuses the unsafe executables entry {{ backup_executable_unsafe_entry }}
+# One backup_restore_executables entry refusal case: applies the backup role with the unsafe entry (entries in
+# backup_executable_unsafe_case) and asserts the role's own variable check refuses it with a message naming the
+# entry. The block is rescued so molecule's idempotence run covers the refusal too.
+- name: Check the backup role refuses the unsafe executables case {{ backup_executable_unsafe_case.name }}
   block:
     - name: Apply the backup role with the unsafe executables entry
       ansible.builtin.include_role:
         name: backup
       vars:
-        backup_restore_executables:
-          - "{{ backup_executable_unsafe_entry }}"
+        backup_restore_executables: "{{ backup_executable_unsafe_case.entries }}"
 
     - name: Record that the backup role accepted the unsafe executables entry
       ansible.builtin.set_fact:
@@ -28,9 +27,12 @@
     that:
       - backup_executables_refusal_rejected | default(false) | bool
       - backup_executables_refusal_task | default('') == "Check the backup role's variables"
-      - backup_executable_unsafe_entry in (backup_executables_refusal_error | default(''))
+      - >-
+        (backup_executable_unsafe_case.entries[0] | string) in
+        (backup_executables_refusal_error | default(''))
     fail_msg: >-
-      the backup role must refuse backup_restore_executables entry {{ backup_executable_unsafe_entry }} in its
-      variable check with a message naming that entry; failed task
+      the backup role must refuse backup_restore_executables entry {{ backup_executable_unsafe_case.name }} in
+      its variable check with a message naming the entry
+      {{ backup_executable_unsafe_case.entries[0] | string }}; failed task
       {{ backup_executables_refusal_task | default('') }}, error
       {{ backup_executables_refusal_error | default('') }}

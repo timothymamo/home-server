@@ -1,9 +1,11 @@
 ---
 # Case 13: a restore with the marker present, a source holding a file, a nested folder, a top-level dotfile, a
-# symlink to a file outside the target, a 4755 file, a folder owned by the test uid with mode 0775 and a
-# traefik folder with one exception (root:root, no mode). Checks the target's own ownership/mode, every
-# restored entry's owner/group, setgid folders, no group write, the 4755 file without setuid/setgid, the
-# symlink itself and that the outside target is untouched.
+# symlink to a file outside the target, a folder symlink to a folder outside the target, a stale manifest
+# temporary file, a 4755 file, a folder owned by the test uid with mode 0775 and a traefik folder with one
+# exception (root:root, no mode). Checks the target's own ownership/mode, every restored entry's owner/group,
+# setgid folders, no group write, the 4755 file without setuid/setgid, the symlink itself, that the outside
+# files are untouched, that the manifest and its stale temporary file are not copied, and that every skipped
+# manifest entry has a skip log line.
 - name: Reset the restore happy-path workspace
   ansible.builtin.file:
     path: /var/tmp/backup-test/restore-happy
@@ -24,6 +26,7 @@
     - { path: /var/tmp/backup-test/restore-happy/source/traefik, owner: 0, group: 0, mode: "0700" }
     - { path: "{{ backup_restore_target }}", owner: 0, group: 0, mode: "0755" }
     - { path: /var/tmp/backup-test/restore-happy/outside, owner: 0, group: 0, mode: "0700" }
+    - { path: /var/tmp/backup-test/restore-happy/outside/linkdir, owner: 0, group: 0, mode: "0755" }
     - { path: /var/tmp/backup-test/restore-happy/logs, owner: 0, group: 0, mode: "0755" }
   changed_when: false
   loop_control:
@@ -45,8 +48,17 @@
     - { path: from-list.sh, content: "#!/bin/sh\n", mode: "0600" }
     - { path: traefik/acme.json, content: "acme\n", mode: "0600" }
     - path: .home-server-executables
-      content: "bin/tool.sh\nlink-out\nnested\nmissing-file.txt\n"
+      content: "bin/tool.sh\nlink-out\nnested\nmissing-file.txt\nlinkdir/tool2.sh\n"
       mode: "0644"
+  changed_when: false
+
+- name: Create a stale executables manifest temporary file in the restore happy-path source
+  ansible.builtin.copy:
+    content: "stale manifest\n"
+    dest: /var/tmp/backup-test/restore-happy/source/.home-server-executables.stale1
+    owner: root
+    group: root
+    mode: "0644"
   changed_when: false
 
 - name: Ensure the 4755 source file keeps its setuid bit on the filesystem
@@ -57,19 +69,29 @@
     mode: "4755"
   changed_when: false
 
-- name: Create the outside file the restore source symlink points to
+- name: Create the outside files the restore source symlinks point to
   ansible.builtin.copy:
-    content: "outside secret\n"
-    dest: /var/tmp/backup-test/restore-happy/outside/secret.txt
+    content: "{{ item.content }}"
+    dest: "{{ item.path }}"
     owner: root
     group: root
     mode: "0600"
+  loop:
+    - { path: /var/tmp/backup-test/restore-happy/outside/secret.txt, content: "outside secret\n" }
+    - { path: /var/tmp/backup-test/restore-happy/outside/linkdir/tool2.sh, content: "#!/bin/sh\n" }
   changed_when: false
 
 - name: Create the symlink in the restore source pointing outside the target
   ansible.builtin.file:
     src: /var/tmp/backup-test/restore-happy/outside/secret.txt
     dest: /var/tmp/backup-test/restore-happy/source/link-out
+    state: link
+  changed_when: false
+
+- name: Create the folder symlink in the restore source pointing outside the target
+  ansible.builtin.file:
+    src: /var/tmp/backup-test/restore-happy/outside/linkdir
+    dest: /var/tmp/backup-test/restore-happy/source/linkdir
     state: link
   changed_when: false
 
@@ -109,6 +131,7 @@
   loop:
     - "{{ backup_restore_target }}"
     - /var/tmp/backup-test/restore-happy/outside/secret.txt
+    - /var/tmp/backup-test/restore-happy/outside/linkdir/tool2.sh
   register: restore_happy_target_stats
   changed_when: false
 
@@ -301,6 +324,38 @@
   loop_control:
     label: "{{ item.item.path }}"
 
+- name: The restore logs a skip line for each skipped manifest entry
+  ansible.builtin.assert:
+    that:
+      - >-
+        restore_happy_run.stderr
+        | regex_findall('(?m)^.*' ~ (item | regex_escape) ~ '.*skip.*$') | length >= 1
+    fail_msg: >-
+      the restore script must log a skip line naming the skipped executables manifest entry {{ item }};
+      stderr={{ restore_happy_run.stderr }}
+  loop:
+    - link-out
+    - nested
+    - missing-file.txt
+
+- name: The restore skips a manifest entry behind a symlinked folder and leaves that outside file 0600
+  ansible.builtin.assert:
+    that:
+      - restore_happy_run.rc == 0
+      - restore_happy_target_stats.results[2].stat.exists
+      - restore_happy_target_stats.results[2].stat.isreg
+      - restore_happy_target_stats.results[2].stat.uid == 0
+      - restore_happy_target_stats.results[2].stat.gid == 0
+      - restore_happy_target_stats.results[2].stat.mode == "0600"
+      - >-
+        restore_happy_run.stderr
+        | regex_findall('(?m)^.*linkdir/tool2[.]sh.*skip.*$') | length >= 1
+    fail_msg: >-
+      the restore script must skip the manifest entry linkdir/tool2.sh, which passes through the symlinked
+      folder linkdir, with a skip log line, and leave the file outside the target 0600 root:root; rc={{
+      restore_happy_run.rc }}, stderr={{ restore_happy_run.stderr }}, outside tool2.sh stat={{
+      restore_happy_target_stats.results[2].stat | default({}) }}
+
 - name: The restore skips manifest entries that are a symlink, a folder or missing and never copies the manifest
   ansible.builtin.assert:
     that:
@@ -314,3 +369,15 @@
       restore_happy_run.rc }}, stderr={{ restore_happy_run.stderr }}, target manifest stat={{
       restore_happy_target_manifest_stat.stat | default({}) }}, outside mode={{
       restore_happy_target_stats.results[1].stat.mode | default('<missing>') }}
+
+- name: The restore does not copy a stale executables manifest temporary file into the target
+  ansible.builtin.assert:
+    that:
+      - >-
+        restore_happy_entries | map(attribute='path')
+        | select('equalto', backup_restore_target ~ '/.home-server-executables.stale1')
+        | list | length == 0
+    fail_msg: >-
+      the restore script must exclude .home-server-executables* at the source's top from its copy, so a stale
+      .home-server-executables.stale1 temporary file is never copied into the target; restored paths
+      {{ restore_happy_entries | map(attribute='path') | list }}

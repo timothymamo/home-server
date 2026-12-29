@@ -1,0 +1,101 @@
+---
+# Case 13b: a source whose .home-server-executables is a symlink to a file outside that lists top.txt: the
+# restore does not follow or read the symlink, so top.txt stays 0640 (not executable), the symlink is not copied
+# into the target and the restore exits 0.
+- name: Reset the restore manifest-symlink workspace
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/restore/manifest-symlink
+    state: absent
+  changed_when: false
+
+- name: Create the restore manifest-symlink source, outside, target and log folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /var/tmp/backup-test/restore/manifest-symlink/source, owner: 0, group: 0, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/manifest-symlink/outside, owner: 0, group: 0, mode: "0700" }
+    - { path: /var/tmp/backup-test/restore/manifest-symlink/target, owner: 0, group: 0, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/manifest-symlink/logs, owner: 0, group: 0, mode: "0755" }
+  changed_when: false
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Create the restore manifest-symlink source file, outside manifest, marker, exceptions and executables
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/restore/manifest-symlink/source/top.txt
+      content: "top-level file\n"
+      mode: "0600"
+    - dest: /var/tmp/backup-test/restore/manifest-symlink/outside/manifest
+      content: "top.txt\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/manifest-symlink/restore-pending
+      content: "changeme\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/manifest-symlink/exceptions
+      content: "# none\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/manifest-symlink/executables
+      content: "# none\n"
+      mode: "0644"
+  changed_when: false
+
+- name: Create the source manifest as a symlink to the outside manifest
+  ansible.builtin.file:
+    src: /var/tmp/backup-test/restore/manifest-symlink/outside/manifest
+    dest: /var/tmp/backup-test/restore/manifest-symlink/source/.home-server-executables
+    state: link
+  changed_when: false
+
+- name: Run the restore script with a source manifest that is a symlink
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - /var/tmp/backup-test/restore/manifest-symlink/source
+  environment:
+    BACKUP_RESTORE_TARGET: /var/tmp/backup-test/restore/manifest-symlink/target
+    BACKUP_RESTORE_OWNER: "3000"
+    BACKUP_RESTORE_GROUP: "3001"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/restore/manifest-symlink/restore-pending
+    BACKUP_RESTORE_EXCEPTIONS_FILE: /var/tmp/backup-test/restore/manifest-symlink/exceptions
+    BACKUP_RESTORE_EXECUTABLES_FILE: /var/tmp/backup-test/restore/manifest-symlink/executables
+    BACKUP_LOG_DIR: /var/tmp/backup-test/restore/manifest-symlink/logs
+  register: restore_manifest_symlink_run
+  changed_when: false
+  failed_when: false
+
+- name: Stat the restored file and the excluded manifest symlink below the target
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /var/tmp/backup-test/restore/manifest-symlink/target/top.txt
+    - /var/tmp/backup-test/restore/manifest-symlink/target/.home-server-executables
+  register: restore_manifest_symlink_stats
+  changed_when: false
+
+- name: The restore does not read a source manifest that is a symlink and leaves top.txt 0640
+  ansible.builtin.assert:
+    that:
+      - restore_manifest_symlink_run.rc == 0
+      - restore_manifest_symlink_stats.results[0].stat.exists
+      - restore_manifest_symlink_stats.results[0].stat.isreg
+      - restore_manifest_symlink_stats.results[0].stat.uid == 3000
+      - restore_manifest_symlink_stats.results[0].stat.gid == 3001
+      - restore_manifest_symlink_stats.results[0].stat.mode == "0640"
+      - not restore_manifest_symlink_stats.results[1].stat.exists
+    fail_msg: >-
+      the restore script must not follow or read a .home-server-executables symlink from the source (the file it
+      points to outside lists top.txt), must not copy the symlink into the target, and must leave top.txt 0640
+      for the appdata owner and group instead of making it executable; rc={{
+      restore_manifest_symlink_run.rc }}, stderr={{ restore_manifest_symlink_run.stderr }}, top.txt stat={{
+      restore_manifest_symlink_stats.results[0].stat | default({}) }}, target manifest stat={{
+      restore_manifest_symlink_stats.results[1].stat | default({}) }}

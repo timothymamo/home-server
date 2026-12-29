@@ -52,7 +52,28 @@
     - name: Check the backup role refuses each unsafe backup_restore_executables entry
       ansible.builtin.include_tasks: tasks/executable_entry_refusal_case.yml
       loop:
-        - "../etc/passwd"
-        - "/etc/passwd"
+        - name: parent-traversal
+          entries: ["../etc/passwd"]
+        - name: absolute
+          entries: ["/etc/passwd"]
+        - name: empty-component
+          entries: ["a//b"]
+        - name: leading-dot
+          entries: ["./a"]
+        - name: inner-dot
+          entries: ["a/./b"]
+        - name: inner-dotdot
+          entries: ["a/../b"]
+        - name: newline
+          entries: ["a\nb"]
+        - name: carriage-return
+          entries: ["a\rb"]
+        - name: integer
+          entries: [1]
+        - name: mapping
+          entries: [{ a: b }]
+        - name: leading-hash
+          entries: ["#start.sh"]
       loop_control:
-        loop_var: backup_executable_unsafe_entry
+        loop_var: backup_executable_unsafe_case
+        label: "{{ backup_executable_unsafe_case.name }}"

@@ -1,0 +1,208 @@
+---
+# Case 18f: a restore during which the service account swaps a child of a folder it now owns. A chown/chmod stub
+# first on PATH runs the real command, and after the restore's hand-over has made target/a owned by the service
+# account (uid 3000), swaps target/a/victim for a symlink to /srv/outside-102, as a process of that account
+# could. The restore's later chown and chmod calls must reach no entry outside the target: the outside folder
+# and its entries keep root:root and their modes (0700, 0700, 0600, 04755), whatever the restore's exit status.
+- name: Reset the restore swapped-component workspace and outside folder
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/restore/swapped-component
+    - /srv/outside-102
+  changed_when: false
+
+- name: Create the restore swapped-component source, target, stub bin, log and outside folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /var/tmp/backup-test/restore/swapped-component/source, owner: 0, group: 0, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/swapped-component/source/a, owner: 0, group: 0, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/swapped-component/source/a/victim, owner: 0, group: 0,
+        mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/swapped-component/source/a/victim/sub, owner: 0, group: 0,
+        mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/swapped-component/target, owner: 0, group: 0, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/swapped-component/bin, owner: 0, group: 0, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/swapped-component/logs, owner: 0, group: 0, mode: "0755" }
+    - { path: /srv/outside-102, owner: 0, group: 0, mode: "0700" }
+    - { path: /srv/outside-102/sub, owner: 0, group: 0, mode: "0700" }
+  changed_when: false
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Install the chown and chmod swap stub first on PATH
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/files/chown-chmod-swap-stub.sh"
+    dest: "/var/tmp/backup-test/restore/swapped-component/bin/{{ item }}"
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - chown
+    - chmod
+  changed_when: false
+  loop_control:
+    label: "{{ item }}"
+
+- name: Create the restore swapped-component source files, outside files, marker and lists
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/restore/swapped-component/source/a/victim/sub/file
+      content: "restored file\n"
+      owner: 0
+      group: 0
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/swapped-component/source/a/victim/sub/setuid-file
+      content: "restored setuid file\n"
+      owner: 0
+      group: 0
+      mode: "0644"
+    - dest: /srv/outside-102/sub/file
+      content: "outside file\n"
+      owner: 0
+      group: 0
+      mode: "0600"
+    - dest: /srv/outside-102/sub/setuid-file
+      content: "outside setuid file\n"
+      owner: 0
+      group: 0
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/swapped-component/restore-pending
+      content: "changeme\n"
+      owner: 0
+      group: 0
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/swapped-component/exceptions
+      content: "a/victim/sub 4000 4001 u=rwX,g=rX,o=\n"
+      owner: 0
+      group: 0
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/swapped-component/executables
+      content: "# none\n"
+      owner: 0
+      group: 0
+      mode: "0644"
+  changed_when: false
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Ensure the outside file keeps its setuid bit
+  ansible.builtin.file:
+    path: /srv/outside-102/sub/setuid-file
+    owner: 0
+    group: 0
+    mode: "4755"
+  changed_when: false
+
+- name: Stat the outside entries before the swapped-component run
+  ansible.builtin.stat:
+    path: "{{ item.path }}"
+  loop:
+    - { path: /srv/outside-102, kind: dir, mode: "0700" }
+    - { path: /srv/outside-102/sub, kind: dir, mode: "0700" }
+    - { path: /srv/outside-102/sub/file, kind: reg, mode: "0600" }
+    - { path: /srv/outside-102/sub/setuid-file, kind: reg, mode: "4755" }
+  register: restore_swapped_component_before_stats
+  changed_when: false
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: The outside folder starts root:root with its modes and a setuid file, so the assertions are not vacuous
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists
+      - (item.stat.isdir if item.item.kind == 'dir' else item.stat.isreg)
+      - item.stat.uid == 0
+      - item.stat.gid == 0
+      - item.stat.mode == item.item.mode
+      - (item.stat.isuid if 'setuid-file' in item.item.path else true)
+    fail_msg: >-
+      /srv/outside-102 and its entries must start root:root with modes 0700, 0700, 0600 and 04755 and the
+      setuid file setuid, so the outside assertions after the restore are not vacuous; {{ item.item.path }}
+      expected {{ item.item.kind }} root:root {{ item.item.mode }}, found {{ item.stat | default({}) }}
+  loop: "{{ restore_swapped_component_before_stats.results }}"
+  loop_control:
+    label: "{{ item.item.path }}"
+
+- name: Run the restore script with the swap stub first on PATH
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - /var/tmp/backup-test/restore/swapped-component/source
+  environment:
+    PATH: >-
+      /var/tmp/backup-test/restore/swapped-component/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin
+    BACKUP_RESTORE_TARGET: /var/tmp/backup-test/restore/swapped-component/target
+    BACKUP_RESTORE_OWNER: "3000"
+    BACKUP_RESTORE_GROUP: "3001"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/restore/swapped-component/restore-pending
+    BACKUP_RESTORE_EXCEPTIONS_FILE: /var/tmp/backup-test/restore/swapped-component/exceptions
+    BACKUP_RESTORE_EXECUTABLES_FILE: /var/tmp/backup-test/restore/swapped-component/executables
+    BACKUP_LOG_DIR: /var/tmp/backup-test/restore/swapped-component/logs
+    STUB_SWAP_MARKER: /var/tmp/backup-test/restore/swapped-component/swap-marker
+    STUB_SWAP_TARGET: /var/tmp/backup-test/restore/swapped-component/target
+    STUB_SWAP_OUTSIDE: /srv/outside-102
+    STUB_SWAP_OWNER: "3000"
+  register: restore_swapped_component_run
+  changed_when: false
+  failed_when: false
+
+- name: Stat the swap marker the stub writes
+  ansible.builtin.stat:
+    path: /var/tmp/backup-test/restore/swapped-component/swap-marker
+  register: restore_swapped_component_marker_stat
+  changed_when: false
+
+- name: The restore handed target/a to the service account, so the stub simulated the swap
+  ansible.builtin.assert:
+    that:
+      - restore_swapped_component_marker_stat.stat.exists
+    fail_msg: >-
+      the restore script must hand the restored tree, including target/a, to the service account (uid 3000), so
+      a process of that account could swap target/a/victim for a symlink; the swap stub's marker is missing,
+      which makes the outside assertions below vacuous; rc={{ restore_swapped_component_run.rc }}, stderr={{
+      restore_swapped_component_run.stderr }}
+
+- name: Stat the outside entries after the swapped-component run
+  ansible.builtin.stat:
+    path: "{{ item.path }}"
+  loop:
+    - { path: /srv/outside-102, kind: dir, mode: "0700" }
+    - { path: /srv/outside-102/sub, kind: dir, mode: "0700" }
+    - { path: /srv/outside-102/sub/file, kind: reg, mode: "0600" }
+    - { path: /srv/outside-102/sub/setuid-file, kind: reg, mode: "4755" }
+  register: restore_swapped_component_after_stats
+  changed_when: false
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: No ownership or mode change of the swapped-component restore reaches an entry outside the target
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists
+      - (item.stat.isdir if item.item.kind == 'dir' else item.stat.isreg)
+      - item.stat.uid == 0
+      - item.stat.gid == 0
+      - item.stat.mode == item.item.mode
+      - (item.stat.isuid if 'setuid-file' in item.item.path else true)
+    fail_msg: >-
+      the restore script must never let a chown or chmod reach an entry outside the target, even when a child of
+      a folder it handed to the service account is swapped for a symlink during the restore: /srv/outside-102
+      and its entries must stay root:root with modes 0700, 0700, 0600 and 04755 and the setuid file setuid;
+      {{ item.item.path }} expected {{ item.item.kind }} root:root {{ item.item.mode }}, found {{
+      item.stat | default({}) }}; rc={{ restore_swapped_component_run.rc }}, stderr={{
+      restore_swapped_component_run.stderr }}
+  loop: "{{ restore_swapped_component_after_stats.results }}"
+  loop_control:
+    label: "{{ item.item.path }}"

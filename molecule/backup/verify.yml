@@ -342,6 +342,12 @@
     - name: The restore script does not read an executables manifest that is a symlink
       ansible.builtin.include_tasks: tasks/restore_manifest_symlink_case.yml
 
+    - name: The restore script ignores a folder manifest and leaves no temporary manifest copy
+      ansible.builtin.include_tasks: tasks/restore_manifest_folder_case.yml
+
+    - name: The restore script restores a source owned by another uid and gid as the restore owner
+      ansible.builtin.include_tasks: tasks/restore_source_owner_case.yml
+
     - name: The restore script refuses an octal exception mode
       ansible.builtin.include_tasks: tasks/restore_octal_mode_case.yml
 

@@ -12,6 +12,7 @@
     compose_stat_marker: "changeme-stat-marker-{{ compose_stat_case.name }}"
 
 - name: Set the stat case's hello variables
+  no_log: true
   ansible.builtin.set_fact:
     compose_stat_env_hello: >-
       {{ {'GREETING': 'hello-example',

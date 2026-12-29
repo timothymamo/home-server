@@ -16,6 +16,7 @@
 # The test stack hello's Compose file reads several variables: an acceptance case supplies the ones it does not
 # vary, and its own env wins.
 - name: Set the acceptance case's stack variables
+  no_log: true
   ansible.builtin.set_fact:
     compose_accept_env: >-
       {{ (compose_accept_env_default | combine(compose_accept_case.env | default({})))

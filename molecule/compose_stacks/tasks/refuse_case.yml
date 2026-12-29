@@ -16,6 +16,7 @@
 # The test stack hello's Compose file reads several variables: a case that tests another refusal supplies them
 # so a missing-key refusal does not hide the refusal under test. A case's own env wins.
 - name: Set the refusal case's stack variables
+  no_log: true
   ansible.builtin.set_fact:
     compose_refusal_env: >-
       {{ (compose_refusal_env_default | combine(compose_refusal_case.env | default({})))

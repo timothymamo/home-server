@@ -58,6 +58,12 @@
       - "1"
       - -maxdepth
       - "1"
+      - -not
+      - -path
+      - /tmp/ansible_*
+      - -not
+      - -path
+      - /tmp/.ansible*
       - -print
   register: restore_manifest_folder_tmp_before
   changed_when: false
@@ -89,6 +95,12 @@
       - "1"
       - -maxdepth
       - "1"
+      - -not
+      - -path
+      - /tmp/ansible_*
+      - -not
+      - -path
+      - /tmp/.ansible*
       - -print
   register: restore_manifest_folder_tmp_after
   changed_when: false

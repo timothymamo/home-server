@@ -183,10 +183,14 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
    never touch such an entry. From here on, every
    entry below `/srv/appdata` is `root:root`, no folder is writable by anyone but root, and no file has a
    setuid, setgid or execute bit.
-3. `find /srv/appdata -mindepth 1 -exec chown -h <backup_restore_owner>:<backup_restore_group> {} +`: `find`
-   never follows a symlink (its default, `-P`) and `chown -h` changes a symlink itself, never its target, so a
-   symlink in the NAS copy that points outside `/srv/appdata` (to `/etc`, say) changes nothing outside it.
-   Unlike a glob (`/srv/appdata/*`), it also reaches top-level dotfiles and does not fail on an empty folder.
+3. The owners, in `find -P -depth ... -exec chown -h <owner>:<group> {} +` passes run from inside
+   `/srv/appdata`: first one per exception path, deepest first (`find -P ./<path> -depth ! -path './<later>'
+   ! -path './<later>/*' ...` for each later exception below it, with that exception's owner and group), then
+   one over the rest (`find -P . -mindepth 1 -depth`, leaving out every exception path the same way, with
+   `<backup_restore_owner>:<backup_restore_group>`). `find -P` never follows a
+   symlink and `chown -h` changes a symlink itself, never its target, so a symlink in the NAS copy that points
+   outside `/srv/appdata` (to `/etc`, say) changes nothing outside it. Unlike a glob (`/srv/appdata/*`), it
+   also reaches top-level dotfiles and does not fail on an empty folder.
    This step runs **last**, after steps 4, 5's modes and 6, which run while every entry below `/srv/appdata`
    is still `root:root` and no folder is writable by anyone but root (step 2, for copied and earlier entries
    alike): no other user can swap a path's component for a symlink while they walk and change it. Once a

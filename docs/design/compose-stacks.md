@@ -174,7 +174,8 @@ group of the host (read with `getent`); `DOCKER_SOCKET`, when set, exactly
 `$NAME`, `${NAME}` or `${NAME:?message}`) a key of that stack's `compose_stacks_env` or one the role writes into
 its `.env` itself (`PUID`, `PGID`, `APPDATA`, `DOCKER_GID`), the message naming the stack and the key: Compose
 would take a missing one for empty, and `${NAME:?message}` stops it only after the role has changed the host;
-no enabled stack's source folder holding a `secrets` entry or another Compose file than `compose.yaml` (`compose.override.yaml`, which Compose would merge by itself, `compose.<name>.yaml` or
+no enabled stack's source folder holding a `secrets` entry or another Compose file than `compose.yaml`
+(`compose.override.yaml`, which Compose would merge by itself, `compose.<name>.yaml` or
 `docker-compose*.yaml`); no enabled stack's `compose.yaml` using a variable modifier (`${NAME:-default}`,
 `${NAME-default}`, `${NAME:+...}`: only `${NAME}` and `${NAME:?message}`) or holding a host-path URI
 (`file:/...`, `file://host/...`, `unix:/...`, `scheme:///...`), anywhere in the document), that `PLEX_TRANSCODE_DIR`

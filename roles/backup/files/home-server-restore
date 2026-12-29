@@ -15,8 +15,9 @@
 # come from two lists, one path relative to the target per line: BACKUP_RESTORE_EXECUTABLES_FILE
 # (/etc/home-server/restore-executables, backup_restore_executables; empty lines and # comments skipped, an entry
 # without the shape below refused before anything is copied), and .home-server-executables at the source's top,
-# which home-server-backup writes (rsync --archive copies it into a root-only temporary folder, and that copy is
-# read only when a regular file, so a symlink there is never followed; an entry without the shape below skipped
+# which home-server-backup writes (rsync --archive --no-recursive copies it into a root-only temporary folder under
+# /run, removed with whatever it holds, and that copy is read only when a regular file, so a symlink there is
+# never followed and a folder is ignored with a log line; an entry without the shape below skipped
 # with a log line that writes the name with %q). The shape: not absolute, no empty, . or .. component. Neither that
 # manifest nor a stale temporary file of it (.home-server-executables*) is copied into the target.
 #
@@ -28,16 +29,16 @@
 #   Refuse a source or target that is /, or either inside the other. Set the target itself to
 #   root:BACKUP_RESTORE_GROUP, 0750, then refuse an exception whose path in the source is, or passes through, a
 #   symlink, does not exist, or whose realpath is not below the source: all before anything is copied.
-#   2. rsync --archive --no-devices --no-specials --exclude='/.home-server-executables*' from the source into the
-#      target (no device node, socket or FIFO is created), then reset the target itself to root:BACKUP_RESTORE_GROUP, 0750. The same exception
+#   2. rsync --archive --chown=0:0 --numeric-ids --no-devices --no-specials --exclude='/.home-server-executables*'
+#      from the source into the target (every entry root:root, no device node, socket or FIFO is created), then reset the target itself to root:BACKUP_RESTORE_GROUP, 0750. The same exception
 #      check again, on the target, before any owner changes.
 #   From the copy on, a run that stops before the end (an error, a refusal, a signal) sets the target itself back
 #   to root:BACKUP_RESTORE_GROUP 0750, clears setuid and setgid on every regular file and group and other write
 #   on every file and folder; owners stay as copied, and folders may stay readable by others until a restore
 #   completes. A second signal during that cleanup is ignored; a SIGKILL or a power loss is not caught.
 #   3. find -P <target> -mindepth 1 -exec chown -h OWNER:GROUP {} +: no symlink is followed. Step 4's file modes
-#      and executables pass run before it, while every component still has the owner rsync gave it, so no owner
-#      the chown names can swap a component for a symlink while they walk it; step 4's folder modes follow it.
+#      and executables pass run before it, while every component is still root:root as step 2 copied it, so no
+#      owner the chown names can swap a component for a symlink while they walk it; step 4's folder modes follow it.
 #   4. Every folder 2750; every file u+rw,g+r with no group write and no other access (0640 for a file the share
 #      gave 0600; an execute bit the copy kept stays). Then u+x,g+x on each entry of the two executables lists
 #      that is a regular file in the target reached through no symlink; any other entry (missing, a folder, a
@@ -324,13 +325,14 @@ check_exception_paths "${src}"
 # The source's executables manifest, read before the copy. It is data from the share, not the role: an entry
 # without the shape of valid_executable is skipped, never fatal, and a manifest that is not a regular file is
 # ignored. It is never opened by its path in the source, which could be swapped for a symlink between a check
-# and the open: rsync --archive (which copies a symlink as a symlink, never what it points to) copies it into a
-# root-only temporary folder, and only that copy is read, and only when it is a regular file.
+# and the open: rsync --archive --no-recursive (which copies a symlink as a symlink, never what it points to, and
+# a folder as nothing) copies it into a root-only temporary folder under /run, and only that copy is read, and
+# only when it is a regular file. The temporary folder is removed with whatever it holds.
 manifest_copy_dir=""
 remove_manifest_copy() {
   if [ -n "${manifest_copy_dir}" ]; then
-    rm -f -- "${manifest_copy_dir}/${executables_manifest}"
-    rmdir -- "${manifest_copy_dir}"
+    # The name comes from mktemp, never from the source.
+    rm -rf -- "${manifest_copy_dir:?}"
     manifest_copy_dir=""
   fi
 }
@@ -339,8 +341,9 @@ if [ -e "${src}/${executables_manifest}" ] || [ -L "${src}/${executables_manifes
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  manifest_copy_dir="$(mktemp -d)"
-  if ! rsync --archive --no-devices --no-specials -- "${src}/${executables_manifest}" "${manifest_copy_dir}/"; then
+  manifest_copy_dir="$(mktemp -d -p /run)"
+  if ! rsync --archive --no-recursive --no-devices --no-specials -- "${src}/${executables_manifest}" \
+    "${manifest_copy_dir}/"; then
     log "warning: ${src}/${executables_manifest} could not be copied: ignored"
   elif [ -L "${manifest_copy_dir}/${executables_manifest}" ] || [ ! -f "${manifest_copy_dir}/${executables_manifest}" ]; then
     log "warning: ${src}/${executables_manifest} is not a regular file (a symlink, a folder or another kind): ignored"
@@ -365,17 +368,18 @@ trap 'exit 143' TERM
 copy_started=yes
 log "copying ${src}/ into ${target}/"
 # The manifest and any stale temporary file of it (.home-server-executables.XXXXXX, which an interrupted backup
-# can leave) stay out of the target.
-rsync --archive --numeric-ids --no-devices --no-specials --exclude="/${executables_manifest}*" \
+# can leave) stay out of the target. Every entry is created root:root (--chown=0:0), whoever owns it in the
+# source, so until the chown below nothing in the target belongs to another user.
+rsync --archive --chown=0:0 --numeric-ids --no-devices --no-specials --exclude="/${executables_manifest}*" \
   -- "${src}/" "${target}/"
 lock_target
 
 # The exceptions' paths again, as copied: the target may have held a symlink of its own.
 check_exception_paths "${target}"
 
-# 4, before 3. The file modes and the executables, before any owner changes: every component still has the owner
-# rsync gave it, so no user the chown below names can swap a component for a symlink between a check and its
-# chmod. The appdata group reads every file (the share gives each 0600), and nobody else has access.
+# 4, before 3. The file modes and the executables, before any owner changes: the copy made every component
+# root:root (--chown=0:0), whatever the source's owners, so no other user can swap a component for a symlink
+# between a check and its chmod. The appdata group reads every file (the share gives each 0600), and nobody else has access.
 find -P "${target}" -mindepth 1 -type f -exec chmod -- u+rw,g+r,g-w,o= {} +
 
 # The executables of both lists: a regular file reached through no symlink, or skipped with a log line. Each name

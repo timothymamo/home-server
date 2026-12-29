@@ -136,14 +136,17 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
    copied, set `/srv/appdata` itself to `root:<backup_restore_group>` `0750` and check every exception's path
    in the source with step 5's path rules (no symlink on the way, it exists, its `realpath` below the source),
    so a bad list stops the restore with nothing copied. The source's executables manifest (step 4) is read
-   here too, from a copy: `rsync` (which copies a symlink as a symlink, never its target) copies it into a
-   temporary folder only root can enter, and the script reads that copy, only when it is a regular file, so
-   no symlink in the source is followed and the file read is the file checked.
-2. `rsync --archive --no-devices --no-specials --exclude='/.home-server-executables*'` from the source (a
-   snapshot or copy of the backup share) into `/srv/appdata`: no device node, socket or FIFO from the NAS copy
+   here too, from a copy: `rsync --archive --no-recursive` (which copies a symlink as a symlink, never its
+   target, and a folder as nothing) copies it into a temporary folder under `/run` only root can enter, and
+   the script reads that copy, only when it is a regular file, so no symlink in the source is followed and the
+   file read is the file checked; a manifest of any other kind is ignored with a log line. The temporary
+   folder is removed with whatever it holds before the copy below.
+2. `rsync --archive --chown=0:0 --numeric-ids --no-devices --no-specials --exclude='/.home-server-executables*'`
+   from the source (a snapshot or copy of the backup share) into `/srv/appdata`: every entry is created
+   `root:root` whatever owns it in the source (`--chown=0:0`), no device node, socket or FIFO from the NAS copy
    is created on the host, and neither the backup's executables manifest (step 4) nor a temporary file a
    stopped backup left beside it (`.home-server-executables.<random>`) is copied. `--archive` also
-   gives `/srv/appdata` itself the owner, group and mode of the source's top folder, so the script then resets
+   gives `/srv/appdata` itself the mode of the source's top folder (and `root:root`), so the script then resets
    it explicitly: `chown 0:<backup_restore_group> /srv/appdata && chmod 0750 /srv/appdata` (its
    [appdata](#appdata) owner and mode). The steps below use `-mindepth 1` and never touch it again.
 3. `find /srv/appdata -mindepth 1 -exec chown -h <backup_restore_owner>:<backup_restore_group> {} +`: `find`
@@ -151,8 +154,9 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
    symlink in the NAS copy that points outside `/srv/appdata` (to `/etc`, say) changes nothing outside it.
    Unlike a glob (`/srv/appdata/*`), it also reaches top-level dotfiles and does not fail on an empty folder.
    Step 4's file modes and its executables pass run **before** this chown, while nothing below
-   `/srv/appdata` has a non-root owner yet (the backup share shows every file as root's): no other owner
-   can swap a path's component for a symlink while they walk and change it. Step 4's folder modes follow
+   `/srv/appdata` has a non-root owner yet (step 2's `--chown=0:0` copies every entry as `root:root`, whoever
+   owns it in the source): no other owner can swap a path's component for a symlink while they walk and
+   change it. Step 4's folder modes follow
    the chown.
 4. Set every folder to `2750`, and give every file owner read and write and group read, with no group write
    and no access for others (`find /srv/appdata -mindepth 1 -type d -exec chmod 2750 {} +`,

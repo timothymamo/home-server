@@ -339,7 +339,7 @@ every other folder (`sonarr` here).
 The backup share shows every file with its mount's `file_mode` (`0600`), so the restore gives every file
 `0640` (the appdata group reads it) and `u+x,g+x` (`0750`) to each file of `backup_restore_executables`
 (step 3); its log names each entry it skipped (missing, a folder, a symlink). A restored file's execute bits
-come only from that list (and, on a later restore, the backup's `.home-server-executables`): the restore takes
+come only from that list (and, on a later restore, the backup's `.home-server-executables`): the restore strips
 every execute bit a source file has, so a file neither lists ends `0640`, whatever the share showed. The exceptions then set their own
 modes over that: every exception of step 1's list sets one, so no file below an exception keeps an execute
 bit (the exception's mode is the whole mode), and below `traefik` and `fail2ban-ui` (`u=rwX,go=`) every file
@@ -355,7 +355,7 @@ The second `find` leaves out the exceptions whose mode grants the group nothing 
 `0600` by design; add any such path you put in step 1's list. Only as a fallback, for a file the list
 missed (the restore made it `0640`, as it does every file no list names), give it back by hand with
 `sudo chmod u+x,g+x /srv/appdata/<path>`, and add it to `backup_restore_executables`: without that, the next
-restore takes its execute bit again. A file below an exception stays without an execute bit
+restore strips its execute bit again. A file below an exception stays without an execute bit
 after every restore; if its service needs one, chmod it by hand the same way, after each restore.
 
 **InfluxDB's configuration** (#12): copy step 4's folder into `influxdb2-config`, set its owner as the restore

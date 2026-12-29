@@ -11,7 +11,7 @@
 #   <path relative to the target> <owner> <group> <mode, or - for none>
 # Empty lines and # comments are skipped.
 #
-# The files to make executable again (the share is mounted with file_mode=0600, and the restore takes every
+# The files to make executable again (the share is mounted with file_mode=0600, and the restore strips every
 # execute bit a source file has, so a restored file is executable only when listed) come from two lists, one path relative to the target per line: BACKUP_RESTORE_EXECUTABLES_FILE
 # (/etc/home-server/restore-executables, backup_restore_executables; empty lines and # comments skipped, an entry
 # without the shape below refused before anything is copied), and .home-server-executables at the source's top,
@@ -26,7 +26,9 @@
 #   Then, before anything is copied, check every exception: its path relative, without . or .. or an empty
 #   component; its owner and group a number or a name; its mode one or more comma-separated clauses, each
 #   matching ^[ugo]+=[rwX]*$, none whose who-part holds o granting w (so no octal, a, +, -, s or t).
-#   Refuse a source or target that is /, or either inside the other. Set the target itself to
+#   Refuse a source or target that is /, or either inside the other. Refuse a hard link (a non-folder whose
+#   inode has another name) or a device node, FIFO or socket already in the target, before anything is changed
+#   (again after step 2's stale-entry pass, which, like the cleanup below, never touches one). Set the target itself to
 #   root:BACKUP_RESTORE_GROUP, 0750, then refuse an exception whose path in the source is, or passes through, a
 #   symlink, does not exist, or whose realpath is not below the source: all before anything is copied.
 #   2. rsync --archive --chown=0:0 --chmod=Dgo-w,Do=,Fug-s,Fa-x,Fgo-w,Fo= --numeric-ids --no-devices
@@ -34,11 +36,13 @@
 #      creates or updates root:root, no file with a setuid, setgid or execute bit, no group write or other access
 #      on anything, and no device node, socket or FIFO. Then reset the target itself to root:BACKUP_RESTORE_GROUP,
 #      0750, and make every entry the target already held and the source does not (no --delete) root:root and
-#      closed the same way, a folder before what it holds (refused if one cannot be). The same exception check
+#      closed the same way, a folder before what it holds, never descending into a folder whose chown fails
+#      (refused if one cannot be). The same exception check
 #      again, on the target, before any owner changes.
 #   From the copy on, a run that stops before the end (an error, a refusal, a signal) sets the target itself back
 #   to root:BACKUP_RESTORE_GROUP 0750, clears setuid and setgid on every regular file and group and other write
-#   on every file and folder; owners stay as copied, and folders may stay readable by others until a restore
+#   on every file and folder, never descending into a folder not owned by root and never changing a hard link;
+#   owners stay as copied, and folders may stay readable by others until a restore
 #   completes. A second signal during that cleanup is ignored; a SIGKILL or a power loss is not caught.
 #   3. find -P <target> -mindepth 1 -exec chown -h OWNER:GROUP {} +: no symlink is followed. Step 4's file modes
 #      and executables pass run before it, while every entry is still root:root and no folder is writable by
@@ -49,7 +53,7 @@
 #      that is a regular file in the target reached through no symlink; any other entry (missing, a folder, a
 #      symlink or behind one) is skipped with a log line naming it with %q.
 #   5. The exceptions in their order: find -P <path> -exec chown -h, and their mode with find -P ... chmod on
-#      folders and files alike, after taking every execute bit from the files below the path, so an exception's
+#      folders and files alike, after stripping every execute bit from the files below the path, so an exception's
 #      mode is the whole mode (its X makes folders searchable, never a file executable). Never chown -R or
 #      chmod -R, which follow a symlink given on the command line.
 #   6. setuid and setgid cleared on every regular file; folders keep their setgid bit.
@@ -318,12 +322,36 @@ on_exit() {
   if [ "${status}" -ne 0 ] && [ -n "${copy_started}" ]; then
     log "the restore stopped after the copy began: closing the modes below ${target}"
     lock_target || status=1
-    find -P "${target}" -mindepth 1 -type f -perm /6000 -exec chmod -- ug-s {} + || status=1
-    find -P "${target}" -mindepth 1 \( -type d -o -type f \) -perm /0022 -exec chmod -- go-w {} + || status=1
+    # A folder not owned by root (its stale-entry chown failed, or step 3 has run) is pruned: its owner could
+    # swap what it holds for a symlink that chmod would follow. A file with another name (a hard link) is left
+    # alone: its inode may sit outside the target.
+    find -P "${target}" -mindepth 1 \( -type d ! -user 0 -prune \) -o \
+      \( -type f -links 1 -perm /6000 -exec chmod -- ug-s {} + \) || status=1
+    find -P "${target}" -mindepth 1 \( -type d ! -user 0 -prune \) -o \
+      \( \( -type d -o \( -type f -links 1 \) \) -perm /0022 -exec chmod -- go-w {} + \) || status=1
   fi
   exit "${status}"
 }
 
+# A hard link (a non-folder whose inode has another name, which may be outside the target) or a device node, FIFO
+# or socket already in the target refuses the restore: rsync would update a hard link's attributes in place, on
+# the shared inode, and every later chown or chmod would too, and the copy never makes a special file (it skips
+# them), so one there is not the source's. It runs before anything is changed (the copy, on_exit and every chown
+# or chmod below the target), and again after the stale-entry pass, when every entry is root:root and nobody else
+# can create one. The entry is named with %q, so a byte of its name cannot forge a log line.
+refuse_links_and_specials() {
+  local entry
+  entry="$(find -P "${target}" -mindepth 1 ! -type d -links +1 -print -quit)"
+  if [ -n "${entry}" ]; then
+    die "$(printf '%q' "${entry}") is a hard link (its inode has another name, maybe outside ${target}): nothing below the target is changed for it; replace it with a copy or remove it, then restore again"
+  fi
+  entry="$(find -P "${target}" -mindepth 1 \( -type b -o -type c -o -type p -o -type s \) -print -quit)"
+  if [ -n "${entry}" ]; then
+    die "$(printf '%q' "${entry}") is a device node, FIFO or socket (a special file), which a restore never makes: remove it, then restore again"
+  fi
+}
+
+refuse_links_and_specials
 lock_target
 check_exception_paths "${src}"
 
@@ -388,13 +416,19 @@ lock_target
 # folder before it reads what it holds, and each -exec ... \; finishes before the next entry, so by the time an
 # entry is changed every folder above it is root-owned and nobody else can write in it: nobody else can swap the
 # entry for a symlink between find's check and chown -h or chmod (chmod runs only on a folder or a regular file,
-# chown -h never follows a symlink). A failed command leaves find's exit status 0, so the check after it refuses
-# the restore if any entry is still not root:root or still open.
+# chown -h never follows a symlink). A folder whose chown -h fails is pruned: find never descends into a folder
+# another user still owns, whose entries that user could swap. A hard link or a special file is never touched
+# here (refuse_links_and_specials then refuses it). A failed command leaves find's exit status 0, so the checks
+# after it refuse the restore if any entry is a hard link or a special file, or is still not root:root or still
+# open.
 stale_entry=(
   \( ! -user 0 -o ! -group 0 -o \( -type d -perm /0027 \) -o \( -type f -perm /6137 \) \)
 )
-find -P "${target}" -mindepth 1 "${stale_entry[@]}" -exec chown -h -- 0:0 {} \; \
+find -P "${target}" -mindepth 1 "${stale_entry[@]}" \( -type d -o -links 1 \) \
+  ! \( -type b -o -type c -o -type p -o -type s \) \
+  \( -exec chown -h -- 0:0 {} \; -o -prune -false \) \
   \( -type d -exec chmod -- go-w,o= {} \; -o -type f -exec chmod -- ug-s,a-x,go-w,o= {} \; -o -true \)
+refuse_links_and_specials
 if [ -n "$(find -P "${target}" -mindepth 1 "${stale_entry[@]}" -print -quit)" ]; then
   die "an entry already in ${target} could not be made root:root and closed"
 fi

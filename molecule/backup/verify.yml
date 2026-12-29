@@ -373,6 +373,9 @@
     - name: No ownership or mode change of a restore reaches outside the target when a child is swapped
       ansible.builtin.include_tasks: tasks/restore_swapped_component_case.yml
 
+    - name: Each restored entry gets the owner and group of the last exception covering it
+      ansible.builtin.include_tasks: tasks/restore_exception_order_case.yml
+
     - name: The restore script refuses a hard link in the target to a file outside it
       ansible.builtin.include_tasks: tasks/restore_hardlink_target_case.yml
       loop: "{{ verify_restore_hardlink_cases }}"

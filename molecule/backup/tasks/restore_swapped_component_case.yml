@@ -154,6 +154,7 @@
     STUB_SWAP_TARGET: /var/tmp/backup-test/restore/swapped-component/target
     STUB_SWAP_OUTSIDE: /srv/outside-102
     STUB_SWAP_OWNER: "3000"
+    STUB_CHOWN_LOG: /var/tmp/backup-test/restore/swapped-component/chown.log
   register: restore_swapped_component_run
   changed_when: false
   failed_when: false
@@ -167,12 +168,61 @@
 - name: The restore handed target/a to the service account, so the stub simulated the swap
   ansible.builtin.assert:
     that:
+      - restore_swapped_component_run.rc == 0
       - restore_swapped_component_marker_stat.stat.exists
     fail_msg: >-
-      the restore script must hand the restored tree, including target/a, to the service account (uid 3000), so
-      a process of that account could swap target/a/victim for a symlink; the swap stub's marker is missing,
-      which makes the outside assertions below vacuous; rc={{ restore_swapped_component_run.rc }}, stderr={{
-      restore_swapped_component_run.stderr }}
+      the restore script must exit 0 and hand the restored tree, including target/a, to the service account
+      (uid 3000), so a process of that account could swap target/a/victim for a symlink, with no owner or mode
+      change after the hand-over; the swap stub's marker is missing, which makes the outside assertions below
+      vacuous; rc={{ restore_swapped_component_run.rc }}, stderr={{ restore_swapped_component_run.stderr }}
+
+- name: Read the swapped-component chown log
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/restore/swapped-component/chown.log
+  register: restore_swapped_component_chown_log
+
+- name: Record the swapped-component hand-over paths in the order chown received them
+  ansible.builtin.set_fact:
+    restore_swapped_component_chown_paths: >-
+      {{ (restore_swapped_component_chown_log.content | b64decode).splitlines()
+         | select('match', '^[.]') | list }}
+
+- name: The swapped-component hand-over chowns only entries below the target and never the target itself
+  ansible.builtin.assert:
+    that:
+      - >-
+        restore_swapped_component_chown_paths | sort ==
+        ['./a', './a/victim', './a/victim/sub', './a/victim/sub/file',
+        './a/victim/sub/setuid-file']
+      - "'.' not in restore_swapped_component_chown_paths"
+      - >-
+        '/var/tmp/backup-test/restore/swapped-component/target'
+        not in restore_swapped_component_chown_paths
+    fail_msg: >-
+      the restore's hand-over must chown every entry below the target with target-relative paths from inside the
+      target, never the target itself (find -mindepth 1), and hand the exception path and the rest of the tree
+      over; hand-over paths in order: {{ restore_swapped_component_chown_paths }}, full log: {{
+      (restore_swapped_component_chown_log.content | b64decode).splitlines() }}
+
+- name: The swapped-component hand-over chowns every folder after the entries it holds (post-order)
+  ansible.builtin.assert:
+    that:
+      - >-
+        restore_swapped_component_chown_paths.index('./a/victim/sub')
+        > restore_swapped_component_chown_paths.index('./a/victim/sub/file')
+      - >-
+        restore_swapped_component_chown_paths.index('./a/victim/sub')
+        > restore_swapped_component_chown_paths.index('./a/victim/sub/setuid-file')
+      - >-
+        restore_swapped_component_chown_paths.index('./a/victim')
+        > restore_swapped_component_chown_paths.index('./a/victim/sub')
+      - >-
+        restore_swapped_component_chown_paths.index('./a')
+        > restore_swapped_component_chown_paths.index('./a/victim')
+    fail_msg: >-
+      the restore script must hand the tree over post-order (find -depth), every folder after every entry it
+      holds, so removing -depth must fail here; hand-over paths in order: {{
+      restore_swapped_component_chown_paths }}
 
 - name: Stat the outside entries after the swapped-component run
   ansible.builtin.stat:

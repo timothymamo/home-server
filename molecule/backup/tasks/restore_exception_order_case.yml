@@ -1,0 +1,236 @@
+---
+# Case 18g: nested and overlapping restore exceptions in both orders. The owner and group of every entry must be
+# those of the LAST exception whose path is the entry or above it, or BACKUP_RESTORE_OWNER:BACKUP_RESTORE_GROUP
+# when none covers it, as when the whole tree was handed over and the exceptions then ran in their order. A
+# folder keeps the default 2750 mode and a file 0640, unless an exception sets a mode.
+#
+# Run 1: a 0 0 -, a/b 4000 4001 -, a/b/c 0 0 -, in that order. The later child a/b wins over a inside a/b (and its
+# child), a/b/c returns to 0:0, the rest of a stays 0:0, and entries outside a belong to the service account.
+- name: Reset the restore exception-order workspace
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/restore/exception-order
+    state: absent
+  changed_when: false
+
+- name: Create the exception-order run 1 source, target and log folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: 0
+    group: 0
+    mode: "0755"
+  loop:
+    - { path: /var/tmp/backup-test/restore/exception-order/run1/source }
+    - { path: /var/tmp/backup-test/restore/exception-order/run1/source/a }
+    - { path: /var/tmp/backup-test/restore/exception-order/run1/source/a/b }
+    - { path: /var/tmp/backup-test/restore/exception-order/run1/source/a/b/c }
+    - { path: /var/tmp/backup-test/restore/exception-order/run1/source/outside }
+    - { path: /var/tmp/backup-test/restore/exception-order/run1/target }
+    - { path: /var/tmp/backup-test/restore/exception-order/run1/logs }
+  changed_when: false
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Create the exception-order run 1 source files, marker and lists
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: 0
+    group: 0
+    mode: "0644"
+  loop:
+    - dest: /var/tmp/backup-test/restore/exception-order/run1/source/a/other.txt
+      content: "other\n"
+    - dest: /var/tmp/backup-test/restore/exception-order/run1/source/a/b/child.txt
+      content: "child\n"
+    - dest: /var/tmp/backup-test/restore/exception-order/run1/source/a/b/c/deep.txt
+      content: "deep\n"
+    - dest: /var/tmp/backup-test/restore/exception-order/run1/source/top.txt
+      content: "top\n"
+    - dest: /var/tmp/backup-test/restore/exception-order/run1/source/outside/keep.txt
+      content: "keep\n"
+    - dest: /var/tmp/backup-test/restore/exception-order/run1/restore-pending
+      content: "changeme\n"
+    - dest: /var/tmp/backup-test/restore/exception-order/run1/exceptions
+      content: |
+        a 0 0 -
+        a/b 4000 4001 -
+        a/b/c 0 0 -
+    - dest: /var/tmp/backup-test/restore/exception-order/run1/executables
+      content: "# none\n"
+  changed_when: false
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Run the restore script with the exception-order run 1 exceptions
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - /var/tmp/backup-test/restore/exception-order/run1/source
+  environment:
+    BACKUP_RESTORE_TARGET: /var/tmp/backup-test/restore/exception-order/run1/target
+    BACKUP_RESTORE_OWNER: "3000"
+    BACKUP_RESTORE_GROUP: "3001"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/restore/exception-order/run1/restore-pending
+    BACKUP_RESTORE_EXCEPTIONS_FILE: /var/tmp/backup-test/restore/exception-order/run1/exceptions
+    BACKUP_RESTORE_EXECUTABLES_FILE: /var/tmp/backup-test/restore/exception-order/run1/executables
+    BACKUP_LOG_DIR: /var/tmp/backup-test/restore/exception-order/run1/logs
+  register: restore_exception_order_run1_run
+  changed_when: false
+  failed_when: false
+
+- name: Stat every entry of the exception-order run 1 target
+  ansible.builtin.stat:
+    path: "{{ item.path }}"
+  loop:
+    - { path: /var/tmp/backup-test/restore/exception-order/run1/target, kind: dir,
+        uid: 0, gid: 3001, mode: "0750" }
+    - { path: /var/tmp/backup-test/restore/exception-order/run1/target/a, kind: dir,
+        uid: 0, gid: 0, mode: "2750" }
+    - { path: /var/tmp/backup-test/restore/exception-order/run1/target/a/other.txt, kind: reg,
+        uid: 0, gid: 0, mode: "0640" }
+    - { path: /var/tmp/backup-test/restore/exception-order/run1/target/a/b, kind: dir,
+        uid: 4000, gid: 4001, mode: "2750" }
+    - { path: /var/tmp/backup-test/restore/exception-order/run1/target/a/b/child.txt, kind: reg,
+        uid: 4000, gid: 4001, mode: "0640" }
+    - { path: /var/tmp/backup-test/restore/exception-order/run1/target/a/b/c, kind: dir,
+        uid: 0, gid: 0, mode: "2750" }
+    - { path: /var/tmp/backup-test/restore/exception-order/run1/target/a/b/c/deep.txt, kind: reg,
+        uid: 0, gid: 0, mode: "0640" }
+    - { path: /var/tmp/backup-test/restore/exception-order/run1/target/top.txt, kind: reg,
+        uid: 3000, gid: 3001, mode: "0640" }
+    - { path: /var/tmp/backup-test/restore/exception-order/run1/target/outside, kind: dir,
+        uid: 3000, gid: 3001, mode: "2750" }
+    - { path: /var/tmp/backup-test/restore/exception-order/run1/target/outside/keep.txt, kind: reg,
+        uid: 3000, gid: 3001, mode: "0640" }
+  register: restore_exception_order_run1_stats
+  changed_when: false
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Exception order run 1 hands each entry to the last exception covering it and keeps the default modes
+  ansible.builtin.assert:
+    that:
+      - restore_exception_order_run1_run.rc == 0
+      - item.stat.exists
+      - (item.stat.isdir if item.item.kind == 'dir' else item.stat.isreg)
+      - item.stat.uid == item.item.uid
+      - item.stat.gid == item.item.gid
+      - item.stat.mode == item.item.mode
+    fail_msg: >-
+      the restore script must hand each entry to the owner and group of the LAST exception whose path is the
+      entry or above it (or OWNER:GROUP when none covers it), leaving a later child's entries alone and giving
+      the rest of the tree the default modes; run 1: {{ item.item.path }} must be {{ item.item.kind }}
+      {{ item.item.uid }}:{{ item.item.gid }} {{ item.item.mode }}, found {{ item.stat | default({}) }};
+      rc={{ restore_exception_order_run1_run.rc }}, stderr={{ restore_exception_order_run1_run.stderr }}
+  loop: "{{ restore_exception_order_run1_stats.results }}"
+  loop_control:
+    label: "{{ item.item.path }}"
+
+# Run 2: a/b 4000 4001 - then a 0 0 - then a/note.txt 4000 4001 u=rw,g=,o=. The later parent a covers the earlier
+# child a/b whole, so a/b and what holds end 0:0; the later single-file exception a/note.txt keeps 4000:4001 and its
+# 0600 mode; entries outside a belong to the service account.
+- name: Create the exception-order run 2 source, target and log folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: 0
+    group: 0
+    mode: "0755"
+  loop:
+    - { path: /var/tmp/backup-test/restore/exception-order/run2/source }
+    - { path: /var/tmp/backup-test/restore/exception-order/run2/source/a }
+    - { path: /var/tmp/backup-test/restore/exception-order/run2/source/a/b }
+    - { path: /var/tmp/backup-test/restore/exception-order/run2/target }
+    - { path: /var/tmp/backup-test/restore/exception-order/run2/logs }
+  changed_when: false
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Create the exception-order run 2 source files, marker and lists
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: 0
+    group: 0
+    mode: "0644"
+  loop:
+    - dest: /var/tmp/backup-test/restore/exception-order/run2/source/a/b/leaf.txt
+      content: "leaf\n"
+    - dest: /var/tmp/backup-test/restore/exception-order/run2/source/a/other.txt
+      content: "other\n"
+    - dest: /var/tmp/backup-test/restore/exception-order/run2/source/a/note.txt
+      content: "note\n"
+    - dest: /var/tmp/backup-test/restore/exception-order/run2/source/top.txt
+      content: "top\n"
+    - dest: /var/tmp/backup-test/restore/exception-order/run2/restore-pending
+      content: "changeme\n"
+    - dest: /var/tmp/backup-test/restore/exception-order/run2/exceptions
+      content: |
+        a/b 4000 4001 -
+        a 0 0 -
+        a/note.txt 4000 4001 u=rw,g=,o=
+    - dest: /var/tmp/backup-test/restore/exception-order/run2/executables
+      content: "# none\n"
+  changed_when: false
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Run the restore script with the exception-order run 2 exceptions
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - /var/tmp/backup-test/restore/exception-order/run2/source
+  environment:
+    BACKUP_RESTORE_TARGET: /var/tmp/backup-test/restore/exception-order/run2/target
+    BACKUP_RESTORE_OWNER: "3000"
+    BACKUP_RESTORE_GROUP: "3001"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/restore/exception-order/run2/restore-pending
+    BACKUP_RESTORE_EXCEPTIONS_FILE: /var/tmp/backup-test/restore/exception-order/run2/exceptions
+    BACKUP_RESTORE_EXECUTABLES_FILE: /var/tmp/backup-test/restore/exception-order/run2/executables
+    BACKUP_LOG_DIR: /var/tmp/backup-test/restore/exception-order/run2/logs
+  register: restore_exception_order_run2_run
+  changed_when: false
+  failed_when: false
+
+- name: Stat every entry of the exception-order run 2 target
+  ansible.builtin.stat:
+    path: "{{ item.path }}"
+  loop:
+    - { path: /var/tmp/backup-test/restore/exception-order/run2/target, kind: dir,
+        uid: 0, gid: 3001, mode: "0750" }
+    - { path: /var/tmp/backup-test/restore/exception-order/run2/target/a, kind: dir,
+        uid: 0, gid: 0, mode: "2750" }
+    - { path: /var/tmp/backup-test/restore/exception-order/run2/target/a/b, kind: dir,
+        uid: 0, gid: 0, mode: "2750" }
+    - { path: /var/tmp/backup-test/restore/exception-order/run2/target/a/b/leaf.txt, kind: reg,
+        uid: 0, gid: 0, mode: "0640" }
+    - { path: /var/tmp/backup-test/restore/exception-order/run2/target/a/other.txt, kind: reg,
+        uid: 0, gid: 0, mode: "0640" }
+    - { path: /var/tmp/backup-test/restore/exception-order/run2/target/a/note.txt, kind: reg,
+        uid: 4000, gid: 4001, mode: "0600" }
+    - { path: /var/tmp/backup-test/restore/exception-order/run2/target/top.txt, kind: reg,
+        uid: 3000, gid: 3001, mode: "0640" }
+  register: restore_exception_order_run2_stats
+  changed_when: false
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Exception order run 2 lets the later parent win whole and keeps a later file exception's owner and mode
+  ansible.builtin.assert:
+    that:
+      - restore_exception_order_run2_run.rc == 0
+      - item.stat.exists
+      - (item.stat.isdir if item.item.kind == 'dir' else item.stat.isreg)
+      - item.stat.uid == item.item.uid
+      - item.stat.gid == item.item.gid
+      - item.stat.mode == item.item.mode
+    fail_msg: >-
+      the restore script must hand each entry to the owner and group of the LAST exception whose path is the
+      entry or above it, so a later parent covers an earlier child whole and a later single-file exception keeps
+      its own owner and mode; run 2: {{ item.item.path }} must be {{ item.item.kind }}
+      {{ item.item.uid }}:{{ item.item.gid }} {{ item.item.mode }}, found {{ item.stat | default({}) }};
+      rc={{ restore_exception_order_run2_run.rc }}, stderr={{ restore_exception_order_run2_run.stderr }}
+  loop: "{{ restore_exception_order_run2_stats.results }}"
+  loop_control:
+    label: "{{ item.item.path }}"

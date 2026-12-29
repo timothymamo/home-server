@@ -6,7 +6,8 @@
 # with the socket mounted only by socket-proxy and the host paths only by telegraf; no .sock literal; Telegraf's
 # DOCKER_HOST is ${SOCKET_PROXY_HOST}; no secret-named variable is referenced; every secret file is referenced
 # under ./secrets/; telegraf.conf points at http://influxdb:8086, reads
-# /var/lib/home-server/last-full-success with an inputs.filestat, uses inputs.docker without unix:// and never a
+# /var/lib/home-server/last-full-success with an inputs.filestat, ignores autofs and cifs on inputs.disk so the
+# NAS shares' mount points report no figures, uses inputs.docker without unix:// and never a
 # literal token; Grafana's provisioning files hold the alert rule on filestat modification_time older than 26
 # hours (noDataState Alerting) and an InfluxDB datasource with a fixed uid and a $__file token.
 - name: Stat the monitoring stack's raw compose.yaml on the controller
@@ -110,19 +111,21 @@
       {%- set volumes = [] -%}
       {%- for vol in (svc.get('volumes', []) if svc is mapping else []) -%}
       {%- if vol is mapping -%}
+      {%- set raw_bind = vol.get('bind', {}) -%}
       {%- set _ = volumes.append({'source': (vol.get('source', '') | string),
             'target': (vol.get('target', '') | string),
             'read_only': (vol.get('read_only', false) | bool),
-            'type': (vol.get('type', '') | string)}) -%}
+            'type': (vol.get('type', '') | string),
+            'bind': (raw_bind if raw_bind is mapping else {})}) -%}
       {%- elif vol is string -%}
       {%- set vparts = vol.split(':') -%}
       {%- if vparts | length >= 2 -%}
       {%- set vrest = vparts[2:] | join(':') -%}
       {%- set _ = volumes.append({'source': vparts[0], 'target': vparts[1],
-            'read_only': ('ro' in vrest.split(',')), 'type': ''}) -%}
+            'read_only': ('ro' in vrest.split(',')), 'type': '', 'bind': {}}) -%}
       {%- else -%}
       {%- set _ = volumes.append({'source': '__anonymous__', 'target': vparts[0],
-            'read_only': false, 'type': 'anonymous'}) -%}
+            'read_only': false, 'type': 'anonymous', 'bind': {}}) -%}
       {%- endif -%}
       {%- endif -%}
       {%- endfor -%}
@@ -324,6 +327,30 @@
       in the file; problems {{ verify_monitoring_raw_volume_violations }}, allowlist services
       {{ verify_monitoring_raw_allowlist_services }}, .sock literals
       {{ check_compose_socket_literals_violations | default([]) }}
+
+- name: The monitoring raw compose.yaml mounts ${HOST_ROOTFS} on /hostfs as a non-recursive long-form bind
+  ansible.builtin.assert:
+    that:
+      - verify_monitoring_raw_hostfs_binds | length == 1
+      - verify_monitoring_raw_hostfs_binds[0].type == 'bind'
+      - verify_monitoring_raw_hostfs_binds[0].source == '${HOST_ROOTFS}'
+      - verify_monitoring_raw_hostfs_binds[0].read_only | bool
+      - >-
+        (verify_monitoring_raw_hostfs_binds[0].bind.get('recursive', '') | string) == 'disabled'
+    fail_msg: >-
+      stacks/monitoring/compose.yaml must mount ${HOST_ROOTFS} on /hostfs as a long-form bind (type: bind,
+      source: ${HOST_ROOTFS}, target: /hostfs, read_only: true) with bind.recursive: disabled, so the bind is
+      not recursive and the NAS data share mounted under / is not visible in the container; found
+      {{ verify_monitoring_raw_hostfs_binds }}
+  vars:
+    verify_monitoring_raw_hostfs_binds: >-
+      {%- set found = [] -%}
+      {%- for vol in verify_monitoring_raw_services.get('telegraf', {}).get('volumes', []) -%}
+      {%- if vol.target == '/hostfs' -%}
+      {%- set _ = found.append(vol) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found }}
 
 - name: The monitoring raw compose.yaml gives telegraf DOCKER_HOST=${SOCKET_PROXY_HOST} and no literal value
   ansible.builtin.assert:
@@ -598,6 +625,37 @@
       ["com.docker.compose.project", "com.docker.compose.service"], never an empty list (every container label,
       including Traefik rules with the home domain, would land in InfluxDB as tags); found
       {{ verify_monitoring_telegraf_docker_label_includes }}
+
+- name: The monitoring telegraf.conf disk input ignores the NAS shares' autofs and cifs filesystem types
+  ansible.builtin.assert:
+    that:
+      - verify_monitoring_telegraf_disk_blocks | length > 0
+      - "'autofs' in verify_monitoring_telegraf_disk_ignore_fs"
+      - "'cifs' in verify_monitoring_telegraf_disk_ignore_fs"
+    fail_msg: >-
+      stacks/monitoring/telegraf/telegraf.conf's [[inputs.disk]] must include autofs and cifs in ignore_fs: the
+      mounts role mounts the NAS shares through systemd .automount units, so the host's mount table always holds
+      an autofs entry at each share's mount point (and cifs while mounted), and with the non-recursive /hostfs
+      bind those mount points are empty folders of /, where Telegraf's disk input reports /'s figures under the
+      shares' tags unless their autofs and cifs filesystems are ignored; disk blocks
+      {{ verify_monitoring_telegraf_disk_blocks | length }}, ignore_fs
+      {{ verify_monitoring_telegraf_disk_ignore_fs }}
+  vars:
+    verify_monitoring_telegraf_disk_blocks: >-
+      {{ verify_monitoring_telegraf_blocks | selectattr('name', 'equalto', 'inputs.disk') | list }}
+    verify_monitoring_telegraf_disk_ignore_fs: >-
+      {%- set found = [] -%}
+      {%- for block in verify_monitoring_telegraf_disk_blocks -%}
+      {%- for arr in block.body | regex_findall('(?s)\\bignore_fs\\s*=\\s*\\[([^\\]]*)\\]') -%}
+      {%- for value in arr | regex_findall('"([^"]*)"') -%}
+      {%- set _ = found.append(value) -%}
+      {%- endfor -%}
+      {%- for value in arr | regex_findall("'([^']*)'") -%}
+      {%- set _ = found.append(value) -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ found }}
 
 - name: Find the monitoring Grafana provisioning files on the controller
   ansible.builtin.find:

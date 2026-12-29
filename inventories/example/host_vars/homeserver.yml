@@ -118,14 +118,18 @@ backup_restore_ownership_exceptions:
 # compose_stacks (#10). Encrypted: compose_stacks_media_net_subnet and compose_stacks_proxy_net_subnet, the
 # host's pinned media-net and proxy-net subnets (real data); the example's are documentation and benchmarking
 # ranges other than the home network's (192.0.2.0/24) and the example WireGuard subnet's (203.0.113.0/24), and
-# never in Docker's address pool (172.16.0.0/12). The stack PRDs (#11 to #14) add each stack's compose_stacks_env
-# and compose_stacks_secret_files, whose secrets and real data are encrypted. The role's ids come from the users
+# never in Docker's address pool (172.16.0.0/12). Encrypted with them, as real data (a part of proxy-net's
+# subnet): compose_stacks_proxy_net_ip_range, the part of proxy-net's subnet Docker hands out to the containers
+# without a fixed address (the lower half here), which leaves out TRAEFIK_PROXY_NET_ADDRESS below. The stack
+# PRDs (#11 to #14) add each stack's compose_stacks_env and compose_stacks_secret_files, whose secrets and real
+# data are encrypted. The role's ids come from the users
 # values above (playbooks/services.yml). compose_stacks_deploy is off here only because the site scenario's
 # container runs no Docker daemon (ADR 0013), as packages_uplink_interface above is set for its container: the
 # host keeps the role's default, on. The site scenario enables no stack; the compose_stacks scenario deploys the
 # proxy, media, monitoring and home_automation stacks with the values below.
 compose_stacks_media_net_subnet: 198.51.100.0/24
 compose_stacks_proxy_net_subnet: 198.18.0.0/24
+compose_stacks_proxy_net_ip_range: 198.18.0.0/25
 compose_stacks_enabled: []
 compose_stacks_deploy: false
 
@@ -135,8 +139,8 @@ compose_stacks_deploy: false
 # and the WireGuard addresses). The example's are documentation ranges: the home network 192.0.2.0/24 and the
 # WireGuard subnets 203.0.113.0/24 and 2001:db8::/64, never media-net's 198.51.100.0/24. Encrypted with them:
 # TRAEFIK_PROXY_NET_ADDRESS, Traefik's fixed address on proxy-net, inside compose_stacks_proxy_net_subnet (the
-# address Home Assistant's http.trusted_proxies lists; one near the top of the subnet, which Docker's sequential
-# allocation reaches last, so no other container takes it while Traefik is recreated). Not encrypted: TZ (a
+# address Home Assistant's http.trusted_proxies lists; outside compose_stacks_proxy_net_ip_range, so Docker never
+# hands it to another container, even while Traefik is recreated). Not encrypted: TZ (a
 # literal, as packages_timezone), APPDATA_GID (the appdata group, A17), HOME_DOMAIN (the suffix of the home-only names),
 # TRAEFIK_DASHBOARD (true in the home inventory until a week after the cut-over, A3), WG_PORT and the
 # allowlist's paths and SOCKET_PROXY_HOST, which keep these values on the host.

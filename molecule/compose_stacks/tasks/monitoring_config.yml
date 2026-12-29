@@ -96,19 +96,21 @@
       {%- set volumes = [] -%}
       {%- for vol in svc.get('volumes', []) -%}
       {%- if vol is mapping -%}
+      {%- set config_bind = vol.get('bind', {}) -%}
       {%- set _ = volumes.append({'type': (vol.get('type', '') | string),
             'source': (vol.get('source', '') | string),
             'target': (vol.get('target', '') | string),
-            'read_only': (vol.get('read_only', false) | bool)}) -%}
+            'read_only': (vol.get('read_only', false) | bool),
+            'bind': (config_bind if config_bind is mapping else {})}) -%}
       {%- elif vol is string -%}
       {%- set vparts = vol.split(':') -%}
       {%- if vparts | length >= 2 -%}
       {%- set vrest = vparts[2:] | join(':') -%}
       {%- set _ = volumes.append({'type': '', 'source': vparts[0], 'target': vparts[1],
-            'read_only': ('ro' in vrest.split(','))}) -%}
+            'read_only': ('ro' in vrest.split(',')), 'bind': {}}) -%}
       {%- else -%}
       {%- set _ = volumes.append({'type': 'volume', 'source': '', 'target': vparts[0],
-            'read_only': false}) -%}
+            'read_only': false, 'bind': {}}) -%}
       {%- endif -%}
       {%- endif -%}
       {%- endfor -%}
@@ -508,6 +510,30 @@
       {{ verify_monitoring_telegraf_sock_sources }}, telegraf.conf mounts
       {{ verify_monitoring_telegraf_conf_mounts }}, grafana provisioning mounts
       {{ verify_monitoring_grafana_provisioning_mounts }}
+
+- name: The resolved monitoring telegraf /hostfs bind is a non-recursive long-form bind
+  ansible.builtin.assert:
+    that:
+      - verify_monitoring_config_hostfs_binds | length == 1
+      - verify_monitoring_config_hostfs_binds[0].type == 'bind'
+      - verify_monitoring_config_hostfs_binds[0].source == verify_monitoring_env_map.HOST_ROOTFS
+      - verify_monitoring_config_hostfs_binds[0].read_only | bool
+      - >-
+        (verify_monitoring_config_hostfs_binds[0].bind.get('recursive', '') | string) == 'disabled'
+    fail_msg: >-
+      the resolved monitoring config must keep ${HOST_ROOTFS} ({{ verify_monitoring_env_map.HOST_ROOTFS }})
+      mounted on /hostfs as a read-only long-form bind with bind.recursive: disabled, so the bind is not
+      recursive and the NAS data share mounted under / is not visible in the container; found
+      {{ verify_monitoring_config_hostfs_binds }}
+  vars:
+    verify_monitoring_config_hostfs_binds: >-
+      {%- set found = [] -%}
+      {%- for vol in verify_monitoring_config_services.get('telegraf', {}).get('volumes', []) -%}
+      {%- if vol.target == '/hostfs' -%}
+      {%- set _ = found.append(vol) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found }}
 
 - name: The telegraf environment matches its mounts and reaches Docker through SOCKET_PROXY_HOST
   ansible.builtin.assert:

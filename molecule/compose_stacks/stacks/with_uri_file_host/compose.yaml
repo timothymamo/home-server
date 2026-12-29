@@ -1,0 +1,6 @@
+---
+services:
+  fixture:
+    image: example.com/fixture:1.0
+    labels:
+      - "fixture.url=file://localhost/etc/passwd"

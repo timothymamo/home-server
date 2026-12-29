@@ -33,9 +33,16 @@
                {'name': 'media-net', 'subnet': compose_refusal_case.media_net_subnet | default('')},
                {'name': 'monitoring-net'}]) }}
         compose_stacks_media_net_subnet: "{{ compose_refusal_case.media_net_subnet | default('') }}"
+        compose_stacks_proxy_net_subnet: >-
+          {{ compose_refusal_case.proxy_net_subnet | default('198.18.0.0/24') }}
+        compose_stacks_proxy_net_ip_range: >-
+          {{ compose_refusal_case.proxy_net_ip_range | default('198.18.0.0/25') }}
         compose_stacks_env: >-
           {{ {compose_refusal_stack: (compose_refusal_case.env | default({}))} }}
-        compose_stacks_secret_files: "{{ compose_refusal_case.secret_files | default({}) }}"
+        compose_stacks_secret_files: >-
+          {{ compose_refusal_undefined_secret_files
+             if (compose_refusal_case.secret_files_undefined | default(false))
+             else (compose_refusal_case.secret_files | default({})) }}
         compose_stacks_secret_file_groups: >-
           {{ compose_refusal_case.secret_file_groups | default({}) }}
 
@@ -43,11 +50,13 @@
       ansible.builtin.set_fact:
         compose_refusal_rejected: false
         compose_refusal_error: ''
+        compose_refusal_task: ''
   rescue:
     - name: Record that the compose_stacks role rejected the refusal case
       ansible.builtin.set_fact:
         compose_refusal_rejected: true
         compose_refusal_error: "{{ ansible_failed_result.msg | default('') }}"
+        compose_refusal_task: "{{ ansible_failed_task.name | default('') }}"
 
 - name: Stat the paths the refused run must not create
   ansible.builtin.stat:
@@ -71,6 +80,12 @@
         compose_refusal_case.expect_patterns
         | reject('in', compose_refusal_error | default('')) | list | length == 0
       - >-
+        compose_refusal_case.expected_violation | default('') | length == 0
+        or (compose_refusal_case.expected_violation | default('')) in (compose_refusal_error | default(''))
+      - >-
+        compose_refusal_case.expected_failed_task | default('') | length == 0
+        or (compose_refusal_case.expected_failed_task | default('')) == compose_refusal_task
+      - >-
         compose_refusal_case.forbidden_values | default([])
         | select('in', compose_refusal_error | default('')) | list | length == 0
       - compose_refusal_stats.results | selectattr('stat.exists') | list | length == 0
@@ -78,6 +93,7 @@
       the compose_stacks role must refuse the {{ compose_refusal_case.name }} case with a message naming
       {{ compose_refusal_case.expect_patterns | join(', ') }} and never the value, and must not create
       {{ compose_refusal_dir }} or {{ compose_refusal_appdata }}; rejected
-      {{ compose_refusal_rejected | default(false) }}, error
+      {{ compose_refusal_rejected | default(false) }}, failed task
+      {{ compose_refusal_task | default('<none>') }}, error
       {{ compose_refusal_error | default('') }}, existing paths
       {{ compose_refusal_stats.results | selectattr('stat.exists') | map(attribute='item') | list }}

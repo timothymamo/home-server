@@ -170,8 +170,9 @@
       the proxy stack must pass DUCKDNS_TOKEN as a Compose secret file declared in
       compose_stacks_secret_files.proxy as the DuckDNS secret, never as a .env variable, and that secret must
       declare mode 0600 (Traefik runs as root); found DUCKDNS_TOKEN in .env
-      {{ 'DUCKDNS_TOKEN' in verify_proxy_env_map.keys() }}, DuckDNS secret files
-      {{ verify_proxy_duckdns_secret_files }}
+      {{ 'DUCKDNS_TOKEN' in verify_proxy_env_map.keys() }}, DuckDNS secret names
+      {{ verify_proxy_duckdns_secret_files | map(attribute='name') | list }} with modes
+      {{ verify_proxy_duckdns_secret_files | map(attribute='mode', default='') | map('string') | list }}
   vars:
     verify_proxy_duckdns_secret_files: >-
       {{ verify_proxy_example_secret_files | selectattr('name', 'search', '(?i)duckdns') | list }}
@@ -220,52 +221,84 @@
       {%- endfor -%}
       {{ mapping }}
 
+- name: Compute the proxy secret files' declared metadata and content hashes
+  ansible.builtin.set_fact:
+    verify_proxy_secret_declared_meta: >-
+      {%- set out = {} -%}
+      {%- for secret in verify_proxy_example_secret_files -%}
+      {%- set _ = out.update({secret.name: {
+            'mode': (secret.mode | default('') | string),
+            'sha256': ((secret.content | default('')) | string) | hash('sha256')}}) -%}
+      {%- endfor -%}
+      {{ out }}
+  no_log: true
+
+- name: Index the proxy secret file stats and slurped content hashes by name
+  ansible.builtin.set_fact:
+    verify_proxy_secret_installed_meta: >-
+      {%- set out = {} -%}
+      {%- for entry in verify_proxy_secret_file_slurps.results -%}
+      {%- set content = entry.content | default(none) -%}
+      {%- set _ = out.update({entry.item.name: {
+            'content_defined': content is not none,
+            'sha256': ((content | b64decode) | hash('sha256')) if content is not none else ''}}) -%}
+      {%- endfor -%}
+      {{ out }}
+  no_log: true
+
 - name: The declared proxy secret files exist root-owned with their declared mode and content
   ansible.builtin.assert:
     that:
-      - item.0.stat.exists
-      - item.0.stat.isreg
-      - item.0.stat.uid == 0
-      - item.0.stat.mode == (item.2.mode | string)
-      - item.1.content is defined
-      - (item.1.content | default('')) | b64decode == item.2.content
+      - verify_proxy_secret_file_stats_by_name[item].exists
+      - verify_proxy_secret_file_stats_by_name[item].isreg
+      - verify_proxy_secret_file_stats_by_name[item].uid == 0
+      - >-
+        verify_proxy_secret_file_stats_by_name[item].mode
+        == verify_proxy_secret_declared_meta[item].mode
+      - verify_proxy_secret_installed_meta[item].content_defined | bool
+      - >-
+        verify_proxy_secret_installed_meta[item].sha256
+        == verify_proxy_secret_declared_meta[item].sha256
     fail_msg: >-
       every secret in compose_stacks_secret_files.proxy must be rendered under the proxy stack's secrets/
       folder as a root-owned regular file with the mode its inventory entry declares and its declared content
-      (PRD #11: secrets passed as files are files, not .env variables); {{ item.2.name }} has stat
-      {{ item.0.stat | default({}) }} (expected mode {{ item.2.mode }}) and
-      {{ (item.1.content | default('')) | b64decode | length }} bytes (expected
-      {{ item.2.content | length }})
-  loop: >-
-    {{ verify_proxy_secret_file_stats.results
-       | zip(verify_proxy_secret_file_slurps.results, verify_proxy_example_secret_files) | list }}
+      (PRD #11: secrets passed as files are files, not .env variables); {{ item }} has stat
+      {{ verify_proxy_secret_file_stats_by_name[item] | default({}) }} (expected mode
+      {{ verify_proxy_secret_declared_meta[item].mode }}), content present
+      {{ verify_proxy_secret_installed_meta[item].content_defined }} and content hash equal
+      {{ verify_proxy_secret_installed_meta[item].sha256 == verify_proxy_secret_declared_meta[item].sha256 }}
+  loop: "{{ verify_proxy_example_secret_files | map(attribute='name') | list }}"
   loop_control:
-    label: "{{ item.2.name }}"
+    label: "{{ item }}"
 
 - name: The DuckDNS secret file is 0600 and root-owned (Traefik runs as root)
   ansible.builtin.assert:
     that:
-      - verify_proxy_secret_file_stats_by_name[item.name].exists
-      - verify_proxy_secret_file_stats_by_name[item.name].isreg
-      - verify_proxy_secret_file_stats_by_name[item.name].uid == 0
-      - verify_proxy_secret_file_stats_by_name[item.name].mode == '0600'
+      - verify_proxy_secret_file_stats_by_name[item].exists
+      - verify_proxy_secret_file_stats_by_name[item].isreg
+      - verify_proxy_secret_file_stats_by_name[item].uid == 0
+      - verify_proxy_secret_file_stats_by_name[item].mode == '0600'
     fail_msg: >-
       DUCKDNS_TOKEN is passed to Traefik as a secret file, and Traefik runs as root, so the DuckDNS secret
-      file must be a root-owned regular file with mode 0600; {{ item.name }} has stat
-      {{ verify_proxy_secret_file_stats_by_name[item.name] | default({}) }}
+      file must be a root-owned regular file with mode 0600; {{ item }} has stat
+      {{ verify_proxy_secret_file_stats_by_name[item] | default({}) }}
   loop: >-
-    {{ verify_proxy_example_secret_files | selectattr('name', 'search', '(?i)duckdns') | list }}
+    {{ verify_proxy_example_secret_files | selectattr('name', 'search', '(?i)duckdns')
+       | map(attribute='name') | list }}
   loop_control:
-    label: "{{ item.name }}"
+    label: "{{ item }}"
 
 - name: The declared proxy secret files are absent from .env
   ansible.builtin.assert:
     that:
-      - item.name not in verify_proxy_env_map.keys()
-      - item.content not in verify_proxy_env_content
+      - item not in verify_proxy_env_map.keys()
+      - verify_proxy_absent_secret.content not in verify_proxy_env_content
     fail_msg: >-
-      a secret passed as a file must not also be in the proxy .env: {{ item.name }} is a key in .env or its
+      a secret passed as a file must not also be in the proxy .env: {{ item }} is a key in .env or its
       value appears in .env
-  loop: "{{ verify_proxy_example_secret_files }}"
+  loop: "{{ verify_proxy_example_secret_files | map(attribute='name') | list }}"
   loop_control:
-    label: "{{ item.name }}"
+    label: "{{ item }}"
+  vars:
+    verify_proxy_absent_secret: >-
+      {{ verify_proxy_example_secret_files | selectattr('name', 'equalto', item) | first }}

@@ -71,8 +71,8 @@ Several services keep the host access they have today; each is a decision, not a
   device). Decided ([D14](decisions.md#decisions-for-the-maintainer)): carried over as accepted debt, each listed
   in its stack's PRD, and narrowed in a hardening PRD after #16. `telegraf` (privileged today, with the
   host's root filesystem) is not part of D14: D14(a) carries the others over as accepted debt, but not
-  Telegraf: #12 drops its `privileged`, runs it as a dedicated uid:gid (the image's own `telegraf` user,
-  or `TELEGRAF_UID`/`TELEGRAF_GID` in `.env`) that no other service uses and that owns no host file, never
+  Telegraf: #12 drops its `privileged`, runs it as a dedicated uid:gid (`TELEGRAF_UID`/`TELEGRAF_GID` in `.env`,
+  both required) that no other service uses and that owns no host file, never
   `PUID`, the admin user's uid or gid 0, and gives it the narrow read-only mounts of the
   [allowlist](compose-stacks.md#host-path-allowlist) (`/proc`, `/sys`, `/etc/os-release`) instead of `/`
   (kept read-only only if its disk input needs it, and then readable only as that uid): a privileged

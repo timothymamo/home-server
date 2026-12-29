@@ -35,14 +35,15 @@ Grafana's and InfluxDB's UIs are reached only at home or over WireGuard, through
   and `monitoring-net` and `proxy-net` are external.
 - [x] Then `telegraf` has no `privileged` (D14(a) carries the other services' privileges over as accepted debt, not
   Telegraf's), and its `user:` is a dedicated uid:gid that
-  no other service uses and that owns no host file: the image's own `telegraf` user, or
-  `${TELEGRAF_UID}:${TELEGRAF_GID}`; never `${PUID}`, never
+  no other service uses and that owns no host file: `${TELEGRAF_UID}:${TELEGRAF_GID}`, both in Compose's
+  required form (`${TELEGRAF_UID:?...}`), so a missing key stops the stack rather than falling back to the
+  image's own `telegraf` user; never `${PUID}`, never
   the admin user's uid, never uid 0 or gid 0. With the host's `/proc` mounted, a process can read
   `/proc/<pid>/environ` and `/proc/<pid>/root` of every process of its own uid, so Telegraf as `${PUID}`
   would read the media services' secrets. The `compose_stacks` scenario's `docker compose config` output
   shows no `privileged` and the `user:`, and asserts that the uid differs from `PUID` and from the admin
   user's uid, and the gid (`TELEGRAF_GID`) from `PGID` and from every group of the admin user's. The PRD
-  recommends `TELEGRAF_UID`/`TELEGRAF_GID` always, chosen outside the host's uid and gid ranges: an image's
+  requires `TELEGRAF_UID`/`TELEGRAF_GID`, chosen outside the host's uid and gid ranges: an image's
   fixed `telegraf` uid can match a host system account that owns files.
 - [x] Then the file holds no literal host path: every volume source starts with `${APPDATA}` (a row of the
   appdata layout), is relative to the stack's folder, or is `${HOST_PROC}`, `${HOST_SYS}`,

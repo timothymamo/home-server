@@ -82,7 +82,9 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
 - New real values for the secrets backend: `compose_stacks_media_net_subnet`, `media-net`'s pinned subnet
   (`198.51.100.0/24` in `inventories/example/`), and `compose_stacks_proxy_net_subnet`, `proxy-net`'s pinned
   subnet (`198.18.0.0/24`; #81, so Traefik's fixed address lies inside it), both required with
-  `compose_stacks_deploy` on. The stack PRDs
+  `compose_stacks_deploy` on; and `compose_stacks_proxy_net_ip_range` (#91), the part of `proxy-net`'s subnet
+  Docker hands out to the containers without a fixed address, leaving `TRAEFIK_PROXY_NET_ADDRESS` out
+  (`198.18.0.0/25` in `inventories/example/`), encrypted beside the subnets and required with them. The stack PRDs
   (#11 to #14) add each stack's `compose_stacks_env` and `compose_stacks_secret_files`. The `docker` role adds
   none.
 - `community.docker` is installed by `bootstrap.sh` with the other collections of `requirements.yml`. The
@@ -109,12 +111,11 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
   to the variable its container reads (`environment: DOCKER_HOST: ${SOCKET_PROXY_HOST}`; #11, #12).
 - Renovate moves the `docker` role's three pins through the "annotated versions" custom manager of
   `.github/renovate.json5`, which reads `roles/*/defaults/main.yml` with an optional `extractVersion=`.
-  Its datasources are upstream's (`docker/cli`'s tags for `docker-ce`, `docker/compose`'s releases for
-  `docker-compose-plugin`, `containerd/containerd`'s releases for `containerd.io`), while the role installs Docker's apt
-  repository's build: a bump can name a version the repository does not serve yet (containerd.io lags or skips
-  upstream releases most). The three move in one PR ("Docker Engine") whose note asks the maintainer to check
-  the repository's `Packages` index first. Follow-up if that proves noisy: a datasource reading the apt
-  repository itself. `community.docker` in `requirements.yml` is moved by the manager PR #56 adds (git
+  Its datasource is Docker's apt repository itself (`deb`, packages `docker-ce`, `docker-compose-plugin` and
+  `containerd.io` in trixie's `stable` amd64 index, #92), the repository the role installs from, with an
+  `extractVersion` that keeps the upstream version: a bump opens only once the repository serves it. The three
+  move in one PR ("Docker Engine"), whose note keeps Engine at 28.0 or later. (Before #92 the datasources were
+  upstream's GitHub tags and releases, and the note asked the maintainer to check the repository first.) `community.docker` in `requirements.yml` is moved by the manager PR #56 adds (git
   `version:` under a `# renovate: datasource=github-tags ... currentValue=` comment), not by this one.
 - Compose `secrets: file:` outside Swarm bind-mounts the host file with its host owner and mode (`uid`, `gid`
   and `mode` are ignored), so the scenario asserts each secret file's exact owner and mode (for example

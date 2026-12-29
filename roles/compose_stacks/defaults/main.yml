@@ -28,7 +28,13 @@ compose_stacks_absent: []
 # stack's Telegraf): a stack that sets one sets both, and an enabled stack whose compose.yaml reads them sets
 # them; each a decimal number from 1 to 65533, the uid not PUID and held by no account of the host, the gid not
 # PGID, compose_stacks_appdata_gid or the docker group's gid and held by no group of the host (the role reads both
-# with getent); the role refuses any other value.
+# with getent); the role refuses any other value. With compose_stacks_deploy on, an enabled stack's
+# WG_SUBNET_V4 (wg-easy's network) is an IPv4 CIDR outside Docker's address pool and every shared network's
+# subnet, its WG_ADDRESS_V4 inside it, and its TRAEFIK_PROXY_NET_ADDRESS inside proxy-net's subnet and outside
+# its ip_range; neither address is its subnet's network, first host (Docker's gateway) or broadcast address. An
+# enabled stack's compose.yaml reads variables as ${NAME} or ${NAME:?message} only (no default or other
+# modifier), holds no host-path URI (file:/..., file://host/..., unix:/..., scheme:///...), and is the only
+# Compose file of its folder (no compose.override.yaml).
 compose_stacks_env: {}
 
 # Secrets rendered as files in a stack's secrets/ folder, for a service that reads a secret from a file (Compose
@@ -43,8 +49,9 @@ compose_stacks_env: {}
 #            owner and mode, so these are what the service sees: root and the service's own group, 0640.
 compose_stacks_secret_files: {}
 
-# The other groups a stack's secret files may name, by stack: { <stack>: [ gid, ... ] }, each a number, never 0,
-# compose_stacks_appdata_gid, the host's docker group's gid or any gid a group of the host holds. For a service
+# The other groups a stack's secret files may name, by stack: { <stack>: [ gid, ... ] }, each a number from 1 to
+# 65533, never compose_stacks_appdata_gid, the host's docker group's gid or any gid a group of the host holds.
+# For a service
 # that runs as a dedicated uid:gid of its own, neither root nor the service account (the monitoring stack's
 # Telegraf, TELEGRAF_GID): its secret file is root and that group, 0440.
 # Not a secret.
@@ -75,18 +82,32 @@ compose_stacks_service_name: ""
 # files alone.
 compose_stacks_deploy: true
 
-# The shared networks every stack that joins one declares external: name, and subnet for a pinned one. proxy-net
-# is pinned so Traefik's fixed address on it (the proxy stack's TRAEFIK_PROXY_NET_ADDRESS, which Home Assistant's
-# trusted proxies list) lies inside it; media-net keeps its pinned subnet, which SABnzbd's trusted-proxy setting
-# relies on; monitoring-net takes Docker's.
+# The shared networks every stack that joins one declares external: name, subnet for a pinned one, and ip_range
+# (inside the subnet) for one whose containers Docker gives addresses from a part of it only. proxy-net is pinned
+# so Traefik's fixed address on it (the proxy stack's TRAEFIK_PROXY_NET_ADDRESS, which Home Assistant's trusted
+# proxies list) lies inside it, and Docker hands out only its ip_range, which leaves that address out, so no
+# other container takes it while Traefik is recreated; media-net keeps its pinned subnet, which SABnzbd's
+# trusted-proxy setting relies on; monitoring-net takes Docker's. With compose_stacks_deploy on, the role refuses
+# a pinned subnet that overlaps Docker's address pool (compose_stacks_docker_pool), another pinned subnet or an
+# enabled stack's WG_SUBNET_V4, or an entry of HOME_SUBNETS, and an ip_range outside its subnet.
 compose_stacks_networks:
   - name: proxy-net
     subnet: "{{ compose_stacks_proxy_net_subnet }}"
+    ip_range: "{{ compose_stacks_proxy_net_ip_range }}"
   - name: media-net
     subnet: "{{ compose_stacks_media_net_subnet }}"
   - name: monitoring-net
 
-# proxy-net's and media-net's subnets, each a CIDR, required when compose_stacks_deploy is on: the maintainer's,
-# real data, from the secrets backend (inventories/example/ has 198.18.0.0/24 and 198.51.100.0/24).
+# proxy-net's and media-net's subnets, each a CIDR, and proxy-net's ip_range, a CIDR inside its subnet that leaves
+# out TRAEFIK_PROXY_NET_ADDRESS, required when compose_stacks_deploy is on: the maintainer's, real data, from the
+# secrets backend (inventories/example/ has 198.18.0.0/24, 198.51.100.0/24 and 198.18.0.0/25). Neither subnet may
+# lie in Docker's address pool or overlap the other, an enabled stack's WG_SUBNET_V4 or an entry of HOME_SUBNETS.
 # compose_stacks_proxy_net_subnet:
+# compose_stacks_proxy_net_ip_range:
 # compose_stacks_media_net_subnet:
+
+# Docker's address pool: the range Docker takes a /24 out of for each network it creates itself (a stack's own
+# network, the default bridge). It must match the docker role's docker_daemon_options default-address-pools base
+# (172.16.0.0/12, #86): the role keeps HOME_SUBNETS, the pinned shared networks' subnets and WG_SUBNET_V4 out of
+# it, since Docker could hand a pinned subnet to another network while its own is down. An IPv4 CIDR.
+compose_stacks_docker_pool: 172.16.0.0/12

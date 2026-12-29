@@ -5,15 +5,18 @@
 # the role installs the repository's build of it for the host's release (5:<version>-1~debian.13~trixie). 28.0 or
 # later, which the role asserts: before 28.0 a port published on 127.0.0.1 is reachable from the LAN segment,
 # and the design's loopback-only rule depends on it (docs/design/security-model.md).
-# renovate: datasource=github-tags depName=docker/cli extractVersion=^v(?<version>.+)$
+# Renovate reads the three pins below from that repository's own index (the deb datasource, whose registryUrls
+# .github/renovate.json5 sets), taking the upstream version out of the Debian one (5:29.10.2-1~debian.13~trixie
+# to 29.10.2): a bump opens only once the repository serves the version.
+# renovate: datasource=deb depName=docker-ce extractVersion=^(?:[0-9]+:)?(?<version>[0-9]+\.[0-9]+\.[0-9]+)-
 docker_version: "29.10.2"
 
 # The Compose plugin (docker-compose-plugin), from the same repository.
-# renovate: datasource=github-releases depName=docker/compose extractVersion=^v(?<version>.+)$
+# renovate: datasource=deb depName=docker-compose-plugin extractVersion=^(?:[0-9]+:)?(?<version>[0-9]+\.[0-9]+\.[0-9]+)-
 docker_compose_version: "5.8.1"
 
 # containerd (containerd.io), which docker-ce depends on, from the same repository.
-# renovate: datasource=github-releases depName=containerd/containerd extractVersion=^v(?<version>.+)$
+# renovate: datasource=deb depName=containerd.io extractVersion=^(?:[0-9]+:)?(?<version>[0-9]+\.[0-9]+\.[0-9]+)-
 docker_containerd_version: "2.4.3"
 
 # Docker's apt repository and the release it serves the packages for: Debian 13, trixie.

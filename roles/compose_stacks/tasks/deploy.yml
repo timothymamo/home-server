@@ -12,14 +12,16 @@
   when: compose_stacks_missing_networks | length > 0
 
 # The docker CLI, not community.docker.docker_network (networks.yml says why). no_log: a pinned subnet
-# (compose_stacks_media_net_subnet, compose_stacks_proxy_net_subnet) is real data, and the command line would
-# show it.
+# (compose_stacks_media_net_subnet, compose_stacks_proxy_net_subnet) and an ip_range
+# (compose_stacks_proxy_net_ip_range) are real data, and the command line would show them.
 - name: Create the shared networks that do not exist
   ansible.builtin.command:
     argv: >-
       {{ ['docker', 'network', 'create', '--driver', 'bridge']
          + (['--subnet', compose_stacks_network_missing.subnet]
             if compose_stacks_network_missing.subnet is defined else [])
+         + (['--ip-range', compose_stacks_network_missing.ip_range]
+            if compose_stacks_network_missing.ip_range is defined else [])
          + ['--', compose_stacks_network_missing.name] }}
   loop: >-
     {{ compose_stacks_networks | selectattr('name', 'in', compose_stacks_missing_networks) | list }}

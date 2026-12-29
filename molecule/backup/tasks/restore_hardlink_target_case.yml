@@ -128,18 +128,51 @@
   register: restore_hardlink_outside_after
   changed_when: false
 
-- name: The restore refuses the hard link in the target and leaves the outside file's owner and mode alone
+- name: Stat the hard link and the fresh source file below the target after the restore run
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ restore_hardlink_case.workspace }}/target/linked.txt"
+    - "{{ restore_hardlink_case.workspace }}/target/fresh.txt"
+  register: restore_hardlink_target_after_stats
+  changed_when: false
+
+- name: List every entry below the hard-link restore target
+  ansible.builtin.find:
+    paths: "{{ restore_hardlink_case.workspace }}/target"
+    recurse: true
+    file_type: any
+    hidden: true
+  register: restore_hardlink_target_find
+  changed_when: false
+
+- name: The restore refuses the hard link and leaves the target and outside file unchanged
   ansible.builtin.assert:
     that:
       - restore_hardlink_run.rc != 0
       - "'link' in (restore_hardlink_run.stderr | lower)"
+      - "'linked.txt' in restore_hardlink_run.stderr"
       - restore_hardlink_outside_after.stat.exists
       - restore_hardlink_outside_after.stat.isreg
       - restore_hardlink_outside_after.stat.uid == 4000
       - restore_hardlink_outside_after.stat.gid == 4001
       - restore_hardlink_outside_after.stat.mode == "0660"
+      - restore_hardlink_target_after_stats.results[0].stat.exists
+      - restore_hardlink_target_after_stats.results[0].stat.isreg
+      - restore_hardlink_target_after_stats.results[0].stat.uid == 4000
+      - restore_hardlink_target_after_stats.results[0].stat.gid == 4001
+      - restore_hardlink_target_after_stats.results[0].stat.mode == "0660"
+      - restore_hardlink_target_after_stats.results[0].stat.nlink == 2
+      - not restore_hardlink_target_after_stats.results[1].stat.exists
+      - >-
+        restore_hardlink_target_find.files | map(attribute='path') | list
+        == [restore_hardlink_case.workspace ~ '/target/linked.txt']
     fail_msg: >-
-      the restore script must refuse a hard link in the target to a file outside it ({{ restore_hardlink_case.name
-      }}: non-zero rc and a message naming the entry or at least "link") and leave the outside file owned
-      4000:4001 mode 0660; rc={{ restore_hardlink_run.rc }}, stderr={{ restore_hardlink_run.stderr }},
-      outside stat={{ restore_hardlink_outside_after.stat | default({}) }}
+      the restore script must refuse a hard link in the target to a file outside it before copying anything
+      ({{ restore_hardlink_case.name }}: non-zero rc and a message naming linked.txt or at least "link"), leave
+      the outside file and the target's linked.txt regular, owned 4000:4001 mode 0660 with nlink 2, and copy
+      nothing into the target (no fresh.txt, only linked.txt below it); rc={{ restore_hardlink_run.rc }},
+      stderr={{ restore_hardlink_run.stderr }}, outside stat={{
+      restore_hardlink_outside_after.stat | default({}) }}, target linked.txt stat={{
+      restore_hardlink_target_after_stats.results[0].stat | default({}) }}, target entries={{
+      restore_hardlink_target_find.files | map(attribute='path') | list }}

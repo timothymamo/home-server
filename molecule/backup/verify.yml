@@ -367,6 +367,9 @@
     - name: A restore that fails after the stale-entry pass has already closed the stale entries
       ansible.builtin.include_tasks: tasks/restore_stale_target_failure_case.yml
 
+    - name: The restore script closes stale target entries before the copy starts
+      ansible.builtin.include_tasks: tasks/restore_stale_target_before_copy_case.yml
+
     - name: The restore script refuses a hard link in the target to a file outside it
       ansible.builtin.include_tasks: tasks/restore_hardlink_target_case.yml
       loop: "{{ verify_restore_hardlink_cases }}"

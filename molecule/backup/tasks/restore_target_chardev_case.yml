@@ -100,7 +100,24 @@
   changed_when: false
   when: restore_target_chardev_mknod.rc == 0
 
-- name: The restore refuses a character device node already in the target and keeps its owner
+- name: Stat the fresh source file that must not be copied into the target-chardev target
+  ansible.builtin.stat:
+    path: /var/tmp/backup-test/restore/target-chardev/target/fresh.txt
+  register: restore_target_chardev_fresh_after
+  changed_when: false
+  when: restore_target_chardev_mknod.rc == 0
+
+- name: List every entry below the target-chardev restore target
+  ansible.builtin.find:
+    paths: /var/tmp/backup-test/restore/target-chardev/target
+    recurse: true
+    file_type: any
+    hidden: true
+  register: restore_target_chardev_find
+  changed_when: false
+  when: restore_target_chardev_mknod.rc == 0
+
+- name: The restore refuses a character device node already in the target and leaves the rest below it unchanged
   ansible.builtin.assert:
     that:
       - restore_target_chardev_run.rc != 0
@@ -113,11 +130,18 @@
       - restore_target_chardev_after.stat.ischr
       - restore_target_chardev_after.stat.uid == 0
       - restore_target_chardev_after.stat.gid == 0
+      - not restore_target_chardev_fresh_after.stat.exists
+      - >-
+        restore_target_chardev_find.files | map(attribute='path') | list
+        == ['/var/tmp/backup-test/restore/target-chardev/target/dev0']
     fail_msg: >-
-      the restore script must refuse a character device node already in the target (non-zero rc and a message
-      naming dev0 or its special file kind) and leave the node owned root:root; rc={{
+      the restore script must refuse a character device node already in the target before copying anything
+      (non-zero rc and a message naming dev0 or its special file kind), leave the node owned root:root, and
+      copy nothing into the target (no fresh.txt, only dev0 below it); rc={{
       restore_target_chardev_run.rc }}, stderr={{ restore_target_chardev_run.stderr }}, node stat={{
-      restore_target_chardev_after.stat | default({}) }}
+      restore_target_chardev_after.stat | default({}) }}, fresh.txt exists={{
+      restore_target_chardev_fresh_after.stat.exists }}, target entries={{
+      restore_target_chardev_find.files | map(attribute='path') | list }}
   when: restore_target_chardev_mknod.rc == 0
 
 - name: Note that the target-chardev case is skipped because the container refuses mknod

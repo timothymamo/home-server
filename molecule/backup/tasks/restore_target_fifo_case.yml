@@ -88,7 +88,22 @@
   register: restore_target_fifo_after
   changed_when: false
 
-- name: The restore refuses a FIFO already in the target and keeps its kind and owner
+- name: Stat the fresh source file that must not be copied into the target-fifo target
+  ansible.builtin.stat:
+    path: /var/tmp/backup-test/restore/target-fifo/target/fresh.txt
+  register: restore_target_fifo_fresh_after
+  changed_when: false
+
+- name: List every entry below the target-fifo restore target
+  ansible.builtin.find:
+    paths: /var/tmp/backup-test/restore/target-fifo/target
+    recurse: true
+    file_type: any
+    hidden: true
+  register: restore_target_fifo_find
+  changed_when: false
+
+- name: The restore refuses a FIFO already in the target and leaves everything else below it unchanged
   ansible.builtin.assert:
     that:
       - restore_target_fifo_run.rc != 0
@@ -100,7 +115,14 @@
       - restore_target_fifo_after.stat.isfifo
       - restore_target_fifo_after.stat.uid == 0
       - restore_target_fifo_after.stat.gid == 0
+      - not restore_target_fifo_fresh_after.stat.exists
+      - >-
+        restore_target_fifo_find.files | map(attribute='path') | list
+        == ['/var/tmp/backup-test/restore/target-fifo/target/fifo0']
     fail_msg: >-
-      the restore script must refuse a FIFO already in the target (non-zero rc and a message naming fifo0 or its
-      special file kind) and leave the FIFO owned root:root; rc={{ restore_target_fifo_run.rc }}, stderr={{
-      restore_target_fifo_run.stderr }}, FIFO stat={{ restore_target_fifo_after.stat | default({}) }}
+      the restore script must refuse a FIFO already in the target before copying anything (non-zero rc and a
+      message naming fifo0 or its special file kind), leave the FIFO owned root:root, and copy nothing into the
+      target (no fresh.txt, only fifo0 below it); rc={{ restore_target_fifo_run.rc }}, stderr={{
+      restore_target_fifo_run.stderr }}, FIFO stat={{ restore_target_fifo_after.stat | default({}) }}, fresh.txt
+      exists={{ restore_target_fifo_fresh_after.stat.exists }}, target entries={{
+      restore_target_fifo_find.files | map(attribute='path') | list }}

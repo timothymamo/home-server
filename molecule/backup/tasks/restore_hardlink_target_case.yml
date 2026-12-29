@@ -1,0 +1,145 @@
+---
+# Case 19a: a target pre-populated with linked.txt, a hard link to a file outside the target (same file system),
+# first at a path absent from the source and then at a path the source also holds (which would make rsync update
+# the shared inode): the restore must refuse with a message naming the entry or at least "link", and the outside
+# file must keep its owner and mode. Runs once per entry of verify_restore_hardlink_cases.
+- name: Reset the restore hard-link target workspace
+  ansible.builtin.file:
+    path: "{{ restore_hardlink_case.workspace }}"
+    state: absent
+  changed_when: false
+
+- name: Create the restore hard-link source, target and log folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ restore_hardlink_case.workspace }}/source"
+    - "{{ restore_hardlink_case.workspace }}/target"
+    - "{{ restore_hardlink_case.workspace }}/logs"
+  changed_when: false
+
+- name: Create the hard-link case's outside file, fresh source file, marker and lists
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: "{{ restore_hardlink_case.workspace }}/outside.txt"
+      content: "outside original\n"
+      owner: 4000
+      group: 4001
+      mode: "0660"
+    - dest: "{{ restore_hardlink_case.workspace }}/source/fresh.txt"
+      content: "fresh file\n"
+      owner: 2000
+      group: 2001
+      mode: "0644"
+    - dest: "{{ restore_hardlink_case.workspace }}/restore-pending"
+      content: "changeme\n"
+      owner: 0
+      group: 0
+      mode: "0644"
+    - dest: "{{ restore_hardlink_case.workspace }}/exceptions"
+      content: "# none\n"
+      owner: 0
+      group: 0
+      mode: "0644"
+    - dest: "{{ restore_hardlink_case.workspace }}/executables"
+      content: "# none\n"
+      owner: 0
+      group: 0
+      mode: "0644"
+  changed_when: false
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Create the hard-link case's linked source file where the source also holds the path
+  ansible.builtin.copy:
+    content: "source replacement\n"
+    dest: "{{ restore_hardlink_case.workspace }}/source/linked.txt"
+    owner: 2000
+    group: 2001
+    mode: "0600"
+  changed_when: false
+  when: restore_hardlink_case.source_has_link
+
+- name: Hard link the outside file into the target as linked.txt
+  ansible.builtin.file:
+    src: "{{ restore_hardlink_case.workspace }}/outside.txt"
+    dest: "{{ restore_hardlink_case.workspace }}/target/linked.txt"
+    state: hard
+  changed_when: false
+
+- name: Stat the outside file and its hard link in the target before the restore runs
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ restore_hardlink_case.workspace }}/outside.txt"
+    - "{{ restore_hardlink_case.workspace }}/target/linked.txt"
+  register: restore_hardlink_before_stats
+  changed_when: false
+
+- name: The hard-link target entry shares the outside file's inode, so the case is not vacuous
+  ansible.builtin.assert:
+    that:
+      - restore_hardlink_before_stats.results[0].stat.isreg
+      - restore_hardlink_before_stats.results[0].stat.uid == 4000
+      - restore_hardlink_before_stats.results[0].stat.gid == 4001
+      - restore_hardlink_before_stats.results[0].stat.mode == "0660"
+      - restore_hardlink_before_stats.results[1].stat.isreg
+      - restore_hardlink_before_stats.results[1].stat.nlink == 2
+      - >-
+        restore_hardlink_before_stats.results[0].stat.inode
+        == restore_hardlink_before_stats.results[1].stat.inode
+      - >-
+        restore_hardlink_before_stats.results[0].stat.dev
+        == restore_hardlink_before_stats.results[1].stat.dev
+    fail_msg: >-
+      the hard-link target entry linked.txt must be a second link to the outside file the restore must not
+      touch, owned 4000:4001 0660; found
+      {{ restore_hardlink_before_stats.results | map(attribute='stat') | list }}
+
+- name: Run the restore script over the target that holds a hard link to an outside file
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - "{{ restore_hardlink_case.workspace }}/source"
+  environment:
+    BACKUP_RESTORE_TARGET: "{{ restore_hardlink_case.workspace }}/target"
+    BACKUP_RESTORE_OWNER: "3000"
+    BACKUP_RESTORE_GROUP: "3001"
+    BACKUP_RESTORE_MARKER: "{{ restore_hardlink_case.workspace }}/restore-pending"
+    BACKUP_RESTORE_EXCEPTIONS_FILE: "{{ restore_hardlink_case.workspace }}/exceptions"
+    BACKUP_RESTORE_EXECUTABLES_FILE: "{{ restore_hardlink_case.workspace }}/executables"
+    BACKUP_LOG_DIR: "{{ restore_hardlink_case.workspace }}/logs"
+  register: restore_hardlink_run
+  changed_when: false
+  failed_when: false
+
+- name: Stat the outside file after the restore run
+  ansible.builtin.stat:
+    path: "{{ restore_hardlink_case.workspace }}/outside.txt"
+  register: restore_hardlink_outside_after
+  changed_when: false
+
+- name: The restore refuses the hard link in the target and leaves the outside file's owner and mode alone
+  ansible.builtin.assert:
+    that:
+      - restore_hardlink_run.rc != 0
+      - "'link' in (restore_hardlink_run.stderr | lower)"
+      - restore_hardlink_outside_after.stat.exists
+      - restore_hardlink_outside_after.stat.isreg
+      - restore_hardlink_outside_after.stat.uid == 4000
+      - restore_hardlink_outside_after.stat.gid == 4001
+      - restore_hardlink_outside_after.stat.mode == "0660"
+    fail_msg: >-
+      the restore script must refuse a hard link in the target to a file outside it ({{ restore_hardlink_case.name
+      }}: non-zero rc and a message naming the entry or at least "link") and leave the outside file owned
+      4000:4001 mode 0660; rc={{ restore_hardlink_run.rc }}, stderr={{ restore_hardlink_run.stderr }},
+      outside stat={{ restore_hardlink_outside_after.stat | default({}) }}

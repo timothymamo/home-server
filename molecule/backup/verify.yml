@@ -69,6 +69,13 @@
           /var/tmp/backup-test/restore/before-target/target-inside-source-missing-target/source/missing-target
         error_token: "is inside the source"
         create_source: true
+    verify_restore_hardlink_cases:
+      - name: absent-from-source
+        workspace: /var/tmp/backup-test/restore/hardlink-absent
+        source_has_link: false
+      - name: present-in-source
+        workspace: /var/tmp/backup-test/restore/hardlink-present
+        source_has_link: true
   tasks:
     # --- Sanity check of the container's mount setup: the driver added both tmpfs mounts, and the second is a
     # separate file system below the first. ---
@@ -356,6 +363,19 @@
 
     - name: The restore script gives stale target entries the restore owners and modes
       ansible.builtin.include_tasks: tasks/restore_stale_target_case.yml
+
+    - name: A restore that fails after the stale-entry pass has already closed the stale entries
+      ansible.builtin.include_tasks: tasks/restore_stale_target_failure_case.yml
+
+    - name: The restore script refuses a hard link in the target to a file outside it
+      ansible.builtin.include_tasks: tasks/restore_hardlink_target_case.yml
+      loop: "{{ verify_restore_hardlink_cases }}"
+      loop_control:
+        loop_var: restore_hardlink_case
+        label: "{{ restore_hardlink_case.name }}"
+
+    - name: The restore script refuses a character device node already in the target
+      ansible.builtin.include_tasks: tasks/restore_target_chardev_case.yml
 
     - name: The restore script refuses an octal exception mode
       ansible.builtin.include_tasks: tasks/restore_octal_mode_case.yml

@@ -136,8 +136,9 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
    copied, set `/srv/appdata` itself to `root:<backup_restore_group>` `0750` and check every exception's path
    in the source with step 5's path rules (no symlink on the way, it exists, its `realpath` below the source),
    so a bad list stops the restore with nothing copied.
-2. `rsync --archive --no-devices --no-specials` from the source (a snapshot or copy of the backup share) into
-   `/srv/appdata`: no device node, socket or FIFO from the NAS copy is created on the host. `--archive` also
+2. `rsync --archive --no-devices --no-specials --exclude=/.home-server-executables` from the source (a
+   snapshot or copy of the backup share) into `/srv/appdata`: no device node, socket or FIFO from the NAS copy
+   is created on the host, and the backup's executables manifest (step 4) stays out of it. `--archive` also
    gives `/srv/appdata` itself the owner, group and mode of the source's top folder, so the script then resets
    it explicitly: `chown 0:<backup_restore_group> /srv/appdata && chmod 0750 /srv/appdata` (its
    [appdata](#appdata) owner and mode). The steps below use `-mindepth 1` and never touch it again.
@@ -145,9 +146,26 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
    never follows a symlink (its default, `-P`) and `chown -h` changes a symlink itself, never its target, so a
    symlink in the NAS copy that points outside `/srv/appdata` (to `/etc`, say) changes nothing outside it.
    Unlike a glob (`/srv/appdata/*`), it also reaches top-level dotfiles and does not fail on an empty folder.
-4. Set every folder to `2750` and take group and other write from every file
-   (`find /srv/appdata -mindepth 1 -type d -exec chmod 2750 {} +`,
-   `find /srv/appdata -mindepth 1 -type f -exec chmod go-w {} +`; `find` does not follow symlinks).
+4. Set every folder to `2750`, and give every file owner read and write and group read, with no group write
+   and no access for others (`find /srv/appdata -mindepth 1 -type d -exec chmod 2750 {} +`,
+   `find /srv/appdata -mindepth 1 -type f -exec chmod u+rw,g+r,g-w,o= {} +`; `find` does not follow
+   symlinks). The backup share is mounted with `file_mode=0600` ([NAS mounts](#nas-mounts)), so every file of
+   its copy comes back `0600`, and so ends `0640`; an execute bit a copy kept stays. Then give `u+x,g+x` back
+   to the files the services run (issue #99), listed in two places, one path relative to `/srv/appdata` per
+   line:
+   - `.home-server-executables` at the top of the source: `home-server-backup` writes it after each copy,
+     every regular file of `/srv/appdata` with an execute bit (found with `find -P`, so never through a
+     symlink), and keeps it from its own `rsync --delete` with the same exclude. A name holding a line break
+     is left out with a warning in the backup's log. The restore reads it only when it is a regular file, and
+     skips an entry that is absolute or has an empty, `.` or `..` component, with a log line;
+   - `backup_restore_executables`, which the role writes to `/etc/home-server/restore-executables` (root,
+     `0600`): the maintainer's own list, for a copy older than the manifest (the cut-over's first restore,
+     from the old setup's folder) or a file the manifest missed. The role refuses an entry that is absolute,
+     holds a line break or has an empty, `.` or `..` component, naming it.
+
+   An entry gets the bits only when it is a regular file in `/srv/appdata` reached through no symlink (every
+   component checked with `-L`, as for the exceptions); anything else (missing, a folder, a symlink or behind
+   one) is skipped with a log line and does not stop the restore.
 5. Apply the exceptions, in the order listed. For each, refuse (and stop with an error) when the path, or any
    of its components below `/srv/appdata`, is a symlink, when it does not exist in the restored copy, or when
    its `realpath` is not under `/srv/appdata`; all these are checked in the source before the copy (step 1)
@@ -158,7 +176,9 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
    until a restore completes; a second `HUP`, `INT` or `TERM` during that cleanup is ignored. A restore
    killed outright (`SIGKILL`, a power loss) runs no cleanup at all, so it must be run again, to its end,
    before the marker is removed. Then `find -P /srv/appdata/<path> -exec chown -h <owner>:<group> {} +`
-   and, where the entry gives a mode,
+   and, where the entry gives a mode, first every execute bit taken from the files below the path
+   (`find -P /srv/appdata/<path> -type f -perm /0111 -exec chmod a-x {} +`), so the exception's mode is the
+   whole mode and its `X` makes folders searchable, never a step 4 executable, then
    `find -P /srv/appdata/<path> \( -type d -o -type f \) -exec chmod <mode> {} +`. Never `chown -R` or
    `chmod -R`, which would follow a symlinked path given on the command line. The same mode reaches folders
    and files alike, so it must be symbolic and use `X` for the execute bit (`u=rwX,go=`), never octal (which
@@ -177,8 +197,8 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
 
 `backup_restore_owner` and `backup_restore_group` default to nothing and are set in the inventory to the
 service account's uid and the appdata gid; the restore script refuses to run until both are set. It reads them
-from `/etc/home-server/backup.env`, and the exceptions from `/etc/home-server/restore-exceptions`, which the
-role writes (root, `0600`). It never removes the marker and never starts a stack.
+from `/etc/home-server/backup.env`, the exceptions from `/etc/home-server/restore-exceptions` and its list
+of executables from `/etc/home-server/restore-executables`, which the role writes (root, `0600`). It never removes the marker and never starts a stack.
 
 ## Ownership exceptions
 

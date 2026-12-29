@@ -11,6 +11,13 @@
 #   <path relative to the target> <owner> <group> <mode, or - for none>
 # Empty lines and # comments are skipped.
 #
+# The files to make executable again (the share is mounted with file_mode=0600, so a copy keeps no execute bit)
+# come from two lists, one path relative to the target per line: BACKUP_RESTORE_EXECUTABLES_FILE
+# (/etc/home-server/restore-executables, backup_restore_executables; empty lines and # comments skipped, an entry
+# without the shape below refused before anything is copied), and .home-server-executables at the source's top,
+# which home-server-backup writes (read only when a regular file, not a symlink; an entry without the shape below
+# skipped with a log line). The shape: not absolute, no empty, . or .. component. That manifest is never copied.
+#
 # The steps, in order:
 #   1. Refuse unless BACKUP_RESTORE_MARKER exists: no stack and no backup runs during a restore.
 #   Then, before anything is copied, check every exception: its path relative, without . or .. or an empty
@@ -27,9 +34,14 @@
 #   on every file and folder; owners stay as copied, and folders may stay readable by others until a restore
 #   completes. A second signal during that cleanup is ignored; a SIGKILL or a power loss is not caught.
 #   3. find -P <target> -mindepth 1 -exec chown -h OWNER:GROUP {} +: no symlink is followed.
-#   4. Every folder 2750, group and other write taken from every file.
+#   4. Every folder 2750; every file u+rw,g+r with no group write and no other access (0640 for a file the share
+#      gave 0600; an execute bit the copy kept stays). Then u+x,g+x on each entry of the two executables lists
+#      that is a regular file in the target reached through no symlink; any other entry (missing, a folder, a
+#      symlink or behind one) is skipped with a log line.
 #   5. The exceptions in their order: find -P <path> -exec chown -h, and their mode with find -P ... chmod on
-#      folders and files alike. Never chown -R or chmod -R, which follow a symlink given on the command line.
+#      folders and files alike, after taking every execute bit from the files below the path, so an exception's
+#      mode is the whole mode (its X makes folders searchable, never a file executable). Never chown -R or
+#      chmod -R, which follow a symlink given on the command line.
 #   6. setuid and setgid cleared on every regular file; folders keep their setgid bit.
 # It never removes the marker and never starts a stack: the maintainer does both after the restore.
 set -euo pipefail
@@ -39,8 +51,10 @@ readonly config_file=/etc/home-server/backup.env
 readonly config_keys=(
   BACKUP_SOURCE BACKUP_DESTINATION BACKUP_DESTINATION_MOUNT BACKUP_LOG_DIR BACKUP_LOG_RETENTION_DAYS
   BACKUP_MAX_DELETE BACKUP_RESTORE_MARKER BACKUP_QUIESCE BACKUP_RESTORE_TARGET BACKUP_RESTORE_OWNER
-  BACKUP_RESTORE_GROUP BACKUP_RESTORE_EXCEPTIONS_FILE
+  BACKUP_RESTORE_GROUP BACKUP_RESTORE_EXCEPTIONS_FILE BACKUP_RESTORE_EXECUTABLES_FILE
 )
+# The executables manifest home-server-backup writes at the top of its copy.
+readonly executables_manifest=.home-server-executables
 readonly id_pattern='^([0-9]+|[a-z_][a-z0-9_-]*)$'
 readonly component_pattern='^[A-Za-z0-9_@+-][A-Za-z0-9._@+-]*$'
 readonly clause_pattern='^([ugo]+)=([rwX]*)$'
@@ -118,6 +132,19 @@ valid_path() {
   done
 }
 
+# An executables entry: any name on one line (read by read -r, so no line break), not absolute, without an
+# empty, . or .. component. Looser than valid_path: an executable's name may hold any other byte.
+valid_executable() {
+  local path=$1 component
+  local -a components
+  [ -n "${path}" ] || return 1
+  case "${path}" in /* | */ | *//*) return 1 ;; esac
+  IFS=/ read -r -a components <<<"${path}"
+  for component in "${components[@]}"; do
+    case "${component}" in '' | . | ..) return 1 ;; esac
+  done
+}
+
 if [ "$#" -ne 1 ]; then
   echo "usage: home-server-restore <source>" >&2
   exit 2
@@ -176,6 +203,25 @@ while IFS= read -r line || [ -n "${line}" ]; do
   exception_groups+=("${fields[2]}")
   exception_modes+=("${fields[3]}")
 done <"${BACKUP_RESTORE_EXCEPTIONS_FILE}"
+
+# The executables list the role renders, all checked before anything is copied. Unset (a backup.env from before
+# the list existed) means none; set, the file must exist.
+executables=()
+BACKUP_RESTORE_EXECUTABLES_FILE="${BACKUP_RESTORE_EXECUTABLES_FILE:-}"
+if [ -n "${BACKUP_RESTORE_EXECUTABLES_FILE}" ]; then
+  if [ ! -f "${BACKUP_RESTORE_EXECUTABLES_FILE}" ]; then
+    die "the executables file ${BACKUP_RESTORE_EXECUTABLES_FILE} does not exist"
+  fi
+  line_number=0
+  while IFS= read -r line || [ -n "${line}" ]; do
+    line_number=$((line_number + 1))
+    case "${line}" in '' | '#'*) continue ;; esac
+    if ! valid_executable "${line}"; then
+      die "${BACKUP_RESTORE_EXECUTABLES_FILE}:${line_number}: the path ${line} must be relative, without an empty, . or .. component"
+    fi
+    executables+=("${line}")
+  done <"${BACKUP_RESTORE_EXECUTABLES_FILE}"
+fi
 
 # The source and the target: folders, neither / and neither inside the other. The target is created when missing
 # (on a reinstall /srv/appdata does not exist yet), but never through a symlink, and only once these refusals
@@ -271,6 +317,22 @@ on_exit() {
 lock_target
 check_exception_paths "${src}"
 
+# The source's executables manifest, read before the copy. It is data from the share, not the role: an entry
+# without the shape of valid_executable is skipped, never fatal, and a manifest that is not a regular file is
+# ignored.
+if [ -L "${src}/${executables_manifest}" ]; then
+  log "warning: ${src}/${executables_manifest} is a symlink: ignored"
+elif [ -f "${src}/${executables_manifest}" ]; then
+  while IFS= read -r line || [ -n "${line}" ]; do
+    [ -n "${line}" ] || continue
+    if ! valid_executable "${line}"; then
+      log "warning: ${executables_manifest}: skipping $(printf '%q' "${line}"): not a relative path without an empty, . or .. component"
+      continue
+    fi
+    executables+=("${line}")
+  done <"${src}/${executables_manifest}"
+fi
+
 # 2. The copy, then the target itself.
 trap 'on_exit $?' EXIT
 trap 'exit 129' HUP
@@ -278,7 +340,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 copy_started=yes
 log "copying ${src}/ into ${target}/"
-rsync --archive --numeric-ids --no-devices --no-specials -- "${src}/" "${target}/"
+rsync --archive --numeric-ids --no-devices --no-specials --exclude="/${executables_manifest}" \
+  -- "${src}/" "${target}/"
 lock_target
 
 # The exceptions' paths again, as copied: the target may have held a symlink of its own.
@@ -288,9 +351,31 @@ check_exception_paths "${target}"
 log "setting the owner ${BACKUP_RESTORE_OWNER}:${BACKUP_RESTORE_GROUP} below ${target}"
 find -P "${target}" -mindepth 1 -exec chown -h -- "${BACKUP_RESTORE_OWNER}:${BACKUP_RESTORE_GROUP}" {} +
 
-# 4. The modes.
+# 4. The modes: the appdata group reads every file (the share gives each 0600), and nobody else has access.
 find -P "${target}" -mindepth 1 -type d -exec chmod -- 2750 {} +
-find -P "${target}" -mindepth 1 -type f -exec chmod -- go-w {} +
+find -P "${target}" -mindepth 1 -type f -exec chmod -- u+rw,g+r,g-w,o= {} +
+
+# The executables of both lists: a regular file reached through no symlink, or skipped with a log line.
+make_executable() {
+  local path=$1 walked="${target}" component
+  local -a components
+  IFS=/ read -r -a components <<<"${path}"
+  for component in "${components[@]}"; do
+    walked="${walked}/${component}"
+    if [ -L "${walked}" ]; then
+      log "executable ${path}: skipped, it is or passes through a symlink"
+      return 0
+    fi
+  done
+  if [ ! -f "${walked}" ]; then
+    log "executable ${path}: skipped, not a regular file in ${target}"
+    return 0
+  fi
+  chmod -- u+x,g+x "${walked}"
+}
+for path in "${executables[@]+"${executables[@]}"}"; do
+  make_executable "${path}"
+done
 
 # 5. The exceptions, in their order.
 for i in "${!exception_paths[@]}"; do
@@ -298,6 +383,7 @@ for i in "${!exception_paths[@]}"; do
   log "exception ${path}: owner ${exception_owners[$i]}:${exception_groups[$i]}, mode ${exception_modes[$i]}"
   find -P "${target}/${path}" -exec chown -h -- "${exception_owners[$i]}:${exception_groups[$i]}" {} +
   if [ "${exception_modes[$i]}" != "-" ]; then
+    find -P "${target}/${path}" -type f -perm /0111 -exec chmod -- a-x {} +
     find -P "${target}/${path}" \( -type d -o -type f \) -exec chmod -- "${exception_modes[$i]}" {} +
   fi
 done

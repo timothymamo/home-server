@@ -111,6 +111,11 @@ backup_restore_ownership_exceptions:
     owner: 472
     group: "{{ users_appdata_gid }}"
     mode: u=rwX,g=rX,o=
+# The files the restore makes executable again besides those the backup recorded in the copy's
+# .home-server-executables (docs/design/ownership.md#restore): a made-up example; the maintainer lists the old
+# host's executables (cut-over step 3) here at the cut-over (#16).
+backup_restore_executables:
+  - example-service/scripts/start.sh
 
 # docker (#10). None is real data: not encrypted. The versions, daemon.json and docker_users: [] (D15) keep the
 # role's defaults; docker_requires_mounts comes from mounts_shares in playbooks/services.yml.

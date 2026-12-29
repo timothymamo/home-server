@@ -169,7 +169,8 @@
         == [restore_hardlink_case.workspace ~ '/target/linked.txt']
     fail_msg: >-
       the restore script must refuse a hard link in the target to a file outside it before copying anything
-      ({{ restore_hardlink_case.name }}: non-zero rc and a message naming linked.txt or at least "link"), leave
+      ({{ restore_hardlink_case.name }}: non-zero rc and a message naming linked.txt and saying it is a hard
+      link), leave
       the outside file and the target's linked.txt regular, owned 4000:4001 mode 0660 with nlink 2, and copy
       nothing into the target (no fresh.txt, only linked.txt below it); rc={{ restore_hardlink_run.rc }},
       stderr={{ restore_hardlink_run.stderr }}, outside stat={{

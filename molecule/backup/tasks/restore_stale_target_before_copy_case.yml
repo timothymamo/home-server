@@ -1,8 +1,8 @@
 ---
 # Case 18e: a target pre-populated with stale/ (2000:2001 0777) and stale/old.txt (2000:2001 0666), absent from
 # the source, with an rsync stub first on PATH that records both before the main copy: the restore exits 0 and the
-# stub's record shows the stale pass and its re-check already ran before the copy, making stale/ root:root 0750
-# and stale/old.txt root:root 0640.
+# stub's record shows the stale entries were made root-owned and closed before the main rsync, making stale/
+# root:root 0750 and stale/old.txt root:root 0640.
 - name: Reset the restore stale-target-before-copy workspace
   ansible.builtin.file:
     path: /var/tmp/backup-test/restore/stale-before-copy

@@ -2,10 +2,16 @@
 services:
   fixture:
     image: example.com/fixture:1.0
+    # A commented reference is not read by Compose: ${COMMENTED_NAME}
     environment:
       GREETING: ${GREETING}
       REQUIRED_VALUE: ${REQUIRED_VALUE:?REQUIRED_VALUE must be set}
       ESCAPED_LITERAL: $${GREETING}
+      ESCAPED_BARE: $$ESCAPED
+      ROLE_PUID: ${PUID}
+      ROLE_PGID: ${PGID}
+      ROLE_APPDATA: ${APPDATA}
+      ROLE_DOCKER_GID: ${DOCKER_GID}
       CONFIG_PATH: "CONFIG_FILE:/data/x"
     labels:
       - "fixture.url=http://fixture:8080"

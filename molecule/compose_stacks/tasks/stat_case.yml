@@ -14,9 +14,11 @@
 - name: Set the stat case's hello variables
   ansible.builtin.set_fact:
     compose_stat_env_hello: >-
-      {{ {'GREETING': 'hello-example'}
-         | combine({'PLEX_TRANSCODE_DIR': compose_stat_cache ~ '/transcode'}
-                   if compose_stat_case.kind in ['cache_owner', 'cache_mode'] else {}) }}
+      {{ {'GREETING': 'hello-example',
+          'DOMAIN': 'example.com',
+          'SECRET_TOKEN': 'changeme-secret-marker-11',
+          'QUOTED_VALUE': 'hello-example',
+          'PLEX_TRANSCODE_DIR': compose_stat_cache ~ '/transcode'} }}
 
 - name: Create the stat case's base folder
   ansible.builtin.file:

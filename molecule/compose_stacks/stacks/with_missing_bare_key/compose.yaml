@@ -1,0 +1,6 @@
+---
+services:
+  fixture:
+    image: example.com/fixture:1.0
+    environment:
+      MISSING_BARE: $MISSING_BARE

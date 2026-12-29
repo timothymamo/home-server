@@ -348,6 +348,15 @@
     - name: The restore script restores a source owned by another uid and gid as the restore owner
       ansible.builtin.include_tasks: tasks/restore_source_owner_case.yml
 
+    - name: The restore script clears setuid and setgid, closes loose modes and keeps listed executables
+      ansible.builtin.include_tasks: tasks/restore_source_modes_case.yml
+
+    - name: A restore whose rsync fails mid-copy leaves no root-owned setuid or setgid regular file
+      ansible.builtin.include_tasks: tasks/restore_failed_rsync_modes_case.yml
+
+    - name: The restore script gives stale target entries the restore owners and modes
+      ansible.builtin.include_tasks: tasks/restore_stale_target_case.yml
+
     - name: The restore script refuses an octal exception mode
       ansible.builtin.include_tasks: tasks/restore_octal_mode_case.yml
 

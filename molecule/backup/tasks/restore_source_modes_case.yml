@@ -1,0 +1,183 @@
+---
+# Case 18a: a source owned by 2000:2001 with a 4755 file, a 2755 file listed in the source executables manifest
+# and a 0777 folder: the restore exits 0, leaves no regular file below the target with setuid or setgid, gives
+# both files the restore owner and group (3000:3001), the non-listed file 0640 and the list-listed file 0750,
+# and the folder 2750.
+- name: Reset the restore source-modes workspace
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/restore/source-modes
+    state: absent
+  changed_when: false
+
+- name: Create the restore source-modes source, target and log folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /var/tmp/backup-test/restore/source-modes/source, owner: 2000, group: 2001,
+        mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/source-modes/source/world-writable, owner: 2000,
+        group: 2001, mode: "0777" }
+    - { path: /var/tmp/backup-test/restore/source-modes/target, owner: 0, group: 0, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/source-modes/logs, owner: 0, group: 0, mode: "0755" }
+  changed_when: false
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Create the restore source-modes source files, manifest, marker and lists
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/restore/source-modes/source/setuid-file
+      content: "setuid file\n"
+      owner: 2000
+      group: 2001
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/source-modes/source/setgid-file
+      content: "setgid file\n"
+      owner: 2000
+      group: 2001
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/source-modes/source/.home-server-executables
+      content: "setgid-file\n"
+      owner: 2000
+      group: 2001
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/source-modes/restore-pending
+      content: "changeme\n"
+      owner: 0
+      group: 0
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/source-modes/exceptions
+      content: "# none\n"
+      owner: 0
+      group: 0
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/source-modes/executables
+      content: "# none\n"
+      owner: 0
+      group: 0
+      mode: "0644"
+  changed_when: false
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Ensure the source-modes files carry their setuid, setgid and world-writable modes
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    owner: 2000
+    group: 2001
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /var/tmp/backup-test/restore/source-modes/source/setuid-file, mode: "4755" }
+    - { path: /var/tmp/backup-test/restore/source-modes/source/setgid-file, mode: "2755" }
+    - { path: /var/tmp/backup-test/restore/source-modes/source/world-writable, mode: "0777" }
+  changed_when: false
+
+- name: Stat the source-modes setuid and setgid source files
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /var/tmp/backup-test/restore/source-modes/source/setuid-file
+    - /var/tmp/backup-test/restore/source-modes/source/setgid-file
+  register: restore_source_modes_source_stats
+  changed_when: false
+
+- name: The source-modes source holds a setuid and a setgid regular file
+  ansible.builtin.assert:
+    that:
+      - restore_source_modes_source_stats.results[0].stat.isreg
+      - restore_source_modes_source_stats.results[0].stat.isuid
+      - restore_source_modes_source_stats.results[1].stat.isreg
+      - restore_source_modes_source_stats.results[1].stat.isgid
+    fail_msg: >-
+      the source-modes source must hold a setuid regular file (setuid-file) and a setgid regular file
+      (setgid-file), so the restore assertions below are not vacuous; found
+      {{ restore_source_modes_source_stats.results | map(attribute='stat') | list }}
+
+- name: Run the restore script on the source-modes source
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - /var/tmp/backup-test/restore/source-modes/source
+  environment:
+    BACKUP_RESTORE_TARGET: /var/tmp/backup-test/restore/source-modes/target
+    BACKUP_RESTORE_OWNER: "3000"
+    BACKUP_RESTORE_GROUP: "3001"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/restore/source-modes/restore-pending
+    BACKUP_RESTORE_EXCEPTIONS_FILE: /var/tmp/backup-test/restore/source-modes/exceptions
+    BACKUP_RESTORE_EXECUTABLES_FILE: /var/tmp/backup-test/restore/source-modes/executables
+    BACKUP_LOG_DIR: /var/tmp/backup-test/restore/source-modes/logs
+  register: restore_source_modes_run
+  changed_when: false
+  failed_when: false
+
+- name: Stat the restored source-modes target, files and folder
+  ansible.builtin.stat:
+    path: "{{ item.path }}"
+  loop:
+    - { path: /var/tmp/backup-test/restore/source-modes/target, kind: dir, uid: 0, gid: 3001,
+        mode: "0750" }
+    - { path: /var/tmp/backup-test/restore/source-modes/target/setuid-file, kind: reg, uid: 3000,
+        gid: 3001, mode: "0640" }
+    - { path: /var/tmp/backup-test/restore/source-modes/target/setgid-file, kind: reg, uid: 3000,
+        gid: 3001, mode: "0750" }
+    - { path: /var/tmp/backup-test/restore/source-modes/target/world-writable, kind: dir,
+        uid: 3000, gid: 3001, mode: "2750" }
+  register: restore_source_modes_stats
+  changed_when: false
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: List every entry below the source-modes restore target
+  ansible.builtin.find:
+    paths: /var/tmp/backup-test/restore/source-modes/target
+    recurse: true
+    file_type: any
+    hidden: true
+  register: restore_source_modes_find
+  changed_when: false
+
+- name: Collect the entries below the source-modes target without the target itself
+  ansible.builtin.set_fact:
+    restore_source_modes_entries: >-
+      {{ restore_source_modes_find.files
+         | rejectattr('path', 'equalto', '/var/tmp/backup-test/restore/source-modes/target') | list }}
+
+- name: The restore of the source-modes source exits 0 and sets the restore owners and safe modes
+  ansible.builtin.assert:
+    that:
+      - restore_source_modes_run.rc == 0
+      - item.stat.exists
+      - (item.stat.isreg if item.item.kind == 'reg' else item.stat.isdir)
+      - item.stat.uid == item.item.uid
+      - item.stat.gid == item.item.gid
+      - item.stat.mode == item.item.mode
+    fail_msg: >-
+      the restore script must turn a 4755 file into a non-executable 0640 file, keep a manifest-listed executable
+      0750, turn the 0777 folder into 2750 and give every entry 3000:3001, with the target itself root:3001 0750;
+      rc={{ restore_source_modes_run.rc }}, stderr={{ restore_source_modes_run.stderr }},
+      {{ item.item.path }} expected {{ item.item.kind }} {{ item.item.uid }}:{{ item.item.gid }}
+      {{ item.item.mode }}, found {{ item.stat | default({}) }}
+  loop: "{{ restore_source_modes_stats.results }}"
+  loop_control:
+    label: "{{ item.item.path }}"
+
+- name: No restored file below the source-modes target has setuid or setgid
+  ansible.builtin.assert:
+    that:
+      - restore_source_modes_entries | selectattr('isreg') | selectattr('isuid') | list | length == 0
+      - restore_source_modes_entries | selectattr('isreg') | selectattr('isgid') | list | length == 0
+      - restore_source_modes_entries | selectattr('wgrp') | list | length == 0
+      - restore_source_modes_entries | selectattr('woth') | list | length == 0
+    fail_msg: >-
+      the restore script must leave no regular file below the target with setuid or setgid (no -perm /6000
+      regular file) and no entry writable by group or others; entries={{
+      restore_source_modes_entries | map(attribute='path') | list }}

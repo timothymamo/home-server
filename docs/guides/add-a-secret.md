@@ -21,8 +21,10 @@ the host's next ansible-pull run. Why: [secrets](../design/secrets.md#the-mainta
 | `<sops version>` | The value of `sops_version` in `bootstrap/bootstrap.sh` (`v3.13.3`) |
 | `<variable>` | The variable's name, as `inventories/example/` holds it |
 | `<stack>` | For a stack's variable, the stack whose `compose_stacks_env` holds it |
-| `<short-name>` | A name for your branch (`add-duckdns-token`) |
+| `<short-name>` | A name for your branch (`add-duckdns-token`), a new one for each branch |
 | `<pr>` | The number of the PR you open |
+| `<head sha>` | The last SHA the comparison in step 4 printed: the head of your branch |
+| `<merged at>` | When the PR merged, as `gh pr view <pr> --json mergedAt --jq .mergedAt` prints it |
 | `<my age identity item>`, `<age identity item>`, `<vault>` | The 1Password items for your age identity and the host's, and their vault |
 | `<admin>`, `<host>` | The admin user and the host's name (`homeserver`) |
 
@@ -30,7 +32,7 @@ the host's next ansible-pull run. Why: [secrets](../design/secrets.md#the-mainta
 
 Once per Mac.
 
-- [ ] Install age, and the pinned `sops` from its release.
+- [ ] Install age, and download the pinned `sops` from its release.
   ```
   # Mac
   brew install age
@@ -38,10 +40,15 @@ Once per Mac.
   mkdir -p ~/sops-<sops version> && cd ~/sops-<sops version>
   curl -fLO https://github.com/getsops/sops/releases/download/<sops version>/sops-<sops version>.darwin
   curl -fLO https://github.com/getsops/sops/releases/download/<sops version>/sops-<sops version>.checksums.txt
-  grep -- " sops-<sops version>.darwin\$" sops-<sops version>.checksums.txt | shasum -a 256 -c   # sops-<sops version>.darwin: OK
+  ```
+
+- [ ] Check the download and install it only if it matches; on any other result, stop and delete the download.
+  ```
+  # Mac
+  cd ~/sops-<sops version>
   sudo install -d -m 0755 /usr/local/bin
-  sudo install -m 0755 sops-<sops version>.darwin /usr/local/bin/sops
-  sops --version                                         # sops <sops version>, without the v
+  grep -- " sops-<sops version>.darwin\$" sops-<sops version>.checksums.txt | shasum -a 256 -c && sudo install -m 0755 sops-<sops version>.darwin /usr/local/bin/sops   # sops-<sops version>.darwin: OK
+  sops --version --disable-version-check                 # sops <sops version>, without the v
   ```
 
 - [ ] Only if you have no age identity yet: generate an X25519 one where `sops` reads it on macOS. If
@@ -104,22 +111,22 @@ Once per Mac.
   save: `<variable>: '<the value>'`, or under `compose_stacks_env.<stack>` for a stack. Never write the value
   with anything else, and never commit a decrypted copy.
 
-- [ ] Check the change.
-  ```
-  # Mac
-  git status --short                                     # only secrets.sops.yaml
-  git diff                                               # your key, its value ENC[...]
-  ```
-
 ## 4. Commit, open and merge the PR
 
-- [ ] Commit signed, push, open the PR.
+- [ ] Stage the file, check it, and commit signed.
   ```
   # Mac
   git add inventories/home/host_vars/homeserver/secrets.sops.yaml
+  git status --short                                     # only M (or A) secrets.sops.yaml
+  git diff --cached                                      # your key, its value ENC[...]
   git commit -S -m 'chore(secrets): add <variable>'      # the hook runs the encrypted-values check
+  ```
+
+- [ ] Push and open the PR.
+  ```
+  # Mac
   git push -u origin secrets/<short-name>
-  gh pr create --fill
+  gh pr create --fill                                    # the PR's URL, ending in <pr>
   ```
 
 - [ ] Wait for the checks.
@@ -128,49 +135,74 @@ Once per Mac.
   gh pr checks <pr> --watch   # all pass, among them make check, Encrypted values, Encrypted files author (base)
   ```
 
-- [ ] Compare the PR's commits with the ones you pushed.
+- [ ] Compare the PR's commits with the ones you pushed; the last SHA is `<head sha>`.
   ```
   # Mac
-  gh pr view <pr> --json commits --jq '.commits[].oid'
+  gh pr view <pr> --json commits --jq '.commits[].oid'   # the same SHAs as the next line, in the same order
   git log --reverse --format=%H origin/main..secrets/<short-name>   # the same SHAs
   ```
 
 - [ ] **GitHub**: the "Encrypted files author (base)" check's log names only those SHAs.
 
-- [ ] Merge it yourself, only once every check passes; never push to `main`.
+- [ ] If the branch falls behind `main`: "Update branch" on GitHub only when `main` changed no encrypted file
+  this branch changes (`.sops.yaml` or a `*.sops.yaml`); otherwise merge locally, signed, as the next two
+  checkboxes say. Never resolve a conflict or edit a file on GitHub. Then go back to "Wait for the checks".
   ```
   # Mac
-  gh pr merge <pr> --squash --admin
+  git fetch origin
+  git diff --name-only origin/main...secrets/<short-name>   # the files this branch changes
+  git diff --name-only secrets/<short-name>...origin/main   # the files main changed since: no encrypted file the line above lists
   ```
 
-- [ ] If the branch falls behind `main`: "Update branch" on GitHub only when it merges cleanly. A conflict in
-  an encrypted file: never resolve it or edit the file on GitHub; resolve it locally (`sops edit` for a
-  `*.sops.yaml`), sign the merge, push, and go back to the checks.
+- [ ] A local merge without a conflict: merge signed and push.
   ```
   # Mac
-  git merge origin/main
-  git add <the files you resolved>
-  git commit -S
+  git fetch origin
+  git merge -S origin/main                               # Merge made by the 'ort' strategy.
   git push
+  ```
+
+- [ ] A local merge with a conflict in an encrypted file: never edit it by hand; `sops edit` cannot open a file
+  with conflict markers. Take one side whole, add the other side's keys back with `sops edit`, commit signed,
+  push.
+  ```
+  # Mac
+  git fetch origin
+  git merge origin/main                                  # CONFLICT (content): Merge conflict in <file>
+  git checkout --theirs <file>                           # main's side whole (or --ours: yours)
+  sops edit <file>                                       # add back the other side's keys, save
+  git add <file>
+  git status --short                                     # no file left as UU
+  git commit -S                                          # the merge commit, signed
+  git push
+  ```
+
+- [ ] Merge it yourself, only once every check passes on `<head sha>`; never push to `main`.
+  ```
+  # Mac
+  gh pr checks <pr>                                      # all pass
+  gh pr merge <pr> --squash --admin --match-head-commit <head sha>   # merges only if the head is still <head sha>
   ```
 
 ## 5. Check it on the host
 
-- [ ] After the host's next run (or start one), check the run and the file that uses the value.
+- [ ] After the host's next run (or start one), check the whole journal since the merge, and the file that
+  uses the value. Read the journal through; never put the value on a command line to search for it.
   ```
   # new host (ssh <admin>@<host>)
   sudo systemctl start home-server-pull
-  sudo journalctl -u home-server-pull -n 200             # succeeded; no secret value in it
+  sudo journalctl -u home-server-pull -u home-server-pull-full --since '<merged at>' --no-pager   # each run succeeded; your value nowhere
   sudo stat -c '%a %U %n' /opt/home-server/stacks/<stack>/.env   # 600 root (a stack's value)
   sudo stat -c '%a %U %n' /etc/home-server/smb-credentials       # 600 root (the NAS's)
   ```
 
 ## 6. Rotate
 
-- [ ] A value: change it at its source (a new password, a new token), then steps 3 to 5 with the new value.
+- [ ] A value: steps 3 to 5 with the new value, on a new `<short-name>`. If the old value may have leaked,
+  rotate it at its source too (a new password, a new token), and use that new value in steps 3 to 5.
 
 - [ ] The data key, after a recipient was removed or may have leaked: rotate every file's data key in a signed
-  commit, then step 4.
+  commit on a new `<short-name>`, then step 4 from "Push and open the PR" onward.
   ```
   # Mac
   cd <clone>
@@ -192,7 +224,7 @@ Once per Mac.
   op document get '<age identity item>' --vault '<vault>' | age-keygen -y   # age1..., the one bootstrap.sh printed
   ```
 
-- [ ] Branch from `main`.
+- [ ] Branch from `main`, on a new `<short-name>`.
   ```
   # Mac
   cd <clone>
@@ -218,5 +250,5 @@ Once per Mac.
   git commit -S -m 'chore(secrets): <add|replace> the <host|maintainer> age recipient'
   ```
 
-- [ ] Push, open and merge it as step 4; a new host's identity before `bootstrap.sh --pull`.
+- [ ] Step 4 from "Push and open the PR" onward; a new host's identity merged before `bootstrap.sh --pull`.
 - [ ] A recipient removed: rotate the data key and the values (step 6).

@@ -198,10 +198,11 @@ Both set `Environment=HOME_SERVER_PLAYBOOK=playbooks/site.yml`, then `Environmen
 since ansible-core refuses to start unless the locale's encoding is UTF-8 (`bootstrap.sh` itself runs in the C
 locale, but runs `ansible-galaxy` with `LC_ALL=C.UTF-8` for the same reason):
 
-| Unit | Timer | Command |
+| Unit | Started by | Command |
 |---|---|---|
-| `home-server-pull.service` | `home-server-pull.timer`: 5 minutes after boot, then every 30 minutes, up to 5 minutes' random delay | The command below, with `--only-if-changed` |
-| `home-server-pull-full.service` | `home-server-pull-full.timer`: once a day at `pull_full_run_time` | The same command without `--only-if-changed` |
+| `home-server-pull.service` | `home-server-pull.timer`: 5 minutes after boot, then every 30 minutes, up to 5 minutes' random delay; or by hand | The command below, with `--only-if-changed`: the playbook `pull.env` names (`playbooks/site.yml` by default), from the ref there, only if a new commit arrived |
+| `home-server-pull-full.service` | `home-server-pull-full.timer`: once a day at `pull_full_run_time` (03:00 by default; a run missed while the host was off starts at boot); or by hand | The same command without `--only-if-changed`, which puts back anything that drifted |
+| `home-server-pull-failure.service` | `OnFailure=` of either service | `pull_notify_command` (mail to root by default, through `mailutils`, which the `packages` role installs, #6), with the failed unit's name and the last 50 lines of its journal on its standard input |
 
 ```bash
 /usr/bin/flock /run/home-server/pull.lock \
@@ -221,7 +222,8 @@ locale, but runs `ansible-galaxy` with `LC_ALL=C.UTF-8` for the same reason):
   it to `origin/main`.
 - **Schedule.** `--only-if-changed` makes a 30-minute run with no new commit a no-op. The daily full run
   applies whether or not a commit arrived, so drift on the host (a file edited by hand, a container stopped)
-  is put back within a day.
+  is put back within a day. A merged PR reaches the host within about half an hour. A run may take up to
+  `pull_run_timeout` (2 hours by default), waiting for the lock included.
 - **No overlap.** systemd never starts one `oneshot` unit twice at once, but it does start two different units
   together: a full run can fire while a 30-minute run is still going. Both services therefore wrap
   `ansible-pull` in `flock` on `/run/home-server/pull.lock`, and so does `bootstrap.sh --pull`: the second
@@ -243,7 +245,17 @@ locale, but runs `ansible-galaxy` with `LC_ALL=C.UTF-8` for the same reason):
   `/etc/home-server/pull.env` to a **full commit SHA**, never a tag: the preconditions protect `main` only,
   and any writer with `contents: write` (the agents' App and the release App included) can create or move a
   tag without review. The `pull` role never overwrites a ref (or a `HOME_SERVER_PLAYBOOK`) set there by
-  hand.
+  hand, so the maintainer sets it back to `main` once the fix is merged.
+- **Rolling back** a change means reverting its PR on `main`; pinning a commit is for the time in between. The
+  role's check of a kept ref makes a run with a bad ref (a tag, a short SHA, a line not in
+  [the grammar](#the-pullenv-grammar)) fail and notify, but it cannot stop the code at that ref from running:
+  ansible-pull checks the ref out and runs that checkout's own playbook, role and check included, first. Only
+  `bootstrap.sh`'s check, before it clones anything, and the maintainer, by writing only full commit SHAs they
+  have checked, prevent it.
+- **Cutting the host off.** The host runs whatever `main` holds, as root
+  ([trust boundary](security-model.md#trust-boundary-and-its-preconditions)). If `main` or one of its writers
+  may be compromised, the maintainer disables both timers (or pins the last trusted commit) at once, and turns
+  them back on only once `main`'s protection is checked again.
 - **Commit verification (planned hardening).** `ansible-pull --verify-commit` refuses a checked-out commit
   whose signature does not verify against the keys in root's keyring. With GitHub's web-flow key there, it
   proves that the commit was **created on github.com**, not that it came through an approved merge: GitHub
@@ -263,7 +275,10 @@ locale, but runs `ansible-galaxy` with `LC_ALL=C.UTF-8` for the same reason):
 - **Failure.** A failed run exits non-zero; systemd marks the unit failed and starts
   `home-server-pull-failure.service` (`OnFailure=` on both services), which runs `pull_notify_command` (by
   default a mail through the host's `mailutils`, as the old backup did; a push notification is a later
-  option) with the failed unit's name and the last lines of its journal. A failed run leaves
+  option) with the failed unit's name and the last 50 lines of its journal. Those lines go as they are,
+  unfiltered, to wherever `pull_notify_command` sends them: one more reason every task that handles a secret
+  sets `no_log: true`. Until #6 is applied, `mailutils` is missing, the notification fails too, and a failed
+  run shows only in the journal (`systemctl --failed` lists it). A failed run leaves
   the host as far as it got: every role is idempotent, so the next run, or a fix merged to `main`, carries on
   from there. Every successful run, of either service, writes the time to `/var/lib/home-server/last-success`;
   the full run also writes `/var/lib/home-server/last-full-success`, on its own success only (both root, mode
@@ -273,46 +288,18 @@ locale, but runs `ansible-galaxy` with `LC_ALL=C.UTF-8` for the same reason):
 - **A run that breaks ansible-pull itself** (a bad `pull` role or `ansible.cfg`) cannot fix itself: the
   maintainer reverts the change on `main` and runs `systemctl start home-server-pull` over SSH, or pins
   `HOME_SERVER_REF` to the last good commit. The `pull` role is first in the play for this reason, and its
-  molecule scenario checks the unit files before anything else changes.
+  molecule scenario checks the unit files before anything else changes. When even a pinned run fails, the
+  full service's `ExecStart=` command, run by hand as root, shows the error outside systemd. It needs the
+  unit's environment: its three `Environment=` values (`HOME_SERVER_PLAYBOOK=playbooks/site.yml`,
+  `SOPS_AGE_KEY_FILE=/etc/home-server/age.key`, a path and never the key, and `LC_ALL=C.UTF-8`), then the
+  `HOME_SERVER_*` values of `pull.env` over them, as `EnvironmentFile=` does. The maintainer types those values
+  in rather than sourcing the file, which would run it as shell code as root; the full service, because the
+  other one's `--only-if-changed` may skip the run.
 
 Agents never run `ansible-pull`, here or anywhere (CLAUDE.md, Project rules): the timer on the host is the
 only thing that runs it, apart from the maintainer. Nothing connects into the host to apply changes; the host
-only pulls from GitHub.
-
-### The units, as the maintainer meets them
-
-The [How ansible-pull runs](../guides/ansible-pull.md) guide is the maintainer's procedure; this is what it
-relies on.
-
-| Unit | When | What |
-|---|---|---|
-| `home-server-pull.timer` | 5 minutes after boot, then every 30 minutes (up to 5 minutes' random delay) | Starts `home-server-pull.service` |
-| `home-server-pull.service` | From its timer, or by hand | `ansible-pull` of the playbook in `/etc/home-server/pull.env` (`playbooks/site.yml` by default) from the ref there, only if a new commit arrived |
-| `home-server-pull-full.timer` | Once a day at `pull_full_run_time` (03:00 by default; a run missed while the host was off starts at boot) | Starts `home-server-pull-full.service` |
-| `home-server-pull-full.service` | From its timer, or by hand | The same run without `--only-if-changed`, which puts back anything that drifted |
-| `home-server-pull-failure.service` | When either run fails | Runs `pull_notify_command` (mail to root by default, through `mailutils`, which the `packages` role installs, #6) with the failed unit's name and the last 50 lines of its journal on its standard input |
-
-- A merged PR reaches the host within about half an hour. A run may take up to `pull_run_timeout` (2 hours by
-  default), waiting for the lock included.
-- The failure mail carries the run's last 50 journal lines as they are, unfiltered, to wherever
-  `pull_notify_command` sends them: one more reason every task that handles a secret sets `no_log: true`.
-  Until #6 is applied, `mailutils` is missing, the notification fails too, and a failed run shows only in the
-  journal (`systemctl --failed` lists it).
-- A failed run stops where it failed; what it applied before stays applied, and every role is idempotent, so
-  the next run carries on.
-- **Rolling back** a change means reverting its PR on `main`; pinning a commit is for the time in between. The
-  `pull` role never overwrites a ref set by hand, so the maintainer sets it back to `main` once the fix is
-  merged. The role's check of a kept ref makes a run with a bad ref (a tag, a short SHA, a line not in the
-  grammar below) fail and notify, but it cannot stop the code at that ref from running: ansible-pull checks the
-  ref out and runs that checkout's own playbook, role and check included, first. Only `bootstrap.sh`'s check,
-  before it clones anything, and the maintainer, by writing only full commit SHAs they have checked, prevent
-  it.
-- **Cutting the host off.** The host runs whatever `main` holds, as root
-  ([trust boundary](security-model.md#trust-boundary-and-its-preconditions)). If `main` or one of its writers
-  may be compromised, the maintainer disables both timers (or pins the last trusted commit) at once, and turns
-  them back on only once `main`'s protection is checked again.
-- **Running the command by hand.** When even a pinned run fails, the service's `ExecStart=` command, run as
-  root with `pull.env`'s values and `LC_ALL=C.UTF-8` in the environment, shows the error outside systemd.
+only pulls from GitHub. The [How ansible-pull runs](../guides/ansible-pull.md) guide is the maintainer's
+procedure for these units; this section is what it relies on.
 
 ### The `pull.env` grammar
 

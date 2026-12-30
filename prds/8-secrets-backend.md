@@ -134,8 +134,9 @@ change and rotate one; the agents and the tests never need the backend.
   `ansible-pull`; it never reads a key from the terminal or its arguments; and `--pull` runs the first run
   through `systemd-run --wait --pipe --collect` with `-p Environment=SOPS_AGE_KEY_FILE=/etc/home-server/age.key`,
   under the pull services' lock.
-- [x] Then the bootstrap guide ([Bootstrap a host](../docs/guides/bootstrap-a-host.md)) and the
-  [Add a secret](../docs/guides/add-a-secret.md) guide's key section have the step that backs up a newly
+- [x] Then the bootstrap guide ([Bootstrap a host](../docs/guides/bootstrap-a-host.md#4-back-up-and-register-a-new-age-identity),
+  step 4, which [Add a secret](../docs/guides/add-a-secret.md#7-add-or-replace-a-recipient), step 7, links to
+  before a new host identity is registered) has the step that backs up a newly
   generated host identity (A6): right after `bootstrap.sh` prints the public key and stops, and before the
   maintainer registers that key in `.sops.yaml`, the maintainer stores a copy of the private key in
   1Password, streamed from the host over `ssh` into 1Password (`op`), never shown in a terminal, copied to a

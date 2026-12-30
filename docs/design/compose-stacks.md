@@ -230,7 +230,11 @@ follows are the ones above, and these:
 - **Rollout.** Once the PR is merged, the host's next run (or `systemctl start home-server-pull`) creates the
   container.
 - **Removing** a service from its Compose file is enough: the deployer runs Compose with `remove_orphans`, so
-  the container goes on the next run. Its data in `${APPDATA}` stays until the maintainer deletes it.
+  the container goes on the next run. Its data in `${APPDATA}` stays until the maintainer deletes it. The
+  removal PR takes its appdata row and its row in #16's restore mapping out too, so the layout keeps naming
+  only what runs. The folder is deleted by its full path, checked first, since a `rm -r` of an empty `<path>`
+  would take `/srv/appdata` whole; and once it is gone, the next backup's `rsync --delete` removes it from the
+  NAS copy as well, so data that may be wanted again is copied elsewhere on the NAS before.
 
 ## Later: GitOps for Compose
 

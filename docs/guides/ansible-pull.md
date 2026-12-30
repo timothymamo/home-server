@@ -14,8 +14,8 @@ unpinned, the host cut off. Why: [the ansible-pull flow](../design/ansible-pull-
 | `<clone>` | Your clone of this repository on the Mac |
 | `<admin>`, `<host>` | The admin user and the host's name (`homeserver`) |
 | `<full sha>` | The full 40-character SHA of a commit on `main` you have checked: never a tag or a short SHA |
-| `<pr>` | The number of the PR to fix or revert |
-| `<command>` | What `systemctl cat` prints after `ExecStart=`, on one line |
+| `<command>` | The `ExecStart=` that `systemctl cat` prints, without `ExecStart=`: every line of it, each but the last ending in `\` |
+| `<repo>`, `<ref>`, `<playbook>` | The values `pull.env` holds, the last line of each key |
 
 ## 1. Start a run
 
@@ -46,7 +46,7 @@ unpinned, the host cut off. Why: [the ansible-pull flow](../design/ansible-pull-
   # Mac
   cd <clone>
   git fetch origin
-  git show origin/main:requirements.yml | shasum -a 256
+  git show origin/main:requirements.yml | shasum -a 256   # <64 hex characters>  -
   ```
   ```
   # new host (ssh <admin>@<host>), as root (sudo -i)
@@ -63,9 +63,9 @@ unpinned, the host cut off. Why: [the ansible-pull flow](../design/ansible-pull-
   lists the run.
   ```
   # new host (ssh <admin>@<host>), as root (sudo -i)
-  systemctl --failed
-  journalctl -u home-server-pull -n 200
-  journalctl -u home-server-pull-full -n 200
+  systemctl --failed                          # the failed run: home-server-pull or home-server-pull-full
+  journalctl -u home-server-pull -n 200       # the run's output, its failed task near the end
+  journalctl -u home-server-pull-full -n 200  # the same, for the full run
   ```
 
 - [ ] Fix it through a PR. Once it is merged, start a run.
@@ -84,8 +84,8 @@ unpinned, the host cut off. Why: [the ansible-pull flow](../design/ansible-pull-
   # Mac
   cd <clone>
   git fetch origin
-  git merge-base --is-ancestor <full sha> origin/main && echo on-main   # on-main
-  git rev-parse --verify '<full sha>^{commit}'                         # <full sha>, 40 characters
+  printf '%s\n' '<full sha>' | grep -Eqx '[0-9a-f]{40}' && echo full-sha   # full-sha
+  git merge-base --is-ancestor <full sha> origin/main && echo on-main     # on-main
   ```
 
 - [ ] Pin it, exactly as below (no space around `=`, no quotes, Unix line ends), and start a full run. If the
@@ -114,13 +114,19 @@ unpinned, the host cut off. Why: [the ansible-pull flow](../design/ansible-pull-
 ## 6. When ansible-pull itself is broken
 
 - [ ] Pin the last good commit (step 5), over SSH.
-- [ ] If its run fails too, run the service's command by hand to see the error.
+- [ ] If its run fails too, run the full service's command by hand to see the error. Never source `pull.env`;
+  type its values in.
   ```
   # new host (ssh <admin>@<host>), as root (sudo -i)
-  systemctl cat home-server-pull | grep -E '^(Environment|EnvironmentFile|ExecStart)='
-  set -a; . /etc/home-server/pull.env; set +a
+  systemctl cat home-server-pull-full                       # the unit: its Environment= lines, EnvironmentFile=, ExecStart=
+  export HOME_SERVER_PLAYBOOK=playbooks/site.yml
+  export SOPS_AGE_KEY_FILE=/etc/home-server/age.key         # the key's path, never the key
   export LC_ALL=C.UTF-8
-  <command>
+  grep '^HOME_SERVER_' /etc/home-server/pull.env            # HOME_SERVER_REPO=<repo>, HOME_SERVER_REF=<ref>, maybe HOME_SERVER_PLAYBOOK=<playbook>
+  export HOME_SERVER_REPO='<repo>'
+  export HOME_SERVER_REF='<ref>'
+  export HOME_SERVER_PLAYBOOK='<playbook>'                  # only if pull.env holds it
+  <command>                                                 # the run's output, its error at the end
   ```
 
 ## 7. Cut the host off

@@ -17,7 +17,8 @@ the host. Why: [Compose stacks](../design/compose-stacks.md#adding-or-removing-a
 | `<stack>` | The stack from step 1 |
 | `<service>` | The service's name in the Compose file |
 | `<image>`, `<tag>`, `<digest>` | The image, its release tag, and the digest step 3 prints |
-| `<path>` | The service's appdata folder under `${APPDATA}` |
+| `<path>` | The service's appdata folder under `${APPDATA}`, never empty |
+| `<backup destination>` | The NAS folder the nightly backup copies `/srv/appdata` to (step 7 prints it) |
 | `<branch>` | Your branch: `feat/<issue>-<service>` |
 | `<VARIABLE>` | A value the service reads from the stack's `.env` |
 | `<admin>`, `<host>` | The admin user and the host's name (`homeserver`) |
@@ -115,7 +116,9 @@ the host. Why: [Compose stacks](../design/compose-stacks.md#adding-or-removing-a
   ```
   # Mac
   make check                                # passes, docker compose config on the stack included
-  git add -A
+  git add stacks/<stack>/compose.yaml molecule/compose_stacks/tasks/<stack>_raw_compose.yml molecule/compose_stacks/tasks/<stack>_config.yml molecule/compose_stacks/tasks/<stack>_env.yml inventories/example/host_vars/homeserver.yml docs/design/compose-stacks.md prds/16-cut-over-and-decommission.md
+  git add inventories/home/<the file you changed>   # only if step 4 changed one
+  git status --short                        # only the files you changed, all staged (M in the first column)
   git commit -m 'feat(<stack>): add <service>'
   git push -u origin <branch>
   gh pr create --fill
@@ -134,11 +137,26 @@ the host. Why: [Compose stacks](../design/compose-stacks.md#adding-or-removing-a
 
 ## 7. Remove a service
 
-- [ ] Delete it from `stacks/<stack>/compose.yaml`, with its test assertions, in a PR as steps 2 to 5; the
-  host's next run removes the container.
-- [ ] Delete its `${APPDATA}/<path>` on the host once you no longer need it.
+- [ ] Delete it from `stacks/<stack>/compose.yaml`, with its test assertions, in a PR as steps 2 to 5. In the
+  same PR, remove its `<path>` row from the [appdata layout](../design/compose-stacks.md#appdata-layout) and
+  from [#16](../../prds/16-cut-over-and-decommission.md)'s restore mapping, and any host-path allowlist row only
+  it used. The host's next run removes the container.
+- [ ] Once the container is gone, check `<path>` is the service's own folder. `<path>` is never empty.
   ```
   # new host (ssh <admin>@<host>)
-  sudo docker compose -p <stack> ps        # no <service>
-  sudo rm -r /srv/appdata/<path>
+  sudo docker compose -p <stack> ps                       # no <service>
+  sudo ls -ld /srv/appdata/<path>                         # the service's own folder, never /srv/appdata itself
+  ```
+- [ ] Only if you may want the data again: check the last NAS backup holds it, and copy it elsewhere on the
+  NAS; the next backup removes it from the backup folder.
+  ```
+  # new host (ssh <admin>@<host>)
+  sudo grep '^BACKUP_DESTINATION=' /etc/home-server/backup.env   # BACKUP_DESTINATION=<backup destination>
+  sudo ls -la <backup destination>/<path>                 # the service's files, as of the last backup
+  ```
+- [ ] Delete it.
+  ```
+  # new host (ssh <admin>@<host>)
+  sudo rm -r -- /srv/appdata/<path>
+  sudo ls -ld /srv/appdata/<path>                         # No such file or directory
   ```

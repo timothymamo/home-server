@@ -200,7 +200,7 @@ services:
   # No login of its own, and worth root on the host: no Traefik router, and no network another container joins.
   # Reached only on the host's loopback, through an SSH tunnel to 127.0.0.1:8095 (issue #85).
   fail2ban-ui:
-    image: swissmakers/fail2ban-ui:v1.6.2@sha256:f667a3c56921229cdb527524cfcd7d652c7c063cef68864ec2b809a57d5c3f75
+    image: swissmakers/fail2ban-ui:v1.7.0@sha256:32fefc41992784c17924a966e9dd037b34c97e2950edd29d3471b570354ed8ba
     container_name: fail2ban-ui
     hostname: fail2ban-ui
     depends_on:

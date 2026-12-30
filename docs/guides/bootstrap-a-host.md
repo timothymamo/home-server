@@ -17,11 +17,7 @@ Goal: a freshly installed host that applies this repository to itself with ansib
   `/root/bootstrap.sh` downloaded by `<sha>`, on a reinstall `/etc/home-server/age.key` in place.
 - [ ] The host reaches GitHub over HTTPS.
 - [ ] On the Mac: `op` signed in, `age`, the pinned `sops` ([Add a secret](add-a-secret.md#your-own-machine)).
-- [ ] In the Mac's terminal, let zsh take `#` comments (or put the line in `~/.zshrc`).
-  ```
-  # Mac
-  setopt interactivecomments
-  ```
+- [ ] In the Mac's terminal, run `setopt interactivecomments` (or put it in `~/.zshrc`).
 - [ ] A reinstall: a recent last backup on the NAS, and a snapshot or copy of the backup share taken on the NAS.
 
 | Placeholder | What to type |

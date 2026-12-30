@@ -8,11 +8,7 @@ Goal: Debian 13 (trixie) on the host from the preseed, with SSH and `/root/boots
 - [ ] On the Mac: your clone of this repository and Docker Desktop.
 - [ ] A USB stick you can erase, and the host's console (screen and keyboard).
 - [ ] A reinstall: the host's age identity is in your 1Password.
-- [ ] In the Mac's terminal, let zsh take `#` comments (or put the line in `~/.zshrc`).
-  ```
-  # Mac
-  setopt interactivecomments
-  ```
+- [ ] In the Mac's terminal, run `setopt interactivecomments` (or put it in `~/.zshrc`).
 
 | Placeholder | What to type |
 |---|---|
@@ -136,6 +132,7 @@ Goal: Debian 13 (trixie) on the host from the preseed, with SSH and `/root/boots
   ```
   # Mac
   diskutil list
+  diskutil info /dev/<diskN>   # the stick: its size and media name
   diskutil unmountDisk /dev/<diskN>
   sudo dd if=$HOME/home-server-install/home-server-preseed.iso of=/dev/r<diskN> bs=4m
   diskutil eject /dev/<diskN>

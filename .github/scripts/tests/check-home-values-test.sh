@@ -532,6 +532,22 @@ expect_failure_line secret-file-entry-bad-name-missing-field "${case_dir}/main.y
   "${case_dir}/secrets-plain.yml" \
   "missing: compose_stacks_secret_files.monitoring.${entry_index}.mode" "${bad_name}"
 
+# --- A secret-file entry whose name fits the valid-name rule but is not one of the stack's declared compose
+#     secrets is still reported by its list index, never by its name: a secret pasted into `name:` can consist
+#     of letters, digits, `_`, `.` and `-` and pass the name rule. Assert the line is present among the output
+#     lines (other lines may appear), and assert the entry name appears in neither stream. ---
+case_dir="${work}/secret-file-entry-undeclared-name-missing-field"
+copy_base "${case_dir}"
+undeclared_name='madeupToken9f3aXq7'
+entry_index="$(secret_entry_index "${case_dir}/secrets-plain.yml" monitoring influxdb_password)"
+drop_secret_field "${case_dir}/secrets-plain.yml" monitoring influxdb_password mode
+replace_secret_name "${case_dir}/secrets-plain.yml" monitoring influxdb_password "${undeclared_name}"
+run_normal secret-file-entry-undeclared-name-missing-field "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_failure_line secret-file-entry-undeclared-name-missing-field "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" \
+  "missing: compose_stacks_secret_files.monitoring.${entry_index}.mode" "${undeclared_name}"
+
 # --- compose_stacks_secret_file_groups.<stack> is required when the role reads it for a stack's secret group. ---
 case_dir="${work}/missing-secret-file-groups-monitoring"
 copy_base "${case_dir}"

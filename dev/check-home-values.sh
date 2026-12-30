@@ -290,12 +290,15 @@ for compose in "${root}"/stacks/*/compose.yaml; do
 done
 
 # Each compose_stacks_secret_files.<stack> entry, in either file, needs every field the role writes the file
-# with (roles/compose_stacks): reported by the entry's name, or its index when it has none.
+# with (roles/compose_stacks): reported by the entry's name, or its index when it has none. A name is printed
+# only when it is a string the role's rule allows (stack_secret_name_re): any other value, which may be a
+# secret pasted into the wrong field, is reported by the entry's index instead.
 for field in content owner group mode; do
   expr="(.compose_stacks_secret_files // {}) | select(tag == \"!!map\") | to_entries | .[] | .key as \$s
     | .value | select(tag == \"!!seq\") | to_entries | .[]
     | select((.value | tag) != \"!!map\" or .value.${field} == null)
-    | \$s + \".\" + ((.value | select(tag == \"!!map\") | .name) // (.key | tostring))"
+    | \$s + \".\" + ((.value | select(tag == \"!!map\") | .name
+        | select(tag == \"!!str\" and test(\"${stack_secret_name_re}\"))) // (.key | tostring))"
   for role in main secrets; do
     if [ "${role}" = main ]; then text="${main_text}"; else text="${secrets_text}"; fi
     entries="$(yq_text "${text}" "${expr}")" || fail "cannot read the ${role} file's secret files"

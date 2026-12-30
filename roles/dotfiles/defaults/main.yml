@@ -48,7 +48,7 @@ dotfiles_vim_plugins:
   - name: vim-airline
     repo: https://github.com/vim-airline/vim-airline.git
     # renovate: datasource=git-refs depName=https://github.com/vim-airline/vim-airline currentValue=master
-    version: "aefd169ec7c80aac9d79b37e9456e7b38c7810ba"
+    version: "604c57ef41aa0a8285afa02eb53f778182e5a210"
   - name: vim-airline-themes
     repo: https://github.com/vim-airline/vim-airline-themes.git
     # renovate: datasource=git-refs depName=https://github.com/vim-airline/vim-airline-themes currentValue=master

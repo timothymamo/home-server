@@ -168,7 +168,7 @@ services:
     restart: unless-stopped
 
   radarr:
-    image: linuxserver/radarr:7.0.3@sha256:07d984c203ea7f124d7382cf8155b3a84737f2d7877447259c9d20b69702d994
+    image: linuxserver/radarr:7.1.2@sha256:19c62708aa10459ab1a71261e0b3d4827f619a08a6b0d9b10deea854b587f25a
     container_name: radarr
     hostname: radarr
     depends_on:
@@ -197,7 +197,7 @@ services:
     restart: unless-stopped
 
   radarr-4k:
-    image: linuxserver/radarr:7.0.3@sha256:07d984c203ea7f124d7382cf8155b3a84737f2d7877447259c9d20b69702d994
+    image: linuxserver/radarr:7.1.2@sha256:19c62708aa10459ab1a71261e0b3d4827f619a08a6b0d9b10deea854b587f25a
     container_name: radarr-4k
     hostname: radarr-4k
     depends_on:

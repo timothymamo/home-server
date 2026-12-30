@@ -214,7 +214,7 @@ Once per Mac.
   sops updatekeys -y <file>                              # only on a mismatch: the two lines above then match
   git add <file>                                         # only after an updatekeys
   git commit -S -m 'chore(secrets): re-encrypt to the recipients of main'   # only after an updatekeys
-  git push
+  git push                                               # only after every file matches
   ```
 
 - [ ] After "Update branch", or after either local merge and its push: go back to "Wait for the checks", and

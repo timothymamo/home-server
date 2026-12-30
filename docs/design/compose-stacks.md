@@ -243,8 +243,9 @@ follows are the ones above, and these:
   stop the backup at the cap with an error, its deletions part done, so the maintainer counts the folder first and, for a larger one,
   raises `backup_max_delete` for one run in a commit of their own and sets it back after, as the cut-over does
   for the [unmapped folders](ownership.md#unmapped-folders).
-- **Its variables.** The removal PR takes the service's keys out of `compose_stacks_env.<stack>` and its entry
-  out of `compose_stacks_secret_files.<stack>` in `inventories/example/`; the host's values sit in
+- **Its variables.** The removal PR takes the keys only the removed service read out of
+  `compose_stacks_env.<stack>` (shared stack keys such as `TZ` stay) and its entry out of
+  `compose_stacks_secret_files.<stack>` in `inventories/example/`; the host's values sit in
   `inventories/home/host_vars/homeserver/secrets.sops.yaml` (both maps live whole there, since a map defined in
   two host_vars files is replaced, not merged), so the maintainer takes them out in a commit of their own. A
   key the Compose file no longer reads is harmless meanwhile; a secret file dropped from the list is removed

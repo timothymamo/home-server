@@ -20,7 +20,7 @@ the host. Why: [Compose stacks](../design/compose-stacks.md#adding-or-removing-a
 | `<path>` | The service's appdata folder under `${APPDATA}`, never empty |
 | `<backup destination>` | The NAS folder the nightly backup copies `/srv/appdata` to (step 7 prints it) |
 | `<kept folder>` | A new folder on the backup share, outside `<backup destination>`: `/mnt/nas/backup/<host folder>/kept-<service>`, where `<host folder>` is the folder that holds `<backup destination>` |
-| `<count>` | The next multiple of 1000 strictly above the number step 7's `find` prints (2000 for 1001 to 2000) |
+| `<count>` | The next multiple of 1000 strictly above the number step 7's `find` prints (2000 for 1001 to 1999, 3000 for 2000) |
 | `<branch>` | Your branch: `feat/<issue>-<service>` |
 | `<VARIABLE>` | A value the service reads from the stack's `.env` |
 | `<admin>`, `<host>` | The admin user and the host's name (`homeserver`) |

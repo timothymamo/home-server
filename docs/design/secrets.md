@@ -66,4 +66,99 @@ Rules:
   secret and lives in the backend.
 - The molecule scenarios use made-up values passed as plain variables in `converge.yml` (`changeme`,
   `example.com`), never the backend.
-- The [Add a secret](../guides/add-a-secret.md) guide is the maintainer's procedure.
+- The [Add a secret](../guides/add-a-secret.md) guide is the maintainer's procedure; the next section says
+  why its steps are as they are.
+
+## The maintainer's procedure
+
+What the [Add a secret](../guides/add-a-secret.md) guide does, and why. The backend is wired in by
+[#8](../../prds/8-secrets-backend.md).
+
+- **How a run reads them.** On every `ansible-pull` run, `community.sops`'s vars plugin (enabled in
+  `ansible.cfg`) decrypts `inventories/home/host_vars/homeserver/secrets.sops.yaml` in memory with the host's
+  age identity, `/etc/home-server/age.key`, which the pull services name by path (`SOPS_AGE_KEY_FILE`); the
+  roles get its values as ordinary variables. The host decrypts a new value on its next run with its own
+  identity.
+- **Why the maintainer alone.** Anyone can encrypt to the recipients, and a reviewer cannot read what an
+  encrypted file holds, so an encrypted change from anyone else could not be checked. An agent's PR names the
+  new variable, in `inventories/example/` with a made-up value and in its PRD; it never touches an encrypted
+  file (it could not add even a placeholder without decrypting), and never decrypts, reads or writes a real
+  value (CLAUDE.md, rule 3).
+- **Names.** Variables follow the role that uses them (`mounts_smb_password`), or, for a stack, go under
+  `compose_stacks_env.<stack>` with the name the Compose file reads (`DUCKDNS_TOKEN`). The PR that introduces
+  one adds a made-up value under the same name in `inventories/example/` so the tests pass, such as `changeme`
+  or `admin@example.com`; the comments there say which variables are encrypted on the host. A variable whose
+  name holds password, passwd, passphrase, secret, token, credential, private_key, api_key or apikey, or has
+  pass as a whole part (`db_pass`), is set nowhere else but role defaults (without a real value),
+  `inventories/example/`, `molecule/` and the encrypted files: `make lint-core` (`dev/secret-vars.sh`) refuses
+  one in a role's `vars/`, a playbook or the other inventories (YAML or INI, a flow mapping or a `name=value`
+  pair included), where it would override the decrypted value. SSH public keys go in plain text, their
+  comments removed, so review sees which key is added; real, non-secret values are encrypted like secrets
+  (ADR 0015, above).
+- **The maintainer's machine.** `sops` is the release `bootstrap/bootstrap.sh` pins (`sops_version`); the
+  script pins the SHA-256 of the Linux binaries only, so on the Mac it is checked against the release's
+  `sops-<version>.checksums.txt`. The maintainer's own age identity is a recipient of every encrypted file
+  next to the host's, so they can edit them, and is backed up in their 1Password like the host's. `sops`
+  reads it from `~/Library/Application Support/sops/age/keys.txt` on macOS, `~/.config/sops/age/keys.txt` on
+  Linux, or the path in `SOPS_AGE_KEY_FILE`. It is generated with `age-keygen -pq=false` because age 1.4 and
+  later make a post-quantum key by default (`age1pq1...`, about 1,960 characters), which the values check
+  (`.github/scripts/sops-encrypted-values.sh`) refuses: it accepts only X25519 recipients, `age1` and 58 more
+  Bech32 characters, 62 in all ([D1](decisions.md#decisions-for-the-maintainer), #8). age 1.2 and 1.3 make
+  X25519 keys, and age 1.2 has no `-pq` option.
+- **The hooks.** `make git-hooks` sets `core.hooksPath` to `.githooks`, so git runs the repository's own
+  `.githooks/pre-commit` and ignores `.git/hooks/`. The hook refuses a commit on `main`, and when the commit
+  stages a `*.sops.yaml`, it runs the same encrypted-values check CI runs
+  (`.github/scripts/sops-encrypted-values.sh --staged`) on what is staged, and stops a commit that holds a
+  plain value. The check reads the files' text only: no key, no decryption. It prints the file and the line
+  numbers of a plain value, never the value. It checks the shape of the file, not who wrote it: that is the
+  author check's, in CI.
+- **A branch of the maintainer's own, from `main`.** The pre-commit hook that checks a commit is the
+  checked-out branch's own copy, so on an agent's branch its code would run on the maintainer's machine.
+- **`sops edit`.** It shows the decrypted file in an editor and encrypts every value again on the way out: the
+  decrypted text exists only in the editor's temporary file. The first time, it creates the file under the
+  rule of `.sops.yaml`, with an example content to replace. The PR's diff shows the key added and an encrypted
+  value.
+- **`.sops.yaml`** tells `sops` whom to encrypt to: exactly the host's public key (the one `bootstrap.sh`
+  printed) and the maintainer's, nothing else. `sops updatekeys` re-encrypts each file's data key to that
+  list, and needs the maintainer's own identity to read the data key.
+- **How the PR reaches `main`** is [D17](decisions.md#decisions-for-the-maintainer): a ruleset bypass for the
+  maintainer's account alone, in the mode "for pull requests only", used with `gh pr merge --admin` once the
+  checks pass (`make check` with gitleaks, "Encrypted values", "Encrypted files author (base)"), without a
+  second review. The commit list is compared with what the maintainer pushed because the author check accepts
+  any verified commit of theirs that changes an encrypted file, wherever it came from, so an old one merged in
+  from another branch or a fork passes too; its log names each commit it accepted by its SHA. A direct push
+  to `main` would skip CI and would not carry GitHub's web-flow signature that commit verification
+  ([D5](decisions.md#decisions-for-the-maintainer)) expects. The bypass covers the account everywhere in the
+  repository and every token of it, hence 2FA and no classic personal access token with `repo` scope on a
+  shared machine.
+- **Merges of `main`.** "Update branch" is safe when the merge is clean: a merge that takes each encrypted file
+  unchanged from one of its parents adds no encrypted content, so the author check does not count it, in the
+  maintainer's PR or an agent's; it stays clean when `main` later changes an encrypted file the branch did not
+  change. A merge of a file both sides changed (a conflict resolved, or an automatic merge such as disjoint
+  edits to `.sops.yaml` or a comment in a `*.sops.yaml`) must be the maintainer's own signed commit, made
+  locally with `git commit -S`: GitHub makes a conflict resolution or a web edit as web-flow, which says
+  nothing about who wrote it, and the author check fails any web-flow commit that adds encrypted content of
+  its own; once pushed, such a merge fails the check for good, since it stays in the branch's commits. Either
+  way the branch's head changes, so the commit comparison and the author check's log are read again for the
+  new head, and `--match-head-commit` names it.
+- **A conflict takes `main`'s side.** A `*.sops.yaml` conflict is resolved by taking `main`'s file whole and
+  adding the branch's keys back with `sops edit`, never by keeping the branch's file: if `main` removed a
+  recipient and rotated the data key meanwhile, the branch's file still carries the old data key, which the
+  removed recipient can read. `.sops.yaml` is plain configuration, not encrypted, so `sops edit` cannot open
+  it: `main`'s side is taken and the branch's `age:` change made again in an editor. Afterwards each file's
+  `recipient:` lines (public keys, no secret) must list exactly the keys of `.sops.yaml`; `sops updatekeys`
+  brings a file that differs into line.
+- **Only the inventory's files.** Rotation and `updatekeys` run on `inventories/home/*.sops.yaml`, the files
+  `.sops.yaml`'s creation rule covers: other `*.sops.yaml` in the repository, such as the encrypted-values
+  check's test fixture under `.github/scripts/tests/fixtures/`, are encrypted to keys of their own and are not
+  the host's.
+- **Rotation.** An old value stays in git history, encrypted to the old recipients, so a value that may have
+  leaked is rotated at its source too. After a recipient is removed or may have leaked, the data key is
+  rotated (`sops rotate -i`), and the values at their sources too, since the old recipient could read every
+  value of the history.
+- **The host's key** is the one secret the repository cannot rebuild: it is backed up and the backup checked
+  **before** it is registered in `.sops.yaml` (the rule above, and
+  [Bootstrap a host](../guides/bootstrap-a-host.md#4-back-up-and-register-a-new-age-identity), step 4), and a
+  new host's identity is merged before `bootstrap.sh --pull`.
+- **After it is applied**, the file that uses a value on the host (a stack's `.env`,
+  `/etc/home-server/smb-credentials`) has mode `0600`, and the run's journal never shows it (`no_log`).

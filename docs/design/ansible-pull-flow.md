@@ -37,7 +37,7 @@ how it runs. The user guide [How ansible-pull runs](../guides/ansible-pull.md) i
    `/opt/home-server/collections`, then writes the SHA-256 of that `requirements.yml` to
    `/var/lib/home-server/requirements.sha256` (root, `0644`). The `pull` role reinstalls the collections on a
    later run whose `requirements.yml` differs from that stamp, and writes the new one; the change is usable
-   from the run after (#62 item 2, [the guide](../guides/ansible-pull.md#when-requirementsyml-changes)).
+   from the run after (#62 item 2, [when requirements.yml changes](#when-requirementsyml-changes)).
 4. On a new host, with no `/etc/home-server/age.key`, it generates the host's age identity with `age-keygen`
    under `umask 077` into a temporary file beside it, `/etc/home-server/age.key.tmp` (a leftover of a run cut
    short is removed first), makes that root's with mode `0400`, and only then moves it into place with `ln`,
@@ -54,8 +54,9 @@ how it runs. The user guide [How ansible-pull runs](../guides/ansible-pull.md) i
    and `HOME_SERVER_REF=main` and `HOME_SERVER_PLAYBOOK=playbooks/site.yml` where the file has none, so a pin
    or a reinstall's host playbook is kept; and **stops**, before any run that decrypts. With a new age
    identity the maintainer now stores its backup copy in 1Password and checks it, then adds its public key to
-   `.sops.yaml` and re-encrypts (`sops updatekeys`) in a signed commit of their own, and merges it; with a
-   copied identity that is already a recipient there is nothing to merge.
+   `.sops.yaml` and re-encrypts the inventory's files (`inventories/home/*.sops.yaml`, `sops updatekeys`) in
+   a signed commit of their own, and merges it; with a copied identity that is already a recipient there is
+   nothing to merge.
 6. **Second step, `bootstrap.sh --pull`:** it runs the first `ansible-pull` in the foreground, so the
    maintainer sees its output, but as a transient systemd unit with the same properties as the pull
    services, not as a child of the maintainer's shell:
@@ -175,7 +176,7 @@ Once the first run has applied, the admin user, its key, the sshd drop-in and th
   and needs no root.
 - A pin in `pull.env` (`HOME_SERVER_REF=` and a full SHA, no space around `=`, no quotes, no trailing space)
   makes the first step install exactly that commit rather than whatever `main` holds by then; the script
-  checks the whole file against the grammar of [the ansible-pull guide](../guides/ansible-pull.md#pin-a-commit-and-roll-back)
+  checks the whole file against [the `pull.env` grammar](#the-pullenv-grammar)
   and refuses a tag, a short SHA, an empty ref or any other line before it installs anything. The timers stay
   on the pin until the line says `main` again.
 - The first `bash /root/bootstrap.sh` stops after it prints the age public key, before any ansible-pull run, so
@@ -198,10 +199,11 @@ Both set `Environment=HOME_SERVER_PLAYBOOK=playbooks/site.yml`, then `Environmen
 since ansible-core refuses to start unless the locale's encoding is UTF-8 (`bootstrap.sh` itself runs in the C
 locale, but runs `ansible-galaxy` with `LC_ALL=C.UTF-8` for the same reason):
 
-| Unit | Timer | Command |
+| Unit | Started by | Command |
 |---|---|---|
-| `home-server-pull.service` | `home-server-pull.timer`: 5 minutes after boot, then every 30 minutes, up to 5 minutes' random delay | The command below, with `--only-if-changed` |
-| `home-server-pull-full.service` | `home-server-pull-full.timer`: once a day at `pull_full_run_time` | The same command without `--only-if-changed` |
+| `home-server-pull.service` | `home-server-pull.timer`: 5 minutes after boot, then every 30 minutes, up to 5 minutes' random delay; or by hand | The command below, with `--only-if-changed`: the playbook `pull.env` names (`playbooks/site.yml` by default), from the ref there, only if a new commit arrived |
+| `home-server-pull-full.service` | `home-server-pull-full.timer`: once a day at `pull_full_run_time` (03:00 by default; a run missed while the host was off starts at boot); or by hand | The same command without `--only-if-changed`, which puts back anything that drifted |
+| `home-server-pull-failure.service` | `OnFailure=` of either service | `pull_notify_command` (mail to root by default, through `mailutils`, which the `packages` role installs, #6), with the failed unit's name and the last 50 lines of its journal on its standard input |
 
 ```bash
 /usr/bin/flock /run/home-server/pull.lock \
@@ -221,7 +223,8 @@ locale, but runs `ansible-galaxy` with `LC_ALL=C.UTF-8` for the same reason):
   it to `origin/main`.
 - **Schedule.** `--only-if-changed` makes a 30-minute run with no new commit a no-op. The daily full run
   applies whether or not a commit arrived, so drift on the host (a file edited by hand, a container stopped)
-  is put back within a day.
+  is put back within a day. A merged PR reaches the host within about half an hour. A run may take up to
+  `pull_run_timeout` (2 hours by default), waiting for the lock included.
 - **No overlap.** systemd never starts one `oneshot` unit twice at once, but it does start two different units
   together: a full run can fire while a 30-minute run is still going. Both services therefore wrap
   `ansible-pull` in `flock` on `/run/home-server/pull.lock`, and so does `bootstrap.sh --pull`: the second
@@ -243,7 +246,17 @@ locale, but runs `ansible-galaxy` with `LC_ALL=C.UTF-8` for the same reason):
   `/etc/home-server/pull.env` to a **full commit SHA**, never a tag: the preconditions protect `main` only,
   and any writer with `contents: write` (the agents' App and the release App included) can create or move a
   tag without review. The `pull` role never overwrites a ref (or a `HOME_SERVER_PLAYBOOK`) set there by
-  hand.
+  hand, so the maintainer sets it back to `main` once the fix is merged.
+- **Rolling back** a change means reverting its PR on `main`; pinning a commit is for the time in between. The
+  role's check of a kept ref makes a run with a bad ref (a tag, a short SHA, a line not in
+  [the grammar](#the-pullenv-grammar)) fail and notify, but it cannot stop the code at that ref from running:
+  ansible-pull checks the ref out and runs that checkout's own playbook, role and check included, first. Only
+  `bootstrap.sh`'s check, before it clones anything, and the maintainer, by writing only full commit SHAs they
+  have checked, prevent it.
+- **Cutting the host off.** The host runs whatever `main` holds, as root
+  ([trust boundary](security-model.md#trust-boundary-and-its-preconditions)). If `main` or one of its writers
+  may be compromised, the maintainer disables both timers (or pins the last trusted commit) at once, and turns
+  them back on only once `main`'s protection is checked again.
 - **Commit verification (planned hardening).** `ansible-pull --verify-commit` refuses a checked-out commit
   whose signature does not verify against the keys in root's keyring. With GitHub's web-flow key there, it
   proves that the commit was **created on github.com**, not that it came through an approved merge: GitHub
@@ -263,7 +276,10 @@ locale, but runs `ansible-galaxy` with `LC_ALL=C.UTF-8` for the same reason):
 - **Failure.** A failed run exits non-zero; systemd marks the unit failed and starts
   `home-server-pull-failure.service` (`OnFailure=` on both services), which runs `pull_notify_command` (by
   default a mail through the host's `mailutils`, as the old backup did; a push notification is a later
-  option) with the failed unit's name and the last lines of its journal. A failed run leaves
+  option) with the failed unit's name and the last 50 lines of its journal. Those lines go as they are,
+  unfiltered, to wherever `pull_notify_command` sends them: one more reason every task that handles a secret
+  sets `no_log: true`. Until #6 is applied, `mailutils` is missing, the notification fails too, and a failed
+  run shows only in the journal (`systemctl --failed` lists it). A failed run leaves
   the host as far as it got: every role is idempotent, so the next run, or a fix merged to `main`, carries on
   from there. Every successful run, of either service, writes the time to `/var/lib/home-server/last-success`;
   the full run also writes `/var/lib/home-server/last-full-success`, on its own success only (both root, mode
@@ -273,7 +289,55 @@ locale, but runs `ansible-galaxy` with `LC_ALL=C.UTF-8` for the same reason):
 - **A run that breaks ansible-pull itself** (a bad `pull` role or `ansible.cfg`) cannot fix itself: the
   maintainer reverts the change on `main` and runs `systemctl start home-server-pull` over SSH, or pins
   `HOME_SERVER_REF` to the last good commit. The `pull` role is first in the play for this reason, and its
-  molecule scenario checks the unit files before anything else changes.
+  molecule scenario checks the unit files before anything else changes. When even a pinned run fails, the
+  full service's `ExecStart=` command, run by hand as root, shows the error outside systemd. It needs the
+  unit's environment: its three `Environment=` values (`HOME_SERVER_PLAYBOOK=playbooks/site.yml`,
+  `SOPS_AGE_KEY_FILE=/etc/home-server/age.key`, a path and never the key, and `LC_ALL=C.UTF-8`), then the
+  `HOME_SERVER_*` values of `pull.env` over them, as `EnvironmentFile=` does. The maintainer types those values
+  in rather than sourcing the file, which would run it as shell code as root; the full service, because the
+  other one's `--only-if-changed` may skip the run.
 
 Agents never run `ansible-pull`, here or anywhere (CLAUDE.md, Project rules): the timer on the host is the
-only thing that runs it, apart from the maintainer.
+only thing that runs it, apart from the maintainer. Nothing connects into the host to apply changes; the host
+only pulls from GitHub. The [How ansible-pull runs](../guides/ansible-pull.md) guide is the maintainer's
+procedure for these units; this section is what it relies on.
+
+### The `pull.env` grammar
+
+The `pull` role and `bootstrap.sh` check the **whole** of `/etc/home-server/pull.env` against one strict
+grammar, and refuse the file, naming the offending line, unless:
+
+- it holds printable ASCII only, with tabs and line feeds: no carriage return (Unix line ends), NUL, other
+  control byte or non-ASCII character anywhere, comments included;
+- every line is empty, a `#` comment at the start of the line (not ending in `\`), or `KEY=value` with `KEY`
+  one of `HOME_SERVER_REPO`, `HOME_SERVER_REF` and `HOME_SERVER_PLAYBOOK` at the start of the line, no space
+  around `=`, no `export`, and no whitespace, quote or backslash in the value. No other key: systemd's
+  `EnvironmentFile=` overrides the services' `Environment=`, so a stray `LC_ALL`, `PATH` or `PYTHONPATH` line
+  would silently change how the run starts;
+- every `HOME_SERVER_REF` line, not only the last, is `main` or a full 40-character commit SHA (never empty,
+  never a tag: tags are outside `main`'s protection, and any writer can create or move one without review);
+- every `HOME_SERVER_PLAYBOOK` line is a playbook under `playbooks/`, such as `playbooks/site.yml`.
+
+Why the whole file: systemd's `EnvironmentFile=` reads more than these lines. It takes
+`HOME_SERVER_REF = v1.2.3` as an assignment, joins a line ending in `\` or an open `"` with the next line, and
+ends a line at a bare carriage return, so a line that looks harmless can hide a `HOME_SERVER_REF` that
+systemd uses and a line-by-line check never saw.
+
+### When requirements.yml changes
+
+`bootstrap.sh` installs the collections of `requirements.yml` into `/opt/home-server/collections` once, and
+records the SHA-256 of the file it installed from in `/var/lib/home-server/requirements.sha256` (root, mode
+`0644`). From then on the `pull` role, first in the play, compares the checkout's `requirements.yml` with that
+stamp on every run: when they differ it runs `ansible-galaxy collection install --force -r requirements.yml -p
+/opt/home-server/collections` (`--force`, so a collection already installed at another version is replaced by
+the one the file now pins; with `LC_ALL=C.UTF-8`, the venv's `ansible-galaxy`) and, once that succeeds,
+writes the new stamp. A run where the file did not change installs nothing and reports no change. A host
+bootstrapped before the stamp existed has none, so its next run installs the collections once and writes it.
+
+A change takes effect from the run **after** the one that installs it. ansible-pull loads the playbook, its
+roles and its plugins (the `community.sops` vars plugin among them) when the run starts, with the collections
+as they were before, and the install happens during that same run: the run that pulls a new or bumped
+collection still uses the old one, or fails on a module it cannot find if the same change also starts using
+a new collection. The next run, the incremental one after a later commit or the daily full run, uses what was
+installed. So a collection is added or bumped in a PR of its own, merged before the PR that needs it, and a
+full run started by hand once it reached the host lets the next PR skip the wait for 03:00.

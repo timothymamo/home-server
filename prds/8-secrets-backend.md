@@ -134,8 +134,9 @@ change and rotate one; the agents and the tests never need the backend.
   `ansible-pull`; it never reads a key from the terminal or its arguments; and `--pull` runs the first run
   through `systemd-run --wait --pipe --collect` with `-p Environment=SOPS_AGE_KEY_FILE=/etc/home-server/age.key`,
   under the pull services' lock.
-- [x] Then the bootstrap guide ([Bootstrap a host](../docs/guides/bootstrap-a-host.md)) and the
-  [Add a secret](../docs/guides/add-a-secret.md) guide's key section have the step that backs up a newly
+- [x] Then the bootstrap guide ([Bootstrap a host](../docs/guides/bootstrap-a-host.md#4-back-up-and-register-a-new-age-identity),
+  step 4, which [Add a secret](../docs/guides/add-a-secret.md#7-add-or-replace-a-recipient), step 7, links to
+  before a new host identity is registered) has the step that backs up a newly
   generated host identity (A6): right after `bootstrap.sh` prints the public key and stops, and before the
   maintainer registers that key in `.sops.yaml`, the maintainer stores a copy of the private key in
   1Password, streamed from the host over `ssh` into 1Password (`op`), never shown in a terminal, copied to a
@@ -187,7 +188,7 @@ change and rotate one; the agents and the tests never need the backend.
   ([release](https://github.com/FiloSottile/age/releases/tag/v1.3.0)). So the host's identity is **X25519**,
   generated with `age-keygen -o`; a post-quantum identity would need an age newer than Debian 13 ships. When
   Debian's stable `age` reaches 1.3, a new identity can be post-quantum, and the recipients rotated to it
-  ([Add a secret](../docs/guides/add-a-secret.md#add-or-replace-a-recipient)).
+  ([Add a secret](../docs/guides/add-a-secret.md#7-add-or-replace-a-recipient)).
 - **`community.sops` by commit (#52, item 10):** `requirements.yml` installs it from its git repository at
   the full commit SHA of the `2.5.2` tag (`1fafe5529a53e5900db9995b5b5ef60fd944d9b7`), not by version from
   Galaxy; Renovate moves the tag and the commit together (a custom manager in `.github/renovate.json5`).

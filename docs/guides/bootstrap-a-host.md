@@ -16,7 +16,7 @@ Goal: a freshly installed host that applies this repository to itself with ansib
 - [ ] The host is installed ([Install Debian on the host](install-debian.md), steps 1 to 9): host key checked,
   `/root/bootstrap.sh` downloaded by `<sha>`, on a reinstall `/etc/home-server/age.key` in place.
 - [ ] The host reaches GitHub over HTTPS.
-- [ ] On the Mac: `op` signed in, `age`, the pinned `sops` ([Add a secret](add-a-secret.md#your-own-machine)).
+- [ ] On the Mac: `op` signed in, `age`, the pinned `sops` ([Add a secret](add-a-secret.md#1-set-up-your-mac)).
 - [ ] In the Mac's terminal, run `setopt interactivecomments` (or put it in `~/.zshrc`).
 - [ ] A reinstall: a recent last backup on the NAS, and a snapshot or copy of the backup share taken on the NAS.
 
@@ -65,7 +65,7 @@ Goal: a freshly installed host that applies this repository to itself with ansib
 
 ## 3. Run the bootstrap script
 
-- [ ] Optional: pin `<sha>` ([ansible-pull](ansible-pull.md#pin-a-commit-and-roll-back)); the line exactly as
+- [ ] Optional: pin `<sha>` ([ansible-pull](ansible-pull.md#5-pin-a-commit-and-roll-back)); the line exactly as
   below, no spaces or quotes.
   ```
   # new host (ssh <admin>@<host>), as root (sudo -i)
@@ -125,7 +125,7 @@ step 5.
   ```
 
 - [ ] Register it: the public key in `.sops.yaml`, `sops updatekeys` every `*.sops.yaml`, a signed commit of
-  your own, merged once its checks pass ([Add a secret](add-a-secret.md#add-or-replace-a-recipient)).
+  your own, merged once its checks pass ([Add a secret](add-a-secret.md#7-add-or-replace-a-recipient)).
 
 ## 5. Run the first ansible-pull
 

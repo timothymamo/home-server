@@ -5,13 +5,19 @@
 # release pinned below: on first use the script downloads its binary for this platform, checks it against the
 # pinned SHA-256 and caches it under .cache/yq/<version>/ in the repository (git-ignored), so nothing is
 # installed outside the repository (CLAUDE.md, rule 11) and the VM and CI need no yq of their own. A digest that
-# does not match stops the run and caches nothing. Renovate bumps the version and the four digests in one PR (the
-# "# renovate:" comments, CLAUDE.md rule 7, .github/renovate.json5). Another yq on the PATH (the Python yq some
-# Linux distributions ship) is never used.
+# does not match stops the run and caches nothing. The cached binary's digest is checked again on every use: one
+# that no longer matches stops the run, and is neither run nor downloaded again. Renovate bumps the version and
+# the four digests in one PR (the "# renovate:" comments, CLAUDE.md rule 7, .github/renovate.json5). Another yq
+# on the PATH (the Python yq some Linux distributions ship) is never used.
 #
-# Usage: dev/yq.sh <yq arguments>   runs yq
-#        dev/yq.sh --print-path     prints the path of the yq it would run, fetching the pinned one if needed
+# Usage: dev/yq.sh <yq arguments>       runs yq
+#        dev/yq.sh --print-path         prints the path of the yq it would run, fetching the pinned one if needed
+#        dev/yq.sh --print-path-only    prints the path of mikefarah's yq v4 on the PATH, or fails: never the
+#                                       pinned copy (dev/check-home-values.sh's run on decrypted text)
 set -euo pipefail
+
+# The download's own directory, removed when the (sub)shell that downloads exits; empty until a download starts.
+yq_work=""
 
 # renovate: datasource=github-releases depName=mikefarah/yq
 version="v4.55.1"
@@ -40,7 +46,7 @@ sha256() {
 
 # The pinned release, cached in the repository this script belongs to, whatever the caller's directory.
 pinned_yq() {
-  local os arch want cache bin asset work got
+  local os arch want cache bin asset got
   case "$(uname -s)" in
   Linux) os=linux ;;
   Darwin) os=darwin ;;
@@ -59,44 +65,60 @@ pinned_yq() {
   esac
   cache="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/.cache/yq/${version}"
   bin="${cache}/yq"
-  if [ ! -x "${bin}" ]; then
-    asset="yq_${os}_${arch}"
+  asset="yq_${os}_${arch}"
+  if [ -e "${bin}" ]; then
+    # Checked on every use, never trusted for having been checked once: a changed binary is refused, not
+    # replaced, so the run stops offline too.
+    got="$(sha256 "${bin}")"
+    [ "${got}" = "${want}" ] ||
+      die "the cached ${bin}: SHA-256 ${got} does not match the pinned ${want}; remove it to fetch it again"
+    [ -x "${bin}" ] || die "the cached ${bin} is not executable; remove it to fetch it again"
+  else
     mkdir -p "${cache}"
     # Downloaded in a directory of its own beside the cache, moved into place only once checked, so an
-    # interrupted or failed run never leaves a binary another run would trust.
-    work="$(mktemp -d "${cache}/.download.XXXXXX")"
-    # shellcheck disable=SC2064 # the path is fixed now, on purpose
-    trap "rm -rf '${work}'" EXIT
+    # interrupted or failed run never leaves a binary another run would trust. The trap is set here, not at the
+    # top: find_yq runs in a command substitution, and a subshell does not inherit the EXIT trap.
+    trap 'rm -rf "${yq_work}"' EXIT
+    yq_work="$(mktemp -d "${cache}/.download.XXXXXX")"
     echo >&2 "yq: downloading ${asset} (${version}) into ${cache}"
     curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 20 --max-time 120 --retry 3 --retry-max-time 120 \
-      -o "${work}/${asset}" "https://github.com/mikefarah/yq/releases/download/${version}/${asset}" ||
+      -o "${yq_work}/${asset}" "https://github.com/mikefarah/yq/releases/download/${version}/${asset}" ||
       die "could not download ${asset}"
-    got="$(sha256 "${work}/${asset}")"
+    got="$(sha256 "${yq_work}/${asset}")"
     [ "${got}" = "${want}" ] ||
       die "${asset}: SHA-256 ${got} does not match the pinned ${want}; nothing cached"
-    chmod 0755 "${work}/${asset}"
-    mv -f "${work}/${asset}" "${bin}"
-    rm -rf "${work}"
-    trap - EXIT
+    chmod 0755 "${yq_work}/${asset}"
+    mv -f "${yq_work}/${asset}" "${bin}"
   fi
   printf '%s\n' "${bin}"
 }
 
-# mikefarah's yq v4 on the PATH, or the pinned one.
-find_yq() {
-  local path_yq path_version=""
-  path_yq="$(command -v yq || true)"
-  [ -z "${path_yq}" ] || path_version="$("${path_yq}" --version 2>/dev/null || true)"
-  if [ -n "${path_yq}" ] && grep -q 'mikefarah/yq.* v4\.' <<<"${path_version}"; then
-    printf '%s\n' "${path_yq}"
-  else
-    pinned_yq
-  fi
+# mikefarah's yq v4 on the PATH, or nothing (exit 1).
+path_yq() {
+  local found version_text=""
+  found="$(command -v yq || true)"
+  [ -n "${found}" ] || return 1
+  version_text="$("${found}" --version 2>/dev/null || true)"
+  case "${version_text}" in
+  *mikefarah/yq*" v4."*) printf '%s\n' "${found}" ;;
+  *) return 1 ;;
+  esac
 }
 
-if [ "${1-}" = --print-path ]; then
+# mikefarah's yq v4 on the PATH, or the pinned one.
+find_yq() {
+  path_yq || pinned_yq
+}
+
+case "${1-}" in
+--print-path)
   find_yq
   exit 0
-fi
+  ;;
+--print-path-only)
+  path_yq || die "no mikefarah yq v4 on the PATH: brew install yq"
+  exit 0
+  ;;
+esac
 yq_bin="$(find_yq)"
 exec "${yq_bin}" "$@"

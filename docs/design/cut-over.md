@@ -59,9 +59,11 @@ and reads `main.yml` and `secrets.sops.yaml` together. It reports:
   `compose_stacks_env.<stack>.<KEY>` a stack's `compose.yaml` reads, by the same scan as the `compose_stacks`
   role's own check on the host (the two stay in step); each secret file a stack's `secrets:` lists; and the
   cut-over's own values from step 1, which a role default would let pass (the ids, `backup_destination`, the
-  pinned subnets and IP range, `HA_SERIAL_DEVICE`, `MEDIA_ROOT`, and the restore's two lists, set and not empty);
-- a key of `main.yml` that belongs in the encrypted file: secret-named by `dev/secret-vars.sh`'s rule (the two
-  share `dev/secret-name.sh`), or real data `inventories/example/` marks "Encrypted";
+  pinned subnets and IP range, `HA_SERIAL_DEVICE`, `MEDIA_ROOT`, the monitoring stack's
+  `compose_stacks_secret_file_groups`, and the restore's two lists, set and not empty), and each secret file
+  entry's `content`, `owner`, `group` and `mode`;
+- a key of `main.yml` that belongs in the encrypted file: secret-named by `dev/secret-vars.sh`'s rule at any depth
+  (the two share `dev/secret-name.sh`), or a top-level key of real data `inventories/example/` marks "Encrypted";
 - a key set in both files;
 - a placeholder left in a value: `changeme` (in any case), `example.com` or a documentation address
   (`192.0.2.`, `198.51.100.`, `203.0.113.`).
@@ -73,7 +75,9 @@ what cannot be derived.
 It reads YAML with [yq](https://github.com/mikefarah/yq) (mikefarah's v4, `brew install yq`), the maintainer's
 choice: a parser, not the line-based text matching of the lints, since the decrypted file's nesting decides what
 a key is. Where yq is not on the PATH (the VM, CI), `dev/yq.sh` fetches a release pinned by version and SHA-256,
-as `dev/gitleaks.sh` does.
+as `dev/gitleaks.sh` does, and checks the cached copy's SHA-256 again on every use. The maintainer's run, which
+hands yq the decrypted text, uses only the yq on the PATH and stops, asking for `brew install yq`, without it:
+never a binary from the workspace's cache.
 
 It prints key names only, never a value, and discards yq's own error messages, which can quote the input, for a
 message of its own that names the file: its output may be pasted into an issue or a log. `sops decrypt` writes

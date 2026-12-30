@@ -53,27 +53,43 @@ make_scratch_root() {
   cp -R "${repo_root}/roles" "${repo_root}/stacks" "${repo_root}/playbooks" "${case_dir}/"
 }
 
+# Each mutating helper refuses to touch the fixture when its awk edits nothing, so a case can never become
+# vacuous because a helper silently stopped matching the fixture.
+helper_nothing_removed() {
+  printf 'test helper %s: nothing removed (%s)\n' "$1" "$2" >&2
+  exit 1
+}
+
 # The lines after a top-level key in our block-style fixtures, from the key line until the next line that starts
 # in column 0 (another top-level key or a comment).
 extract_top_key() {
   local file="$1" key="$2"
-  awk -v key="${key}" '
+  if ! awk -v key="${key}" '
+    BEGIN { found = 0 }
     /^[^[:space:]]/ {
       inside = ($0 ~ ("^" key ":"))
+      if (inside) found = 1
     }
     inside { print }
-  ' "${file}"
+    END { if (!found) exit 1 }
+  ' "${file}"; then
+    helper_nothing_removed extract_top_key "key=${key} in ${file}"
+  fi
 }
 
 # Removes a top-level key and everything indented under it from a fixture. The fixtures have no blank line inside
 # a top-level block.
 drop_top_key() {
   local file="$1" key="$2"
-  awk -v key="${key}" '
+  if ! awk -v key="${key}" '
+    BEGIN { removed = 0 }
     skip && /^[^[:space:]]/ { skip = 0 }
-    !skip && $0 ~ ("^" key ":") { skip = 1; next }
+    !skip && $0 ~ ("^" key ":") { skip = 1; removed = 1; next }
     !skip { print }
-  ' "${file}" > "${file}.tmp"
+    END { if (!removed) exit 1 }
+  ' "${file}" > "${file}.tmp"; then
+    helper_nothing_removed drop_top_key "key=${key} in ${file}"
+  fi
   mv "${file}.tmp" "${file}"
 }
 
@@ -100,14 +116,18 @@ replace_top_scalar() {
 # Removes one scalar from compose_stacks_env.<stack> in secrets-plain.yml.
 drop_env_key() {
   local file="$1" stack="$2" key="$3"
-  awk -v stack="${stack}" -v key="${key}" '
+  if ! awk -v stack="${stack}" -v key="${key}" '
+    BEGIN { removed = 0 }
     /^compose_stacks_env:[[:space:]]*$/ { in_env = 1; print; next }
     in_env && /^[^[:space:]]/ { in_env = 0; in_stack = 0 }
     in_env && !in_stack && $0 ~ ("^  " stack ":[[:space:]]*$") { in_stack = 1; print; next }
     in_stack && /^  [^[:space:]]/ { in_stack = 0 }
-    in_stack && $0 ~ ("^    " key ":") { next }
+    in_stack && $0 ~ ("^    " key ":") { removed = 1; next }
     { print }
-  ' "${file}" > "${file}.tmp"
+    END { if (!removed) exit 1 }
+  ' "${file}" > "${file}.tmp"; then
+    helper_nothing_removed drop_env_key "${stack}.${key} in ${file}"
+  fi
   mv "${file}.tmp" "${file}"
 }
 
@@ -127,7 +147,8 @@ replace_env_scalar() {
 # Removes one secret-file entry (name and its content/owner/group/mode) under compose_stacks_secret_files.<stack>.
 drop_secret_entry() {
   local file="$1" stack="$2" secret="$3"
-  awk -v stack="${stack}" -v secret="${secret}" '
+  if ! awk -v stack="${stack}" -v secret="${secret}" '
+    BEGIN { removed = 0 }
     /^compose_stacks_secret_files:[[:space:]]*$/ { in_files = 1; print; next }
     in_files && /^[^[:space:]]/ { in_files = 0; in_stack = 0; skipping = 0; print; next }
     in_files && /^  [^[:space:]]/ {
@@ -138,11 +159,14 @@ drop_secret_entry() {
     in_stack && /^    - / {
       if (skipping) skipping = 0
       if ($0 ~ ("^    - name:[[:space:]]*" secret "[[:space:]]*$")) {
-        skipping = 1; next
+        skipping = 1; removed = 1; next
       }
     }
     { if (!skipping) print }
-  ' "${file}" > "${file}.tmp"
+    END { if (!removed) exit 1 }
+  ' "${file}" > "${file}.tmp"; then
+    helper_nothing_removed drop_secret_entry "${stack}.${secret} in ${file}"
+  fi
   mv "${file}.tmp" "${file}"
 }
 
@@ -150,11 +174,12 @@ drop_secret_entry() {
 # compose_stacks_secret_files.<stack>.
 drop_secret_field() {
   local file="$1" stack="$2" secret="$3" field="$4"
-  awk -v stack="${stack}" -v secret="${secret}" -v field="${field}" '
+  if ! awk -v stack="${stack}" -v secret="${secret}" -v field="${field}" '
+    BEGIN { removed = 0 }
     /^compose_stacks_secret_files:[[:space:]]*$/ { in_files = 1; print; next }
     in_files && /^[^[:space:]]/ { in_files = 0; in_stack = 0; in_entry = 0; print; next }
     in_files && /^  [^[:space:]]/ {
-      in_stack = ($0 ~ ("^  " stack "[[:space:]]*$"))
+      in_stack = ($0 ~ ("^  " stack ":[[:space:]]*$"))
       in_entry = 0
       print; next
     }
@@ -162,9 +187,12 @@ drop_secret_field() {
       in_entry = ($0 ~ ("^    - name:[[:space:]]*" secret "[[:space:]]*$"))
       print; next
     }
-    in_stack && in_entry && $0 ~ ("^      " field ":") { next }
+    in_stack && in_entry && $0 ~ ("^      " field ":") { removed = 1; next }
     { print }
-  ' "${file}" > "${file}.tmp"
+    END { if (!removed) exit 1 }
+  ' "${file}" > "${file}.tmp"; then
+    helper_nothing_removed drop_secret_field "${stack}.${secret}.${field} in ${file}"
+  fi
   mv "${file}.tmp" "${file}"
 }
 

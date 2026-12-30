@@ -156,7 +156,7 @@ each path; the two must stay equal.
 
 ## Decisions and open questions
 
-- A maintenance window: the services are down from the final backup until the full run after the restore.
+- A maintenance window: the services are down from stopping the old stacks (the guide's step 4) until the full run after the restore.
 - The order (host play, restore, services play) keeps the stacks from initialising empty folders. The restore
   marker keeps the backup from running at all meanwhile (#15): the empty-source refusal alone would not
   stop a backup during a part-done restore, whose `rsync --delete` would remove from the NAS every file not

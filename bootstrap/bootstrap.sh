@@ -456,18 +456,20 @@ prepare() {
     say "the host's new age identity is in ${age_key}; its public key:"
     print_new_public_key ||
       die "cannot find the public key in ${age_key}'s comment; it is printed above (Public key: ...)"
-    say "next (docs/guides/bootstrap-a-host.md, step 6): store a copy of it in your 1Password, streamed over" \
-      "ssh, and check the copy; then register this public key in .sops.yaml, re-encrypt and merge;" \
-      "then run: bash $0 --pull"
+    say "next (docs/guides/bootstrap-a-host.md, \"Back up and register a new age identity\"): store a copy of" \
+      "it in your 1Password, streamed over ssh, and check the copy; then register this public key in" \
+      ".sops.yaml, re-encrypt and merge; then run: bash $0 --pull"
   else
     # A rerun (a first step that stopped part way, or a reinstall with the maintainer's copy): the key is kept,
-    # and its public key and step 6 are repeated, since the first run's output may be gone.
+    # and its public key and the guide's "Back up and register a new age identity" are repeated, since the
+    # first run's output may be gone.
     say "the host's age identity in ${age_key} is kept; its public key:"
     print_public_key ||
       die "cannot derive the public key from ${age_key} (age-keygen -y): check it holds the host's age" \
         "identity (a copy restored on a reinstall may be damaged); the key is left as it is"
     say "next: if this public key is not yet in .sops.yaml (a new host; docs/guides/bootstrap-a-host.md," \
-      "step 6): store a copy of the identity in your 1Password, streamed over ssh, and check the copy; then" \
+      "\"Back up and register a new age identity\"): store a copy of the identity in your 1Password," \
+      "streamed over ssh, and check the copy; then" \
       "register the public key in .sops.yaml, re-encrypt and merge; then run: bash $0 --pull." \
       "A reinstall whose key is registered already: bash $0 --pull --host-only"
   fi
@@ -508,7 +510,8 @@ first_pull() {
   # The run decrypts with the host's identity: it must be there, as the first step checks it.
   if [ ! -e "${age_key}" ] && [ ! -L "${age_key}" ]; then
     die "no age identity at ${age_key}: run the first step (bash $0), which generates it, and register its" \
-      "public key in .sops.yaml first (docs/guides/bootstrap-a-host.md, step 6)"
+      "public key in .sops.yaml first (docs/guides/bootstrap-a-host.md," \
+      "\"Back up and register a new age identity\")"
   fi
   check_age_key
 
@@ -523,7 +526,7 @@ first_pull() {
   fi
 
   # The ref this run checks out, read from pull.env now: an unpinned main is whatever main holds at this moment,
-  # not the commit the first step installed (the bootstrap guide, step 7).
+  # not the commit the first step installed (the bootstrap guide, "Run the first ansible-pull").
   say "this run checks out HOME_SERVER_REF=$(env_value HOME_SERVER_REF) from ${pull_env}" \
     "(main is whatever main holds now; pin a full commit SHA there to run a checked commit)"
   say "starting the first ansible-pull run under /run/home-server/pull.lock"

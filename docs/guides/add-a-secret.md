@@ -99,8 +99,8 @@ creation_rules:
       age1<your public key>
 ```
 
-The host's public key is the one `bootstrap.sh` printed ([Bootstrap a host](bootstrap-a-host.md#steps),
-steps 4 and 6). Check it any time from the backup, without the private key reaching the terminal:
+The host's public key is the one `bootstrap.sh` printed ([Bootstrap a host](bootstrap-a-host.md#3-run-the-bootstrap-script),
+steps 3 and 4). Check it any time from the backup, without the private key reaching the terminal:
 `op document get '<age identity item>' --vault '<vault>' | age-keygen -y`.
 
 ## Encrypt it with SOPS and age
@@ -172,7 +172,7 @@ git commit -S -m 'chore(secrets): <add|replace> the <host|maintainer> age recipi
 
 `sops updatekeys` needs your own identity to read each file's data key. When you remove a recipient, also
 rotate the data key and the values (Rotate, above). A new host's identity must be merged before
-`bootstrap.sh --pull` ([Bootstrap a host](bootstrap-a-host.md#steps), step 6).
+`bootstrap.sh --pull` ([Bootstrap a host](bootstrap-a-host.md#4-back-up-and-register-a-new-age-identity), step 4).
 
 ## The host's key
 
@@ -197,7 +197,7 @@ op document get '<age identity item>' --vault '<vault>' | age-keygen -y
 If any step fails, run `rm -f /dev/shm/age.key` on the host (or reboot it) before you try again. If the last
 command prints anything but the host's public key, do not register the key: delete the item and store it
 again. On a reinstall the copy goes back to the host the same way, into the host's memory, never on the
-installer's USB stick ([Install Debian on the host](install-debian.md#copy-the-age-identity)).
+installer's USB stick ([Install Debian on the host](install-debian.md#9-copy-the-age-identity)).
 
 ## After it is applied
 

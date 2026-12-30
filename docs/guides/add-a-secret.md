@@ -164,16 +164,15 @@ Once per Mac.
   git merge --ff-only origin/secrets/<short-name>        # Fast-forward
   ```
 
-- [ ] A local merge without a conflict: merge signed and push.
+- [ ] A local merge without a conflict: merge signed, then do the recipients check below before you push.
   ```
   # Mac
   git fetch origin
   git merge -S origin/main                               # Merge made by the 'ort' strategy.
-  git push
   ```
 
 - [ ] A local merge with a conflict: never edit an encrypted file by hand; `sops edit` cannot open a file with
-  conflict markers. List the conflicted files, and resolve each of them as the next two checkboxes say.
+  conflict markers. List the conflicted files, and resolve each of them as the next three checkboxes say.
   ```
   # Mac
   git fetch origin
@@ -195,17 +194,26 @@ Once per Mac.
     git checkout --theirs .sops.yaml                     # main's side whole
     ```
 
-- [ ] After the conflicts: check each file of `git ls-files 'inventories/home/*.sops.yaml'`, as `<file>`, is
-  encrypted to exactly the keys of `.sops.yaml`. If the two lists differ, run `sops updatekeys -y <file>` and
-  check again. A branch that rotated the data key runs
-  `sops rotate -i <file>` again. Then stage, commit signed and push.
+  - [ ] After the conflicts: a branch that rotated the data key runs `sops rotate -i <file>` again on each file
+    it rotated. Then stage each resolved file and commit the merge signed.
+    ```
+    # Mac
+    git add <file>                                       # each resolved file, .sops.yaml included
+    git status --short                                   # no file left as UU
+    git commit -S                                        # the merge commit, signed
+    ```
+
+- [ ] The recipients check, after either local merge, with or without a conflict: check each file of
+  `git ls-files 'inventories/home/*.sops.yaml'`, as `<file>`, is encrypted to exactly the keys of
+  `.sops.yaml`. If the two lists differ, run `sops updatekeys -y <file>` and check again; then commit the
+  changed files signed. Push once every file matches.
   ```
   # Mac
   grep -o 'age1[0-9a-z]*' .sops.yaml | sort                                   # the keys .sops.yaml names
   grep -o 'recipient: age1[0-9a-z]*' <file> | cut -d' ' -f2 | sort            # the same keys, nothing more
-  git add <file>                                         # each resolved file, .sops.yaml included
-  git status --short                                     # no file left as UU
-  git commit -S                                          # the merge commit, signed
+  sops updatekeys -y <file>                              # only on a mismatch: the two lines above then match
+  git add <file>                                         # only after an updatekeys
+  git commit -S -m 'chore(secrets): re-encrypt to the recipients of main'   # only after an updatekeys
   git push
   ```
 

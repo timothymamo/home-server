@@ -238,8 +238,9 @@ follows are the ones above, and these:
   own on the backup share, beside the backup's destination and outside it, where `rsync --delete` never
   reaches. A `<path>` another service still mounts is neither deleted nor taken out of the layout, hence the
   check of `main`'s stacks first. That `rsync` runs with `--max-delete` (`backup_max_delete`, `1000`, the
-  [backup role](roles-and-playbooks.md)): a folder of 1000 entries or more would stop the backup at the cap
-  with an error, its deletions part done, so the maintainer counts the folder first and, for a larger one,
+  [backup role](roles-and-playbooks.md)): `rsync` makes at most that many deletions and stops at the
+  next, so a folder of more than 1000 entries (as `find | wc -l` counts them, the folder itself included) would
+  stop the backup at the cap with an error, its deletions part done, so the maintainer counts the folder first and, for a larger one,
   raises `backup_max_delete` for one run in a commit of their own and sets it back after, as the cut-over does
   for the [unmapped folders](ownership.md#unmapped-folders).
 - **Its variables.** The removal PR takes the service's keys out of `compose_stacks_env.<stack>` and its entry

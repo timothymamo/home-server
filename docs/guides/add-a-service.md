@@ -20,7 +20,7 @@ the host. Why: [Compose stacks](../design/compose-stacks.md#adding-or-removing-a
 | `<path>` | The service's appdata folder under `${APPDATA}`, never empty |
 | `<backup destination>` | The NAS folder the nightly backup copies `/srv/appdata` to (step 7 prints it) |
 | `<kept folder>` | A new folder on the backup share, outside `<backup destination>`: `/mnt/nas/backup/<host folder>/kept-<service>`, where `<host folder>` is the folder that holds `<backup destination>` |
-| `<count>` | The number step 7's `find` prints, rounded up to the next thousand |
+| `<count>` | The next multiple of 1000 strictly above the number step 7's `find` prints (2000 for 1001 to 2000) |
 | `<branch>` | Your branch: `feat/<issue>-<service>` |
 | `<VARIABLE>` | A value the service reads from the stack's `.env` |
 | `<admin>`, `<host>` | The admin user and the host's name (`homeserver`) |
@@ -144,7 +144,8 @@ the host. Why: [Compose stacks](../design/compose-stacks.md#adding-or-removing-a
 - [ ] In one PR, remove:
   - [ ] the service from `stacks/<stack>/compose.yaml`, and its assertions from the `compose_stacks` scenario's
     three files (step 2);
-  - [ ] its keys from `compose_stacks_env.<stack>`, and its entry from `compose_stacks_secret_files.<stack>`, in
+  - [ ] the keys only this service read from `compose_stacks_env.<stack>` (shared stack keys such as `TZ`
+    stay), and its entry from `compose_stacks_secret_files.<stack>`, in
     `inventories/example/host_vars/homeserver.yml`;
   - [ ] its `<path>` row from the [appdata layout](../design/compose-stacks.md#appdata-layout) and from
     [#16](../../prds/16-cut-over-and-decommission.md)'s restore mapping, only if no other service uses that
@@ -154,32 +155,33 @@ the host. Why: [Compose stacks](../design/compose-stacks.md#adding-or-removing-a
   host's next run removes the container.
 - [ ] After the merge, remove the same keys and secret file entry from the host's encrypted file, in your own
   commit, with `sops edit` as [Add a secret](add-a-secret.md) says (steps 3 and 4).
-- [ ] On the Mac, check no service on `main` still mounts `<path>`.
+- [ ] On the Mac, check no service on `main` still mounts `<path>`. If the check prints any line, stop here:
+  copy and delete nothing, and keep `<path>`'s row in the appdata layout.
   ```
   # Mac
   cd <clone>
   git fetch origin
   git grep -n 'APPDATA}/<path>' origin/main -- stacks/   # nothing: no service still mounts it
   ```
-- [ ] Once the container is gone, check `<path>` is the service's own folder, and count its entries.
+- [ ] Only if the check printed nothing, do the rest of this step. Once the container is gone, check `<path>` is the service's own folder, and count its entries.
   `<path>` is never empty.
   ```
   # new host (ssh <admin>@<host>)
   sudo docker compose -p <stack> ps                       # no <service>
   sudo ls -ld /srv/appdata/<path>                         # the service's own folder, never /srv/appdata itself
-  sudo find /srv/appdata/<path> | wc -l                   # under 1000
+  sudo find /srv/appdata/<path> | wc -l                   # 1000 or fewer
   ```
-- [ ] Only if you may want the data again: check the last NAS backup holds it, and copy it to `<kept folder>`
+- [ ] Only if the check printed nothing and you may want the data again: check the last NAS backup holds it, and copy it to `<kept folder>`
   before you delete it; the next backup removes it from the backup folder.
   ```
   # new host (ssh <admin>@<host>)
   sudo grep '^BACKUP_DESTINATION=' /etc/home-server/backup.env   # BACKUP_DESTINATION=<backup destination>
   sudo ls -la <backup destination>/<path>                 # the service's files, as of the last backup
   sudo test -e <kept folder> && echo exists || echo new   # new
-  sudo cp -r -- <backup destination>/<path> <kept folder>
+  sudo cp -a -- <backup destination>/<path> <kept folder>
   sudo diff -r <backup destination>/<path> <kept folder> && echo same   # same
   ```
-- [ ] Only if the count was 1000 or more: raise `backup_max_delete` for one run. In a PR of your own, set
+- [ ] Only if the count was over 1000: raise `backup_max_delete` for one run. In a PR of your own, set
   `backup_max_delete: <count>` in
   `inventories/home/host_vars/homeserver/main.yml`, merge it, and start a run before you delete.
   ```
@@ -187,7 +189,7 @@ the host. Why: [Compose stacks](../design/compose-stacks.md#adding-or-removing-a
   sudo systemctl start home-server-pull
   sudo grep '^BACKUP_MAX_DELETE=' /etc/home-server/backup.env   # BACKUP_MAX_DELETE=<count>
   ```
-- [ ] Delete it.
+- [ ] Only if the check printed nothing: delete it.
   ```
   # new host (ssh <admin>@<host>)
   sudo rm -r -- /srv/appdata/<path>

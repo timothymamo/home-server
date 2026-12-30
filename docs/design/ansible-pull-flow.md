@@ -54,7 +54,7 @@ how it runs. The user guide [How ansible-pull runs](../guides/ansible-pull.md) i
    and `HOME_SERVER_REF=main` and `HOME_SERVER_PLAYBOOK=playbooks/site.yml` where the file has none, so a pin
    or a reinstall's host playbook is kept; and **stops**, before any run that decrypts. With a new age
    identity the maintainer now stores its backup copy in 1Password and checks it, then adds its public key to
-   `.sops.yaml` and re-encrypts (`sops updatekeys`) in a signed commit of their own, and merges it; with a
+   `.sops.yaml` and re-encrypts the inventory's files (`inventories/home/*.sops.yaml`, `sops updatekeys`) in a signed commit of their own, and merges it; with a
    copied identity that is already a recipient there is nothing to merge.
 6. **Second step, `bootstrap.sh --pull`:** it runs the first `ansible-pull` in the foreground, so the
    maintainer sees its output, but as a transient systemd unit with the same properties as the pull

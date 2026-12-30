@@ -32,7 +32,7 @@ unpinned, the host cut off. Why: [the ansible-pull flow](../design/ansible-pull-
 - [ ] Check the timers, the last runs and their stamps.
   ```
   # new host (ssh <admin>@<host>), as root (sudo -i)
-  systemctl list-timers 'home-server-*'                          # both pull timers, and their next runs
+  systemctl list-timers 'home-server-pull*'                      # both pull timers, and their next runs
   journalctl -u home-server-pull -u home-server-pull-full -n 100 # the last runs' output
   cat /var/lib/home-server/last-success                          # the last successful run
   cat /var/lib/home-server/last-full-success                     # within the last day

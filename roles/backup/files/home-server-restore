@@ -40,25 +40,31 @@
 #      creates or updates root:root, no file with a setuid, setgid or execute bit, no group write or other access
 #      on anything, and no device node, socket or FIFO. Then reset the target itself to root:BACKUP_RESTORE_GROUP,
 #      0750, and run the stale-entry pass again over what the copy left (no --delete). The same exception check
-#      again, on the target, before any owner changes.
+#      again, on the target, before any owner changes. Then refuse an owner or group of step 3 (OWNER, GROUP and
+#      every exception's) that is neither a number nor a name getent knows, before step 4 changes any mode.
 #   From the first stale-entry pass on, a run that stops before the end (an error, a refusal, a signal) sets the
 #   target itself back to root:BACKUP_RESTORE_GROUP 0750, clears setuid and setgid on every regular file and
 #   group and other write on every file and folder, a folder closed before it is descended into, never descending
 #   into a folder not owned by root and never changing a hard link;
 #   owners stay as they were or as copied, and folders may stay readable by others until a restore
 #   completes. A second signal during that cleanup is ignored; a SIGKILL or a power loss is not caught.
-#   3. find -P <target> -mindepth 1 -exec chown -h OWNER:GROUP {} +: no symlink is followed. Step 4's file modes
-#      and executables pass run before it, while every entry is still root:root and no folder is writable by
-#      anyone but root (step 2), so no other user can swap a component for a symlink while they walk it; step 4's
-#      folder modes follow it.
+#   Steps 4, 5's modes and 6 run in that order before step 3, while every entry is still root:root and no folder is
+#   writable by anyone but root (step 2), so no other user can swap a component for a symlink while they walk it;
+#   step 3, the only step that gives an entry to another account, runs last (issue #102).
+#   3. The owners, last: each entry gets the owner and group of the last exception whose path is it or above it,
+#      or OWNER:GROUP when none is, by chown -h (no symlink is followed) in find -P -depth passes (post-order, a
+#      folder after what it holds): one per exception path, deepest first, leaving out the paths of later
+#      exceptions below it (an exception a later one covers whole is skipped), then one over the rest of the
+#      target (-mindepth 1). When an entry is chowned, every folder above it is still root-owned, so nobody can
+#      have swapped a component of its path. Never chown -R, which follows a symlink given on the command line.
 #   4. Every folder 2750; every file 0640 (u+rw,g+r, no execute bit, no group write, no other access). A restored
 #      file's execute bits come only from the two executables lists: u+x,g+x on each entry of them
 #      that is a regular file in the target reached through no symlink; any other entry (missing, a folder, a
 #      symlink or behind one) is skipped with a log line naming it with %q.
-#   5. The exceptions in their order: find -P <path> -exec chown -h, and their mode with find -P ... chmod on
-#      folders and files alike, after stripping every execute bit from the files below the path, so an exception's
-#      mode is the whole mode (its X makes folders searchable, never a file executable). Never chown -R or
-#      chmod -R, which follow a symlink given on the command line.
+#   5. The exceptions' modes in their order: find -P ... chmod on folders and files alike, after stripping every
+#      execute bit from the files below the path, so an exception's mode is the whole mode (its X makes folders
+#      searchable, never a file executable). Never chmod -R, which follows a symlink given on the command line.
+#      Their owners are set in step 3.
 #   6. setuid and setgid cleared on every regular file; folders keep their setgid bit.
 # It never removes the marker and never starts a stack: the maintainer does both after the restore.
 set -euo pipefail
@@ -455,6 +461,21 @@ close_stale_entries
 # The exceptions' paths again, as copied: the target may have held a symlink of its own.
 check_exception_paths "${target}"
 
+# Every owner and group step 3 will give (a number, or a name the system knows), checked before step 4 changes any
+# mode: step 3 runs last, so an owner that does not exist stops the restore before steps 4 to 6 change anything.
+check_id() {
+  local database=$1 id=$2
+  if [[ ! "${id}" =~ ^[0-9]+$ ]] && ! getent -- "${database}" "${id}" >/dev/null; then
+    die "the ${database/passwd/owner} ${id} does not exist"
+  fi
+}
+check_id passwd "${BACKUP_RESTORE_OWNER}"
+check_id group "${BACKUP_RESTORE_GROUP}"
+for i in "${!exception_paths[@]}"; do
+  check_id passwd "${exception_owners[$i]}"
+  check_id group "${exception_groups[$i]}"
+done
+
 # 4, before 3. The file modes and the executables, before any owner changes: every entry is root:root and no
 # folder is writable by anyone but root (the copy and the pass above), so no other user can swap a component for
 # a symlink between a check and its chmod. The appdata group reads every file (the share gives each 0600), nobody
@@ -485,16 +506,13 @@ for path in "${executables[@]+"${executables[@]}"}"; do
   make_executable "${path}"
 done
 
-# 3. The owners, never following a symlink; then the rest of 4, every folder 2750.
-log "setting the owner ${BACKUP_RESTORE_OWNER}:${BACKUP_RESTORE_GROUP} below ${target}"
-find -P "${target}" -mindepth 1 -exec chown -h -- "${BACKUP_RESTORE_OWNER}:${BACKUP_RESTORE_GROUP}" {} +
+# The rest of 4, then 5's modes and 6, still before any owner changes (issue #102): every folder 2750.
 find -P "${target}" -mindepth 1 -type d -exec chmod -- 2750 {} +
 
-# 5. The exceptions, in their order.
+# 5's modes: the exceptions in their order, so a later one wins over an earlier one.
 for i in "${!exception_paths[@]}"; do
   path="${exception_paths[$i]}"
   log "exception ${path}: owner ${exception_owners[$i]}:${exception_groups[$i]}, mode ${exception_modes[$i]}"
-  find -P "${target}/${path}" -exec chown -h -- "${exception_owners[$i]}:${exception_groups[$i]}" {} +
   if [ "${exception_modes[$i]}" != "-" ]; then
     find -P "${target}/${path}" -type f -perm /0111 -exec chmod -- a-x {} +
     find -P "${target}/${path}" \( -type d -o -type f \) -exec chmod -- "${exception_modes[$i]}" {} +
@@ -503,5 +521,62 @@ done
 
 # 6. No setuid or setgid on a regular file.
 find -P "${target}" -type f -perm /6000 -exec chmod -- ug-s {} +
+
+# 3, last: the owners, never following a symlink. Once a folder belongs to another account, that account can swap
+# what it holds for a symlink, so no path through it is used again. Each region (an exception's path and what it
+# holds, or the rest of the target) is handed over in one find -depth pass: post-order, a folder after everything
+# it holds, and in order within the pass (one -exec ... + list), so when an entry is chowned every folder above it
+# is still root-owned. The regions go deepest path first, the rest of the target last, so a region's folders above
+# it are still root-owned too. Each entry gets the owner of the last exception that covers it, or the service
+# account's when none does, as when the exceptions ran in their order after a hand-over of the whole tree: a region
+# leaves out the paths of the later exceptions below it, and an exception a later one covers whole is skipped.
+# find runs in the target (cd), so its -path patterns hold no byte of the target's name; an exception's path has
+# no glob character (valid_path). Under -depth, ! -path does not prune: a pass still walks (and never changes) the
+# regions already handed over. That fails safe: a component swapped there makes find error, set -e stops the
+# restore and on_exit closes the tree; and no service runs during a restore to swap one.
+hand_over() {
+  local start=$1 min_depth=$2 owner=$3 excluded
+  shift 3
+  local -a skip=()
+  for excluded in "$@"; do
+    skip+=(! -path "./${excluded}" ! -path "./${excluded}/*")
+  done
+  (
+    cd -- "${target}"
+    find -P "${start}" -mindepth "${min_depth}" -depth ${skip[@]+"${skip[@]}"} -exec chown -h -- "${owner}" {} +
+  )
+}
+
+path_depth() {
+  local -a components
+  IFS=/ read -r -a components <<<"$1"
+  printf '%s\n' "${#components[@]}"
+}
+
+log "setting the owner ${BACKUP_RESTORE_OWNER}:${BACKUP_RESTORE_GROUP} below ${target}"
+max_depth=0
+exception_depths=()
+for i in "${!exception_paths[@]}"; do
+  exception_depths[i]="$(path_depth "${exception_paths[$i]}")"
+  if [ "${exception_depths[$i]}" -gt "${max_depth}" ]; then
+    max_depth="${exception_depths[$i]}"
+  fi
+done
+for ((depth = max_depth; depth >= 1; depth--)); do
+  for i in "${!exception_paths[@]}"; do
+    [ "${exception_depths[$i]}" -eq "${depth}" ] || continue
+    path="${exception_paths[$i]}"
+    covered=""
+    later_below=()
+    for ((j = i + 1; j < ${#exception_paths[@]}; j++)); do
+      case "${path}" in "${exception_paths[$j]}" | "${exception_paths[$j]}"/*) covered=yes ;; esac
+      case "${exception_paths[$j]}" in "${path}"/*) later_below+=("${exception_paths[$j]}") ;; esac
+    done
+    [ -z "${covered}" ] || continue
+    hand_over "./${path}" 0 "${exception_owners[$i]}:${exception_groups[$i]}" \
+      ${later_below[@]+"${later_below[@]}"}
+  done
+done
+hand_over . 1 "${BACKUP_RESTORE_OWNER}:${BACKUP_RESTORE_GROUP}" ${exception_paths[@]+"${exception_paths[@]}"}
 
 log "restore into ${target} complete: check it, then remove ${BACKUP_RESTORE_MARKER} and start the stacks"

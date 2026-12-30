@@ -183,20 +183,33 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
    never touch such an entry. From here on, every
    entry below `/srv/appdata` is `root:root`, no folder is writable by anyone but root, and no file has a
    setuid, setgid or execute bit.
-3. `find /srv/appdata -mindepth 1 -exec chown -h <backup_restore_owner>:<backup_restore_group> {} +`: `find`
-   never follows a symlink (its default, `-P`) and `chown -h` changes a symlink itself, never its target, so a
-   symlink in the NAS copy that points outside `/srv/appdata` (to `/etc`, say) changes nothing outside it.
-   Unlike a glob (`/srv/appdata/*`), it also reaches top-level dotfiles and does not fail on an empty folder.
-   Step 4's file modes and its executables pass run **before** this chown, while every entry below
-   `/srv/appdata` is still `root:root` and no folder is writable by anyone but root (step 2, for copied and
-   earlier entries alike): no other user can swap a path's component for a symlink while they walk and
-   change it. Step 4's folder modes follow the chown.
+3. The owners, in `find -P -depth ... -exec chown -h <owner>:<group> {} +` passes run from inside
+   `/srv/appdata`: first one per exception path, deepest first (`find -P ./<path> -depth ! -path './<later>'
+   ! -path './<later>/*' ...` for each later exception below it, with that exception's owner and group), then
+   one over the rest (`find -P . -mindepth 1 -depth`, leaving out every exception path the same way, with
+   `<backup_restore_owner>:<backup_restore_group>`). `find -P` never follows a
+   symlink and `chown -h` changes a symlink itself, never its target, so a symlink in the NAS copy that points
+   outside `/srv/appdata` (to `/etc`, say) changes nothing outside it. Unlike a glob (`/srv/appdata/*`), it
+   also reaches top-level dotfiles and does not fail on an empty folder.
+   This step runs **last**, after steps 4, 5's modes and 6, which run while every entry below `/srv/appdata`
+   is still `root:root` and no folder is writable by anyone but root (step 2, for copied and earlier entries
+   alike): no other user can swap a path's component for a symlink while they walk and change it. Once a
+   folder belongs to another account, that account can swap what it holds, so no path through it is used
+   again (issue #102). The chown sets the exceptions' owners too (step 5): each entry gets the owner and group
+   of the last exception whose path is it or above it, or `<backup_restore_owner>:<backup_restore_group>`
+   when none is, the result of a hand-over of the whole tree followed by the exceptions in their order. It
+   runs as `find -P -depth` passes (post-order, a folder after everything it holds, in order within one
+   `-exec ... +` list): one per exception path, deepest path first, leaving out the paths of later exceptions
+   below it (an exception a later one covers whole is skipped), then one over the rest of `/srv/appdata`
+   (`-mindepth 1`). So when an entry is chowned, every folder above it is still `root`'s. Since the chown
+   comes last, the restore checks first, before step 4 changes any mode, that each owner and group it will
+   give (`<backup_restore_owner>`, `<backup_restore_group>` and every exception's) is a number or a name
+   `getent` knows, and refuses the restore otherwise.
 4. Set every folder to `2750`, and every file to `0640`: owner read and write, group read, no execute bit, no
    group write and no access for others (`find /srv/appdata -mindepth 1 -type d -exec chmod 2750 {} +`,
    `find /srv/appdata -mindepth 1 -type f -exec chmod a-x,u+rw,g+r,g-w,o= {} +`; `find` does not follow
-   symlinks). The file modes and the executables pass below run before step 3's chown, the folder modes after
-   it. The backup share is mounted with `file_mode=0600` ([NAS mounts](#nas-mounts)), so every file of its
-   copy comes back `0600` and without an execute bit anyway. A restored file's execute bits come **only**
+   symlinks). All of it runs before step 3's chown. The backup share is mounted with `file_mode=0600`
+   ([NAS mounts](#nas-mounts)), so every file of its copy comes back `0600` and without an execute bit anyway. A restored file's execute bits come **only**
    from the two lists below: a source file with an execute bit that neither lists ends `0640`. Then give
    `u+x,g+x` back to the files the services run (issue #99), listed in two places, one path relative to
    `/srv/appdata` per line:
@@ -231,8 +244,8 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
    changes a hard link. Owners stay as they were or as copied, and folders may stay readable by others
    until a restore completes; a second `HUP`, `INT` or `TERM` during that cleanup is ignored. A restore
    killed outright (`SIGKILL`, a power loss) runs no cleanup at all, so it must be run again, to its end,
-   before the marker is removed. Then `find -P /srv/appdata/<path> -exec chown -h <owner>:<group> {} +`
-   and, where the entry gives a mode, first every execute bit stripped from the files below the path
+   before the marker is removed. The exception's owner and group are set by step 3, last; here, before it,
+   where the entry gives a mode, first every execute bit stripped from the files below the path
    (`find -P /srv/appdata/<path> -type f -perm /0111 -exec chmod a-x {} +`), so the exception's mode is the
    whole mode and its `X` makes folders searchable, never a step 4 executable, then
    `find -P /srv/appdata/<path> \( -type d -o -type f \) -exec chmod <mode> {} +`. Never `chown -R` or

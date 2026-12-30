@@ -1,9 +1,9 @@
 ---
-# Case 16c: a restore that fails after copying (the owner does not exist, so step 3's chown fails after rsync and
-# the EXIT trap runs) must not leave the snapshot's dangerous modes behind: no regular file below the target has
-# setuid or setgid, no folder or file below the target is group- or world-writable, and the target itself is
-# root:<group> 0750. The source carries the dangerous modes and the target entries must still hold them, so the
-# mode assertions cannot pass on an empty target.
+# Case 16c: a restore that fails after copying (the owner does not exist, so the early owner/group check fails
+# after rsync and before step 4 changes any mode, and the EXIT trap runs) must not leave the snapshot's dangerous
+# modes behind: no regular file below the target has setuid or setgid, no folder or file below the target is
+# group- or world-writable, and the target itself is root:<group> 0750. The source carries the dangerous modes
+# and the target entries must still hold them, so the mode assertions cannot pass on an empty target.
 - name: Reset the restore failure-after-copy workspace
   ansible.builtin.file:
     path: /var/tmp/backup-test/restore/failure-after-copy

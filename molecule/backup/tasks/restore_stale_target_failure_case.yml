@@ -1,9 +1,9 @@
 ---
 # Case 18d: a target pre-populated with stale/ (2000:2001 0777) and stale/old.txt (2000:2001 4777), both absent
-# from the source, restored with BACKUP_RESTORE_OWNER=nosuchuser. The name passes the owner pattern and fails only
-# at step 3's chown, after the stale-entry pass and before the folder modes: the restore exits non-zero, and the
-# stale pass has already made stale/ root:root 0750 (no group or other write, no other access) and
-# stale/old.txt root:root 0640 (no setuid, setgid or execute bit, no group write, no other access).
+# from the source, restored with BACKUP_RESTORE_OWNER=nosuchuser. The name passes the owner pattern and fails
+# only at the early owner/group check, after the stale-entry pass and before step 4 changes any mode: the restore
+# exits non-zero, and the stale pass has already made stale/ root:root 0750 (no group or other write, no other
+# access) and stale/old.txt root:root 0640 (no setuid, setgid or execute bit, no group write, no other access).
 - name: Reset the restore stale-target-failure workspace
   ansible.builtin.file:
     path: /var/tmp/backup-test/restore/stale-target-failure
@@ -157,8 +157,9 @@
       - not restore_stale_failure_after_stats.results[1].stat.woth
       - not restore_stale_failure_after_stats.results[1].stat.roth
     fail_msg: >-
-      a restore that fails after the stale-entry pass (BACKUP_RESTORE_OWNER=nosuchuser fails at step 3's chown)
-      must already have made stale/ root:root with no group or other write and no other access (0750) and
+      a restore that fails after the stale-entry pass (BACKUP_RESTORE_OWNER=nosuchuser fails at the early
+      owner/group check, before step 4 changes any mode) must already have made stale/ root:root with no group or
+      other write and no other access (0750) and
       stale/old.txt root:root with no setuid, setgid or execute bit, no group write and no other access (0640);
       rc={{ restore_stale_failure_run.rc }}, stderr={{ restore_stale_failure_run.stderr }}, stale dir={{
       restore_stale_failure_after_stats.results[0].stat | default({}) }}, stale file={{

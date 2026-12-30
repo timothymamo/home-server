@@ -15,8 +15,9 @@ creates (step 8), keeps the backup from running at all in between: a backup duri
 
 The services are down from step 4 until step 17's full run: the window holds the reinstall, the whole appdata
 restore and the first pull of every image. The guide's `<...>` placeholders are typed as real values, never as
-shell variables, which would be empty in the host's shell. Step 10's `paths` list is the one variable, set and
-read in the same block.
+shell variables, which would be empty in the host's shell. Step 10's `paths` array is the one variable, set and
+read in the same block: an array, one path per line, because the admin user's login shell is zsh, which does
+not split an unquoted `$paths` into words, and `"${paths[@]}"` gives one path per word in zsh and bash alike.
 
 ## Rollback
 
@@ -38,7 +39,8 @@ empty; step 1 compares the keys all the same, so the run does not stop on a key 
 refuses pinned subnets and fixed addresses outside the rules step 1 checks (outside Docker's pool
 `172.16.0.0/12`, the docker role's `default-address-pools`; no overlap; Traefik's address outside the IP range;
 no network, gateway or broadcast address), naming the variable, never the value. The WireGuard subnet is an
-entry of `HOME_SUBNETS` by design. The inventory of the mini-PC was taken once, so step 1 compares what runs
+entry of `HOME_SUBNETS` by design. A subnet inside `172.16.0.0/12` moves to a private range the home network
+does not use (for example a `/24` of `10.0.0.0/8` or `192.168.0.0/16` the router hands out nowhere). The inventory of the mini-PC was taken once, so step 1 compares what runs
 now with it.
 
 The router's forwards are written down before anything changes (step 2), so step 18 can compare and a rollback
@@ -134,7 +136,8 @@ the service account, no command changes anything through it again.
 - **Every service writes to its appdata.** Step 17 touches `/root/cut-over-full-run`, so `find -newer` names
   each folder written since. Two may be missing on a healthy host: `influxdb2-config` (InfluxDB reads its
   configuration) and `traefik` (Traefik writes `acme.json` only when it issues or renews a certificate, so its
-  time may be old). A missing row is a question to check, not by itself a fault.
+  time may be old). `traefik-logs/access.log`'s own time shows today's write, while the folder's own time
+  does not move. A missing row is a question to check, not by itself a fault.
 - **Authelia's check** (`authelia config validate`) reads both files, `X_AUTHELIA_CONFIG`, with the `template`
   filter, `X_AUTHELIA_CONFIG_FILTERS`, as the service loads them (#11).
 - **The Traefik dashboard** stays on during the migration (A3) and goes off a week later. The proxy stack sets

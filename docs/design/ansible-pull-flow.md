@@ -142,7 +142,9 @@ maintainer compares the fingerprint `ssh` shows with the one on the host's conso
 connection. The installer keeps its logs in `/var/log/installer`, where the preseed's answers can end up with
 the password hash: the maintainer removes those files (or makes them root's alone). The age identity of a
 reinstall goes through `/dev/shm` because root cannot log in over SSH; the remote command first removes
-whatever is at `/dev/shm/age.key`, so it never writes through a file or symlink left there.
+whatever is at `/dev/shm/age.key`, so it never writes through a file or symlink left there. The stick holds
+the built image, whose initrds carry the preseed (the password hash, the host name, the SSH key), so the
+maintainer zeroes it before erasing it: an erase alone rewrites only its partition table.
 
 **What is automated and what stays manual.**
 

@@ -26,6 +26,10 @@ service back on its restored data ([PRD #16](../../prds/16-cut-over-and-decommis
 | `<home domain>` | `HOME_DOMAIN`, the home-only names' suffix |
 | `<WG_UI_HOST>`, `<TRAEFIK_PROXY_NET_ADDRESS>` | Those values of `compose_stacks_env.proxy` |
 | `<host address>` | The host's address at home |
+| `<jail>` | One of the jails `fail2ban-client status` lists |
+| `<config name>` | The `influx-configs` section the rotate block's first line prints, without its brackets (`default`) |
+
+`<name>`, `<influxdb volume>`, `<volume path>`, `<the log it named>`, `<old token id>`: what the command before prints.
 
 ## 1. Turn the mini-PC inventory into values
 
@@ -159,18 +163,43 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
 ## 10. Copy the mapped paths into `restore-source`
 
 - [ ] Copy the [appdata layout](../design/compose-stacks.md#appdata-layout)'s paths but `fail2ban-run` and
-  `influxdb2-config` from the snapshot, and check them.
+  `influxdb2-config` from the snapshot, one line per old `config/<path>`, and check them.
   ```
   # new host (ssh <admin>@<host>)
   sudo ls /mnt/nas/backup/<host folder>
   sudo mkdir /mnt/nas/backup/<host folder>/restore-source
-  paths='traefik traefik-logs authelia fail2ban-lsio fail2ban-ui wireguard influxdb2 grafana speedtest
-    gluetun transmission sabnzbd sonarr sonarr-4k radarr radarr-4k lidarr chaptarr prowlarr bazarr/config
-    plex tautulli audiobookshelf notifiarr homeassistant esphome/config'
-  for p in $paths; do
+  paths=(
+    traefik
+    traefik-logs
+    authelia
+    fail2ban-lsio
+    fail2ban-ui
+    wireguard
+    influxdb2
+    grafana
+    speedtest
+    gluetun
+    transmission
+    sabnzbd
+    sonarr
+    sonarr-4k
+    radarr
+    radarr-4k
+    lidarr
+    chaptarr
+    prowlarr
+    bazarr/config
+    plex
+    tautulli
+    audiobookshelf
+    notifiarr
+    homeassistant
+    esphome/config
+  )
+  for p in "${paths[@]}"; do
     sudo rsync -a --no-devices --no-specials --relative <snapshot>/./"$p" /mnt/nas/backup/<host folder>/restore-source/
   done
-  for p in $paths; do
+  for p in "${paths[@]}"; do
     sudo test -d /mnt/nas/backup/<host folder>/restore-source/"$p" || echo "missing: $p"
   done                                           # prints nothing (traefik-logs may be missing)
   sudo ls -A /mnt/nas/backup/<host folder>/restore-source /mnt/nas/backup/<host folder>/restore-source/bazarr \
@@ -197,7 +226,7 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
 - [ ] Check the modes (add to `-prune` any other exception with `go=`).
   ```
   # new host (ssh <admin>@<host>)
-  sudo find /srv/appdata -type f -perm /111 | sort   # step 3's executables, less the exceptions' paths
+  sudo find /srv/appdata -type f -perm /111 | sort   # step 3's executables, as step 10 maps them, less the exceptions' paths
   sudo find /srv/appdata \( -path /srv/appdata/traefik -o -path /srv/appdata/fail2ban-ui \) -prune \
     -o -type f ! -perm -g+r -print                   # prints nothing
   ```
@@ -327,7 +356,7 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
   ```
 
 - [ ] **router admin page**: exactly the WireGuard port (UDP) and 443 (TCP) to the host; remove any other, 80
-  included; UPnP and NAT-PMP off ([security model](../design/security-model.md#the-routers-port-forwards)).
+  included; UPnP and NAT-PMP off; compare with step 2's list ([security model](../design/security-model.md#the-routers-port-forwards)).
 - [ ] IPv6 on the uplink, each line alone; a non-zero status fails. **A global address is a stop**: remove it,
   or confirm the router drops unsolicited inbound IPv6 to the host.
   ```
@@ -459,8 +488,8 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
 
 - [ ] Not present, old operator token recorded: create the `default` config with it (paste it after `read -rs`,
   then Enter) and use `default` as `<config name>`. Recorded nowhere: create a new operator token in InfluxDB's
-  UI as its admin user, paste that instead, delete the old token (UI, or the next block's `auth list` and
-  `auth delete`), and of the next block run only those lines and its last two checks.
+  UI as its admin user, paste that instead, delete the old token (UI, or the rotate block's `auth list` and
+  `auth delete`, in the next checkbox), and of the rotate block run only those lines and its last two checks.
   ```
   # new host (ssh <admin>@<host>)
   read -rs old

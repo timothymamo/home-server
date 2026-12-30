@@ -12,13 +12,18 @@ Goal: Debian 13 (trixie) on the host from the preseed, with SSH and `/root/boots
 | Placeholder | What to type |
 |---|---|
 | `<clone>` | Your clone of this repository on the Mac |
-| `<iso>` | The netinst image's file name, as step 2 prints it: `debian-13.x.y-amd64-netinst.iso` |
+| `<iso>` | The netinst image's file name, the second field step 2's `grep` prints: `debian-13.x.y-amd64-netinst.iso` |
 | `<fingerprint>` | The Debian CD signing key's fingerprint, from <https://www.debian.org/CD/verify> |
 | `<sha>` | The full 40-character SHA of the reviewed commit on `main` whose `bootstrap.sh` you will run |
 | `<admin>` | The admin user (`passwd/username` in the preseed) |
 | `<host>` | The host's name, as the Mac reaches it (`homeserver`) |
 | `<diskN>` | The USB stick's disk, as `diskutil list` names it (`disk4`) |
 | `<age identity item>`, `<vault>` | The 1Password item and vault holding the host's age identity |
+| `<old user>`, `<old host>` | A reinstall: the user and name you reach the running host with |
+| `<your key>` | Your SSH key's file name in `~/.ssh` (`id_ed25519`) |
+| `<model>`, `<serial>` | The host disk's model and serial, from its label or as step 3's `ls` prints them |
+
+`<file>`: each file the `grep`s before it print.
 
 ## 1. Install the tools on the Mac
 
@@ -40,7 +45,7 @@ Goal: Debian 13 (trixie) on the host from the preseed, with SSH and `/root/boots
   mkdir -p ~/home-server-install && cd ~/home-server-install
   curl -fLO https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/SHA512SUMS
   curl -fLO https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/SHA512SUMS.sign
-  grep -- '-amd64-netinst.iso$' SHA512SUMS      # prints <iso>
+  grep -- ' debian-[0-9.]*-amd64-netinst\.iso$' SHA512SUMS   # prints <sha512>  <iso>
   curl -fLO https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/<iso>
   ```
 
@@ -79,7 +84,8 @@ Goal: Debian 13 (trixie) on the host from the preseed, with SSH and `/root/boots
   ```
 
 - [ ] `passwd/username`: `<admin>`.
-- [ ] `passwd/user-password-crypted`: the yescrypt hash of `users_admin_password_hash`; a new one:
+- [ ] `passwd/user-password-crypted`: the same yescrypt hash as `users_admin_password_hash` in the secrets (a
+  hash, never a password); to make a new one, and then put it in the secrets too:
   ```
   # Mac
   docker run --rm -it debian:trixie sh -c 'apt-get update -qq && apt-get install -qq -y whois >/dev/null && mkpasswd -m yescrypt'
@@ -121,7 +127,7 @@ Goal: Debian 13 (trixie) on the host from the preseed, with SSH and `/root/boots
 ## 5. Write the USB stick
 
 - [ ] Find the stick's disk (external, physical, its size), write the image and eject (macOS "not readable":
-  **Ignore**).
+  **Ignore**). **Everything on the stick is erased.**
   ```
   # Mac
   diskutil list
@@ -197,10 +203,11 @@ Goal: Debian 13 (trixie) on the host from the preseed, with SSH and `/root/boots
 
 ## 11. Clean up
 
-- [ ] Delete the working folder and wipe the stick.
+- [ ] Delete the working folder and zero and erase the stick.
   ```
   # Mac
   rm -r ~/home-server-install
   diskutil list
+  diskutil zeroDisk /dev/<diskN>
   diskutil eraseDisk FAT32 STICK MBRFormat /dev/<diskN>
   ```

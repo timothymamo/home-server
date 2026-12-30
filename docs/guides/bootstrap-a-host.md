@@ -24,6 +24,7 @@ Goal: a freshly installed host that applies this repository to itself with ansib
 | `<clone>` | Your clone of this repository on the Mac |
 | `<sha>` | The full commit SHA in the preseed's `sha=` |
 | `<installed sha>` | The commit `bootstrap.sh` prints as `installed commit:` |
+| `<sha to run>` | The full SHA of the reviewed commit on `main` the first run should check out |
 | `<admin>`, `<host>` | The admin user and the host's name (`homeserver`) |
 | `<age identity item>`, `<vault>` | The 1Password item and vault for the host's age identity |
 | `<snapshot>` | The snapshot or copy of the backup share, as the host sees it (a reinstall) |

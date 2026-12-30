@@ -266,6 +266,9 @@ listed_secret_files() {
   printf '%s\n%s\n' "${from_main}" "${from_secrets}"
 }
 
+# Every secret name a stack's compose.yaml declares, as <stack><TAB><name> lines (filled by the loop below).
+declared_secrets=""
+
 for compose in "${root}"/stacks/*/compose.yaml; do
   [ -f "${compose}" ] || continue
   stack="$(basename "$(dirname "${compose}")")"
@@ -284,27 +287,35 @@ for compose in "${root}"/stacks/*/compose.yaml; do
     [ -n "${secret}" ] || continue
     [[ "${secret}" =~ ${stack_secret_name_re} ]] ||
       fail "the stack ${stack}'s compose.yaml has a secret name the compose_stacks role refuses (letters, digits, _, . and -)"
+    declared_secrets="${declared_secrets}${stack}	${secret}
+"
     has_line "${listed}" "${secret}" ||
       report "missing: compose_stacks_secret_files.${stack}.${secret}"
   done < <(lines "${secret_names}")
 done
 
 # Each compose_stacks_secret_files.<stack> entry, in either file, needs every field the role writes the file
-# with (roles/compose_stacks): reported by the entry's name, or its index when it has none. A name is printed
-# only when it is a string the role's rule allows (stack_secret_name_re): any other value, which may be a
-# secret pasted into the wrong field, is reported by the entry's index instead.
+# with (roles/compose_stacks): reported by the entry's name only when that name is one of the secret names the
+# stack's compose.yaml declares (declared_secrets), and otherwise by the entry's 0-based index in the list. Any
+# other name, which may be a secret pasted into the wrong field, is never printed. yq emits each entry as
+# <index><TAB><name><TAB><stack>, with / for a name that is not a string of the role's rule (stack_secret_name_re,
+# which / never fits), so the membership test runs in bash alone and no inventory value reaches a command line.
 for field in content owner group mode; do
   expr="(.compose_stacks_secret_files // {}) | select(tag == \"!!map\") | to_entries | .[] | .key as \$s
     | .value | select(tag == \"!!seq\") | to_entries | .[]
     | select((.value | tag) != \"!!map\" or .value.${field} == null)
-    | \$s + \".\" + ((.value | select(tag == \"!!map\") | .name
-        | select(tag == \"!!str\" and test(\"${stack_secret_name_re}\"))) // (.key | tostring))"
+    | (.key | tostring) + \"\t\" + ((.value | select(tag == \"!!map\") | .name
+        | select(tag == \"!!str\" and test(\"${stack_secret_name_re}\"))) // \"/\") + \"\t\" + (\$s | tostring)"
   for role in main secrets; do
     if [ "${role}" = main ]; then text="${main_text}"; else text="${secrets_text}"; fi
     entries="$(yq_text "${text}" "${expr}")" || fail "cannot read the ${role} file's secret files"
-    while IFS= read -r entry; do
-      [ -n "${entry}" ] || continue
-      report "missing: compose_stacks_secret_files.${entry}.${field}"
+    while IFS=$'\t' read -r index name stack; do
+      [ -n "${index}" ] || continue
+      if [ "${name}" != / ] && has_line "${declared_secrets}" "${stack}	${name}"; then
+        report "missing: compose_stacks_secret_files.${stack}.${name}.${field}"
+      else
+        report "missing: compose_stacks_secret_files.${stack}.${index}.${field}"
+      fi
     done < <(lines "${entries}")
   done
 done

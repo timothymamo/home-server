@@ -28,7 +28,8 @@ itself with `ansible-pull`, with no control machine. This page is the design; th
 14. [Defects of the old setup that the migration fixes](old-setup.md#defects-of-the-old-setup-that-the-migration-fixes)
 15. [Decisions for the maintainer](decisions.md#decisions-for-the-maintainer): what the maintainer decided,
     and [the answers to the plan's open points](decisions.md#answers-to-the-plans-open-points)
-16. [Milestones](#milestones)
+16. [The cut-over](cut-over.md#the-cut-over): why the move from the old setup runs as it does
+17. [Milestones](#milestones)
 
 ## Goals and non-goals
 

@@ -91,6 +91,100 @@ marker, and runs `systemctl start home-server-pull-full`, which deploys the stac
 `Environment=HOME_SERVER_PLAYBOOK=playbooks/site.yml` before their `EnvironmentFile=`, so a `pull.env`
 without the line still runs the whole site playbook.
 
+### Installing from a preseed
+
+The maintainer's procedure is [Install Debian on the host](../guides/install-debian.md); this is why it runs
+as it does.
+
+**Why a preseed.** Debian's installer reads its answers from a preseed file, the one automated-install method
+its netinst image supports without extra tooling: no other image to build or trust. Cloud images with
+cloud-init skip the installer but need a disk image written by hand to the mini-PC's disk; FAI or a PXE server
+is more than one host needs. The preseed answers every question, so after the boot menu the install needs no
+keyboard. It deliberately stops short of the bootstrap: it **downloads** `bootstrap.sh` by commit and never
+runs it, so the maintainer checks it against their own clone and reads it before it runs as root, as the old
+setup's `wget ... | bash` never allowed.
+
+**Only built into the image.** The preseed goes into the netinst image's initrds (the text and the graphical
+installer's), because the installer reads `/preseed.cfg` from its initrd before it asks anything, so the whole
+install, language and network included, is automatic. The maintainer decided against serving it over HTTP on
+the LAN: plain HTTP would show its password hash to the LAN, and the network would come up before the preseed
+is read (the host name and domain on the boot line, the language and keyboard the installer's defaults). The
+image is built on the maintainer's Mac, with `xorriso` and macOS's own `cpio` and `gzip`: the preseed becomes a
+small gzipped `newc` cpio archive appended to each `initrd.gz`. The kernel unpacks concatenated compressed cpio
+archives in turn, so the result is the same as appending `preseed.cfg` into the uncompressed initrd (Debian's
+own recipe, `cpio -A`, which macOS's `cpio` does not implement). `-boot_image any replay` keeps the image's
+BIOS and UEFI boot records, so the result boots like the original.
+
+**Why the SHA must be on `main`.** GitHub serves a fork's commit from the same `raw.githubusercontent.com`
+URL, so a SHA alone does not prove the commit was reviewed: the maintainer checks it is an ancestor of
+`origin/main` in their own clone. Never a tag (it can be moved) or a short SHA.
+
+**The admin user's password.** The preseed gives the admin user a password **hash**, not a password and not
+an empty one: root is locked (`passwd/root-login false`, no root password), so the admin user is the only way
+to `sudo`, and `sudo` asks for that password from the first boot (the old setup's passwordless `sudo`,
+defect 3, never exists). The hash is yescrypt, made with `mkpasswd` from Debian's `whois` package (on the
+Mac, in a throwaway Debian container, since macOS has no yescrypt `mkpasswd`), and equals
+`users_admin_password_hash`, so the `users` role changes nothing. SSH accepts only the key from the first boot:
+the late command writes `/etc/ssh/sshd_config.d/10-home-server.conf` (no root login, no password login,
+`AllowUsers` the admin user), the file the `ssh` role takes over. The alternative, no password at all with
+key-only SSH, would need a passwordless `sudo` rule until the `users` role set a password, which is the defect
+the migration fixes.
+
+**When the install stops.** The late command first writes the sshd drop-in, then stops the install with an
+error while `sha`, `key` or the password hash is still a placeholder; an unfilled disk stops partitioning
+before anything is written. Continuing from the installer's menu after such an error would leave a host
+without its key or its bootstrap script, so the maintainer reinstalls with a corrected preseed. The disk is
+named by its `/dev/disk/by-id/` path, and the same path goes in `grub-installer/bootdev`, so the boot loader
+goes on that disk and never on the USB stick.
+
+**After the first boot.** A freshly installed host has new SSH host keys that nothing yet vouches for, so the
+maintainer compares the fingerprint `ssh` shows with the one on the host's console before the first
+connection. The installer keeps its logs in `/var/log/installer`, where the preseed's answers can end up with
+the password hash: the maintainer removes those files (or makes them root's alone). The age identity of a
+reinstall goes through `/dev/shm` because root cannot log in over SSH; the remote command first removes
+whatever is at `/dev/shm/age.key`, so it never writes through a file or symlink left there.
+
+**What is automated and what stays manual.**
+
+| Step | Who | Why |
+|---|---|---|
+| Fill in the preseed (commit SHA, SSH key, host name, disk, admin user and password hash, time zone, locale) | **Manual**, once per install | The values are the maintainer's choice and real data; the filled-in copy is never committed |
+| Download and verify the Debian netinst image | **Manual** | A signature check by the maintainer, on their own machine |
+| Put the preseed in the image | **Manual**, a few commands | It holds a password hash and real data, so it is built where the maintainer keeps them |
+| Write the USB stick | **Manual** | Physical |
+| Firmware: boot order, boot from USB, Secure Boot | **Manual** | Firmware settings are outside any installer; Debian boots with Secure Boot on |
+| A fixed address for the host (a DHCP reservation) | **Manual**, on the router | The router is outside the repository |
+| Language, network, mirror, accounts, partitioning, packages, boot loader | **Automated** by the preseed | |
+| The SSH key in `authorized_keys`, root locked, SSH password logins refused | **Automated** by the preseed's late command | |
+| Downloading `bootstrap.sh` by commit to `/root/bootstrap.sh` | **Automated** by the preseed | |
+| Checking the host's SSH key fingerprint on the console before the first `ssh` | **Manual** | Nothing else proves the first connection reaches the host |
+| Copying the age identity to the host (a reinstall) | **Manual**: one copy, streamed over `ssh` into memory (tmpfs, `/dev/shm`) | It must never be on the USB stick or in a file on a disk on the way |
+| Checking `bootstrap.sh` against the maintainer's clone and reading it | **Manual** | The point of not piping it into a shell |
+| Running `bootstrap.sh`, registering a new age identity, `bootstrap.sh --pull` | **Manual** ([Bootstrap a host](../guides/bootstrap-a-host.md)) | The trust step: the host will run `main` as root from here on |
+| The router's port forwards | **Manual**, at the cut-over ([#16](../../prds/16-cut-over-and-decommission.md)) | The [security model's list](security-model.md#the-routers-port-forwards) |
+| Users, SSH, packages, dotfiles, mounts, backup, Docker, the stacks | **Automated** by ansible-pull | Everything after the bootstrap |
+
+Once the first run has applied, the admin user, its key, the sshd drop-in and the packages are the roles'
+(#6): a later run changes nothing when the values match the preseed's, and puts them back if they drift.
+
+### Notes on the bootstrap steps
+
+- `bootstrap.sh` refuses to run as anyone but root; `bash /root/bootstrap.sh --help` lists its three forms
+  and needs no root.
+- A pin in `pull.env` (`HOME_SERVER_REF=` and a full SHA, no space around `=`, no quotes, no trailing space)
+  makes the first step install exactly that commit rather than whatever `main` holds by then; the script
+  checks the whole file against the grammar of [the ansible-pull guide](../guides/ansible-pull.md#pin-a-commit-and-roll-back)
+  and refuses a tag, a short SHA, an empty ref or any other line before it installs anything. The timers stay
+  on the pin until the line says `main` again.
+- `installed commit:` covers only the first step: `--pull` checks the ref out again, so, unpinned, it runs
+  whatever `main` holds at that moment, which is why the guide checks or pins the commit before it.
+- A new identity is backed up and checked **before** it is registered, so the identity the encrypted files are
+  re-encrypted to is never one the maintainer could lose. `op document create` prints the new item's summary,
+  never the document, and `age-keygen -y` prints only the public key it derives.
+- A failure of the first `--pull` is usually the key, the network, or a value missing from the secrets.
+- On a reinstall the `pull` role keeps whatever `HOME_SERVER_PLAYBOOK` `pull.env` holds, so the guide sets
+  the line back to `playbooks/site.yml`, never deletes it.
+
 ## Every run
 
 Two `Type=oneshot` services, each started by its own timer, run the same command as root, through one lock.

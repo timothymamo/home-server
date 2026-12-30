@@ -1,0 +1,160 @@
+# The cut-over
+
+The move of the host from the old setup to this repository ([PRD #16](../../prds/16-cut-over-and-decommission.md)).
+The maintainer's procedure is [Cut over from the old setup](../guides/cut-over.md); this page says why it runs
+as it does. Step numbers are the guide's.
+
+## The order is the safety
+
+The host play runs first, the restore second, the services play last, so no stack starts on an empty folder:
+wg-easy would open its setup wizard to whoever reaches its UI first, and InfluxDB would initialise a new
+database. The restore marker, `/etc/home-server/restore-pending`, which `bootstrap.sh --pull --host-only`
+creates (step 8), keeps the backup from running at all in between: a backup during a part-done restore would
+`rsync --delete` from the NAS every file not yet restored. It stays until step 17
+([the ansible-pull flow](ansible-pull-flow.md#bootstrap-once-per-install-by-the-maintainer)).
+
+## Rollback
+
+Until step 7 wipes the old disk, every step has its own rollback: the old setup still runs, or `docker compose
+start` brings it back. The old containers are stopped, never removed (`stop`, never `down`), so their anonymous
+volumes stay and `start` brings them back. From step 7 on, the rollback is the old setup reinstalled from the
+last NAS copy, with InfluxDB's configuration copied back from step 4's folder. Nothing of the new host's is
+needed for that: the snapshot, the old backup folder and step 4's copy stay on the NAS untouched until the
+maintainer drops them.
+
+## Values written out
+
+`users_service_uid`, `users_service_gid` and `users_appdata_gid` are written out in `main.yml` even though
+they equal the `users` role's defaults, so a later change of a default never moves the host's ids. The
+`compose_stacks` role refuses, before it writes anything, every variable an enabled stack's Compose file reads
+that neither the stack's `compose_stacks_env` nor the role itself sets (`PUID`, `PGID`, `APPDATA`,
+`DOCKER_GID`), naming the stack and the key, so a missing key stops the run instead of reaching Compose as
+empty; step 1 compares the keys all the same, so the run does not stop on a key at the cut-over. The role also
+refuses pinned subnets and fixed addresses outside the rules step 1 checks (outside Docker's pool
+`172.16.0.0/12`, the docker role's `default-address-pools`; no overlap; Traefik's address outside the IP range;
+no network, gateway or broadcast address), naming the variable, never the value. The WireGuard subnet is an
+entry of `HOME_SUBNETS` by design. The inventory of the mini-PC was taken once, so step 1 compares what runs
+now with it.
+
+The router's forwards are written down before anything changes (step 2), so step 18 can compare and a rollback
+can put them back; the list holds real data and stays outside the repository.
+
+## The old host's anonymous volumes and executable files
+
+Paths an image declares as a volume that the old Compose file does not bind-mount live in anonymous Docker
+volumes: they are not in the appdata backup, and the reinstall removes them. One is known: InfluxDB's
+configuration folder, `/etc/influxdb2` ([#12](../../prds/12-monitoring-stack.md#decisions-and-open-questions)),
+which the new host mounts from `/srv/appdata/influxdb2-config`. Step 4 copies it to a folder **outside** the
+old backup folder, because the old backup's `rsync --delete` would remove it from inside. Its `influx-configs`
+holds InfluxDB's operator (all-access) token in plain text, which is why step 21 rotates that token, and why
+the copy on the share is removed once the maintainer no longer means to roll back (the rollback needs it). The
+snapshot of step 6 holds a copy too: once the token is rotated, the old one grants nothing.
+
+The old backup keeps no execute bit (the share's `file_mode`) and holds no `.home-server-executables`, the list
+the new backup writes for later restores, so the first restore takes its executables from
+`backup_restore_executables` alone; the host play writes that list to `/etc/home-server/restore-executables`,
+which is why its commit must be merged before step 8.
+
+## The final backup and the snapshot
+
+The final backup runs with the services stopped, so the copy is consistent. The dry-run `rsync` of step 5
+lists what would still be copied, so an empty answer means the backup is complete. The restore reads from a
+snapshot or copy taken on the NAS (step 6), never from the folder the backup writes to, and the
+[unmapped folders](ownership.md#unmapped-folders) stay in that snapshot until each is kept or dropped (A13).
+Many NAS show snapshots read-only in a folder of the share (`#snapshot`, `.snapshot`, `@snapshot`).
+
+## The restore source and the restore
+
+`home-server-restore` copies its whole source, so step 10 gives it a source, `restore-source`, that holds the
+[restore mapping](../../prds/16-cut-over-and-decommission.md#restore-mapping)'s paths and nothing else: one
+per volume source of the old Compose file, the [appdata layout](compose-stacks.md#appdata-layout)'s rows.
+`fail2ban-run` is not restored (a runtime socket folder, a named volume now), `influxdb2-config` comes from
+step 4's folder, and `traefik-logs` holds logs only, so it may be missing. The backup share is root's alone,
+and its first access mounts it.
+
+The restore sets every owner without following a symlink ([ownership plan](ownership.md#restore)), which `cp`,
+`rsync` alone or a `chown -R` would not. The exception list grants no group write and no uid 1000 (the admin
+user), so the two `find`s of step 11 print nothing on a good restore. The backup share shows every file with its
+mount's `file_mode` (`0600`), so the restore gives every file `0640` (the appdata group reads it) and
+`u+x,g+x` (`0750`) to each file of `backup_restore_executables`; its log names each entry it skipped (missing,
+a folder, a symlink). A restored file's execute bits come only from that list (and, on a later restore, the
+backup's `.home-server-executables`): the restore strips every execute bit a source file has. The exceptions
+then set their own modes over that, and every exception sets one, so no file below an exception keeps an
+execute bit (the exception's mode is the whole mode); below `traefik` and `fail2ban-ui` (`u=rwX,go=`) every file
+is `0600`, which the group does not read, which is why step 11's second mode check leaves them out. A file
+the list missed must also be added to `backup_restore_executables`, or the next restore strips its execute bit
+again; a file below an exception needs its chmod after every restore.
+
+InfluxDB's configuration (step 11) follows the [restore's](ownership.md#restore) order: modes first, while the
+copy is still root's (folders `2750`, files `0640`, the mode the restore gives a non-executable file), then,
+last, the owner, handed over by `find -P -depth`, a folder after everything it holds. Once a folder belongs to
+the service account, no command changes anything through it again.
+
+## Before any stack starts
+
+- **wg-easy** with an empty `/srv/appdata/wireguard` opens its setup wizard to whoever reaches its UI first.
+  Release 15, the one the proxy stack pins, keeps its database in `wg-easy.db` there (#78).
+- **Authelia** merges its configuration files, and the proxy stack's policy file
+  (`stacks/proxy/authelia/access-control.yml`) is the only source of `access_control` and `regulation` (#11),
+  so both keys come out of the restored `configuration.yml`.
+- **Home Assistant** sees Traefik at its fixed address on `proxy-net`, `TRAEFIK_PROXY_NET_ADDRESS`
+  ([#14](../../prds/14-home-automation-stack.md#decisions-and-open-questions), #81), so `http.trusted_proxies`
+  lists that one address and nothing else, never a subnet or the home subnets.
+- **The backup destination.** #15's role does not create `backup_destination`, and its script refuses a missing
+  one, so step 15 creates it with the share mounted, before the marker is removed and so before the first
+  backup. The `findmnt` line is the form the backup script uses to check the destination is on the share
+  ([#15](../../prds/15-backup.md#decisions-and-open-questions)): it must name the cifs mount, never `autofs`. A
+  new folder means the first backup copies into an empty folder and deletes nothing in the old backup folder,
+  which keeps the unmapped folders. Keeping the old folder instead, the first backup meets the unmapped folders
+  as files its source lacks, so its `rsync --delete` stops at `backup_max_delete` (`1000`) and fails: hence the
+  fallback of raising it for one run.
+- **The shared networks.** Docker is not installed before step 17, so normally no shared network exists and
+  the full run creates `proxy-net` and `media-net` on their pinned subnets, `proxy-net` with its IP range. Only
+  where Docker ran before (a full run started earlier, then rolled back) can one exist without its pinned
+  subnet, or a `proxy-net` without its IP range (one created before #91 has none); the `compose_stacks` role
+  then stops the run, naming the network. Docker cannot change a network in place, so the stacks on it come
+  down and the network is removed, and the next run creates it as the role pins it.
+
+## After the first full run
+
+- **fail2ban's folder.** The fail2ban image resets its `/config` at every start, so its owner is checked after
+  the first full run, not only after the restore.
+- **IPv6.** The uplink has no global IPv6 address and accepts no router advertisement (#6). Docker's `wg`
+  bridge has a global address from `WG_SUBNET_V6` by design, which is why the check names the uplink. The
+  commands run one by one, with their status printed, so a misspelt interface shows as a failure, never a
+  pass.
+- **Docker's networks.** `/etc/docker/daemon.json` hands out every network Docker creates as a `/24` of
+  `172.16.0.0/12` (#86), and the role refuses a pinned subnet inside it, so a clash means a network the role
+  did not create.
+- **Every service writes to its appdata.** Step 17 touches `/root/cut-over-full-run`, so `find -newer` names
+  each folder written since. Two may be missing on a healthy host: `influxdb2-config` (InfluxDB reads its
+  configuration) and `traefik` (Traefik writes `acme.json` only when it issues or renews a certificate, so its
+  time may be old). A missing row is a question to check, not by itself a fault.
+- **Authelia's check** (`authelia config validate`) reads both files, `X_AUTHELIA_CONFIG`, with the `template`
+  filter, `X_AUTHELIA_CONFIG_FILTERS`, as the service loads them (#11).
+- **The Traefik dashboard** stays on during the migration (A3) and goes off a week later. The proxy stack sets
+  the API from `TRAEFIK_DASHBOARD` alone (`--api=${TRAEFIK_DASHBOARD}` in the `web` service's command,
+  Traefik's whole static configuration, #11), so nothing in `${APPDATA}/traefik` changes.
+
+## Rotating InfluxDB's operator token
+
+The `influx` CLI in the `influxdb` container reads `influx-configs` (the image's `INFLUX_CONFIGS_PATH`,
+`/etc/influxdb2/influx-configs`) and runs as the service account (the service's `user:`), so it keeps the
+file's owner. No command of step 21 prints a token or puts one on the host's command line, where `sudo` would
+log it: the CLI in the container takes the new token as a flag only for the moment `config set` runs, and the
+token goes from `influx auth create` to `influx config set` through a shell variable and a pipe. `read -rs`
+takes a token from the terminal without showing it and without putting it in the shell's history; `printf` is
+a builtin, so no process's command line holds it; `unset` clears it. If `sudo` asks for a password there, it
+reads it from the terminal, not from the pipe, and the `sudo test` just before has cached it. The host's
+`python3` (ansible-pull's) reads the JSON, since the packages role installs no `jq`.
+
+Without `influx-configs` (an empty old volume) the CLI has no saved connection and no token, so the block's
+first command would fail: a config comes first. `--active` makes `<config name>` the config the following
+`auth list` and `auth delete` run on; the `auth list` after `config set` already runs on the new token, so its
+answer shows the new token works. It marks `operator` each token whose permissions name no organisation. In
+case `auth delete` prints the deleted authorization, its output goes to `/dev/null`. The CLI may rewrite
+`influx-configs` with a mode of its own, hence the final mode check.
+
+The rest of the rotation checklist stays in the maintainer's password manager, never in the repository.
+`WG_PASSWORD` is on it though nothing reads it (A16); `PIHOLE_PASSWORD` in the old repository's history was a
+dummy value.

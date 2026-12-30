@@ -138,7 +138,20 @@ What the [Add a secret](../guides/add-a-secret.md) guide does, and why. The back
   edits to `.sops.yaml` or a comment in a `*.sops.yaml`) must be the maintainer's own signed commit, made
   locally with `git commit -S`: GitHub makes a conflict resolution or a web edit as web-flow, which says
   nothing about who wrote it, and the author check fails any web-flow commit that adds encrypted content of
-  its own; once pushed, such a merge fails the check for good, since it stays in the branch's commits.
+  its own; once pushed, such a merge fails the check for good, since it stays in the branch's commits. Either
+  way the branch's head changes, so the commit comparison and the author check's log are read again for the
+  new head, and `--match-head-commit` names it.
+- **A conflict takes `main`'s side.** A `*.sops.yaml` conflict is resolved by taking `main`'s file whole and
+  adding the branch's keys back with `sops edit`, never by keeping the branch's file: if `main` removed a
+  recipient and rotated the data key meanwhile, the branch's file still carries the old data key, which the
+  removed recipient can read. `.sops.yaml` is plain configuration, not encrypted, so `sops edit` cannot open
+  it: `main`'s side is taken and the branch's `age:` change made again in an editor. Afterwards each file's
+  `recipient:` lines (public keys, no secret) must list exactly the keys of `.sops.yaml`; `sops updatekeys`
+  brings a file that differs into line.
+- **Only the inventory's files.** Rotation and `updatekeys` run on `inventories/home/*.sops.yaml`, the files
+  `.sops.yaml`'s creation rule covers: other `*.sops.yaml` in the repository, such as the encrypted-values
+  check's test fixture under `.github/scripts/tests/fixtures/`, are encrypted to keys of their own and are not
+  the host's.
 - **Rotation.** An old value stays in git history, encrypted to the old recipients, so a value that may have
   leaked is rotated at its source too. After a recipient is removed or may have leaked, the data key is
   rotated (`sops rotate -i`), and the values at their sources too, since the old recipient could read every

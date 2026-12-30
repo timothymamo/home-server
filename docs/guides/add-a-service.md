@@ -19,6 +19,8 @@ the host. Why: [Compose stacks](../design/compose-stacks.md#adding-or-removing-a
 | `<image>`, `<tag>`, `<digest>` | The image, its release tag, and the digest step 3 prints |
 | `<path>` | The service's appdata folder under `${APPDATA}`, never empty |
 | `<backup destination>` | The NAS folder the nightly backup copies `/srv/appdata` to (step 7 prints it) |
+| `<kept folder>` | A new folder on the backup share, outside `<backup destination>`: `/mnt/nas/backup/<host folder>/kept-<service>`, where `<host folder>` is the folder that holds `<backup destination>` |
+| `<count>` | The number step 7's `find` prints, rounded up to the next thousand |
 | `<branch>` | Your branch: `feat/<issue>-<service>` |
 | `<VARIABLE>` | A value the service reads from the stack's `.env` |
 | `<admin>`, `<host>` | The admin user and the host's name (`homeserver`) |
@@ -104,11 +106,13 @@ the host. Why: [Compose stacks](../design/compose-stacks.md#adding-or-removing-a
 
 ## 4. Add its variables
 
-- [ ] A value that is neither secret nor real data: under `compose_stacks_env.<stack>` in `inventories/home/`
-  and `inventories/example/`.
-- [ ] A secret or a real value: a made-up value in `inventories/example/` only (`changeme`, `example.com`); name
-  it in the PR. Never touch an encrypted file; after the merge, add the real value as
-  [Add a secret](add-a-secret.md) says.
+- [ ] Each variable, under `compose_stacks_env.<stack>` (a secret as a file: `compose_stacks_secret_files.<stack>`)
+  in `inventories/example/host_vars/homeserver.yml`: a value that is neither secret nor real data as it is, a
+  secret or a real value made up (`changeme`, `example.com`). Name each in the PR.
+- [ ] Never touch an encrypted file in this PR. The host's `compose_stacks_env` and `compose_stacks_secret_files`
+  are in `inventories/home/host_vars/homeserver/secrets.sops.yaml`, so after the merge add every host value,
+  plain or secret, in your own commit, as [Add a secret](add-a-secret.md) says. Until it is merged, each run
+  stops at `compose_stacks` with a message naming the stack and the missing key.
 
 ## 5. Check, open the PR and merge
 
@@ -116,9 +120,8 @@ the host. Why: [Compose stacks](../design/compose-stacks.md#adding-or-removing-a
   ```
   # Mac
   make check                                # passes, docker compose config on the stack included
-  git add stacks/<stack>/compose.yaml molecule/compose_stacks/tasks/<stack>_raw_compose.yml molecule/compose_stacks/tasks/<stack>_config.yml molecule/compose_stacks/tasks/<stack>_env.yml inventories/example/host_vars/homeserver.yml docs/design/compose-stacks.md prds/16-cut-over-and-decommission.md
-  git add inventories/home/<the file you changed>   # only if step 4 changed one
-  git status --short                        # only the files you changed, all staged (M in the first column)
+  git add stacks/<stack>/ molecule/compose_stacks/tasks/<stack>_raw_compose.yml molecule/compose_stacks/tasks/<stack>_config.yml molecule/compose_stacks/tasks/<stack>_env.yml inventories/example/host_vars/homeserver.yml docs/design/compose-stacks.md prds/16-cut-over-and-decommission.md
+  git status --short                        # only the files you changed, all staged: M or A in the first column, nothing in the second
   git commit -m 'feat(<stack>): add <service>'
   git push -u origin <branch>
   gh pr create --fill
@@ -137,26 +140,70 @@ the host. Why: [Compose stacks](../design/compose-stacks.md#adding-or-removing-a
 
 ## 7. Remove a service
 
-- [ ] Delete it from `stacks/<stack>/compose.yaml`, with its test assertions, in a PR as steps 2 to 5. In the
-  same PR, remove its `<path>` row from the [appdata layout](../design/compose-stacks.md#appdata-layout) and
-  from [#16](../../prds/16-cut-over-and-decommission.md)'s restore mapping, and any host-path allowlist row only
-  it used. The host's next run removes the container.
-- [ ] Once the container is gone, check `<path>` is the service's own folder. `<path>` is never empty.
+- [ ] Branch from `main` (the first checkbox of step 2).
+- [ ] In one PR, remove:
+  - [ ] the service from `stacks/<stack>/compose.yaml`, and its assertions from the `compose_stacks` scenario's
+    three files (step 2);
+  - [ ] its keys from `compose_stacks_env.<stack>`, and its entry from `compose_stacks_secret_files.<stack>`, in
+    `inventories/example/host_vars/homeserver.yml`;
+  - [ ] its `<path>` row from the [appdata layout](../design/compose-stacks.md#appdata-layout) and from
+    [#16](../../prds/16-cut-over-and-decommission.md)'s restore mapping, only if no other service uses that
+    `<path>`;
+  - [ ] each [host-path allowlist](../design/compose-stacks.md#host-path-allowlist) row only this service used.
+- [ ] Check, open the PR and merge it as step 5 says (`git status --short`: also `D` in the first column). The
+  host's next run removes the container.
+- [ ] After the merge, remove the same keys and secret file entry from the host's encrypted file, in your own
+  commit, with `sops edit` as [Add a secret](add-a-secret.md) says (steps 3 and 4).
+- [ ] On the Mac, check no service on `main` still mounts `<path>`.
+  ```
+  # Mac
+  cd <clone>
+  git fetch origin
+  git grep -n 'APPDATA}/<path>' origin/main -- stacks/   # nothing: no service still mounts it
+  ```
+- [ ] Once the container is gone, check `<path>` is the service's own folder, and count its entries.
+  `<path>` is never empty.
   ```
   # new host (ssh <admin>@<host>)
   sudo docker compose -p <stack> ps                       # no <service>
   sudo ls -ld /srv/appdata/<path>                         # the service's own folder, never /srv/appdata itself
+  sudo find /srv/appdata/<path> | wc -l                   # under 1000
   ```
-- [ ] Only if you may want the data again: check the last NAS backup holds it, and copy it elsewhere on the
-  NAS; the next backup removes it from the backup folder.
+- [ ] Only if you may want the data again: check the last NAS backup holds it, and copy it to `<kept folder>`
+  before you delete it; the next backup removes it from the backup folder.
   ```
   # new host (ssh <admin>@<host>)
   sudo grep '^BACKUP_DESTINATION=' /etc/home-server/backup.env   # BACKUP_DESTINATION=<backup destination>
   sudo ls -la <backup destination>/<path>                 # the service's files, as of the last backup
+  sudo test -e <kept folder> && echo exists || echo new   # new
+  sudo cp -r -- <backup destination>/<path> <kept folder>
+  sudo diff -r <backup destination>/<path> <kept folder> && echo same   # same
+  ```
+- [ ] Only if the count was 1000 or more: raise `backup_max_delete` for one run. In a PR of your own, set
+  `backup_max_delete: <count>` in
+  `inventories/home/host_vars/homeserver/main.yml`, merge it, and start a run before you delete.
+  ```
+  # new host (ssh <admin>@<host>)
+  sudo systemctl start home-server-pull
+  sudo grep '^BACKUP_MAX_DELETE=' /etc/home-server/backup.env   # BACKUP_MAX_DELETE=<count>
   ```
 - [ ] Delete it.
   ```
   # new host (ssh <admin>@<host>)
   sudo rm -r -- /srv/appdata/<path>
   sudo ls -ld /srv/appdata/<path>                         # No such file or directory
+  ```
+- [ ] After the next backup (04:00, or start it), check it succeeded and removed the folder from the NAS copy.
+  ```
+  # new host (ssh <admin>@<host>)
+  sudo systemctl start home-server-backup
+  sudo journalctl -u home-server-backup -n 50 --no-pager  # the run succeeded, no stop at --max-delete
+  sudo ls -ld <backup destination>/<path>                 # No such file or directory
+  ```
+- [ ] Only if you raised `backup_max_delete`: remove the line from `main.yml` in a PR of your own, merge it, and
+  check it is back to `1000` after the next run.
+  ```
+  # new host (ssh <admin>@<host>)
+  sudo systemctl start home-server-pull
+  sudo grep '^BACKUP_MAX_DELETE=' /etc/home-server/backup.env   # BACKUP_MAX_DELETE=1000
   ```

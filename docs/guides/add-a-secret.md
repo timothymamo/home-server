@@ -23,7 +23,8 @@ the host's next ansible-pull run. Why: [secrets](../design/secrets.md#the-mainta
 | `<stack>` | For a stack's variable, the stack whose `compose_stacks_env` holds it |
 | `<short-name>` | A name for your branch (`add-duckdns-token`), a new one for each branch |
 | `<pr>` | The number of the PR you open |
-| `<head sha>` | The last SHA the comparison in step 4 printed: the head of your branch |
+| `<head sha>` | The last SHA the latest comparison in step 4 printed: the head of your branch |
+| `<file>` | One file at a time: each file a merge left in conflict, or, in the recipients check, each `inventories/home/*.sops.yaml` |
 | `<merged at>` | When the PR merged, as `gh pr view <pr> --json mergedAt --jq .mergedAt` prints it |
 | `<my age identity item>`, `<age identity item>`, `<vault>` | The 1Password items for your age identity and the host's, and their vault |
 | `<admin>`, `<host>` | The admin user and the host's name (`homeserver`) |
@@ -145,13 +146,22 @@ Once per Mac.
 - [ ] **GitHub**: the "Encrypted files author (base)" check's log names only those SHAs.
 
 - [ ] If the branch falls behind `main`: "Update branch" on GitHub only when `main` changed no encrypted file
-  this branch changes (`.sops.yaml` or a `*.sops.yaml`); otherwise merge locally, signed, as the next two
-  checkboxes say. Never resolve a conflict or edit a file on GitHub. Then go back to "Wait for the checks".
+  this branch changes (`.sops.yaml` or a `*.sops.yaml`); otherwise merge locally, signed, as the local-merge
+  checkboxes below say. Never resolve a conflict or edit a file on GitHub.
   ```
   # Mac
   git fetch origin
   git diff --name-only origin/main...secrets/<short-name>   # the files this branch changes
   git diff --name-only secrets/<short-name>...origin/main   # the files main changed since: no encrypted file the line above lists
+  ```
+
+- [ ] **GitHub**: "Update branch" on the PR, only when the check above allows it. Then bring your local branch
+  up to the new head.
+  ```
+  # Mac
+  git fetch origin
+  git switch secrets/<short-name>
+  git merge --ff-only origin/secrets/<short-name>        # Fast-forward
   ```
 
 - [ ] A local merge without a conflict: merge signed and push.
@@ -162,26 +172,50 @@ Once per Mac.
   git push
   ```
 
-- [ ] A local merge with a conflict in an encrypted file: never edit it by hand; `sops edit` cannot open a file
-  with conflict markers. Take one side whole, add the other side's keys back with `sops edit`, commit signed,
-  push.
+- [ ] A local merge with a conflict: never edit an encrypted file by hand; `sops edit` cannot open a file with
+  conflict markers. List the conflicted files, and resolve each of them as the next two checkboxes say.
   ```
   # Mac
   git fetch origin
-  git merge origin/main                                  # CONFLICT (content): Merge conflict in <file>
-  git checkout --theirs <file>                           # main's side whole (or --ours: yours)
-  sops edit <file>                                       # add back the other side's keys, save
-  git add <file>
+  git merge origin/main                                  # CONFLICT (content): Merge conflict in <file>, one line per file
+  git diff --name-only --diff-filter=U                   # every conflicted file
+  ```
+
+  - [ ] Each conflicted `*.sops.yaml`: take `main`'s side whole, never yours, and add your branch's keys back.
+    ```
+    # Mac
+    git checkout --theirs <file>                         # main's side whole
+    sops edit <file>                                     # add back your branch's keys, save
+    ```
+
+  - [ ] `.sops.yaml`, if conflicted: take `main`'s side whole, then open `.sops.yaml` in your editor, make your
+    branch's change to the `age:` line again, and save.
+    ```
+    # Mac
+    git checkout --theirs .sops.yaml                     # main's side whole
+    ```
+
+- [ ] After the conflicts: check each file of `git ls-files 'inventories/home/*.sops.yaml'`, as `<file>`, is
+  encrypted to exactly the keys of `.sops.yaml`. If the two lists differ, run `sops updatekeys -y <file>` and
+  check again. A branch that rotated the data key runs
+  `sops rotate -i <file>` again. Then stage, commit signed and push.
+  ```
+  # Mac
+  grep -o 'age1[0-9a-z]*' .sops.yaml | sort                                   # the keys .sops.yaml names
+  grep -o 'recipient: age1[0-9a-z]*' <file> | cut -d' ' -f2 | sort            # the same keys, nothing more
+  git add <file>                                         # each resolved file, .sops.yaml included
   git status --short                                     # no file left as UU
   git commit -S                                          # the merge commit, signed
   git push
   ```
 
+- [ ] After "Update branch", or after either local merge and its push: go back to "Wait for the checks", and
+  redo the comparison and the author check's log. `<head sha>` is now the new head the comparison prints.
+
 - [ ] Merge it yourself, only once every check passes on `<head sha>`; never push to `main`.
   ```
   # Mac
-  gh pr checks <pr>                                      # all pass
-  gh pr merge <pr> --squash --admin --match-head-commit <head sha>   # merges only if the head is still <head sha>
+  gh pr checks <pr> && gh pr merge <pr> --squash --admin --match-head-commit <head sha>   # all pass, then merges only if the head is still <head sha>
   ```
 
 ## 5. Check it on the host
@@ -208,8 +242,8 @@ Once per Mac.
   cd <clone>
   git fetch origin
   git switch -c secrets/<short-name> origin/main
-  git ls-files '*.sops.yaml' | grep -v '^\.sops\.yaml$' | xargs -n 1 sops rotate -i
-  git add $(git ls-files '*.sops.yaml')
+  git ls-files 'inventories/home/*.sops.yaml' | xargs -n 1 sops rotate -i
+  git add $(git ls-files 'inventories/home/*.sops.yaml')
   git commit -S -m 'chore(secrets): rotate the data key'
   ```
 
@@ -245,8 +279,8 @@ Once per Mac.
 - [ ] Re-encrypt every file's data key to the new list, and commit signed.
   ```
   # Mac
-  git ls-files '*.sops.yaml' | grep -v '^\.sops\.yaml$' | xargs -n 1 sops updatekeys -y
-  git add .sops.yaml $(git ls-files '*.sops.yaml')
+  git ls-files 'inventories/home/*.sops.yaml' | xargs -n 1 sops updatekeys -y
+  git add .sops.yaml $(git ls-files 'inventories/home/*.sops.yaml')
   git commit -S -m 'chore(secrets): <add|replace> the <host|maintainer> age recipient'
   ```
 

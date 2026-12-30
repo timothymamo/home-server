@@ -234,7 +234,21 @@ follows are the ones above, and these:
   removal PR takes its appdata row and its row in #16's restore mapping out too, so the layout keeps naming
   only what runs. The folder is deleted by its full path, checked first, since a `rm -r` of an empty `<path>`
   would take `/srv/appdata` whole; and once it is gone, the next backup's `rsync --delete` removes it from the
-  NAS copy as well, so data that may be wanted again is copied elsewhere on the NAS before.
+  NAS copy as well, so data that may be wanted again is copied elsewhere on the NAS before: to a folder of its
+  own on the backup share, beside the backup's destination and outside it, where `rsync --delete` never
+  reaches. A `<path>` another service still mounts is neither deleted nor taken out of the layout, hence the
+  check of `main`'s stacks first. That `rsync` runs with `--max-delete` (`backup_max_delete`, `1000`, the
+  [backup role](roles-and-playbooks.md)): a folder of 1000 entries or more would stop the backup at the cap
+  with an error, its deletions part done, so the maintainer counts the folder first and, for a larger one,
+  raises `backup_max_delete` for one run in a commit of their own and sets it back after, as the cut-over does
+  for the [unmapped folders](ownership.md#unmapped-folders).
+- **Its variables.** The removal PR takes the service's keys out of `compose_stacks_env.<stack>` and its entry
+  out of `compose_stacks_secret_files.<stack>` in `inventories/example/`; the host's values sit in
+  `inventories/home/host_vars/homeserver/secrets.sops.yaml` (both maps live whole there, since a map defined in
+  two host_vars files is replaced, not merged), so the maintainer takes them out in a commit of their own. A
+  key the Compose file no longer reads is harmless meanwhile; a secret file dropped from the list is removed
+  by the role. A new service's host values go into the same file, after its PR is merged; until they do, the
+  role refuses the stack, before it changes anything.
 
 ## Later: GitOps for Compose
 

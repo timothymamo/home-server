@@ -15,6 +15,7 @@ unpinned, the host cut off. Why: [the ansible-pull flow](../design/ansible-pull-
 | `<admin>`, `<host>` | The admin user and the host's name (`homeserver`) |
 | `<full sha>` | The full 40-character SHA of a commit on `main` you have checked: never a tag or a short SHA |
 | `<command>` | The `ExecStart=` that `systemctl cat` prints, without `ExecStart=`: every line of it, each but the last ending in `\` |
+| `<unit playbook>` | The value of the `Environment=HOME_SERVER_PLAYBOOK=` line `systemctl cat` prints |
 | `<repo>`, `<ref>`, `<playbook>` | The values `pull.env` holds, the last line of each key |
 
 ## 1. Start a run
@@ -119,7 +120,7 @@ unpinned, the host cut off. Why: [the ansible-pull flow](../design/ansible-pull-
   ```
   # new host (ssh <admin>@<host>), as root (sudo -i)
   systemctl cat home-server-pull-full                       # the unit: its Environment= lines, EnvironmentFile=, ExecStart=
-  export HOME_SERVER_PLAYBOOK=playbooks/site.yml
+  export HOME_SERVER_PLAYBOOK='<unit playbook>'             # playbooks/site.yml unless reinstalling
   export SOPS_AGE_KEY_FILE=/etc/home-server/age.key         # the key's path, never the key
   export LC_ALL=C.UTF-8
   grep '^HOME_SERVER_' /etc/home-server/pull.env            # HOME_SERVER_REPO=<repo>, HOME_SERVER_REF=<ref>, maybe HOME_SERVER_PLAYBOOK=<playbook>

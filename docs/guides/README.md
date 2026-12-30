@@ -9,9 +9,12 @@ maintainer's alone: the agents never run Ansible against one.
    and the bootstrap script downloaded, from a preseed built on the Mac.
 2. [Bootstrap a host](bootstrap-a-host.md): a checklist, from a fresh install to a host that applies the
    repository to itself.
-3. [How ansible-pull runs](ansible-pull.md): the services and timers, the logs, failures, pinning and rolling back.
-4. [Add a service to a stack](add-a-service.md): the change, its test and its rollout.
-5. [Add a secret](add-a-secret.md): with SOPS and age.
+3. [How ansible-pull runs](ansible-pull.md): a checklist: start a run, read the logs, recover from a failure,
+   pin a commit and roll back, cut the host off ([why it runs so](../design/ansible-pull-flow.md#every-run)).
+4. [Add a service to a stack](add-a-service.md): a checklist: the test first, the Compose entry, its
+   variables, the PR and the rollout ([the rules](../design/compose-stacks.md#adding-or-removing-a-service)).
+5. [Add a secret](add-a-secret.md): a checklist: your Mac set up once, the value encrypted with SOPS and age,
+   the PR merged, rotation and recipients ([why](../design/secrets.md#the-maintainers-procedure)).
 6. [Cut over from the old setup](cut-over.md): a checklist, once: the old host's last backup, the reinstall,
    the restore of the services' data and the checks that each service came back
    ([#16](../../prds/16-cut-over-and-decommission.md); why it runs so: [the cut-over](../design/cut-over.md)).

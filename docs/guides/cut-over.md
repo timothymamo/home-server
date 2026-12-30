@@ -8,7 +8,7 @@ service back on its restored data ([PRD #16](../../prds/16-cut-over-and-decommis
 
 - [ ] Plan a maintenance window: the services are down from step 4 to step 17's full run.
 - [ ] Have the mini-PC inventory (never committed), your clone with `sops` and your age identity
-  ([Add a secret](add-a-secret.md#your-own-machine)), the router's and NAS's admin pages, the USB stick, the
+  ([Add a secret](add-a-secret.md#1-set-up-your-mac)), the router's and NAS's admin pages, the USB stick, the
   host's console.
 - [ ] Type real values for `<...>`, never a shell variable.
 - [ ] Know the [rollback](#rollback) of each step.

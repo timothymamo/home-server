@@ -204,6 +204,54 @@ from a stack's folder in the repository stays on the host until the stack is tak
 inventory's site scenario, [testing](testing.md)): the role then writes the files alone and never loads
 `community.docker`.
 
+## Adding or removing a service
+
+The [Add a service to a stack](../guides/add-a-service.md) guide is the maintainer's procedure; the rules it
+follows are the ones above, and these:
+
+- **A new stack** (a service that fits none of the four) is a new folder under `stacks/` and an entry in
+  `compose_stacks_enabled`, which deserves its own PRD.
+- **Test first.** The `compose_stacks` scenario checks each stack's raw Compose file, its `.env` and the
+  output of `docker compose config` with the example values, so a new service's assertions go there before
+  the service does (CLAUDE.md, Testing).
+- **The digest pin** is set once by hand; Renovate moves the tag and the digest together from then on.
+- **The appdata row** of a new service, and its row in #16's restore mapping, come in the same PR, as does a
+  new row of the host-path allowlist for any other host path or device.
+- **Secrets as files** because an environment variable is shown by the Docker API to anything that can
+  inspect the container (above).
+- **Exposure.** A new service's router is a home-only name: the HTTP entrypoint `web`, the host
+  `<name>.${HOME_DOMAIN}` and the proxy stack's `home-only` IP allowlist middleware, no Authelia
+  ([exposure](security-model.md#exposure)). A service that must be reached from the internet without the VPN
+  is a decision of its own: an HTTPS public name, Authelia, and a row in the exposure table, in its PRD. A port
+  is published only on `127.0.0.1`, which holds only on Docker Engine 28.0 or later, which the `docker` role
+  pins.
+- **Host access.** No `privileged`, host network, added capability or Docker socket unless its PRD says why
+  (decisions D13 and D14, [containers with host access](security-model.md#containers-with-host-access)).
+- **Rollout.** Once the PR is merged, the host's next run (or `systemctl start home-server-pull`) creates the
+  container.
+- **Removing** a service from its Compose file is enough: the deployer runs Compose with `remove_orphans`, so
+  the container goes on the next run. Its data in `${APPDATA}` stays until the maintainer deletes it. The
+  removal PR takes its appdata row and its row in #16's restore mapping out too, so the layout keeps naming
+  only what runs. The folder is deleted by its full path, checked first, since a `rm -r` of an empty `<path>`
+  would take `/srv/appdata` whole; and once it is gone, the next backup's `rsync --delete` removes it from the
+  NAS copy as well, so data that may be wanted again is copied elsewhere on the NAS before: to a folder of its
+  own on the backup share, beside the backup's destination and outside it, where `rsync --delete` never
+  reaches. A `<path>` another service still mounts is neither deleted nor taken out of the layout, hence the
+  check of `main`'s stacks first. That `rsync` runs with `--max-delete` (`backup_max_delete`, `1000`, the
+  [backup role](roles-and-playbooks.md)): `rsync` makes at most that many deletions and stops at the
+  next, so a folder of more than 1000 entries (as `find | wc -l` counts them, the folder itself included) would
+  stop the backup at the cap with an error, its deletions part done, so the maintainer counts the folder first and, for a larger one,
+  raises `backup_max_delete` for one run in a commit of their own and sets it back after, as the cut-over does
+  for the [unmapped folders](ownership.md#unmapped-folders).
+- **Its variables.** The removal PR takes the keys only the removed service read out of
+  `compose_stacks_env.<stack>` (shared stack keys such as `TZ` stay) and its entry out of
+  `compose_stacks_secret_files.<stack>` in `inventories/example/`; the host's values sit in
+  `inventories/home/host_vars/homeserver/secrets.sops.yaml` (both maps live whole there, since a map defined in
+  two host_vars files is replaced, not merged), so the maintainer takes them out in a commit of their own. A
+  key the Compose file no longer reads is harmless meanwhile; a secret file dropped from the list is removed
+  by the role. A new service's host values go into the same file, after its PR is merged; until they do, the
+  role refuses the stack, before it changes anything.
+
 ## Later: GitOps for Compose
 
 The design leaves room for a GitOps tool to take over the stacks later, without rework:

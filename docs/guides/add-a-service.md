@@ -1,87 +1,211 @@
 # Add a service to a stack
 
-How a new service gets onto the host: a change to one stack's Compose file and its variables, tested, reviewed
-and pulled by the host. Planned: the stacks arrive with #11 to #14, the deployer with
-[#10](../../prds/10-docker-and-compose-deployer.md); the decision is
-[ADR 0011](../adr/0011-deploy-one-compose-project-per-stack-with-ansible.md).
+Goal: a new service running on the host from one stack's Compose file, tested first, reviewed and pulled by
+the host. Why: [Compose stacks](../design/compose-stacks.md#adding-or-removing-a-service).
+
+## Before you start
+
+- [ ] The service needs no PRD of its own: it fits one of the four stacks (step 1), is reached only at home or
+  over the VPN, and needs no `privileged`, host network, added capability or Docker socket. Otherwise write its
+  PRD first (decisions D13 and D14 of the [design](../design/decisions.md#decisions-for-the-maintainer)).
+- [ ] On the Mac: your clone of this repository, where `make check` runs, and Docker (`docker buildx`).
+- [ ] In the Mac's terminal, run `setopt interactivecomments` (or put it in `~/.zshrc`).
+
+| Placeholder | What to type |
+|---|---|
+| `<clone>` | Your clone of this repository on the Mac |
+| `<stack>` | The stack from step 1 |
+| `<service>` | The service's name in the Compose file |
+| `<image>`, `<tag>`, `<digest>` | The image, its release tag, and the digest step 3 prints |
+| `<path>` | The service's appdata folder under `${APPDATA}`, never empty |
+| `<backup destination>` | The NAS folder the nightly backup copies `/srv/appdata` to (step 7 prints it) |
+| `<kept folder>` | A new folder on the backup share, outside `<backup destination>`: `/mnt/nas/backup/<host folder>/kept-<service>`, where `<host folder>` is the folder that holds `<backup destination>` |
+| `<count>` | The next multiple of 1000 strictly above the number step 7's `find` prints (2000 for 1001 to 1999, 3000 for 2000) |
+| `<branch>` | Your branch: `feat/<issue>-<service>` |
+| `<VARIABLE>` | A value the service reads from the stack's `.env` |
+| `<admin>`, `<host>` | The admin user and the host's name (`homeserver`) |
 
 ## 1. Choose the stack
 
-| Stack | For |
-|---|---|
-| `proxy` | Reverse proxy, authentication, access control, remote access |
-| `monitoring` | Metrics, dashboards, uptime and speed checks |
-| `media` | Media servers and their automation, downloaders |
-| `home_automation` | Home Assistant and what talks to devices |
+- [ ] Pick the stack it belongs to; one that fits none is a new stack, with a PRD of its own.
 
-A service that fits none of them is a new stack: a new folder under `stacks/` and an entry in
-`compose_stacks_enabled`, which deserves its own PRD.
+  | Stack | For |
+  |---|---|
+  | `proxy` | Reverse proxy, authentication, access control, remote access |
+  | `monitoring` | Metrics, dashboards, uptime and speed checks |
+  | `media` | Media servers and their automation, downloaders |
+  | `home_automation` | Home Assistant and what talks to devices |
 
-## 2. Add it to the stack's Compose file
+## 2. Write the test first
 
-In `stacks/<stack>/compose.yaml`:
+- [ ] Branch from `main`.
+  ```
+  # Mac
+  cd <clone>
+  git fetch origin
+  git switch -c <branch> origin/main
+  ```
 
-- Pin the image by tag and digest (`<name>:<tag>@sha256:<digest>`, never `latest`); Renovate moves both from
-  then on.
-- Data under `${APPDATA}/<path>`, with `<path>` a row of the design's
-  [appdata layout](../design/compose-stacks.md#appdata-layout) (a new service adds its row there, and to #16's restore
-  mapping, in the same PR); media under `${MEDIA_ROOT}`. Any other host path or device must be a variable of
-  the design's [host-path allowlist](../design/compose-stacks.md#host-path-allowlist), mounted read-only unless its row says
-  otherwise (the one writable exception today is Plex's `PLEX_TRANSCODE_DIR`); a new one adds its row there
-  in the same PR. No literal host path.
-- A secret as a file (Compose `secrets:` or a `*_FILE` variable) where the image supports it, rather than an
-  environment variable, which the Docker API shows to anything that can inspect the container.
-- `TZ=${TZ}`, and every other per-host value or secret as `${VARIABLE}`; no domain, address or secret in the
-  file.
-- Join the shared networks it needs (`proxy-net` to be routed by Traefik), declared `external: true`.
-- Traefik labels for its router on a name reached only at home or over the VPN: the HTTP entrypoint `web`,
-  the host `<name>.${HOME_DOMAIN}` and the proxy stack's `home-only` IP allowlist middleware, no Authelia
-  ([exposure](../design/security-model.md#exposure)). A service that must be reached from the internet
-  without the VPN is a decision of its own: an HTTPS public name, Authelia, and a row in the exposure table,
-  in its PRD. Publish no port except on `127.0.0.1` (this holds only on Docker Engine 28.0 or later, which
-  the `docker` role pins).
-- No `privileged`, host network, added capability or Docker socket unless its PRD says why (decisions D13 and
-  D14 of the [design](../design/decisions.md#decisions-for-the-maintainer)).
-- `depends_on` only on services of the same stack.
+- [ ] Add the service's assertions to the `compose_stacks` scenario: its raw Compose entry
+  (`molecule/compose_stacks/tasks/<stack>_raw_compose.yml`), its `docker compose config` output
+  (`<stack>_config.yml`) and its `.env` values (`<stack>_env.yml`); its made-up values in
+  `inventories/example/`.
+- [ ] Check it fails.
+  ```
+  # Mac
+  make test SCENARIO=compose_stacks   # fails at the new assertions, and only there
+  ```
 
-```yaml
-# stacks/monitoring/compose.yaml (example)
-services:
-  uptime:
-    image: example/uptime:1.2.3@sha256:<digest>
-    environment:
-      - TZ=${TZ}
-    volumes:
-      - ${APPDATA}/uptime:/data
-    networks:
-      - proxy-net
-    labels:
-      - traefik.enable=true
-      - traefik.http.routers.uptime.rule=Host(`uptime.${HOME_DOMAIN}`)
-      - traefik.http.routers.uptime.entrypoints=web
-      - traefik.http.routers.uptime.middlewares=home-only@docker
-    restart: unless-stopped
+## 3. Add it to the stack's Compose file
 
-networks:
-  proxy-net:
-    external: true
-```
+- [ ] Find the image's digest.
+  ```
+  # Mac
+  docker buildx imagetools inspect <image>:<tag>   # Digest: sha256:<digest>
+  ```
 
-## 3. Add its variables
+- [ ] Add it to `stacks/<stack>/compose.yaml`:
+  - [ ] the image pinned by tag and digest, `<image>:<tag>@sha256:<digest>`, never `latest`;
+  - [ ] data under `${APPDATA}/<path>`, media under `${MEDIA_ROOT}`; no literal host path;
+  - [ ] any other host path or device as a variable of the
+    [host-path allowlist](../design/compose-stacks.md#host-path-allowlist), read-only unless its row says
+    otherwise;
+  - [ ] a secret as a file (Compose `secrets:` or a `*_FILE` variable) where the image supports it;
+  - [ ] `TZ=${TZ}`, and every other per-host value or secret as `${VARIABLE}`; no domain, address or secret;
+  - [ ] the shared networks it needs (`proxy-net` to be routed by Traefik), `external: true`;
+  - [ ] Traefik labels: entrypoint `web`, host `<service>.${HOME_DOMAIN}`, middleware `home-only@docker`, no
+    Authelia ([exposure](../design/security-model.md#exposure));
+  - [ ] no published port except on `127.0.0.1`;
+  - [ ] `depends_on` only on services of the same stack.
+  ```
+  # Mac: stacks/monitoring/compose.yaml in <clone> (example)
+  services:
+    uptime:
+      image: example/uptime:1.2.3@sha256:<digest>
+      environment:
+        - TZ=${TZ}
+      volumes:
+        - ${APPDATA}/uptime:/data
+      networks:
+        - proxy-net
+      labels:
+        - traefik.enable=true
+        - traefik.http.routers.uptime.rule=Host(`uptime.${HOME_DOMAIN}`)
+        - traefik.http.routers.uptime.entrypoints=web
+        - traefik.http.routers.uptime.middlewares=home-only@docker
+      restart: unless-stopped
 
-- A value that is neither secret nor real data: in `inventories/home/` and `inventories/example/`, under
-  `compose_stacks_env.<stack>`.
-- A secret or a real value: the PR names it and adds a made-up value in `inventories/example/` for the tests;
-  the maintainer adds the real value in the backend ([Add a secret](add-a-secret.md)). A PR never touches an
-  encrypted file.
+  networks:
+    proxy-net:
+      external: true
+  ```
 
-## 4. Test, review, merge
+- [ ] In the same PR: a row for `<path>` in the [appdata layout](../design/compose-stacks.md#appdata-layout) and
+  in [#16](../../prds/16-cut-over-and-decommission.md)'s restore mapping; a row for each new host path or device
+  in the [host-path allowlist](../design/compose-stacks.md#host-path-allowlist).
 
-`make check` runs `docker compose config` on the stack with the example values in the `compose_stacks`
-scenario. Open the PR; once you merge it, the host's next run (or `systemctl start home-server-pull`) creates
-the container. Check it with `sudo docker compose -p <stack> ps` on the host.
+## 4. Add its variables
 
-## Removing a service
+- [ ] Each variable, under `compose_stacks_env.<stack>` (a secret as a file: `compose_stacks_secret_files.<stack>`)
+  in `inventories/example/host_vars/homeserver.yml`: a value that is neither secret nor real data as it is, a
+  secret or a real value made up (`changeme`, `example.com`). Name each in the PR.
+- [ ] Never touch an encrypted file in this PR. The host's `compose_stacks_env` and `compose_stacks_secret_files`
+  are in `inventories/home/host_vars/homeserver/secrets.sops.yaml`, so after the merge add every host value,
+  plain or secret, in your own commit, as [Add a secret](add-a-secret.md) says. Until it is merged, each run
+  stops at `compose_stacks` with a message naming the stack and the missing key.
 
-Delete it from the Compose file: the deployer runs Compose with `remove_orphans`, so the container goes on the
-next run. Its data in `${APPDATA}` stays until you delete it.
+## 5. Check, open the PR and merge
+
+- [ ] Run the checks, commit, push and open the PR.
+  ```
+  # Mac
+  make check                                # passes, docker compose config on the stack included
+  git add stacks/<stack>/ molecule/compose_stacks/tasks/<stack>_raw_compose.yml molecule/compose_stacks/tasks/<stack>_config.yml molecule/compose_stacks/tasks/<stack>_env.yml inventories/example/host_vars/homeserver.yml docs/design/compose-stacks.md prds/16-cut-over-and-decommission.md
+  git status --short                        # only the files you changed, all staged: M or A in the first column, nothing in the second
+  git commit -m 'feat(<stack>): add <service>'
+  git push -u origin <branch>
+  gh pr create --fill
+  ```
+
+- [ ] **GitHub**: once its checks pass, review and merge the PR.
+
+## 6. Check it on the host
+
+- [ ] Start a run (or wait for the next one), then check the container.
+  ```
+  # new host (ssh <admin>@<host>)
+  sudo systemctl start home-server-pull
+  sudo docker compose -p <stack> ps        # <service> running
+  ```
+
+## 7. Remove a service
+
+- [ ] Branch from `main` (the first checkbox of step 2).
+- [ ] In one PR, remove:
+  - [ ] the service from `stacks/<stack>/compose.yaml`, and its assertions from the `compose_stacks` scenario's
+    three files (step 2);
+  - [ ] the keys only this service read from `compose_stacks_env.<stack>` (shared stack keys such as `TZ`
+    stay), and its entry from `compose_stacks_secret_files.<stack>`, in
+    `inventories/example/host_vars/homeserver.yml`;
+  - [ ] its `<path>` row from the [appdata layout](../design/compose-stacks.md#appdata-layout) and from
+    [#16](../../prds/16-cut-over-and-decommission.md)'s restore mapping, only if no other service uses that
+    `<path>`;
+  - [ ] each [host-path allowlist](../design/compose-stacks.md#host-path-allowlist) row only this service used.
+- [ ] Check, open the PR and merge it as step 5 says (`git status --short`: also `D` in the first column). The
+  host's next run removes the container.
+- [ ] After the merge, remove the same keys and secret file entry from the host's encrypted file, in your own
+  commit, with `sops edit` as [Add a secret](add-a-secret.md) says (steps 3 and 4).
+- [ ] On the Mac, check no service on `main` still mounts `<path>`. If the check prints any line, stop here:
+  copy and delete nothing, and keep `<path>`'s row in the appdata layout.
+  ```
+  # Mac
+  cd <clone>
+  git fetch origin
+  git grep -n 'APPDATA}/<path>' origin/main -- stacks/   # nothing: no service still mounts it
+  ```
+- [ ] Only if the check printed nothing, do the rest of this step. Once the container is gone, check `<path>` is the service's own folder, and count its entries.
+  `<path>` is never empty.
+  ```
+  # new host (ssh <admin>@<host>)
+  sudo docker compose -p <stack> ps                       # no <service>
+  sudo ls -ld /srv/appdata/<path>                         # the service's own folder, never /srv/appdata itself
+  sudo find /srv/appdata/<path> | wc -l                   # 1000 or fewer
+  ```
+- [ ] Only if the check printed nothing and you may want the data again: check the last NAS backup holds it, and copy it to `<kept folder>`
+  before you delete it; the next backup removes it from the backup folder.
+  ```
+  # new host (ssh <admin>@<host>)
+  sudo grep '^BACKUP_DESTINATION=' /etc/home-server/backup.env   # BACKUP_DESTINATION=<backup destination>
+  sudo ls -la <backup destination>/<path>                 # the service's files, as of the last backup
+  sudo test -e <kept folder> && echo exists || echo new   # new
+  sudo cp -a -- <backup destination>/<path> <kept folder>
+  sudo diff -r <backup destination>/<path> <kept folder> && echo same   # same
+  ```
+- [ ] Only if the count was over 1000: raise `backup_max_delete` for one run. In a PR of your own, set
+  `backup_max_delete: <count>` in
+  `inventories/home/host_vars/homeserver/main.yml`, merge it, and start a run before you delete.
+  ```
+  # new host (ssh <admin>@<host>)
+  sudo systemctl start home-server-pull
+  sudo grep '^BACKUP_MAX_DELETE=' /etc/home-server/backup.env   # BACKUP_MAX_DELETE=<count>
+  ```
+- [ ] Only if the check printed nothing: delete it.
+  ```
+  # new host (ssh <admin>@<host>)
+  sudo rm -r -- /srv/appdata/<path>
+  sudo ls -ld /srv/appdata/<path>                         # No such file or directory
+  ```
+- [ ] After the next backup (04:00, or start it), check it succeeded and removed the folder from the NAS copy.
+  ```
+  # new host (ssh <admin>@<host>)
+  sudo systemctl start home-server-backup
+  sudo journalctl -u home-server-backup -n 50 --no-pager  # the run succeeded, no stop at --max-delete
+  sudo ls -ld <backup destination>/<path>                 # No such file or directory
+  ```
+- [ ] Only if you raised `backup_max_delete`: remove the line from `main.yml` in a PR of your own, merge it, and
+  check it is back to `1000` after the next run.
+  ```
+  # new host (ssh <admin>@<host>)
+  sudo systemctl start home-server-pull
+  sudo grep '^BACKUP_MAX_DELETE=' /etc/home-server/backup.env   # BACKUP_MAX_DELETE=1000
+  ```

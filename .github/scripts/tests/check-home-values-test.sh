@@ -1,0 +1,489 @@
+#!/usr/bin/env bash
+# Tests for dev/check-home-values.sh (issue #121): the pre-cut-over check that the home inventory's main.yml
+# and decrypted secrets.sops.yaml together set every required value of this repository's roles, stacks and
+# cut-over checklist, and report only key names, never values. The real run (no options, decrypting sops) is
+# never used here: every case runs the script's test-only interface
+# `--main <file> --secrets-plain <file> [--root <dir>]` on scratch copies in a mktemp -d directory, never
+# committed and never a secret. The fixtures under fixtures/check-home-values/ hold made-up values only, and
+# the OK pair is kept complete for THIS repository's real roles and stacks: when a role or a stack gains a
+# requirement the OK pair lacks, the `ok` case below fails; add the value to the fixture then.
+#
+# Usage: .github/scripts/tests/check-home-values-test.sh
+# Prints one line per case (PASS <name> or FAIL <name>: <why>) and exits non-zero when any case fails.
+set -euo pipefail
+export LC_ALL=C
+
+test_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(cd "${test_dir}/../../.." && pwd)"
+script="${repo_root}/dev/check-home-values.sh"
+fixtures="${test_dir}/fixtures/check-home-values"
+base_main="${fixtures}/main.yml"
+base_secrets="${fixtures}/secrets-plain.yml"
+work="$(mktemp -d)"
+
+passed=0
+failed=0
+
+last_rc=0
+last_stdout=''
+last_stderr=''
+last_changed=0
+
+record() {
+  local name="$1" ok="$2" detail="${3-}"
+  detail="${detail//$'\n'/ | }"
+  if [ "${ok}" = 1 ]; then
+    printf 'PASS %s\n' "${name}"
+    passed=$((passed + 1))
+  else
+    printf 'FAIL %s%s\n' "${name}" "${detail:+: ${detail}}"
+    failed=$((failed + 1))
+  fi
+}
+
+copy_base() {
+  local case_dir="$1"
+  mkdir -p "${case_dir}"
+  cp "${base_main}" "${case_dir}/main.yml"
+  cp "${base_secrets}" "${case_dir}/secrets-plain.yml"
+}
+
+make_scratch_root() {
+  local case_dir="$1"
+  cp -R "${repo_root}/roles" "${repo_root}/stacks" "${case_dir}/"
+}
+
+# The lines after a top-level key in our block-style fixtures, from the key line until the next line that starts
+# in column 0 (another top-level key or a comment).
+extract_top_key() {
+  local file="$1" key="$2"
+  awk -v key="${key}" '
+    /^[^[:space:]]/ {
+      inside = ($0 ~ ("^" key ":"))
+    }
+    inside { print }
+  ' "${file}"
+}
+
+# Removes a top-level key and everything indented under it from a fixture. The fixtures have no blank line inside
+# a top-level block.
+drop_top_key() {
+  local file="$1" key="$2"
+  awk -v key="${key}" '
+    skip && /^[^[:space:]]/ { skip = 0 }
+    !skip && $0 ~ ("^" key ":") { skip = 1; next }
+    !skip { print }
+  ' "${file}" > "${file}.tmp"
+  mv "${file}.tmp" "${file}"
+}
+
+# Replaces a top-level key's block with an empty list, as an unset cut-over list value.
+set_empty_list() {
+  local file="$1" key="$2"
+  awk -v key="${key}" '
+    skip && /^[^[:space:]]/ { skip = 0 }
+    !skip && $0 ~ ("^" key ":") { print key ": []"; skip = 1; next }
+    !skip { print }
+  ' "${file}" > "${file}.tmp"
+  mv "${file}.tmp" "${file}"
+}
+
+replace_top_scalar() {
+  local file="$1" key="$2" value="$3"
+  awk -v key="${key}" -v value="${value}" '
+    $0 ~ ("^" key ":") { print key ": " value; next }
+    { print }
+  ' "${file}" > "${file}.tmp"
+  mv "${file}.tmp" "${file}"
+}
+
+# Removes one scalar from compose_stacks_env.<stack> in secrets-plain.yml.
+drop_env_key() {
+  local file="$1" stack="$2" key="$3"
+  awk -v stack="${stack}" -v key="${key}" '
+    /^compose_stacks_env:[[:space:]]*$/ { in_env = 1; print; next }
+    in_env && /^[^[:space:]]/ { in_env = 0; in_stack = 0 }
+    in_env && !in_stack && $0 ~ ("^  " stack ":[[:space:]]*$") { in_stack = 1; print; next }
+    in_stack && /^  [^[:space:]]/ { in_stack = 0 }
+    in_stack && $0 ~ ("^    " key ":") { next }
+    { print }
+  ' "${file}" > "${file}.tmp"
+  mv "${file}.tmp" "${file}"
+}
+
+replace_env_scalar() {
+  local file="$1" stack="$2" key="$3" value="$4"
+  awk -v stack="${stack}" -v key="${key}" -v value="${value}" '
+    /^compose_stacks_env:[[:space:]]*$/ { in_env = 1; print; next }
+    in_env && /^[^[:space:]]/ { in_env = 0; in_stack = 0 }
+    in_env && !in_stack && $0 ~ ("^  " stack ":[[:space:]]*$") { in_stack = 1; print; next }
+    in_stack && /^  [^[:space:]]/ { in_stack = 0 }
+    in_stack && $0 ~ ("^    " key ":") { print "    " key ": " value; next }
+    { print }
+  ' "${file}" > "${file}.tmp"
+  mv "${file}.tmp" "${file}"
+}
+
+# Removes one secret-file entry (name and its content/owner/group/mode) under compose_stacks_secret_files.<stack>.
+drop_secret_entry() {
+  local file="$1" stack="$2" secret="$3"
+  awk -v stack="${stack}" -v secret="${secret}" '
+    /^compose_stacks_secret_files:[[:space:]]*$/ { in_files = 1; print; next }
+    in_files && /^[^[:space:]]/ { in_files = 0; in_stack = 0; skipping = 0; print; next }
+    in_files && /^  [^[:space:]]/ {
+      if (skipping) skipping = 0
+      in_stack = ($0 ~ ("^  " stack ":[[:space:]]*$"))
+      print; next
+    }
+    in_stack && /^    - / {
+      if (skipping) skipping = 0
+      if ($0 ~ ("^    - name:[[:space:]]*" secret "[[:space:]]*$")) {
+        skipping = 1; next
+      }
+    }
+    { if (!skipping) print }
+  ' "${file}" > "${file}.tmp"
+  mv "${file}.tmp" "${file}"
+}
+
+# Moves a top-level key (scalar or block) from one file to the end of the other.
+move_top_key() {
+  local from="$1" to="$2" key="$3"
+  printf '\n' >> "${to}"
+  extract_top_key "${from}" "${key}" >> "${to}"
+  drop_top_key "${from}" "${key}"
+}
+
+# Every leaf scalar of a fixture, skipping `name` fields: a secret file's name is an identifier the check must
+# print in a missing path, and the fixtures avoid other values that are substrings of key names.
+extract_values() {
+  local file="$1"
+  awk '
+    /^[[:space:]]*#/ { next }
+    /^[[:space:]]*$/ { next }
+    {
+      line = $0
+      sub(/\r$/, "", line)
+      key = ""
+      val = ""
+      if (line ~ /^[[:space:]]*-[[:space:]]+[^:]+:/) {
+        sub(/^[[:space:]]*-[[:space:]]+/, "", line)
+        split_at = index(line, ":")
+        key = substr(line, 1, split_at - 1)
+        val = substr(line, split_at + 1)
+      } else if (line ~ /^[[:space:]]*-[[:space:]]+/) {
+        sub(/^[[:space:]]*-[[:space:]]+/, "", line)
+        val = line
+      } else if (line ~ /^[[:space:]]*[^:]+:/) {
+        split_at = index(line, ":")
+        key = substr(line, 1, split_at - 1)
+        val = substr(line, split_at + 1)
+      } else {
+        next
+      }
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
+      if (length(val) >= 2) {
+        first = substr(val, 1, 1)
+        last = substr(val, length(val), 1)
+        if ((first == "\"" && last == "\"") || (first == squote && last == squote)) {
+          val = substr(val, 2, length(val) - 2)
+        }
+      }
+      if (key == "name") next
+      if (val == "" || val == "[]" || val == "{}") next
+      print val
+    }
+  ' squote="'" "${file}"
+}
+
+check_no_leaks() {
+  local main_file="$1" secrets_file="$2" stdout_text="$3" stderr_text="$4"
+  local combined value
+  combined="${stdout_text}
+${stderr_text}"
+  while IFS= read -r value; do
+    [ -n "${value}" ] || continue
+    if printf '%s\n' "${combined}" | grep -F -- "${value}" >/dev/null; then
+      return 1
+    fi
+  done < <(extract_values "${main_file}"; extract_values "${secrets_file}")
+  return 0
+}
+
+snapshot_tree() {
+  find "$1" -type f -exec cksum {} + | sort
+}
+
+run_raw() {
+  local name="$1" case_dir="$2"
+  shift 2
+  local out_file="${work}/${name}.out"
+  local err_file="${work}/${name}.err"
+  local before after repo_before repo_after
+  before="$(snapshot_tree "${case_dir}")"
+  repo_before="$(git -C "${repo_root}" status --porcelain)"
+  if bash "${script}" "$@" >"${out_file}" 2>"${err_file}"; then
+    last_rc=0
+  else
+    last_rc=$?
+  fi
+  repo_after="$(git -C "${repo_root}" status --porcelain)"
+  after="$(snapshot_tree "${case_dir}")"
+  last_stdout="$(cat "${out_file}")"
+  last_stderr="$(cat "${err_file}")"
+  last_changed=0
+  if [ "${before}" != "${after}" ] || [ "${repo_before}" != "${repo_after}" ]; then
+    last_changed=1
+  fi
+}
+
+run_normal() {
+  local name="$1" case_dir="$2" main_file="$3" secrets_file="$4" root="${5-}"
+  if [ -n "${root}" ]; then
+    run_raw "${name}" "${case_dir}" --main "${main_file}" --secrets-plain "${secrets_file}" --root "${root}"
+  else
+    run_raw "${name}" "${case_dir}" --main "${main_file}" --secrets-plain "${secrets_file}"
+  fi
+}
+
+expect_success() {
+  local name="$1" main_file="$2" secrets_file="$3" expected="$4"
+  local ok=1 detail=""
+  if [ "${last_rc}" -ne 0 ]; then
+    ok=0
+    detail="expected exit 0, got ${last_rc}: ${last_stdout} ${last_stderr}"
+  elif [ "${last_stdout}" != "${expected}" ]; then
+    ok=0
+    detail="expected stdout '${expected}', got '${last_stdout}'"
+  elif [ "${last_changed}" -ne 0 ]; then
+    ok=0
+    detail="the run changed the scratch dir or the repository status"
+  elif ! check_no_leaks "${main_file}" "${secrets_file}" "${last_stdout}" "${last_stderr}"; then
+    ok=0
+    detail="stdout or stderr leaked a fixture value"
+  fi
+  record "${name}" "${ok}" "${detail}"
+}
+
+expect_failure() {
+  local name="$1" main_file="$2" secrets_file="$3" expected="$4"
+  local ok=1 detail=""
+  if [ "${last_rc}" -ne 1 ]; then
+    ok=0
+    detail="expected exit 1, got ${last_rc}: ${last_stdout} ${last_stderr}"
+  elif [ "${last_stdout}" != "${expected}" ]; then
+    ok=0
+    detail="expected stdout '${expected}', got '${last_stdout}'"
+  elif [ "${last_changed}" -ne 0 ]; then
+    ok=0
+    detail="the run changed the scratch dir or the repository status"
+  elif ! check_no_leaks "${main_file}" "${secrets_file}" "${last_stdout}" "${last_stderr}"; then
+    ok=0
+    detail="stdout or stderr leaked a fixture value"
+  fi
+  record "${name}" "${ok}" "${detail}"
+}
+
+expect_usage() {
+  local name="$1" main_file="$2" secrets_file="$3"
+  local ok=1 detail=""
+  if [ "${last_rc}" -ne 2 ]; then
+    ok=0
+    detail="expected exit 2, got ${last_rc}: ${last_stdout} ${last_stderr}"
+  elif [ -n "${last_stdout}" ]; then
+    ok=0
+    detail="expected empty stdout, got '${last_stdout}'"
+  elif [ -z "${last_stderr}" ]; then
+    ok=0
+    detail="expected a usage message on stderr"
+  elif [ "${last_changed}" -ne 0 ]; then
+    ok=0
+    detail="the run changed the scratch dir or the repository status"
+  elif ! check_no_leaks "${main_file}" "${secrets_file}" "${last_stdout}" "${last_stderr}"; then
+    ok=0
+    detail="stdout or stderr leaked a fixture value"
+  fi
+  record "${name}" "${ok}" "${detail}"
+}
+
+# --- The complete pair passes: exactly OK, exit 0. This fails when a role or stack gains a requirement the
+#     fixture lacks; add the made-up value to fixtures/check-home-values/ then. ---
+case_dir="${work}/ok"
+copy_base "${case_dir}"
+run_normal ok "${case_dir}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml"
+expect_success ok "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" "OK"
+
+# --- An asserted role variable without a default is missing. ---
+case_dir="${work}/missing-role-variable"
+copy_base "${case_dir}"
+drop_top_key "${case_dir}/secrets-plain.yml" dotfiles_git_email
+run_normal missing-role-variable "${case_dir}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml"
+expect_failure missing-role-variable "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" \
+  "missing: dotfiles_git_email"
+
+# --- A compose_stacks_env key a stack's compose.yaml reads is missing. ---
+case_dir="${work}/missing-stack-key"
+copy_base "${case_dir}"
+drop_env_key "${case_dir}/secrets-plain.yml" media VPN_SERVER_CITIES
+run_normal missing-stack-key "${case_dir}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml"
+expect_failure missing-stack-key "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" \
+  "missing: compose_stacks_env.media.VPN_SERVER_CITIES"
+
+# --- $$NAME and a commented ${NAME} in a scratch-root stack are not references the check reports. ---
+case_dir="${work}/stack-references-skipped"
+copy_base "${case_dir}"
+make_scratch_root "${case_dir}"
+mkdir -p "${case_dir}/stacks/scratch_extra"
+cat > "${case_dir}/stacks/scratch_extra/compose.yaml" <<'YAML'
+# ${COMMENTED_VARIABLE} is a comment, not a value the check reads.
+services:
+  scratch:
+    image: fixture/scratch:1.0
+    environment:
+      LITERAL_DOLLAR: "$$NOT_A_VARIABLE"
+YAML
+run_normal stack-references-skipped "${case_dir}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" "${case_dir}"
+expect_success stack-references-skipped "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" "OK"
+
+# --- A secret file a stack's compose.yaml lists is missing from compose_stacks_secret_files. ---
+case_dir="${work}/missing-secret-file"
+copy_base "${case_dir}"
+drop_secret_entry "${case_dir}/secrets-plain.yml" monitoring speedtest_app_key
+run_normal missing-secret-file "${case_dir}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml"
+expect_failure missing-secret-file "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" \
+  "missing: compose_stacks_secret_files.monitoring.speedtest_app_key"
+
+# --- A cut-over list must be set and non-empty. ---
+while IFS='|' read -r name key; do
+  [ -n "${name}" ] || continue
+  case_dir="${work}/${name}"
+  copy_base "${case_dir}"
+  set_empty_list "${case_dir}/main.yml" "${key}"
+  run_normal "${name}" "${case_dir}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml"
+  expect_failure "${name}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" "missing: ${key}"
+done <<'CASES'
+cutover-empty-executables|backup_restore_executables
+cutover-empty-ownership-exceptions|backup_restore_ownership_exceptions
+CASES
+
+# --- Cut-over scalar values a role default would otherwise let pass must be set. ---
+while IFS='|' read -r name file key; do
+  [ -n "${name}" ] || continue
+  case_dir="${work}/${name}"
+  copy_base "${case_dir}"
+  if [ "${file}" = main ]; then
+    drop_top_key "${case_dir}/main.yml" "${key}"
+  else
+    drop_top_key "${case_dir}/secrets-plain.yml" "${key}"
+  fi
+  run_normal "${name}" "${case_dir}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml"
+  expect_failure "${name}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" "missing: ${key}"
+done <<'CASES'
+cutover-missing-users-service-uid|main|users_service_uid
+cutover-missing-users-service-gid|main|users_service_gid
+cutover-missing-users-appdata-gid|main|users_appdata_gid
+cutover-missing-backup-destination|secrets|backup_destination
+cutover-missing-media-net-subnet|secrets|compose_stacks_media_net_subnet
+cutover-missing-proxy-net-subnet|secrets|compose_stacks_proxy_net_subnet
+cutover-missing-proxy-net-ip-range|secrets|compose_stacks_proxy_net_ip_range
+CASES
+
+# --- Cut-over stack env values must be set. ---
+while IFS='|' read -r name stack key; do
+  [ -n "${name}" ] || continue
+  case_dir="${work}/${name}"
+  copy_base "${case_dir}"
+  drop_env_key "${case_dir}/secrets-plain.yml" "${stack}" "${key}"
+  run_normal "${name}" "${case_dir}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml"
+  expect_failure "${name}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" \
+    "missing: compose_stacks_env.${stack}.${key}"
+done <<'CASES'
+cutover-missing-ha-serial-device|home_automation|HA_SERIAL_DEVICE
+cutover-missing-media-root|media|MEDIA_ROOT
+CASES
+
+# --- A secret-named or real-data key in main.yml is misplaced: it belongs in the secrets file. ---
+while IFS='|' read -r name key; do
+  [ -n "${name}" ] || continue
+  case_dir="${work}/${name}"
+  copy_base "${case_dir}"
+  move_top_key "${case_dir}/secrets-plain.yml" "${case_dir}/main.yml" "${key}"
+  run_normal "${name}" "${case_dir}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml"
+  expect_failure "${name}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" "misplaced: ${key}"
+done <<'CASES'
+misplaced-secret-key|mounts_smb_password
+misplaced-compose-stacks-env|compose_stacks_env
+CASES
+
+# --- A top-level key set in both files is a duplicate. ---
+case_dir="${work}/duplicate-top-level-key"
+copy_base "${case_dir}"
+printf '%s\n' 'pull_repo_url: https://duplicate.homeserver.test/repo.git' >> "${case_dir}/secrets-plain.yml"
+run_normal duplicate-top-level-key "${case_dir}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml"
+expect_failure duplicate-top-level-key "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" \
+  "duplicate: pull_repo_url"
+
+# --- Every placeholder value anywhere in either file is reported by its dotted key path. ---
+while IFS='|' read -r name file stack key value expected; do
+  [ -n "${name}" ] || continue
+  case_dir="${work}/${name}"
+  copy_base "${case_dir}"
+  if [ "${file}" = main ]; then
+    target="${case_dir}/main.yml"
+  else
+    target="${case_dir}/secrets-plain.yml"
+  fi
+  if [ "${stack}" = - ]; then
+    replace_top_scalar "${target}" "${key}" "${value}"
+  else
+    replace_env_scalar "${target}" "${stack}" "${key}" "${value}"
+  fi
+  run_normal "${name}" "${case_dir}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml"
+  expect_failure "${name}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" "${expected}"
+done <<'CASES'
+placeholder-changeme|main|-|packages_timezone|changeme-zone|placeholder: packages_timezone
+placeholder-CHANGEME|secrets|-|dotfiles_git_name|CHANGEME-Operator|placeholder: dotfiles_git_name
+placeholder-example-com|main|-|pull_repo_url|https://example.com/example/home-server.git|placeholder: pull_repo_url
+placeholder-192-0-2|secrets|proxy|WG_ADDRESS_V4|192.0.2.42|placeholder: compose_stacks_env.proxy.WG_ADDRESS_V4
+placeholder-198-51-100|secrets|-|compose_stacks_media_net_subnet|198.51.100.0/24|placeholder: compose_stacks_media_net_subnet
+placeholder-203-0-113|secrets|proxy|WG_SUBNET_V4|203.0.113.0/24|placeholder: compose_stacks_env.proxy.WG_SUBNET_V4
+CASES
+
+# --- The required role variable list follows the roles: a new assert `is defined` with no default in a scratch
+#     root becomes a missing key. ---
+case_dir="${work}/roles-in-sync"
+copy_base "${case_dir}"
+make_scratch_root "${case_dir}"
+cat >> "${case_dir}/roles/pull/tasks/main.yml" <<'YAML'
+
+- name: Require the new role variable
+  ansible.builtin.assert:
+    that:
+      - newrole_required_x is defined
+    fail_msg: pull: newrole_required_x is required
+    quiet: true
+YAML
+run_normal roles-in-sync "${case_dir}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" "${case_dir}"
+expect_failure roles-in-sync "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" "missing: newrole_required_x"
+
+# --- Usage errors exit 2, print nothing on stdout and a message on stderr. ---
+case_dir="${work}/usage-unknown-option"
+copy_base "${case_dir}"
+run_raw usage-unknown-option "${case_dir}" --main "${case_dir}/main.yml" \
+  --secrets-plain "${case_dir}/secrets-plain.yml" --bogus
+expect_usage usage-unknown-option "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml"
+
+case_dir="${work}/usage-main-alone"
+copy_base "${case_dir}"
+run_raw usage-main-alone "${case_dir}" --main "${case_dir}/main.yml"
+expect_usage usage-main-alone "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml"
+
+case_dir="${work}/usage-unreadable-secrets"
+copy_base "${case_dir}"
+run_raw usage-unreadable-secrets "${case_dir}" --main "${case_dir}/main.yml" \
+  --secrets-plain "${case_dir}/no-such-secrets.yml"
+expect_usage usage-unreadable-secrets "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml"
+
+printf 'check-home-values-test: %d passed, %d failed\n' "${passed}" "${failed}"
+[ "${failed}" -eq 0 ]

@@ -1,205 +1,222 @@
 # Add a secret
 
-How the maintainer gives the host a new secret, or a real value that must not be in git in plain text. The
-backend is SOPS and age ([ADR 0012](../adr/0012-choose-the-secrets-backend-sops-and-age-or-1password.md)),
-wired in by [#8](../../prds/8-secrets-backend.md): on every `ansible-pull` run, `community.sops`'s vars plugin
-(enabled in `ansible.cfg`) decrypts `inventories/home/host_vars/homeserver/secrets.sops.yaml` in memory with
-the host's age identity, `/etc/home-server/age.key`, which the pull services name by path
-(`SOPS_AGE_KEY_FILE`), and the roles get its values as ordinary variables.
+Goal: a new secret, or a real value kept out of git in plain text, encrypted with SOPS and age and applied by
+the host's next ansible-pull run. Why: [secrets](../design/secrets.md#the-maintainers-procedure).
 
-Only the maintainer handles secret values and real values, and only the maintainer changes `.sops.yaml` and
-the `*.sops.yaml` files (CLAUDE.md, Project rules): anyone can encrypt to the recipients, and a reviewer cannot
-read what an encrypted file holds, so an encrypted change from anyone else could not be checked. An agent's PR
-names the new variable, in `inventories/example/` with a made-up value and in its PRD; it never touches an
-encrypted file (it could not add even a placeholder without decrypting), and never decrypts, reads or writes a
-real value (CLAUDE.md, rule 3). CI enforces it: the check "Encrypted files author (base)" fails a pull
-request that changes `.sops.yaml` or a `*.sops.yaml` unless you opened it and signed every commit of it that
-introduces encrypted content of its own, and every other commit of it that changes an encrypted file must be
-yours and signed too, but for a clean merge (one that brings a version of `main`'s, or your branch's own, in
-unchanged over a side that had not changed the file): so neither a rollback nor the replay of a value you
-have since replaced gets through. A merge of `main` into your branch stays clean when `main` later changes an
-encrypted file your branch did not change. A merge of a file both sides changed (a conflict resolved, or an
-automatic merge such as disjoint edits to `.sops.yaml` or a comment in a `*.sops.yaml`) must be your own
-signed commit, made locally with `git commit -S`, never with GitHub's "Update branch": once pushed, such a
-merge fails the check for good, since it stays in the branch's commits.
+## Before you start
 
-## Name it
+- [ ] The variable is named by a merged PR, with a made-up value in `inventories/example/` (or it is harmless
+  unset until then).
+- [ ] Do every step yourself; never hand an agent `.sops.yaml`, a `*.sops.yaml`, a decryption or a real value.
+- [ ] **GitHub**: your account has 2FA on, and no classic personal access token with `repo` scope sits on a
+  shared machine.
+- [ ] **GitHub**: a key (SSH or GPG) is registered on your account as a signing key, and git on the Mac signs
+  with it.
+- [ ] On the Mac: Homebrew, `op` signed in, your clone of this repository.
+- [ ] In the Mac's terminal, run `setopt interactivecomments` (or put it in `~/.zshrc`).
 
-Variables follow the role that uses them (`mounts_smb_password`), or, for a stack, go under
-`compose_stacks_env.<stack>` with the name the Compose file reads (`DUCKDNS_TOKEN`). The PR that introduces
-one adds a made-up value under the same name in `inventories/example/` so the tests pass, such as `changeme`
-or `admin@example.com`; the comments there say which variables are encrypted on the host. A variable whose
-name holds password, passwd, passphrase, secret, token, credential, private_key, api_key or apikey, or has pass as a
-whole part (`db_pass`), is set nowhere else but role defaults (without a real value),
-`inventories/example/`, `molecule/` and the encrypted files: `make lint-core` (`dev/secret-vars.sh`) refuses
-one in a role's `vars/`, a playbook or the other inventories (YAML or INI, a flow mapping or a `name=value`
-pair included), where it would override the decrypted value.
+| Placeholder | What to type |
+|---|---|
+| `<clone>` | Your clone of this repository on the Mac |
+| `<sops version>` | The value of `sops_version` in `bootstrap/bootstrap.sh` (`v3.13.3`) |
+| `<variable>` | The variable's name, as `inventories/example/` holds it |
+| `<stack>` | For a stack's variable, the stack whose `compose_stacks_env` holds it |
+| `<short-name>` | A name for your branch (`add-duckdns-token`) |
+| `<pr>` | The number of the PR you open |
+| `<my age identity item>`, `<age identity item>`, `<vault>` | The 1Password items for your age identity and the host's, and their vault |
+| `<admin>`, `<host>` | The admin user and the host's name (`homeserver`) |
 
-SSH public keys (`ssh_authorized_keys`) are not secrets: they go in plain text in `inventories/home/`, with
-their comments removed, so review sees which key is added
-([ADR 0015](../adr/0015-keep-the-real-host-values-with-the-secrets.md)). Real, non-secret values (the domain,
-the NAS's address, e-mail addresses, the admin user's name) are encrypted like secrets.
+## 1. Set up your Mac
 
-## Your own machine
+Once per Mac.
 
-Once, on the machine you encrypt on:
-
-- `sops`, the release `bootstrap/bootstrap.sh` pins (`sops_version`), checked against the SHA-256 the script
-  pins for your platform or the release's `sops-<version>.checksums.txt`; and `age` (`age-keygen`).
-- Your own age identity, which is a recipient of every encrypted file next to the host's, so you can edit
-  them. Generate it once and keep its backup in your 1Password, like the host's:
-
-  ```bash
-  mkdir -p ~/.config/sops/age
-  (umask 077 && age-keygen -pq=false -o ~/.config/sops/age/keys.txt)   # prints your public key, age1...
-  # The check: an X25519 public key, age1 and 58 Bech32 characters (62 in all, so never age1pq1...)
-  age-keygen -y ~/.config/sops/age/keys.txt | grep -Eqx 'age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}' && echo ok || echo 'not an X25519 key'
+- [ ] Install age, and the pinned `sops` from its release.
+  ```
+  # Mac
+  brew install age
+  grep '^sops_version=' <clone>/bootstrap/bootstrap.sh   # sops_version="<sops version>"
+  mkdir -p ~/sops-<sops version> && cd ~/sops-<sops version>
+  curl -fLO https://github.com/getsops/sops/releases/download/<sops version>/sops-<sops version>.darwin
+  curl -fLO https://github.com/getsops/sops/releases/download/<sops version>/sops-<sops version>.checksums.txt
+  grep -- " sops-<sops version>.darwin\$" sops-<sops version>.checksums.txt | shasum -a 256 -c   # sops-<sops version>.darwin: OK
+  sudo install -d -m 0755 /usr/local/bin
+  sudo install -m 0755 sops-<sops version>.darwin /usr/local/bin/sops
+  sops --version                                         # sops <sops version>, without the v
   ```
 
-  `-pq=false` because age 1.4 and later make a post-quantum key by default (`age1pq1...`, about 1,960
-  characters), which the values check (`.github/scripts/sops-encrypted-values.sh`) refuses: it accepts only
-  X25519 recipients, `age1` and 58 more characters ([decision D1](../design/decisions.md#decisions-for-the-maintainer),
-  [#8](../../prds/8-secrets-backend.md)). age 1.2 and 1.3 make X25519 keys, and age 1.2 has no `-pq` option:
-  there, drop the flag. Check the public key, as the second command does: 62 characters, starting `age1`, never
-  `age1pq1`.
-
-  `sops` reads it from there on Linux, from `~/Library/Application Support/sops/age/keys.txt` on macOS, or
-  from the path in `SOPS_AGE_KEY_FILE`.
-- Commit signing with a key registered on your GitHub account as a signing key (SSH or GPG), so that GitHub
-  marks your commits verified:
-
-  ```bash
-  git config commit.gpgsign true    # in your clone; or pass -S to every git commit
+- [ ] Only if you have no age identity yet: generate an X25519 one where `sops` reads it on macOS. If
+  `age-keygen` refuses `-pq=false` (age 1.2), run it without the flag. On `not an X25519 key`, delete the file
+  and run the block again.
+  ```
+  # Mac
+  mkdir -p ~/Library/Application\ Support/sops/age
+  (umask 077 && age-keygen -pq=false -o ~/Library/Application\ Support/sops/age/keys.txt)   # Public key: age1...
+  age-keygen -y ~/Library/Application\ Support/sops/age/keys.txt | grep -Eqx 'age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}' && echo ok || echo 'not an X25519 key'   # ok
   ```
 
-- The repository's hooks, once in your clone:
-
-  ```bash
-  make git-hooks    # git config core.hooksPath .githooks
+- [ ] Back it up in 1Password and check the copy; on any other output, delete the item and store it again.
+  ```
+  # Mac
+  op document create ~/Library/Application\ Support/sops/age/keys.txt --file-name keys.txt --title '<my age identity item>' --vault '<vault>'
+  op document get '<my age identity item>' --vault '<vault>' | age-keygen -y   # your public key, age1...
   ```
 
-  Git then runs `.githooks/pre-commit`, the repository's own copy: it refuses a commit on `main`, and when
-  the commit stages a `*.sops.yaml`, it runs the same encrypted-values check CI runs
-  (`.github/scripts/sops-encrypted-values.sh --staged`) on what you staged, and stops a commit that holds a
-  plain value. With `core.hooksPath` set, git ignores `.git/hooks/`: do not put a hook there. The check
-  reads the files' text only: no key, no decryption. It prints the file and the line numbers of a plain
-  value, never the value. It checks the shape of the file, not who wrote it: that is the author check's, in
-  CI.
+- [ ] A new identity: register its public key as a recipient ([step 7](#7-add-or-replace-a-recipient)).
 
-## The recipients: `.sops.yaml`
+- [ ] Sign every commit in your clone and turn on the repository's hooks; put no hook in `.git/hooks/`.
+  ```
+  # Mac
+  cd <clone>
+  git config commit.gpgsign true
+  make git-hooks
+  git config core.hooksPath                              # .githooks
+  ```
 
-`.sops.yaml` at the repository's root tells `sops` whom to encrypt to: exactly the host's public key and
-yours, nothing else.
+## 2. Check the variable's name
 
-```yaml
-creation_rules:
-  - path_regex: ^inventories/home/.*\.sops\.yaml$
-    age: >-
-      age1<the host's public key>,
-      age1<your public key>
-```
+- [ ] Check `inventories/example/` on `main` holds it with a made-up value.
+  ```
+  # Mac
+  cd <clone>
+  git fetch origin
+  git grep -n '<variable>' origin/main -- inventories/example/   # a made-up value: changeme, example.com, ...
+  ```
 
-The host's public key is the one `bootstrap.sh` printed ([Bootstrap a host](bootstrap-a-host.md#3-run-the-bootstrap-script),
-steps 3 and 4). Check it any time from the backup, without the private key reaching the terminal:
-`op document get '<age identity item>' --vault '<vault>' | age-keygen -y`.
+- [ ] Check the name: a role's variable starts with the role's name (`mounts_smb_password`); a stack's sits
+  under `compose_stacks_env.<stack>`, named as the Compose file reads it (`DUCKDNS_TOKEN`).
+- [ ] An SSH public key (`ssh_authorized_keys`): stop here; it goes in plain text in `inventories/home/`, its
+  comment removed, through a PR.
+- [ ] A real value that is not a secret (the domain, the NAS's address, an e-mail address, the admin user's
+  name): encrypt it like a secret, from step 3.
 
-## Encrypt it with SOPS and age
+## 3. Encrypt the value
 
-Once the PR that names the variable is merged (or before it, if the variable is harmless unset), in your clone,
-on a branch of your own made from `main`, never on an agent's branch: the pre-commit hook that checks your
-commit is the checked-out branch's own copy, so on another branch its code would run on your machine.
+- [ ] Branch from `main`, never from an agent's branch, and open the encrypted file.
+  ```
+  # Mac
+  cd <clone>
+  git fetch origin
+  git switch -c secrets/<short-name> origin/main
+  sops edit inventories/home/host_vars/homeserver/secrets.sops.yaml
+  ```
 
-```bash
-git switch -c secrets/<short-name> origin/main
-sops edit inventories/home/host_vars/homeserver/secrets.sops.yaml
-```
+- [ ] In the editor (the decrypted file; the first time, an example content to replace), add the line and
+  save: `<variable>: '<the value>'`, or under `compose_stacks_env.<stack>` for a stack. Never write the value
+  with anything else, and never commit a decrypted copy.
 
-The editor shows the decrypted file; add the key and its value (YAML, `users_admin_password_hash: '...'`), and
-save. `sops` encrypts every value again on the way out: the decrypted text exists only in its editor's
-temporary file. The first time, the file does not exist yet: `sops edit` creates it under the rule of
-`.sops.yaml`, with an example content to replace. Never write the value into the file with anything else, and
-never commit a decrypted copy.
+- [ ] Check the change.
+  ```
+  # Mac
+  git status --short                                     # only secrets.sops.yaml
+  git diff                                               # your key, its value ENC[...]
+  ```
 
-Then commit, push and open the PR:
+## 4. Commit, open and merge the PR
 
-```bash
-git add inventories/home/host_vars/homeserver/secrets.sops.yaml
-git commit -S -m 'chore(secrets): add <variable>'   # the hook runs the encrypted-values check
-git push -u origin secrets/<short-name>
-gh pr create --fill
-```
+- [ ] Commit signed, push, open the PR.
+  ```
+  # Mac
+  git add inventories/home/host_vars/homeserver/secrets.sops.yaml
+  git commit -S -m 'chore(secrets): add <variable>'      # the hook runs the encrypted-values check
+  git push -u origin secrets/<short-name>
+  gh pr create --fill
+  ```
 
-The diff shows the key you added and an encrypted value. How it reaches `main` is decision D17 of the
-[design](../design/decisions.md#decisions-for-the-maintainer): a ruleset bypass for your account alone, in the
-mode "for pull requests only". Let CI run, and merge the PR on GitHub yourself **only once its checks pass**:
-`make check` (gitleaks), "Encrypted values" (every value in every `*.sops.yaml` is encrypted) and "Encrypted
-files author (base)" (you opened the PR and signed each commit of it that adds encrypted content), without
-a second review. Before you merge, compare the PR's commit list with the commits you pushed: the check
-accepts any verified commit of yours that changes an encrypted file, wherever it came from, so an old one
-merged in from another branch or a fork passes too. Its log names each commit it accepted by its SHA. Never
-push to `main` directly: CI would not run first, and the commit would not carry GitHub's web-flow signature
-that commit verification (D5) expects. The bypass covers your account everywhere in the repository and every
-token of it, so keep 2FA on and no classic personal access token with `repo` scope on a shared machine.
+- [ ] Wait for the checks.
+  ```
+  # Mac
+  gh pr checks <pr> --watch   # all pass, among them make check, Encrypted values, Encrypted files author (base)
+  ```
 
-"Update branch" is safe when the merge is clean: a merge that takes each encrypted file unchanged from one
-of its parents adds no encrypted content, so the author check does not count it, in your PR or an agent's.
-Never resolve a conflict in an encrypted file on GitHub, or edit one there: GitHub makes that commit as
-web-flow, which says nothing about who wrote it, and the author check fails any web-flow commit that adds
-encrypted content of its own. Resolve such a conflict locally (`git merge origin/main`), sign the merge
-(`git commit -S`) and push it.
+- [ ] Compare the PR's commits with the ones you pushed.
+  ```
+  # Mac
+  gh pr view <pr> --json commits --jq '.commits[].oid'
+  git log --reverse --format=%H origin/main..secrets/<short-name>   # the same SHAs
+  ```
 
-The host decrypts the value on its next run with its own identity.
+- [ ] **GitHub**: the "Encrypted files author (base)" check's log names only those SHAs.
 
-## Rotate
+- [ ] Merge it yourself, only once every check passes; never push to `main`.
+  ```
+  # Mac
+  gh pr merge <pr> --squash --admin
+  ```
 
-- **A value:** edit it the same way. The old value stays in git history, encrypted to the old recipients, so
-  rotate it at its source too (a new password, a new token) if it may have leaked.
-- **The data key**, after a recipient was removed or may have leaked: `sops rotate -i <file>` for every
-  `*.sops.yaml`, in a signed commit of your own; then rotate the values at their sources too, since the old
-  recipient could read every value of the history.
-- **A recipient** (see below): a new host identity, a new key of yours, or one removed.
+- [ ] If the branch falls behind `main`: "Update branch" on GitHub only when it merges cleanly. A conflict in
+  an encrypted file: never resolve it or edit the file on GitHub; resolve it locally (`sops edit` for a
+  `*.sops.yaml`), sign the merge, push, and go back to the checks.
+  ```
+  # Mac
+  git merge origin/main
+  git add <the files you resolved>
+  git commit -S
+  git push
+  ```
 
-## Add or replace a recipient
+## 5. Check it on the host
 
-Change the `age:` line of `.sops.yaml`, then re-encrypt every file's data key to the new list, in one signed
-commit of your own, merged as above:
+- [ ] After the host's next run (or start one), check the run and the file that uses the value.
+  ```
+  # new host (ssh <admin>@<host>)
+  sudo systemctl start home-server-pull
+  sudo journalctl -u home-server-pull -n 200             # succeeded; no secret value in it
+  sudo stat -c '%a %U %n' /opt/home-server/stacks/<stack>/.env   # 600 root (a stack's value)
+  sudo stat -c '%a %U %n' /etc/home-server/smb-credentials       # 600 root (the NAS's)
+  ```
 
-```bash
-git ls-files '*.sops.yaml' | grep -v '^\.sops\.yaml$' | xargs -n 1 sops updatekeys -y
-git add .sops.yaml $(git ls-files '*.sops.yaml')
-git commit -S -m 'chore(secrets): <add|replace> the <host|maintainer> age recipient'
-```
+## 6. Rotate
 
-`sops updatekeys` needs your own identity to read each file's data key. When you remove a recipient, also
-rotate the data key and the values (Rotate, above). A new host's identity must be merged before
-`bootstrap.sh --pull` ([Bootstrap a host](bootstrap-a-host.md#4-back-up-and-register-a-new-age-identity), step 4).
+- [ ] A value: change it at its source (a new password, a new token), then steps 3 to 5 with the new value.
 
-## The host's key
+- [ ] The data key, after a recipient was removed or may have leaked: rotate every file's data key in a signed
+  commit, then step 4.
+  ```
+  # Mac
+  cd <clone>
+  git fetch origin
+  git switch -c secrets/<short-name> origin/main
+  git ls-files '*.sops.yaml' | grep -v '^\.sops\.yaml$' | xargs -n 1 sops rotate -i
+  git add $(git ls-files '*.sops.yaml')
+  git commit -S -m 'chore(secrets): rotate the data key'
+  ```
 
-The host's age identity is the one secret the repository cannot rebuild: back it up in your 1Password, and
-check the backup, **before** you register it in `.sops.yaml`. `bootstrap.sh` generates it and prints its
-public key and stops; it never sends the key anywhere, so the copy is your step. Stream it from the host over
-`ssh` straight into `op`, never shown in a terminal, copied to a clipboard or written to a file on the way:
+- [ ] Then rotate every value at its source, and put the new values in as steps 3 to 5.
 
-```bash
-# on the host, as root: a copy your admin user can read, in memory (tmpfs) for this one stream
-rm -f /dev/shm/age.key
-install -o admin -g admin -m 0400 /etc/home-server/age.key /dev/shm/age.key   # admin: your admin user
-# on your own machine: from the host's memory straight into 1Password
-ssh admin@homeserver 'cat /dev/shm/age.key' \
-  | op document create - --file-name age.key --title '<age identity item>' --vault '<vault>'
-# on the host, as root:
-rm -f /dev/shm/age.key
-# on your own machine: read the copy back the same way; must print the public key bootstrap.sh printed
-op document get '<age identity item>' --vault '<vault>' | age-keygen -y
-```
+## 7. Add or replace a recipient
 
-If any step fails, run `rm -f /dev/shm/age.key` on the host (or reboot it) before you try again. If the last
-command prints anything but the host's public key, do not register the key: delete the item and store it
-again. On a reinstall the copy goes back to the host the same way, into the host's memory, never on the
-installer's USB stick ([Install Debian on the host](install-debian.md#9-copy-the-age-identity)).
+- [ ] A new host identity: backed up in 1Password and checked first
+  ([Bootstrap a host](bootstrap-a-host.md#4-back-up-and-register-a-new-age-identity), step 4). Its public key:
+  ```
+  # Mac
+  op document get '<age identity item>' --vault '<vault>' | age-keygen -y   # age1..., the one bootstrap.sh printed
+  ```
 
-## After it is applied
+- [ ] Branch from `main`.
+  ```
+  # Mac
+  cd <clone>
+  git fetch origin
+  git switch -c secrets/<short-name> origin/main
+  ```
 
-Check the file that uses it on the host has mode `0600` (a stack's `.env`, `/etc/home-server/smb-credentials`)
-and that `journalctl -u home-server-pull` does not show the value.
+- [ ] Set the `age:` line of `.sops.yaml` to exactly the host's public key and yours.
+  ```
+  # Mac: .sops.yaml in <clone>
+  creation_rules:
+    - path_regex: ^inventories/home/.*\.sops\.yaml$
+      age: >-
+        age1<the host's public key>,
+        age1<your public key>
+  ```
+
+- [ ] Re-encrypt every file's data key to the new list, and commit signed.
+  ```
+  # Mac
+  git ls-files '*.sops.yaml' | grep -v '^\.sops\.yaml$' | xargs -n 1 sops updatekeys -y
+  git add .sops.yaml $(git ls-files '*.sops.yaml')
+  git commit -S -m 'chore(secrets): <add|replace> the <host|maintainer> age recipient'
+  ```
+
+- [ ] Push, open and merge it as step 4; a new host's identity before `bootstrap.sh --pull`.
+- [ ] A recipient removed: rotate the data key and the values (step 6).

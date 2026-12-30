@@ -36,7 +36,7 @@ Goal: Debian 13 (trixie) on the host from the preseed, with SSH and `/root/boots
   op signin
   ```
 
-- [ ] Install the pinned `sops` as [Add a secret](add-a-secret.md#your-own-machine) says.
+- [ ] Install the pinned `sops` as [Add a secret](add-a-secret.md#1-set-up-your-mac) says.
 
 ## 2. Download and verify the Debian image
 

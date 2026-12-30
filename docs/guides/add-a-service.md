@@ -1,87 +1,144 @@
 # Add a service to a stack
 
-How a new service gets onto the host: a change to one stack's Compose file and its variables, tested, reviewed
-and pulled by the host. Planned: the stacks arrive with #11 to #14, the deployer with
-[#10](../../prds/10-docker-and-compose-deployer.md); the decision is
-[ADR 0011](../adr/0011-deploy-one-compose-project-per-stack-with-ansible.md).
+Goal: a new service running on the host from one stack's Compose file, tested first, reviewed and pulled by
+the host. Why: [Compose stacks](../design/compose-stacks.md#adding-or-removing-a-service).
+
+## Before you start
+
+- [ ] The service needs no PRD of its own: it fits one of the four stacks (step 1), is reached only at home or
+  over the VPN, and needs no `privileged`, host network, added capability or Docker socket. Otherwise write its
+  PRD first (decisions D13 and D14 of the [design](../design/decisions.md#decisions-for-the-maintainer)).
+- [ ] On the Mac: your clone of this repository, where `make check` runs, and Docker (`docker buildx`).
+- [ ] In the Mac's terminal, run `setopt interactivecomments` (or put it in `~/.zshrc`).
+
+| Placeholder | What to type |
+|---|---|
+| `<clone>` | Your clone of this repository on the Mac |
+| `<stack>` | The stack from step 1 |
+| `<service>` | The service's name in the Compose file |
+| `<image>`, `<tag>`, `<digest>` | The image, its release tag, and the digest step 3 prints |
+| `<path>` | The service's appdata folder under `${APPDATA}` |
+| `<branch>` | Your branch: `feat/<issue>-<service>` |
+| `<VARIABLE>` | A value the service reads from the stack's `.env` |
+| `<admin>`, `<host>` | The admin user and the host's name (`homeserver`) |
 
 ## 1. Choose the stack
 
-| Stack | For |
-|---|---|
-| `proxy` | Reverse proxy, authentication, access control, remote access |
-| `monitoring` | Metrics, dashboards, uptime and speed checks |
-| `media` | Media servers and their automation, downloaders |
-| `home_automation` | Home Assistant and what talks to devices |
+- [ ] Pick the stack it belongs to; one that fits none is a new stack, with a PRD of its own.
 
-A service that fits none of them is a new stack: a new folder under `stacks/` and an entry in
-`compose_stacks_enabled`, which deserves its own PRD.
+  | Stack | For |
+  |---|---|
+  | `proxy` | Reverse proxy, authentication, access control, remote access |
+  | `monitoring` | Metrics, dashboards, uptime and speed checks |
+  | `media` | Media servers and their automation, downloaders |
+  | `home_automation` | Home Assistant and what talks to devices |
 
-## 2. Add it to the stack's Compose file
+## 2. Write the test first
 
-In `stacks/<stack>/compose.yaml`:
+- [ ] Branch from `main`.
+  ```
+  # Mac
+  cd <clone>
+  git fetch origin
+  git switch -c <branch> origin/main
+  ```
 
-- Pin the image by tag and digest (`<name>:<tag>@sha256:<digest>`, never `latest`); Renovate moves both from
-  then on.
-- Data under `${APPDATA}/<path>`, with `<path>` a row of the design's
-  [appdata layout](../design/compose-stacks.md#appdata-layout) (a new service adds its row there, and to #16's restore
-  mapping, in the same PR); media under `${MEDIA_ROOT}`. Any other host path or device must be a variable of
-  the design's [host-path allowlist](../design/compose-stacks.md#host-path-allowlist), mounted read-only unless its row says
-  otherwise (the one writable exception today is Plex's `PLEX_TRANSCODE_DIR`); a new one adds its row there
-  in the same PR. No literal host path.
-- A secret as a file (Compose `secrets:` or a `*_FILE` variable) where the image supports it, rather than an
-  environment variable, which the Docker API shows to anything that can inspect the container.
-- `TZ=${TZ}`, and every other per-host value or secret as `${VARIABLE}`; no domain, address or secret in the
-  file.
-- Join the shared networks it needs (`proxy-net` to be routed by Traefik), declared `external: true`.
-- Traefik labels for its router on a name reached only at home or over the VPN: the HTTP entrypoint `web`,
-  the host `<name>.${HOME_DOMAIN}` and the proxy stack's `home-only` IP allowlist middleware, no Authelia
-  ([exposure](../design/security-model.md#exposure)). A service that must be reached from the internet
-  without the VPN is a decision of its own: an HTTPS public name, Authelia, and a row in the exposure table,
-  in its PRD. Publish no port except on `127.0.0.1` (this holds only on Docker Engine 28.0 or later, which
-  the `docker` role pins).
-- No `privileged`, host network, added capability or Docker socket unless its PRD says why (decisions D13 and
-  D14 of the [design](../design/decisions.md#decisions-for-the-maintainer)).
-- `depends_on` only on services of the same stack.
+- [ ] Add the service's assertions to the `compose_stacks` scenario: its raw Compose entry
+  (`molecule/compose_stacks/tasks/<stack>_raw_compose.yml`), its `docker compose config` output
+  (`<stack>_config.yml`) and its `.env` values (`<stack>_env.yml`); its made-up values in
+  `inventories/example/`.
+- [ ] Check it fails.
+  ```
+  # Mac
+  make test SCENARIO=compose_stacks   # fails at the new assertions, and only there
+  ```
 
-```yaml
-# stacks/monitoring/compose.yaml (example)
-services:
-  uptime:
-    image: example/uptime:1.2.3@sha256:<digest>
-    environment:
-      - TZ=${TZ}
-    volumes:
-      - ${APPDATA}/uptime:/data
-    networks:
-      - proxy-net
-    labels:
-      - traefik.enable=true
-      - traefik.http.routers.uptime.rule=Host(`uptime.${HOME_DOMAIN}`)
-      - traefik.http.routers.uptime.entrypoints=web
-      - traefik.http.routers.uptime.middlewares=home-only@docker
-    restart: unless-stopped
+## 3. Add it to the stack's Compose file
 
-networks:
-  proxy-net:
-    external: true
-```
+- [ ] Find the image's digest.
+  ```
+  # Mac
+  docker buildx imagetools inspect <image>:<tag>   # Digest: sha256:<digest>
+  ```
 
-## 3. Add its variables
+- [ ] Add it to `stacks/<stack>/compose.yaml`:
+  - [ ] the image pinned by tag and digest, `<image>:<tag>@sha256:<digest>`, never `latest`;
+  - [ ] data under `${APPDATA}/<path>`, media under `${MEDIA_ROOT}`; no literal host path;
+  - [ ] any other host path or device as a variable of the
+    [host-path allowlist](../design/compose-stacks.md#host-path-allowlist), read-only unless its row says
+    otherwise;
+  - [ ] a secret as a file (Compose `secrets:` or a `*_FILE` variable) where the image supports it;
+  - [ ] `TZ=${TZ}`, and every other per-host value or secret as `${VARIABLE}`; no domain, address or secret;
+  - [ ] the shared networks it needs (`proxy-net` to be routed by Traefik), `external: true`;
+  - [ ] Traefik labels: entrypoint `web`, host `<service>.${HOME_DOMAIN}`, middleware `home-only@docker`, no
+    Authelia ([exposure](../design/security-model.md#exposure));
+  - [ ] no published port except on `127.0.0.1`;
+  - [ ] `depends_on` only on services of the same stack.
+  ```
+  # Mac: stacks/monitoring/compose.yaml in <clone> (example)
+  services:
+    uptime:
+      image: example/uptime:1.2.3@sha256:<digest>
+      environment:
+        - TZ=${TZ}
+      volumes:
+        - ${APPDATA}/uptime:/data
+      networks:
+        - proxy-net
+      labels:
+        - traefik.enable=true
+        - traefik.http.routers.uptime.rule=Host(`uptime.${HOME_DOMAIN}`)
+        - traefik.http.routers.uptime.entrypoints=web
+        - traefik.http.routers.uptime.middlewares=home-only@docker
+      restart: unless-stopped
 
-- A value that is neither secret nor real data: in `inventories/home/` and `inventories/example/`, under
-  `compose_stacks_env.<stack>`.
-- A secret or a real value: the PR names it and adds a made-up value in `inventories/example/` for the tests;
-  the maintainer adds the real value in the backend ([Add a secret](add-a-secret.md)). A PR never touches an
-  encrypted file.
+  networks:
+    proxy-net:
+      external: true
+  ```
 
-## 4. Test, review, merge
+- [ ] In the same PR: a row for `<path>` in the [appdata layout](../design/compose-stacks.md#appdata-layout) and
+  in [#16](../../prds/16-cut-over-and-decommission.md)'s restore mapping; a row for each new host path or device
+  in the [host-path allowlist](../design/compose-stacks.md#host-path-allowlist).
 
-`make check` runs `docker compose config` on the stack with the example values in the `compose_stacks`
-scenario. Open the PR; once you merge it, the host's next run (or `systemctl start home-server-pull`) creates
-the container. Check it with `sudo docker compose -p <stack> ps` on the host.
+## 4. Add its variables
 
-## Removing a service
+- [ ] A value that is neither secret nor real data: under `compose_stacks_env.<stack>` in `inventories/home/`
+  and `inventories/example/`.
+- [ ] A secret or a real value: a made-up value in `inventories/example/` only (`changeme`, `example.com`); name
+  it in the PR. Never touch an encrypted file; after the merge, add the real value as
+  [Add a secret](add-a-secret.md) says.
 
-Delete it from the Compose file: the deployer runs Compose with `remove_orphans`, so the container goes on the
-next run. Its data in `${APPDATA}` stays until you delete it.
+## 5. Check, open the PR and merge
+
+- [ ] Run the checks, commit, push and open the PR.
+  ```
+  # Mac
+  make check                                # passes, docker compose config on the stack included
+  git add -A
+  git commit -m 'feat(<stack>): add <service>'
+  git push -u origin <branch>
+  gh pr create --fill
+  ```
+
+- [ ] **GitHub**: once its checks pass, review and merge the PR.
+
+## 6. Check it on the host
+
+- [ ] Start a run (or wait for the next one), then check the container.
+  ```
+  # new host (ssh <admin>@<host>)
+  sudo systemctl start home-server-pull
+  sudo docker compose -p <stack> ps        # <service> running
+  ```
+
+## 7. Remove a service
+
+- [ ] Delete it from `stacks/<stack>/compose.yaml`, with its test assertions, in a PR as steps 2 to 5; the
+  host's next run removes the container.
+- [ ] Delete its `${APPDATA}/<path>` on the host once you no longer need it.
+  ```
+  # new host (ssh <admin>@<host>)
+  sudo docker compose -p <stack> ps        # no <service>
+  sudo rm -r /srv/appdata/<path>
+  ```

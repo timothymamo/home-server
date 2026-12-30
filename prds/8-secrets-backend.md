@@ -187,7 +187,7 @@ change and rotate one; the agents and the tests never need the backend.
   ([release](https://github.com/FiloSottile/age/releases/tag/v1.3.0)). So the host's identity is **X25519**,
   generated with `age-keygen -o`; a post-quantum identity would need an age newer than Debian 13 ships. When
   Debian's stable `age` reaches 1.3, a new identity can be post-quantum, and the recipients rotated to it
-  ([Add a secret](../docs/guides/add-a-secret.md#add-or-replace-a-recipient)).
+  ([Add a secret](../docs/guides/add-a-secret.md#7-add-or-replace-a-recipient)).
 - **`community.sops` by commit (#52, item 10):** `requirements.yml` installs it from its git repository at
   the full commit SHA of the `2.5.2` tag (`1fafe5529a53e5900db9995b5b5ef60fd944d9b7`), not by version from
   Galaxy; Renovate moves the tag and the commit together (a custom manager in `.github/renovate.json5`).

@@ -27,6 +27,8 @@ service back on its restored data ([PRD #16](../../prds/16-cut-over-and-decommis
 | `<WG_UI_HOST>`, `<TRAEFIK_PROXY_NET_ADDRESS>` | Those values of `compose_stacks_env.proxy` |
 | `<host address>` | The host's address at home |
 | `<jail>` | One of the jails `fail2ban-client status` lists |
+| `<folder>` | The media folder's name in the data share (the old host's `nas/data`) |
+| `<path>` | A path relative to `/srv/appdata`, as step 10 maps it |
 | `<config name>` | The `influx-configs` section the rotate block's first line prints, without its brackets (`default`) |
 
 `<name>`, `<influxdb volume>`, `<volume path>`, `<the log it named>`, `<old token id>`: what the command before prints.
@@ -231,8 +233,8 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
     -o -type f ! -perm -g+r -print                   # prints nothing
   ```
 
-- [ ] Only for an executable the list missed: restore its bit and add it to `backup_restore_executables` (below
-  an exception: chmod after every restore).
+- [ ] Only for an executable the list missed: restore its bit and add it to `backup_restore_executables`; below
+  an exception, redo the `chmod` after every restore.
   ```
   # new host (ssh <admin>@<host>)
   sudo chmod u+x,g+x /srv/appdata/<path>
@@ -305,7 +307,7 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
 
 ## 16. Check the shared networks
 
-- [ ] Usually nothing to do (no Docker yet). Only if `proxy-net` (stacks `proxy`, `monitoring`; values
+- [ ] Only if `proxy-net` (stacks `proxy`, `monitoring`; values
   `compose_stacks_proxy_net_subnet`, `compose_stacks_proxy_net_ip_range`) or `media-net` (stacks `proxy`,
   `media`; value `compose_stacks_media_net_subnet`) exists without its values: take its stacks down and remove it.
   ```
@@ -384,7 +386,7 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
 
 ## 19. Check every service
 
-`<home domain>` names answer at home and over the VPN only, on plain HTTP: check each from both.
+Check each `<home domain>` name from home and over the VPN, on plain HTTP.
 
 - [ ] Run the host-side checks (#11, #13).
   ```
@@ -537,8 +539,7 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
 | Step 18, the router | Put back step 2's forwards |
 
 - [ ] **router admin page**: put back step 2's forwards, if changed.
-- [ ] Reinstall DietPi and run the old README's `root-install-script.sh` (it copies the config back from the
-  NAS), then `user-install-script.sh`, from the old backup folder as step 5 left it, or step 6's snapshot if
+- [ ] Reinstall DietPi and run the old README's `root-install-script.sh`, then `user-install-script.sh`, from the old backup folder as step 5 left it, or step 6's snapshot if
   anything wrote to it since.
 - [ ] Copy step 4's `influxdb2-config-volume` into InfluxDB's new anonymous volume.
   ```

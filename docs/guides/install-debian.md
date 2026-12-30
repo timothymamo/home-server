@@ -8,11 +8,16 @@ Goal: Debian 13 (trixie) on the host from the preseed, with SSH and `/root/boots
 - [ ] On the Mac: your clone of this repository and Docker Desktop.
 - [ ] A USB stick you can erase, and the host's console (screen and keyboard).
 - [ ] A reinstall: the host's age identity is in your 1Password.
+- [ ] In the Mac's terminal, let zsh take `#` comments (or put the line in `~/.zshrc`).
+  ```
+  # Mac
+  setopt interactivecomments
+  ```
 
 | Placeholder | What to type |
 |---|---|
 | `<clone>` | Your clone of this repository on the Mac |
-| `<iso>` | The netinst image's file name, the second field step 2's `grep` prints: `debian-13.x.y-amd64-netinst.iso` |
+| `<iso>` | The netinst image's file name, the second field step 2's `grep` prints after `<sha512>` (its checksum): `debian-13.x.y-amd64-netinst.iso` |
 | `<fingerprint>` | The Debian CD signing key's fingerprint, from <https://www.debian.org/CD/verify> |
 | `<sha>` | The full 40-character SHA of the reviewed commit on `main` whose `bootstrap.sh` you will run |
 | `<admin>` | The admin user (`passwd/username` in the preseed) |
@@ -103,7 +108,7 @@ Goal: Debian 13 (trixie) on the host from the preseed, with SSH and `/root/boots
 - [ ] Check no placeholder is left.
   ```
   # Mac
-  grep -nE 'CHANGEME|FULL_COMMIT_SHA|AAAA\.\.\.example' ~/home-server-install/preseed.cfg   # prints nothing
+  grep -nE 'CHANGEME-|FULL_COMMIT_SHA|AAAA\.\.\.example' ~/home-server-install/preseed.cfg   # prints nothing
   ```
 
 ## 4. Build the preseeded image
@@ -201,13 +206,20 @@ Goal: Debian 13 (trixie) on the host from the preseed, with SSH and `/root/boots
 
 - [ ] Follow [Bootstrap a host](bootstrap-a-host.md) from its step 1.
 
-## 11. Clean up
+## Afterwards
 
-- [ ] Delete the working folder and zero and erase the stick.
+- [ ] Delete the working folder.
   ```
   # Mac
   rm -r ~/home-server-install
+  ```
+
+- [ ] Find the stick again in `diskutil list` (external, physical, its size; its number can differ from step
+  5's), then zero and erase it. **Everything on that disk is overwritten.**
+  ```
+  # Mac
   diskutil list
+  diskutil info /dev/<diskN>   # the stick: its size and media name
   diskutil zeroDisk /dev/<diskN>
   diskutil eraseDisk FAT32 STICK MBRFormat /dev/<diskN>
   ```

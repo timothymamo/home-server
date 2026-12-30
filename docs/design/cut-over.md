@@ -24,7 +24,8 @@ not split an unquoted `$paths` into words, and `"${paths[@]}"` gives one path pe
 Until step 7 wipes the old disk, every step has its own rollback: the old setup still runs, or `docker compose
 start` brings it back. The old containers are stopped, never removed (`stop`, never `down`), so their anonymous
 volumes stay and `start` brings them back. From step 7 on, the rollback is the old setup reinstalled from the
-last NAS copy, with InfluxDB's configuration copied back from step 4's folder. Nothing of the new host's is
+last NAS copy (the old README's `root-install-script.sh` copies the config back from the NAS), with InfluxDB's
+configuration copied back from step 4's folder. Nothing of the new host's is
 needed for that: the snapshot, the old backup folder and step 4's copy stay on the NAS untouched until the
 maintainer drops them.
 
@@ -138,6 +139,8 @@ the service account, no command changes anything through it again.
   configuration) and `traefik` (Traefik writes `acme.json` only when it issues or renews a certificate, so its
   time may be old). `traefik-logs/access.log`'s own time shows today's write, while the folder's own time
   does not move. A missing row is a question to check, not by itself a fault.
+- **The home-only names** answer only at home and over the VPN, on plain HTTP
+  ([D12(a)](decisions.md), [security model](security-model.md#exposure)), so step 19 checks each from both.
 - **Authelia's check** (`authelia config validate`) reads both files, `X_AUTHELIA_CONFIG`, with the `template`
   filter, `X_AUTHELIA_CONFIG_FILTERS`, as the service loads them (#11).
 - **The Traefik dashboard** stays on during the migration (A3) and goes off a week later. The proxy stack sets

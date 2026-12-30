@@ -25,6 +25,10 @@
 set -euo pipefail
 export LC_ALL=C
 
+# The secret-name rule (is_secret_name), shared with dev/check-home-values.sh.
+# shellcheck source=dev/secret-name.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/secret-name.sh"
+
 root="${1:-.}"
 [ -d "${root}" ] || {
   echo >&2 "secret-vars: ${root} is not a directory"
@@ -52,8 +56,6 @@ readonly equals_key_re='(^|[[:space:]])([A-Za-z0-9_.-]+)(=|[[:blank:]]+=([^=]|$)
 # In an INI inventory there is no comparison: Ansible's INI parser splits on the first = however it is spaced,
 # so x_password == changeme sets x_password (to "= changeme").
 readonly ini_equals_key_re='(^|[[:space:]])([A-Za-z0-9_.-]+)[[:blank:]]*='
-# pass alone only as a whole component of the name (db_pass, not compass or bypass).
-readonly secret_re='password|passwd|passphrase|secret|token|credential|private_key|api_key|apikey|(^|[_.-])pass([_.-]|$)'
 
 failed=0
 
@@ -65,9 +67,8 @@ shown_name() {
 
 # Reports the key when its name is secret-named.
 check_key() {
-  local shown="$1" n="$2" key="$3" lower
-  lower="$(printf '%s' "${key}" | tr '[:upper:]' '[:lower:]')"
-  [[ "${lower}" =~ ${secret_re} ]] || return 0
+  local shown="$1" n="$2" key="$3"
+  is_secret_name "${key}" || return 0
   [[ "${key}" =~ ^[A-Za-z0-9_.-]+$ ]] || key='(a key with unexpected characters)'
   echo >&2 "secret-vars: ${shown}:${n}: ${key} is a secret-named variable: set it in role defaults or" \
     "inventories/example/ with a made-up value, and its real value in the encrypted file (docs/guides/add-a-secret.md)"

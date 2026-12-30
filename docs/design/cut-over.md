@@ -47,6 +47,40 @@ now with it.
 The router's forwards are written down before anything changes (step 2), so step 18 can compare and a rollback
 can put them back; the list holds real data and stays outside the repository.
 
+## Checking the values before step 4
+
+A value the home inventory lacks would otherwise show up only on the host, at the first apply, after step 4 has
+stopped the old setup: the services would stay down while the maintainer adds it. `make check-home-values`
+(`dev/check-home-values.sh`, issue #121) runs on the Mac at the end of step 1, while the old setup still runs,
+and reads `main.yml` and `secrets.sops.yaml` together. It reports:
+
+- a value neither file sets: each role variable a role's tasks test with `is defined` that has no default and no
+  play variable (the ids `playbooks/services.yml` passes to `compose_stacks` are not the inventory's); each
+  `compose_stacks_env.<stack>.<KEY>` a stack's `compose.yaml` reads, by the same scan as the `compose_stacks`
+  role's own check on the host (the two stay in step); each secret file a stack's `secrets:` lists; and the
+  cut-over's own values from step 1, which a role default would let pass (the ids, `backup_destination`, the
+  pinned subnets and IP range, `HA_SERIAL_DEVICE`, `MEDIA_ROOT`, and the restore's two lists, set and not empty);
+- a key of `main.yml` that belongs in the encrypted file: secret-named by `dev/secret-vars.sh`'s rule (the two
+  share `dev/secret-name.sh`), or real data `inventories/example/` marks "Encrypted";
+- a key set in both files;
+- a placeholder left in a value: `changeme` (in any case), `example.com` or a documentation address
+  (`192.0.2.`, `198.51.100.`, `203.0.113.`).
+
+`inventories/example/` is not the list of what is required: it sets test-only values and values that repeat a
+default, so the check derives what is required from the roles and stacks themselves, with short hand lists for
+what cannot be derived.
+
+It reads YAML with [yq](https://github.com/mikefarah/yq) (mikefarah's v4, `brew install yq`), the maintainer's
+choice: a parser, not the line-based text matching of the lints, since the decrypted file's nesting decides what
+a key is. Where yq is not on the PATH (the VM, CI), `dev/yq.sh` fetches a release pinned by version and SHA-256,
+as `dev/gitleaks.sh` does.
+
+It prints key names only, never a value, and discards yq's own error messages, which can quote the input, for a
+message of its own that names the file: its output may be pasted into an issue or a log. `sops decrypt` writes
+into a shell variable, never a file, so nothing decrypted is left on the disk. Agents never run it: they never
+decrypt. Its tests (`.github/scripts/tests/check-home-values-test.sh`, in `make check`) run its test-only
+options on made-up fixture files.
+
 ## The old host's anonymous volumes and executable files
 
 Paths an image declares as a volume that the old Compose file does not bind-mount live in anonymous Docker

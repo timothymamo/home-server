@@ -176,6 +176,8 @@ Once the first run has applied, the admin user, its key, the sshd drop-in and th
   checks the whole file against the grammar of [the ansible-pull guide](../guides/ansible-pull.md#pin-a-commit-and-roll-back)
   and refuses a tag, a short SHA, an empty ref or any other line before it installs anything. The timers stay
   on the pin until the line says `main` again.
+- The first `bash /root/bootstrap.sh` stops after it prints the age public key, before any ansible-pull run, so
+  a new identity can be backed up and registered first.
 - `installed commit:` covers only the first step: `--pull` checks the ref out again, so, unpinned, it runs
   whatever `main` holds at that moment, which is why the guide checks or pins the commit before it.
 - A new identity is backed up and checked **before** it is registered, so the identity the encrypted files are

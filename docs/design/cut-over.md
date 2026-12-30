@@ -13,6 +13,11 @@ creates (step 8), keeps the backup from running at all in between: a backup duri
 `rsync --delete` from the NAS every file not yet restored. It stays until step 17
 ([the ansible-pull flow](ansible-pull-flow.md#bootstrap-once-per-install-by-the-maintainer)).
 
+The services are down from step 4 until step 17's full run: the window holds the reinstall, the whole appdata
+restore and the first pull of every image. The guide's `<...>` placeholders are typed as real values, never as
+shell variables, which would be empty in the host's shell. Step 10's `paths` list is the one variable, set and
+read in the same block.
+
 ## Rollback
 
 Until step 7 wipes the old disk, every step has its own rollback: the old setup still runs, or `docker compose

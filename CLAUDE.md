@@ -139,7 +139,9 @@ are under Project rules above.
 4. **Never work on `main`.** Every PRD milestone or issue gets its own branch, `<type>/<issue>-<slug>`, in
    its own worktree under `.worktrees/` (`make worktree BRANCH=...`, skill: `start-work`); a Renovate
    PR's existing `renovate/<name>` branch is resumed with `make worktree BRANCH=renovate/<name>`, never
-   created. Work only
+   created. Every task gets an issue first, so its branch is `<type>/<issue>-<slug>` (`make worktree`
+   refuses a branch without an issue number): a task with none gets an issue filed before its worktree
+   is made. Work only
    inside that worktree; the repository root stays on `main` and is never edited. Never commit or push to
    `main`, and never pass `--no-verify` to get past the hooks that refuse it. Commit messages are
    Conventional Commits (`feat(<scope>): ...`, `fix(<scope>): ...`, `test(...)`, `docs(...)`).

@@ -50,7 +50,7 @@ copy_base() {
 
 make_scratch_root() {
   local case_dir="$1"
-  cp -R "${repo_root}/roles" "${repo_root}/stacks" "${case_dir}/"
+  cp -R "${repo_root}/roles" "${repo_root}/stacks" "${repo_root}/playbooks" "${case_dir}/"
 }
 
 # The lines after a top-level key in our block-style fixtures, from the key line until the next line that starts
@@ -146,6 +146,28 @@ drop_secret_entry() {
   mv "${file}.tmp" "${file}"
 }
 
+# Removes one field (e.g. mode or content) from one secret-file entry under
+# compose_stacks_secret_files.<stack>.
+drop_secret_field() {
+  local file="$1" stack="$2" secret="$3" field="$4"
+  awk -v stack="${stack}" -v secret="${secret}" -v field="${field}" '
+    /^compose_stacks_secret_files:[[:space:]]*$/ { in_files = 1; print; next }
+    in_files && /^[^[:space:]]/ { in_files = 0; in_stack = 0; in_entry = 0; print; next }
+    in_files && /^  [^[:space:]]/ {
+      in_stack = ($0 ~ ("^  " stack "[[:space:]]*$"))
+      in_entry = 0
+      print; next
+    }
+    in_stack && /^    - / {
+      in_entry = ($0 ~ ("^    - name:[[:space:]]*" secret "[[:space:]]*$"))
+      print; next
+    }
+    in_stack && in_entry && $0 ~ ("^      " field ":") { next }
+    { print }
+  ' "${file}" > "${file}.tmp"
+  mv "${file}.tmp" "${file}"
+}
+
 # Moves a top-level key (scalar or block) from one file to the end of the other.
 move_top_key() {
   local from="$1" to="$2" key="$3"
@@ -215,15 +237,15 @@ snapshot_tree() {
   find "$1" -type f -exec cksum {} + | sort
 }
 
-run_raw() {
-  local name="$1" case_dir="$2"
-  shift 2
+run_in_dir() {
+  local name="$1" case_dir="$2" cwd="$3"
+  shift 3
   local out_file="${work}/${name}.out"
   local err_file="${work}/${name}.err"
   local before after repo_before repo_after
   before="$(snapshot_tree "${case_dir}")"
   repo_before="$(git -C "${repo_root}" status --porcelain)"
-  if bash "${script}" "$@" >"${out_file}" 2>"${err_file}"; then
+  if ( cd "${cwd}" && bash "${script}" "$@" >"${out_file}" 2>"${err_file}" ); then
     last_rc=0
   else
     last_rc=$?
@@ -236,6 +258,12 @@ run_raw() {
   if [ "${before}" != "${after}" ] || [ "${repo_before}" != "${repo_after}" ]; then
     last_changed=1
   fi
+}
+
+run_raw() {
+  local name="$1" case_dir="$2"
+  shift 2
+  run_in_dir "${name}" "${case_dir}" "${PWD}" "$@"
 }
 
 run_normal() {
@@ -307,8 +335,39 @@ expect_usage() {
   record "${name}" "${ok}" "${detail}"
 }
 
+expect_repository_refusal() {
+  local name="$1" main_file="$2" secrets_file="$3" needle="$4" forbidden="$5"
+  local ok=1 detail="" combined
+  combined="${last_stdout}
+${last_stderr}"
+  if [ "${last_rc}" -ne 2 ]; then
+    ok=0
+    detail="expected exit 2, got ${last_rc}: ${last_stdout} ${last_stderr}"
+  elif [ -n "${last_stdout}" ]; then
+    ok=0
+    detail="expected empty stdout, got '${last_stdout}'"
+  elif [ -z "${last_stderr}" ]; then
+    ok=0
+    detail="expected a message on stderr naming ${needle}"
+  elif ! grep -Fq -- "${needle}" <<<"${last_stderr}"; then
+    ok=0
+    detail="expected stderr to name ${needle}, got '${last_stderr}'"
+  elif grep -F -- "${forbidden}" <<<"${combined}" >/dev/null; then
+    ok=0
+    detail="stdout or stderr held the glob-expanded name ${forbidden}"
+  elif [ "${last_changed}" -ne 0 ]; then
+    ok=0
+    detail="the run changed the scratch dir or the repository status"
+  elif ! check_no_leaks "${main_file}" "${secrets_file}" "${last_stdout}" "${last_stderr}"; then
+    ok=0
+    detail="stdout or stderr leaked a fixture value"
+  fi
+  record "${name}" "${ok}" "${detail}"
+}
+
 # --- The complete pair passes: exactly OK, exit 0. This fails when a role or stack gains a requirement the
-#     fixture lacks; add the made-up value to fixtures/check-home-values/ then. ---
+#     fixture lacks; add the made-up value to fixtures/check-home-values/ then. The playbook vars the fixtures
+#     omit (compose_stacks_service_uid and the like) are provided by playbooks/, so a scratch root copies it. ---
 case_dir="${work}/ok"
 copy_base "${case_dir}"
 run_normal ok "${case_dir}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml"
@@ -353,6 +412,48 @@ drop_secret_entry "${case_dir}/secrets-plain.yml" monitoring speedtest_app_key
 run_normal missing-secret-file "${case_dir}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml"
 expect_failure missing-secret-file "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" \
   "missing: compose_stacks_secret_files.monitoring.speedtest_app_key"
+
+# --- A compose_stacks_secret_files entry needs its content, owner, group and mode, reported by the entry's name. ---
+while IFS='|' read -r name stack secret field; do
+  [ -n "${name}" ] || continue
+  case_dir="${work}/${name}"
+  copy_base "${case_dir}"
+  drop_secret_field "${case_dir}/secrets-plain.yml" "${stack}" "${secret}" "${field}"
+  run_normal "${name}" "${case_dir}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml"
+  expect_failure "${name}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" \
+    "missing: compose_stacks_secret_files.${stack}.${secret}.${field}"
+done <<'CASES'
+secret-file-entry-missing-mode|monitoring|influxdb_password|mode
+secret-file-entry-missing-content|monitoring|influxdb_password|content
+CASES
+
+# --- compose_stacks_secret_file_groups.<stack> is required when the role reads it for a stack's secret group. ---
+case_dir="${work}/missing-secret-file-groups-monitoring"
+copy_base "${case_dir}"
+drop_top_key "${case_dir}/secrets-plain.yml" compose_stacks_secret_file_groups
+run_normal missing-secret-file-groups-monitoring "${case_dir}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml"
+expect_failure missing-secret-file-groups-monitoring "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" \
+  "missing: compose_stacks_secret_file_groups.monitoring"
+
+# --- A malformed stack secret name is refused as a repository problem (exit 2), never glob-expanded against the
+#     caller's directory. ---
+case_dir="${work}/malformed-stack-secret-name"
+copy_base "${case_dir}"
+make_scratch_root "${case_dir}"
+mkdir -p "${case_dir}/stacks/scratch_glob" "${case_dir}/cwd"
+cat > "${case_dir}/stacks/scratch_glob/compose.yaml" <<'YAML'
+services:
+  scratch:
+    image: fixture/scratch:1.0
+secrets:
+  "bad*name":
+    file: ./fixture-secret
+YAML
+printf '%s\n' 'glob match fixture' > "${case_dir}/cwd/badXname"
+run_in_dir malformed-stack-secret-name "${case_dir}" "${case_dir}/cwd" \
+  --main "${case_dir}/main.yml" --secrets-plain "${case_dir}/secrets-plain.yml" --root "${case_dir}"
+expect_repository_refusal malformed-stack-secret-name "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" scratch_glob badXname
 
 # --- A cut-over list must be set and non-empty. ---
 while IFS='|' read -r name key; do
@@ -402,6 +503,17 @@ done <<'CASES'
 cutover-missing-ha-serial-device|home_automation|HA_SERIAL_DEVICE
 cutover-missing-media-root|media|MEDIA_ROOT
 CASES
+
+# --- A secret-named key at any depth in main.yml is misplaced, reported by its dotted path. ---
+case_dir="${work}/misplaced-nested-secret-key"
+copy_base "${case_dir}"
+cat >> "${case_dir}/main.yml" <<'YAML'
+fixture_extra:
+  nested_api_key: madeup-nested-api-key-9f3a
+YAML
+run_normal misplaced-nested-secret-key "${case_dir}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml"
+expect_failure misplaced-nested-secret-key "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" \
+  "misplaced: fixture_extra.nested_api_key"
 
 # --- A secret-named or real-data key in main.yml is misplaced: it belongs in the secrets file. ---
 while IFS='|' read -r name key; do
@@ -466,6 +578,90 @@ cat >> "${case_dir}/roles/pull/tasks/main.yml" <<'YAML'
 YAML
 run_normal roles-in-sync "${case_dir}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" "${case_dir}"
 expect_failure roles-in-sync "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" "missing: newrole_required_x"
+
+# --- A cached pinned yq is re-verified on every use: a planted executable is refused with a digest mismatch,
+#     never run and never replaced (curl is fake and records any download attempt). ---
+case_dir="${work}/yq-cached-digest"
+mkdir -p "${case_dir}/dev" "${case_dir}/bin" "${case_dir}/cwd"
+cp "${repo_root}/dev/yq.sh" "${case_dir}/dev/yq.sh"
+chmod 0755 "${case_dir}/dev/yq.sh"
+yq_version="$(awk -F'"' '/^version="/ { print $2; exit }' "${case_dir}/dev/yq.sh")"
+if [ -z "${yq_version}" ]; then
+  record yq-cached-digest 0 "could not read the pinned yq version from dev/yq.sh"
+else
+  mkdir -p "${case_dir}/.cache/yq/${yq_version}"
+  planted="${case_dir}/.cache/yq/${yq_version}/yq"
+  marker="planted-cached-yq-marker-9f3a"
+  cat > "${planted}" <<YQ
+#!/bin/sh
+echo "${marker}"
+echo "${marker}" >&2
+exit 0
+YQ
+  chmod 0755 "${planted}"
+  for tool in awk bash basename cat chmod cp cut dirname grep head mkdir mktemp mv rm sed sha256sum shasum stat tail tr uname; do
+    tool_path="$(command -v "${tool}" || true)"
+    [ -n "${tool_path}" ] || continue
+    ln -s "${tool_path}" "${case_dir}/bin/${tool}"
+  done
+  cat > "${case_dir}/bin/curl" <<'CURL'
+#!/bin/sh
+printf '%s\n' curl-called > "${0%/*}/curl-called"
+exit 1
+CURL
+  chmod 0755 "${case_dir}/bin/curl"
+  before="$(snapshot_tree "${case_dir}")"
+  repo_before="$(git -C "${repo_root}" status --porcelain)"
+  yq_out_file="${work}/yq-cached-digest.out"
+  yq_err_file="${work}/yq-cached-digest.err"
+  yq_rc=0
+  if PATH="${case_dir}/bin" "$(command -v bash)" "${case_dir}/dev/yq.sh" --print-path \
+    >"${yq_out_file}" 2>"${yq_err_file}"; then
+    yq_rc=0
+  else
+    yq_rc=$?
+  fi
+  yq_out="$(cat "${yq_out_file}")"
+  yq_err="$(cat "${yq_err_file}")"
+  after="$(snapshot_tree "${case_dir}")"
+  repo_after="$(git -C "${repo_root}" status --porcelain)"
+  yq_lower="$(printf '%s\n' "${yq_err}" | tr '[:upper:]' '[:lower:]')"
+  ok=1
+  detail=""
+  if [ "${yq_rc}" -eq 0 ]; then
+    ok=0
+    detail="expected a non-zero exit for a cached yq whose digest does not match, got 0: ${yq_out} ${yq_err}"
+  elif [ -n "${yq_out}" ]; then
+    ok=0
+    detail="expected empty stdout, got '${yq_out}'"
+  elif [ -z "${yq_err}" ]; then
+    ok=0
+    detail="expected a digest-mismatch message on stderr"
+  elif ! grep -Eq 'sha-?256|digest' <<<"${yq_lower}"; then
+    ok=0
+    detail="expected stderr to mention the digest, got '${yq_err}'"
+  elif ! grep -Eq 'does not match|mismatch|not match|differ' <<<"${yq_lower}"; then
+    ok=0
+    detail="expected stderr to report a digest mismatch, got '${yq_err}'"
+  elif grep -F -- "${marker}" <<<"${yq_out}
+${yq_err}" >/dev/null; then
+    ok=0
+    detail="the planted cached yq was run: the marker reached stdout or stderr"
+  elif [ -e "${case_dir}/bin/curl-called" ]; then
+    ok=0
+    detail="the script tried to download a replacement yq instead of refusing"
+  elif [ "${before}" != "${after}" ]; then
+    ok=0
+    detail="the run changed the scratch dir"
+  elif [ "${repo_before}" != "${repo_after}" ]; then
+    ok=0
+    detail="the run changed the repository status"
+  elif ! check_no_leaks "${base_main}" "${base_secrets}" "${yq_out}" "${yq_err}"; then
+    ok=0
+    detail="stdout or stderr leaked a fixture value"
+  fi
+  record yq-cached-digest "${ok}" "${detail}"
+fi
 
 # --- Usage errors exit 2, print nothing on stdout and a message on stderr. ---
 case_dir="${work}/usage-unknown-option"

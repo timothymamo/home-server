@@ -29,8 +29,5 @@ backup_restore_ownership_exceptions:
     mode: u=rwX,go=
 backup_restore_executables:
   - fixture-service-9f3a/scripts/start-9f3a.sh
-compose_stacks_service_uid: 2000
-compose_stacks_service_gid: 2000
-compose_stacks_appdata_gid: 2001
 compose_stacks_enabled: []
 compose_stacks_deploy: false

@@ -196,6 +196,40 @@ drop_secret_field() {
   mv "${file}.tmp" "${file}"
 }
 
+# Prints the 0-based position of the secret-file entry named $3 in compose_stacks_secret_files.$2 of $1.
+secret_entry_index() {
+  local file="$1" stack="$2" secret="$3" index
+  index="$(awk -v stack="${stack}" -v secret="${secret}" '
+    BEGIN { in_stack = 0; n = 0; found = 0 }
+    in_stack && $0 ~ ("^    - name:[[:space:]]*" secret "[[:space:]]*$") {
+      print n; found = 1; exit 0
+    }
+    in_stack && /^    - / { n++ }
+    $0 ~ ("^  " stack ":[[:space:]]*$") { in_stack = 1; next }
+    /^  [^[:space:]]/ { in_stack = 0 }
+    END { if (!found) exit 1 }
+  ' "${file}")" || helper_nothing_removed secret_entry_index "${stack}.${secret} in ${file}"
+  printf '%s\n' "${index}"
+}
+
+# Replaces the name of one secret-file entry under compose_stacks_secret_files.<stack>.
+replace_secret_name() {
+  local file="$1" stack="$2" secret="$3" value="$4"
+  if ! awk -v stack="${stack}" -v secret="${secret}" -v value="${value}" '
+    BEGIN { in_stack = 0; replaced = 0; q = sprintf("%c", 34) }
+    in_stack && $0 ~ ("^    - name:[[:space:]]*" secret "[[:space:]]*$") {
+      print "    - name: " q value q; replaced = 1; next
+    }
+    $0 ~ ("^  " stack ":[[:space:]]*$") { in_stack = 1; print; next }
+    /^  [^[:space:]]/ { in_stack = 0 }
+    { print }
+    END { if (!replaced) exit 1 }
+  ' "${file}" > "${file}.tmp"; then
+    helper_nothing_removed replace_secret_name "${stack}.${secret} in ${file}"
+  fi
+  mv "${file}.tmp" "${file}"
+}
+
 # Moves a top-level key (scalar or block) from one file to the end of the other.
 move_top_key() {
   local from="$1" to="$2" key="$3"
@@ -341,6 +375,33 @@ expect_failure() {
   record "${name}" "${ok}" "${detail}"
 }
 
+# Like expect_failure, but asserts the expected line is among stdout's lines instead of stdout being exactly
+# that line: a malformed secret-file entry can legitimately trigger more than one finding. When a fifth argument
+# is given, it must appear in neither stream; check_no_leaks skips name fields, so a bad entry name needs this.
+expect_failure_line() {
+  local name="$1" main_file="$2" secrets_file="$3" expected_line="$4" forbidden="${5-}"
+  local ok=1 detail="" combined
+  combined="${last_stdout}
+${last_stderr}"
+  if [ "${last_rc}" -ne 1 ]; then
+    ok=0
+    detail="expected exit 1, got ${last_rc}: ${last_stdout} ${last_stderr}"
+  elif ! grep -Fqx -- "${expected_line}" <<<"${last_stdout}"; then
+    ok=0
+    detail="expected stdout to contain the line '${expected_line}', got '${last_stdout}'"
+  elif [ -n "${forbidden}" ] && grep -F -- "${forbidden}" <<<"${combined}" >/dev/null; then
+    ok=0
+    detail="stdout or stderr leaked the forbidden value"
+  elif [ "${last_changed}" -ne 0 ]; then
+    ok=0
+    detail="the run changed the scratch dir or the repository status"
+  elif ! check_no_leaks "${main_file}" "${secrets_file}" "${last_stdout}" "${last_stderr}"; then
+    ok=0
+    detail="stdout or stderr leaked a fixture value"
+  fi
+  record "${name}" "${ok}" "${detail}"
+}
+
 expect_usage() {
   local name="$1" main_file="$2" secrets_file="$3"
   local ok=1 detail=""
@@ -455,6 +516,22 @@ secret-file-entry-missing-mode|monitoring|influxdb_password|mode
 secret-file-entry-missing-content|monitoring|influxdb_password|content
 CASES
 
+# --- A secret-file entry with an invalid name is reported by its list index, never by its name: the name is a
+#     value read from the (decrypted) file and could hold a secret. Other lines may also appear (the entry has
+#     no valid name, so `missing: compose_stacks_secret_files.monitoring.influxdb_password` is also reported),
+#     so assert the line is present among the output lines rather than stdout being exactly one line. ---
+case_dir="${work}/secret-file-entry-bad-name-missing-field"
+copy_base "${case_dir}"
+bad_name='madeup secret value 9f3a!'
+entry_index="$(secret_entry_index "${case_dir}/secrets-plain.yml" monitoring influxdb_password)"
+drop_secret_field "${case_dir}/secrets-plain.yml" monitoring influxdb_password mode
+replace_secret_name "${case_dir}/secrets-plain.yml" monitoring influxdb_password "${bad_name}"
+run_normal secret-file-entry-bad-name-missing-field "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_failure_line secret-file-entry-bad-name-missing-field "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" \
+  "missing: compose_stacks_secret_files.monitoring.${entry_index}.mode" "${bad_name}"
+
 # --- compose_stacks_secret_file_groups.<stack> is required when the role reads it for a stack's secret group. ---
 case_dir="${work}/missing-secret-file-groups-monitoring"
 copy_base "${case_dir}"
@@ -554,6 +631,7 @@ while IFS='|' read -r name key; do
 done <<'CASES'
 misplaced-secret-key|mounts_smb_password
 misplaced-compose-stacks-env|compose_stacks_env
+misplaced-compose-stacks-secret-files|compose_stacks_secret_files
 CASES
 
 # --- A top-level key set in both files is a duplicate. ---

@@ -144,8 +144,8 @@ goes on that disk and never on the USB stick. partman-auto-lvm matches `partman-
 names, never a symlink, so a `partman/early_command` resolves the by-id path before partman runs, refuses it
 when it is not a block device, not a whole disk (no `/sys/block` entry) or the disk `/cdrom` is mounted from,
 refuses as well when `/proc/mounts` has no `/cdrom` or `/cdrom` is mounted from a loop device (an hd-media
-boot), and otherwise sets both questions to the real device. No preseed value holds a backslash escape (`printf '%s\n'`): debconf expands it into a real newline
-and the command breaks, so the commands use `echo`.
+boot), and otherwise sets both questions to the real device. No preseed value holds a backslash escape
+(`printf '%s\n'`): debconf expands it into a real newline and the command breaks, so the commands use `echo`.
 
 **After the first boot.** A freshly installed host has new SSH host keys that nothing yet vouches for, so the
 maintainer compares the fingerprint `ssh` shows with the one on the host's console before the first

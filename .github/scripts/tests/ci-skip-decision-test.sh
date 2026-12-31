@@ -118,6 +118,16 @@ skip_single_change allow-folder-prds prds/17-new.md
 skip_single_change allow-folder-claude .claude/settings.json
 skip_single_change allow-folder-pi .pi/settings.json
 skip_single_change allow-folder-issue-template .github/ISSUE_TEMPLATE/bug.yml
+skip_single_change allow-home-host-vars-main inventories/home/host_vars/homeserver/main.yml
+skip_single_change allow-home-host-vars-other-host inventories/home/host_vars/other.yml
+skip_single_change allow-home-hosts inventories/home/hosts.yml
+skip_single_change allow-folder-dev dev/new-tool.sh
+skip_single_change allow-folder-dev-nested dev/sub/x.toml
+skip_single_change allow-folder-githooks .githooks/pre-commit
+skip_single_change allow-file-yamllint .yamllint
+skip_single_change allow-file-ansible-lint .ansible-lint
+skip_single_change allow-file-gitignore .gitignore
+skip_single_change allow-file-preseed bootstrap/preseed.cfg
 skip_single_change allow-file-sops-yaml .sops.yaml
 skip_single_change allow-file-readme README.md
 skip_single_change allow-file-security SECURITY.md
@@ -143,6 +153,13 @@ write_file .github/CODEOWNERS $'* @example\n'
 write_file inventories/home/host_vars/homeserver/secrets.sops.yaml $'encrypted: fixture\n'
 commit_staged "change allowed paths together"
 run_decision several-allowlisted skip main pr
+
+# The shape of the maintainer's values pull requests: a host vars file and an encrypted secrets file.
+new_case several-home-host-vars
+write_file inventories/home/host_vars/homeserver/main.yml $'value: fixture\n'
+write_file inventories/home/host_vars/homeserver/secrets.sops.yaml $'encrypted: fixture\n'
+commit_staged "change home host vars and encrypted values"
+run_decision several-home-host-vars skip main pr
 
 # 3. A deletion of an allowlisted file skips.
 new_case delete-allowlisted
@@ -185,6 +202,13 @@ write_file roles/users/tasks/main.yml $'- name: fixture\n'
 commit_staged "change allowed and unlisted paths"
 run_decision mixed-allowlisted-and-unlisted run main pr
 
+# One allowlisted home host vars file plus one unlisted path runs.
+new_case mixed-home-host-vars-and-stack
+write_file inventories/home/host_vars/homeserver/main.yml $'value: fixture\n'
+write_file stacks/proxy/compose.yaml $'services: {}\n'
+commit_staged "change a home host vars file and a stack"
+run_decision mixed-home-host-vars-and-stack run main pr
+
 # 8. An unlisted path alone, and a new unknown top-level file, run.
 run_unlisted_single unlisted-path roles/users/tasks/main.yml
 run_unlisted_single new-top-level-file newthing.txt
@@ -223,6 +247,25 @@ run_unlisted_single lookalike-workflow .github/workflows/ci.yml
 run_unlisted_single lookalike-decision-script .github/scripts/ci-skip-decision.sh
 run_unlisted_single lookalike-makefile Makefile
 run_unlisted_single lookalike-molecule-converge molecule/site/converge.yml
+run_unlisted_single lookalike-home-group-vars inventories/home/group_vars/all.yml
+run_unlisted_single lookalike-home-other-file inventories/home/other.yml
+run_unlisted_single lookalike-home-hosts-bak inventories/home/hosts.yml.bak
+run_unlisted_single lookalike-home-host-vars-old inventories/home/host_vars-old/x.yml
+run_unlisted_single lookalike-example-host-vars inventories/example/host_vars/homeserver.yml
+run_unlisted_single lookalike-example-hosts inventories/example/hosts.yml
+run_unlisted_single lookalike-sub-dev roles/dev/x.yml
+run_unlisted_single lookalike-dev-old dev-old/x.sh
+run_unlisted_single lookalike-githooks-file .githooks-old
+run_unlisted_single lookalike-yamllint-nested molecule/site/.yamllint
+run_unlisted_single lookalike-gitignore-nested roles/.gitignore
+run_unlisted_single lookalike-bootstrap-script bootstrap/bootstrap.sh
+run_unlisted_single lookalike-bootstrap-requirements bootstrap/requirements-host.txt
+run_unlisted_single lookalike-ansible-cfg ansible.cfg
+run_unlisted_single lookalike-requirements-yml requirements.yml
+run_unlisted_single lookalike-tools-requirements tools/requirements.txt
+run_unlisted_single lookalike-mk-lang mk/lang.mk
+run_unlisted_single lookalike-other-workflow .github/workflows/security.yml
+run_unlisted_single lookalike-ci-script-test .github/scripts/tests/ci-skip-decision-test.sh
 
 # 12. A file whose name contains a newline outside the allowlist runs.
 new_case newline-unlisted

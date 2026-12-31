@@ -64,20 +64,18 @@
 
     - name: Parse the installed ansible-core version
       ansible.builtin.set_fact:
-        sops_ansible_core_major: >-
-          {{ sops_ansible_version_output.stdout | regex_search('\\[core ([0-9]+)\\.', '\\1') | int }}
-        sops_ansible_core_minor: >-
-          {{ sops_ansible_version_output.stdout | regex_search('\\[core [0-9]+\\.([0-9]+)', '\\1') | int }}
+        sops_ansible_core_version: >-
+          {{ sops_ansible_version_output.stdout | regex_findall('core ([0-9]+[.][0-9]+)') | first }}
 
     - name: Refuse an ansible-core older than 2.19, whose sops vars staging code was compared
       ansible.builtin.assert:
         that:
-          - sops_ansible_core_major > 2 or (sops_ansible_core_major == 2 and sops_ansible_core_minor >= 19)
+          - sops_ansible_core_version is version('2.19', '>=')
         fail_msg: >-
-          the instance's ansible-core {{ sops_ansible_core_major }}.{{ sops_ansible_core_minor }} is older than
-          2.19, whose sops vars staging code (vars/plugins.py _plugin_should_run, vars/manager.py precedence,
-          host_group_vars.py) was compared with Debian trixie's 2.19.11 and the host's 2.22.1
-          (bootstrap/requirements-host.txt); recompare that code before running this scenario again
+          the instance's ansible-core {{ sops_ansible_core_version }} is older than 2.19, whose sops vars
+          staging code (vars/plugins.py _plugin_should_run, vars/manager.py precedence, host_group_vars.py)
+          was compared with Debian trixie's 2.19.11 and the host's 2.22.1 (bootstrap/requirements-host.txt);
+          recompare that code before running this scenario again
         quiet: true
 
     - name: Read the instance's machine architecture

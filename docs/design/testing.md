@@ -65,20 +65,20 @@ every pull request, and by shellcheck if it holds a shell script.
 | `inventories/example/` | `site` (linked `host_vars`), `compose_stacks` (`include_vars` of `homeserver.yml`); `yamllint` and `ansible-lint` | lint, molecule |
 | `inventories/home/` | No scenario (below); `yamllint` and `ansible-lint` (not the encrypted files); `dev/secret-vars.sh`; `Encrypted values` and `Encrypted files author (base)` for `*.sops.yaml`; the maintainer's `make check-home-values` | lint |
 | `molecule/`, `.config/molecule/` | Molecule itself; `yamllint` and `ansible-lint` | lint, molecule |
-| `stacks/` | `compose_stacks` (raw Compose checks, `docker compose config`), and `site` through the role's default `compose_stacks_src` | lint, molecule |
+| `stacks/` | `compose_stacks` (raw Compose checks, `docker compose config`). Not `site` today: `inventories/example/host_vars/homeserver.yml` sets `compose_stacks_enabled: []`, so `site` deploys no stack, though the role's default `compose_stacks_src` points at `stacks/` | lint, molecule |
 | `bootstrap/bootstrap.sh`, `bootstrap/requirements-host.txt` | The `bootstrap` scenario copies both into its instance; shellcheck; `host-requirements-check`, `host-wheels-check` | lint, molecule |
 | `bootstrap/preseed.cfg` | The Debian installer only; no scenario, no lint step reads it | lint (gitleaks) |
 | `requirements.yml` | The `bootstrap` scenario (a fixture of the stubs) | lint, molecule |
 | `ansible.cfg` | `ansible-lint`; no scenario, because molecule sets `ANSIBLE_CONFIG` to an `ansible.cfg` of its own | lint, molecule (kept, below) |
 | `dev/` | `make check-lint`: shellcheck, actionlint, gitleaks and secret-vars are its scripts; `check-extra` runs `host-requirements.sh` and `host-wheels.sh`; `scripts-test` tests some of them. No scenario | lint |
 | `.githooks/` | shellcheck; `pre-commit-hook-test.sh` (`scripts-test`). No scenario | lint |
-| `.github/scripts/` and `tests/` | `scripts-test`, shellcheck; the four other workflows run the scripts; the decision itself is `ci-skip-decision.sh` | lint, molecule (kept, below) |
+| `.github/scripts/` and `tests/` | `scripts-test`, shellcheck; three other workflows run a script each (`sops-encrypted-values.yml`, `coauthor-trailers.yml`, `sops-identity.yml`; `security.yml` runs none), and `ci.yml` runs `ci-skip-decision.sh`, the decision itself | lint, molecule (kept, below) |
 | `.github/workflows/` | actionlint, CodeQL (actions); GitHub runs them | lint, molecule (kept, below) |
 | `.github/renovate.json5` and the other `.github/` files | Renovate; `coauthor-trailers.sh` reads `co-author-addresses.txt` from the base branch | lint |
 | `tools/` | Every CI job that installs the Ansible tools (`requirements.txt`, `.python-version`); `host-requirements-check` | lint, molecule |
 | `Makefile`, `mk/` | Every job: they define `make check-lint`, `make test` and `make test-scenarios` | lint, molecule |
-| `.yamllint`, `.ansible-lint` | `make lint` alone; molecule runs no linter (no `lint` step in any `test_sequence`) | lint |
-| `.gitignore` | git, for untracked files; CI checks out only tracked files | lint |
+| `.yamllint`, `.ansible-lint` | `make lint`, and `scripts-test`'s `lint-sops-test.sh`, both in the lint job; molecule runs no linter (no `lint` step in any `test_sequence`) | lint |
+| `.gitignore` | git, for untracked files, and `ansible-lint`'s file discovery; CI checks out only tracked files | lint |
 | `docs/`, `prds/`, `.claude/`, `.pi/` | People and agents; gitleaks | lint |
 | The other root files (`README.md`, `CLAUDE.md`, `LICENSE`, `.sops.yaml`, …) | People, sops; `.sops.yaml` also `Encrypted files author (base)` | lint |
 
@@ -87,15 +87,21 @@ every pull request, and by shellcheck if it holds a shell script.
 Each scenario's provisioner gives molecule its own inventory: the `group_vars` in the scenario's
 `molecule.yml`, or for `site` the links to `molecule/site/inventory_hosts` and
 `inventories/example/host_vars`. Molecule also writes its own `ansible.cfg` and sets `ANSIBLE_CONFIG` to it, so
-the root `ansible.cfg`, whose `inventory` is `inventories/home/hosts.yml`, is not read either.
-`.config/molecule/config.yml` sets `prerun: false` and reads no inventory. A search of `molecule/`,
-`.config/molecule/`, `roles/`, `playbooks/`, `inventories/example/` and `mk/` for `inventories/home` finds:
+molecule bypasses the root `ansible.cfg`, whose `inventory` is `inventories/home/hosts.yml`.
+`.config/molecule/config.yml` sets `prerun: false` and reads no inventory. A search of everything the molecule
+jobs read (`molecule/`, `.config/molecule/`, `roles/`, `playbooks/`, `inventories/example/`, `stacks/`,
+`bootstrap/`, `requirements.yml`, `tools/`, `mk/` and `Makefile`) for `inventories/home` finds:
 
 - in `molecule/bootstrap/verify.yml` and `molecule/pull/verify.yml`, a regular expression for the string
   `inventories/home/hosts.yml` in a command line: what `bootstrap.sh` passes to `ansible-pull`, and the
   `--inventory` of the pull unit's `ExecStart=`. Neither reads the file;
 - in `roles/pull/templates/pull-service.j2`, the same string written into the unit;
-- comments in `roles/ssh/defaults/main.yml` and `inventories/example/`.
+- in `bootstrap/bootstrap.sh:549`, the same string as an argument to `ansible-pull` on the host, which the
+  `bootstrap` scenario stubs;
+- comments: `requirements.yml:13`, `roles/ssh/defaults/main.yml` and `inventories/example/`.
+
+`.github/scripts/ci-skip-readers.sh` turns this search into a check, for every entry of the molecule skip
+list (below).
 
 So a change to `inventories/home/hosts.yml` or to anything under `inventories/home/host_vars/` cannot change a
 scenario's result. If the inventory's path changes, the change is in `roles/pull/` or `bootstrap/`, which run
@@ -110,7 +116,15 @@ reader and adds it. The existing `*.sops.yaml` rule for `inventories/home/` stay
 
 The rule: a path joins only when no scenario, no file a scenario reads, and nothing the molecule jobs run
 (`make test`, `make test-scenarios`, the tool installation) reads it. It must stay that way without anyone
-having to remember. These paths qualify, from the table:
+having to remember. `.github/scripts/ci-skip-readers.sh` is that check: it reads the list from
+`ci-skip-decision.sh` and fails when a line that is not a comment in one of the molecule jobs' inputs (the scope
+of the search above, but `bootstrap/preseed.cfg`) names an entry at a path's start (`roles/dev/` is not `dev/`),
+or when a symlink there points into one. An allowlist in the script, each item a file and a fixed string with
+its reason, exempts mentions that read nothing: the regular expressions of the `bootstrap` and `pull`
+scenarios, the pull unit's template and `bootstrap.sh`'s `--inventory`, messages that name a guide, a design
+page or `.sops.yaml`, and the `Makefile` recipes of targets the molecule jobs never run. Its test,
+`.github/scripts/tests/ci-skip-readers-test.sh`, runs it on the repository itself in `scripts-test`, in the
+`lint` job, which always runs. These paths qualify, from the table:
 
 | Entry | Kind | Why it qualifies |
 |---|---|---|
@@ -118,8 +132,8 @@ having to remember. These paths qualify, from the table:
 | `inventories/home/hosts.yml` | file | Above |
 | `dev/` | folder | Only `make check-lint` (lint-core, `check-extra`) and the maintainer's targets run it; `make test` runs no script of it |
 | `.githooks/` | folder | Only shellcheck and `pre-commit-hook-test.sh`, both in `lint` |
-| `.yamllint` | file | Only `make lint` |
-| `.ansible-lint` | file | Only `make lint` |
+| `.yamllint` | file | Only `make lint` and `lint-sops-test.sh`, both in `lint` |
+| `.ansible-lint` | file | Only `make lint` and `lint-sops-test.sh`, both in `lint` |
 | `.gitignore` | file | CI checks out tracked files only; no scenario reads it |
 | `bootstrap/preseed.cfg` | file | Only the Debian installer; `molecule/bootstrap` copies `bootstrap.sh` and `requirements-host.txt`, not this |
 
@@ -151,7 +165,7 @@ and the files every job reads (`.config/molecule/`, `tools/`, `Makefile`, `mk/`)
 | `mounts`, `mounts_precheck` | `roles/mounts/` |
 | `packages` | `roles/packages/` |
 | `pull` | `roles/pull/` |
-| `site` | `playbooks/`, `inventories/example/`, every role, `stacks/` |
+| `site` | `playbooks/`, `inventories/example/`, every role, `stacks/` (conservative: with `compose_stacks_enabled: []` in the example inventory it deploys no stack today, but the role's default `compose_stacks_src` points there, and enabling a stack would make it a read) |
 | `ssh` | `roles/users/`, `roles/ssh/` |
 | `users` | `roles/users/` |
 
@@ -179,8 +193,11 @@ If CI time ever makes it worth it, the shape that fails closed would be:
 2. The output stays one line: `skip`, `run` (every scenario), or `run <name> <name> …`. The workflow turns a
    partial run into the matrix with the list's names alone, and still refuses a name that is not a scenario.
 3. A test that fails when a scenario reads a repository path through `playbook_dir`, `role_path`,
-   `MOLECULE_PROJECT_DIRECTORY` or `include_role` that the map does not give it. A new hidden read then
-   breaks `make check`, not `main`.
+   `MOLECULE_PROJECT_DIRECTORY` or `include_role` that the map does not give it. It also scans each
+   `molecule/*/molecule.yml` (`links`, `env`, `provisioner.playbooks.*`) and the literal repository-relative
+   paths in scenario and role tasks (`include_vars`, `lookup('file')`, `fileglob`), and fails closed on any
+   path the map does not hold. A new hidden read then breaks `make check`, not `main`. `ci-skip-readers.sh`,
+   which checks that no molecule input names a path of the skip list, is the first piece of that test.
 4. The aggregate `make check` job accepts `success` for each scenario that ran. It still needs the list job's
    success, and it still fails on any failure or cancellation.
 

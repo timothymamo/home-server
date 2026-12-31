@@ -79,6 +79,20 @@ What the [Add a secret](../guides/add-a-secret.md) guide does, and why. The back
   age identity, `/etc/home-server/age.key`, which the pull services name by path (`SOPS_AGE_KEY_FILE`); the
   roles get its values as ordinary variables. The host decrypts a new value on its next run with its own
   identity.
+- **Why the task stage (#138).** Ansible's own `host_group_vars` plugin also reads `secrets.sops.yaml`, as
+  plain YAML, so it loads every value still encrypted (`ENC[AES256_GCM,...]`); no setting excludes the file
+  (`yaml_valid_extensions` cannot drop `.sops.yaml` without dropping `.yaml`). It runs at the task stage, whose
+  variables override the inventory stage's, so with `[community.sops] vars_stage = inventory` the ciphertext
+  won and the first run on the host got every secret encrypted. `ansible.cfg` sets `vars_stage = task`: both
+  plugins then run at the task stage in the order of `vars_plugins_enabled`, `community.sops.sops` last, so the
+  decrypted values win. The plugin caches what it decrypted (`vars_cache`, on by default), so a run decrypts
+  each file once, as at the inventory stage. The alternative, `[vars_host_group_vars] stage = inventory` with
+  both plugins at the inventory stage, works too but changes Ansible's own plugin for every vars file, so it
+  was not chosen. Two checks hold this: the `sops_decrypt` molecule scenario runs the repository's
+  `ansible.cfg` against a fixture inventory with a really encrypted file and fails if the value arrives
+  encrypted, and the `pull` role, first in the play, stops a run in which any host variable still holds
+  `ENC[AES256_GCM,` ciphertext, naming the variables and never their values, before any role writes one to
+  the host.
 - **Why the maintainer alone.** Anyone can encrypt to the recipients, and a reviewer cannot read what an
   encrypted file holds, so an encrypted change from anyone else could not be checked. An agent's PR names the
   new variable, in `inventories/example/` with a made-up value and in its PRD; it never touches an encrypted

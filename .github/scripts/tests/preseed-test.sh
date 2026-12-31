@@ -21,9 +21,12 @@
 #   - partman/early_command: `/proc/mounts` becomes a scratch mounts file, `/dev/disk/by-id` a scratch folder of
 #     symlinks, `/sys/block` a scratch folder of whole-disk names, and `[ -b ` becomes a call to the test's
 #     `is_block ` shell function, which returns true for the paths listed in a scratch block-device file
-#     (mknod needs root, unavailable to the test). The coder must write the block-device check as
-#     `[ -b "$dev" ]` (an enclosing `!` is fine); `test -b` is not rewritten. The whole-disk check must be
-#     exactly `[ -d "/sys/block/${dev##*/}" ]`: the test creates `<scratch>/sys-block/<whole-disk-name>` folders
+#     (mknod needs root, unavailable to the test). The partman-medium-loop-by-symlink case also rewrites
+#     `/dev/loop` in the joined command to `<scratch>/loop`, so a scratch symlink can resolve to a path matching
+#     the command's /dev/loop* check; the literal /dev/loop0 case is left unrewritten. The coder must write the
+#     block-device check as `[ -b "$dev" ]` (an enclosing `!` is fine); `test -b` is not rewritten. The
+#     whole-disk check must be exactly `[ -d "/sys/block/${dev##*/}" ]`: the test creates
+#     `<scratch>/sys-block/<whole-disk-name>` folders
 #     for the whole disks of each case, never for partitions. The scratch folder path can contain digits, so
 #     derive the parent disk of a /cdrom source by stripping only its trailing partition digits (e.g.
 #     `${source%[0-9]*}` or `sed 's/[0-9]*$//'`). The command must refuse when /proc/mounts has no /cdrom entry
@@ -583,11 +586,14 @@ setup_early_good() {
 
 early_rc=0
 run_early() {
-  local case_dir="$1" disk_value="$2" fail_on="${3-}"
+  local case_dir="$1" disk_value="$2" fail_on="${3-}" rewrite_loop="${4-}"
   local modified="${early_cmd}"
   modified="${modified//\/sys\/block/${case_dir}/sys-block}"
   modified="${modified//\/proc\/mounts/${case_dir}/proc-mounts}"
   modified="${modified//\/dev\/disk\/by-id/${case_dir}/by-id}"
+  if [ "${rewrite_loop}" = 1 ]; then
+    modified="${modified//\/dev\/loop/${case_dir}/loop}"
+  fi
   modified="${modified//\[ -b /is_block }"
   early_rc=0
   if PATH="${case_dir}/stubs:${PATH}" \
@@ -652,11 +658,13 @@ early_case_names=(
   partman-regular-file
   partman-installer-medium
   partman-medium-partition-of-whole-disk
+  partman-medium-by-id-partition
   partman-medium-whole-disk
   partman-medium-nvme-partition
   partman-medium-mmcblk-partition
   partman-medium-missing
   partman-medium-loop
+  partman-medium-loop-by-symlink
   partman-debconf-set-disk-fails
   partman-debconf-set-bootdev-fails
 )
@@ -732,7 +740,21 @@ else
   ln -s "${early_case}/sdb1" "${early_case}/by-id/sdb1"
   printf '%s\n' "${early_case}/sdb /cdrom iso9660 ro 0 0" > "${early_case}/proc-mounts"
   run_early "${early_case}" "${early_case}/by-id/sdb1"
-  record_early_failure partman-medium-partition-of-whole-disk "${early_rc}" "${early_case}" ''
+  record_early_failure partman-medium-partition-of-whole-disk "${early_rc}" "${early_case}" \
+    'is not a whole disk'
+
+  # /cdrom source is a by-id symlink to a partition of the whole disk chosen as the install disk.
+  new_early_case partman-medium-by-id-partition
+  : > "${early_case}/sdb"
+  : > "${early_case}/sdb1"
+  mkdir -p "${early_case}/sys-block/sdb"
+  printf '%s\n' "${early_case}/sdb" "${early_case}/sdb1" > "${early_case}/block-devices"
+  ln -s "${early_case}/sdb" "${early_case}/by-id/medium-disk"
+  ln -s "${early_case}/sdb1" "${early_case}/by-id/medium-part1"
+  printf '%s\n' "${early_case}/by-id/medium-part1 /cdrom iso9660 ro 0 0" > "${early_case}/proc-mounts"
+  run_early "${early_case}" "${early_case}/by-id/medium-disk"
+  record_early_failure partman-medium-by-id-partition "${early_rc}" "${early_case}" \
+    "is the installer's own medium"
 
   # /cdrom source is the whole disk chosen as the install disk.
   new_early_case partman-medium-whole-disk
@@ -780,10 +802,19 @@ else
   # /cdrom from a loop device (hd-media): fail closed.
   new_early_case partman-medium-loop
   setup_early_good "${early_case}"
-  printf '%s\n' '/dev/loop0' >> "${early_case}/block-devices"
   printf '%s\n' '/dev/loop0 /cdrom iso9660 ro 0 0' > "${early_case}/proc-mounts"
   run_early "${early_case}" "${early_case}/by-id/install-disk"
   record_early_failure partman-medium-loop "${early_rc}" "${early_case}" \
+    "cannot find the installer's medium"
+
+  # /cdrom from a scratch symlink resolving to a loop device (hd-media): fail closed.
+  new_early_case partman-medium-loop-by-symlink
+  setup_early_good "${early_case}"
+  : > "${early_case}/loop0"
+  ln -s "${early_case}/loop0" "${early_case}/by-id/medium-loop"
+  printf '%s\n' "${early_case}/by-id/medium-loop /cdrom iso9660 ro 0 0" > "${early_case}/proc-mounts"
+  run_early "${early_case}" "${early_case}/by-id/install-disk" '' 1
+  record_early_failure partman-medium-loop-by-symlink "${early_rc}" "${early_case}" \
     "cannot find the installer's medium"
 
   # debconf-set fails for partman-auto/disk: neither question ends up set.

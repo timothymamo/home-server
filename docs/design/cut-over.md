@@ -15,10 +15,10 @@ creates (step 8), keeps the backup from running at all in between: a backup duri
 
 The services are down from step 4 until step 17's full run: the window holds the reinstall, the whole appdata
 restore and the first pull of every image. The guide's `<...>` placeholders are typed as real values, never as
-shell variables, which would be empty in the host's shell. The only variables are those a block sets and reads
-itself: step 3's, in the old host's bash, and step 10's `paths` array, in the new host's shell. The paths are
-arrays because the admin user's login shell is zsh, which does not split an unquoted `$paths` into words, and
-`"${paths[@]}"` gives one path per word in zsh and bash alike.
+shell variables, which would be empty in the host's shell. A variable appears only where a block sets and reads
+it itself, as in steps 3, 10 and 21. Step 3's lists, in the old host's zsh, and step 10's `paths`, in the new
+host's, are arrays because both users' login shell is zsh, which does not split an unquoted `$paths` into words,
+and `"${paths[@]}"` gives one path per word in zsh and bash alike.
 
 ## Rollback
 

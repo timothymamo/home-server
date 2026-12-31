@@ -105,7 +105,7 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
   ls -la ~/config/wireguard
   paths=(traefik traefik-logs authelia fail2ban-lsio fail2ban-ui wireguard influxdb2 grafana speedtest gluetun
     transmission sabnzbd sonarr sonarr-4k radarr radarr-4k lidarr chaptarr prowlarr bazarr/config plex tautulli
-    audiobookshelf notifiarr homeassistant esphome/config)                  # step 10's list
+    audiobookshelf notifiarr homeassistant esphome/config)                  # the list of step 10
   have=(); if cd ~/config; then for p in "${paths[@]}"; do
     if sudo test -e "$p"; then have+=("$p"); else echo "missing: $p"; fi
   done; fi                                          # prints nothing, or missing: traefik-logs
@@ -263,14 +263,16 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
   `mode` strips them at every restore).
   ```
   # new host (ssh <admin>@<host>)
-  sudo find -P /srv/appdata/<path> -maxdepth 0 -type f -exec chmod u+x,g+x {} +   # each <path>; prints nothing
+  sudo find -P "/srv/appdata/<path>" -maxdepth 0 \( -type f -exec chmod u+x,g+x {} + \) \
+    -o -printf 'not a regular file: %p\n'   # each <path>; prints nothing, else check that path
   ```
 
 - [ ] Only for an executable step 3's first list missed: restore its bit and add it to
   `backup_restore_executables`.
   ```
   # new host (ssh <admin>@<host>)
-  sudo find -P /srv/appdata/<path> -maxdepth 0 -type f -exec chmod u+x,g+x {} +   # prints nothing
+  sudo find -P "/srv/appdata/<path>" -maxdepth 0 \( -type f -exec chmod u+x,g+x {} + \) \
+    -o -printf 'not a regular file: %p\n'   # prints nothing, else check that path
   ```
 
 - [ ] Copy InfluxDB's configuration: modes first, the owner last (`-depth`); an empty step 4 volume stays empty

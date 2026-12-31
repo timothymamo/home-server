@@ -16,8 +16,8 @@ creates (step 8), keeps the backup from running at all in between: a backup duri
 The services are down from step 4 until step 17's full run: the window holds the reinstall, the whole appdata
 restore and the first pull of every image. The guide's `<...>` placeholders are typed as real values, never as
 shell variables, which would be empty in the host's shell. A variable appears only where a block sets and reads
-it itself, as in steps 3, 10 and 21. Step 3's lists, in the old host's zsh, and step 10's `paths`, in the new
-host's, are arrays because both users' login shell is zsh, which does not split an unquoted `$paths` into words,
+it itself, as in steps 3, 10 and 21. Step 3's `paths` and `have`, in the old host's zsh, and step 10's `paths`,
+in the new host's, are arrays because both users' login shell is zsh, which does not split an unquoted `$paths` into words,
 and `"${paths[@]}"` (and step 3's `"${have[@]}"`) gives one word per element in zsh and bash alike.
 
 ## Rollback

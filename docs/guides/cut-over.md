@@ -267,8 +267,8 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
     -o -printf 'not a regular file: %p\n'   # each <path>; prints nothing, else check that path
   ```
 
-- [ ] Only for an executable step 3's first list missed: restore its bit and add it to
-  `backup_restore_executables`.
+- [ ] Only for an executable step 3's lists missed: restore its bit; outside an exception's path add it to
+  `backup_restore_executables`, below one add it to step 3's second list (redo the `chmod` after every restore).
   ```
   # new host (ssh <admin>@<host>)
   sudo find -P "/srv/appdata/<path>" -maxdepth 0 \( -type f -exec chmod u+x,g+x {} + \) \

@@ -18,7 +18,7 @@ restore and the first pull of every image. The guide's `<...>` placeholders are 
 shell variables, which would be empty in the host's shell. A variable appears only where a block sets and reads
 it itself, as in steps 3, 10 and 21. Step 3's lists, in the old host's zsh, and step 10's `paths`, in the new
 host's, are arrays because both users' login shell is zsh, which does not split an unquoted `$paths` into words,
-and `"${paths[@]}"` gives one path per word in zsh and bash alike.
+and `"${paths[@]}"` (and step 3's `"${have[@]}"`) gives one word per element in zsh and bash alike.
 
 ## Rollback
 

@@ -116,15 +116,40 @@ reader and adds it. The existing `*.sops.yaml` rule for `inventories/home/` stay
 
 The rule: a path joins only when no scenario, no file a scenario reads, and nothing the molecule jobs run
 (`make test`, `make test-scenarios`, the tool installation) reads it. It must stay that way without anyone
-having to remember. `.github/scripts/ci-skip-readers.sh` is that check: it reads the list from
-`ci-skip-decision.sh` and fails when a line that is not a comment in one of the molecule jobs' inputs (the scope
-of the search above, but `bootstrap/preseed.cfg`) names an entry at a path's start (`roles/dev/` is not `dev/`),
-or when a symlink there points into one. An allowlist in the script, each item a file and a fixed string with
-its reason, exempts mentions that read nothing: the regular expressions of the `bootstrap` and `pull`
-scenarios, the pull unit's template and `bootstrap.sh`'s `--inventory`, messages that name a guide, a design
-page or `.sops.yaml`, and the `Makefile` recipes of targets the molecule jobs never run. Its test,
+having to remember. `.github/scripts/ci-skip-readers.sh` is that check. It reads the whole list from
+`ci-skip-decision.sh`: `skip_folders`, `skip_files` and the suffix rule (`skip_suffix`, `skip_suffix_folder`).
+It scans the molecule jobs' inputs (the scope of the search above, but `bootstrap/preseed.cfg`, plus
+`collections/` and `.github/workflows/ci.yml`), every file as text, binary ones too, and fails when a line that
+is not a comment names a listed path:
+
+- A path is named at a path's start: the start of the line, a character that cannot be part of a path, `./`,
+  `../`, `}/` (`{{ repo_root }}/dev/`), `)/` (`$(CURDIR)/dev/`) or `$NAME/` (`$MOLECULE_PROJECT_DIRECTORY/dev/`).
+  `roles/dev/` is not `dev/`, and `/dev/null` after a blank or a quote is not either.
+- A folder entry counts with or without its slash, followed by a character that cannot be part of a name
+  (`dev/x`, `dev/` and the word `dev`; not `devnull`). A file entry counts when nothing of a name follows it
+  (`.gitignore`; not `roles/x/.gitignore`).
+- A proper parent of a listed path counts on its own (`inventories/home`, `inventories`), unless it is itself
+  a scanned input (`bootstrap`).
+- So does a `*.sops.yaml` name at the root or under `inventories/home/`; a role's `x.sops.yaml` does not.
+- A symlink is followed hop by hop to its end, and fails when a hop or the end is a listed path, under one or
+  a parent of one, or when the chain loops.
+
+An allowlist in the script exempts lines that read nothing: each item a file and one whole line of it, compared
+trimmed, with its reason, never a substring of a line. A line in the recipe of `make test` or
+`make test-scenarios` (in `Makefile` or `mk/*.mk`), which the molecule jobs run, is never exempt. The items are
+messages that name a guide, a design page or `.sops.yaml`, the pull unit's template and `bootstrap.sh`'s
+`--inventory`, words that are no path (Jinja variables named `dev` or `docs`, the mount option `dev`), and
+recipes and help texts of targets the molecule jobs never run. Errors fail closed: a missing `Makefile` or
+`molecule/`, a find or grep error, an unreadable file, or a list in another shape (an array assigned twice or
+with `+=`, on one line or missing) stops it with a non-zero exit. Its test,
 `.github/scripts/tests/ci-skip-readers-test.sh`, runs it on the repository itself in `scripts-test`, in the
-`lint` job, which always runs. These paths qualify, from the table:
+`lint` job, which always runs.
+
+The guard reads text, so it has limits. A path assembled from pieces, such as a variable that holds
+`inventories/home` and a `/hosts.yml` added elsewhere, or a path written as a regular expression
+(`hosts\.yml`), names nothing it can see: that is the residual risk, and review has to catch it. A comment line
+is never checked. The next push to `main` still runs every scenario, so a read the guard misses fails there,
+after the merge, not in the pull request. These paths qualify, from the table:
 
 | Entry | Kind | Why it qualifies |
 |---|---|---|

@@ -11,10 +11,33 @@
 # secrets.sops.yaml, or that Ansible's host_group_vars, which reads the same file as plain YAML, overrode what it
 # decrypted (#138: [community.sops] vars_stage = inventory). Every later role would then write ciphertext to the
 # host (a password hash, a credentials file), so the run stops here, first in the play, before anything changes.
-# Only the variables' names are shown, never a value. The host's variables are read whole (inventory, facts set
-# by set_fact, magic variables); the gathered facts (ansible_*) are skipped, and so is the sops metadata key
-# host_group_vars loads from the same file, whose mac is ciphertext by design. A value is searched as JSON, so
+# Only the variables' names are shown, never a value. The host's variables are read whole: inventory variables
+# (ansible_* connection variables among them), facts set by set_fact and magic variables. Skipped are only the
+# gathered facts (ansible_facts and each ansible_<fact> it injects as a variable), the sops metadata key
+# host_group_vars loads from the same file, whose mac is ciphertext by design, and the two variables a rescue
+# sets (below). A value is searched as JSON, so
 # ciphertext nested in a list or a map (mounts_shares, compose_stacks_env) is found as well.
+# The names are computed with no_log, since the search reads the values; the check below shows the names alone.
+- name: Find the host variables that hold undecrypted sops ciphertext
+  ansible.builtin.set_fact:
+    pull_sops_ciphertext_vars: >-
+      {{ pull_host_var_names
+         | zip(pull_host_var_names | map('extract', hostvars[inventory_hostname]) | map('to_json'))
+         | selectattr(1, 'search', pull_sops_ciphertext_pattern)
+         | map(attribute=0) | list }}
+  vars:
+    # ansible_failed_task and ansible_failed_result are set by a rescue, never read from a vars file: they hold a
+    # failed task's definition, its own vars still templates that cannot be rendered outside that task.
+    pull_skipped_var_names: >-
+      {{ ['ansible_facts', 'sops', 'ansible_failed_task', 'ansible_failed_result']
+         + (ansible_facts | default({}) | list | map('regex_replace', '^', 'ansible_') | list) }}
+    pull_host_var_names: >-
+      {{ hostvars[inventory_hostname].keys() | reject('in', pull_skipped_var_names) | list }}
+    # Single-quoted YAML, so the pattern reaches the regex as written. A JSON string that starts with sops's
+    # ciphertext marker: a quote not escaped by a backslash, then ENC[AES256_GCM,.
+    pull_sops_ciphertext_pattern: '(?<!\\)"ENC\[AES256_GCM,'
+  no_log: true
+
 - name: Check that no host variable holds undecrypted sops ciphertext
   ansible.builtin.assert:
     that:
@@ -25,18 +48,6 @@
       runs after host_group_vars, which reads the *.sops.yaml files undecrypted) and that the run's
       SOPS_AGE_KEY_FILE names the host's age identity
     quiet: true
-  vars:
-    # Single-quoted YAML, so the patterns reach the regex as written. A JSON string that starts with sops's
-    # ciphertext marker: a quote not escaped by a backslash, then ENC[AES256_GCM,.
-    pull_skipped_var_pattern: '^(ansible_|sops$)'
-    pull_sops_ciphertext_pattern: '(?<!\\)"ENC\[AES256_GCM,'
-    pull_host_var_names: >-
-      {{ hostvars[inventory_hostname].keys() | reject('match', pull_skipped_var_pattern) | list }}
-    pull_sops_ciphertext_vars: >-
-      {{ pull_host_var_names
-         | zip(pull_host_var_names | map('extract', hostvars[inventory_hostname]) | map('to_json'))
-         | selectattr(1, 'search', pull_sops_ciphertext_pattern)
-         | map(attribute=0) | list }}
 
 - name: Check the pull role's variables
   ansible.builtin.assert:

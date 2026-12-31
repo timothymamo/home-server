@@ -4,9 +4,12 @@
 # the host's collections (community.sops, #8) from the network on every make test and install them into
 # ansible.cfg's collections_path, the host's /opt/home-server/collections. The roles use ansible.builtin alone,
 # and the site scenario runs with the example inventory's plain made-up values and no backend. One scenario
-# decrypts: sops_decrypt (#138) installs community.sops, age, ansible-core and the pinned sops inside its own
-# instance, in its prepare.yml, and decrypts a fixture encrypted there to a throwaway age identity; nothing of
-# it reaches the VM. So the prerun stays off, and make test fetches nothing onto the VM but the pinned image.
+# decrypts: sops_decrypt (#138), in its prepare.yml, fetches and installs inside its own instance Debian packages
+# (age, ansible-core, git, curl), the sops release bootstrap.sh pins by SHA-256 and the collections requirements.yml pins
+# by commit SHA (community.sops), and decrypts a fixture encrypted there to a throwaway age identity. Those
+# fetches go into that instance alone; nothing of them is installed on the VM. So the prerun stays off, and
+# make test installs nothing on the VM; it fetches the pinned image and, for sops_decrypt, what that instance
+# installs.
 prerun: false
 
 # Ansible pipelining for every scenario's runs (#64): a module is sent on the standard input of one

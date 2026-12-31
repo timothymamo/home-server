@@ -76,8 +76,10 @@ make help              # every target
 `make test` is the only way Ansible runs here, and only against molecule's containers (Project rules below):
 nerdctl starts them in the VM, docker in CI. The tools are the ones `tools/requirements.txt` pins, with every
 dependency, by version and SHA-256; the VM and CI install from that file, and nothing is fetched when a target
-runs except the container image `molecule/driver/Containerfile` pins by digest and the hash-pinned wheels of
-`bootstrap/requirements-host.txt`, which `make check` downloads to check them, installing nothing.
+runs except the container image `molecule/driver/Containerfile` pins by digest, the hash-pinned wheels of
+`bootstrap/requirements-host.txt`, which `make check` downloads to check them, installing nothing, and what the
+`sops_decrypt` scenario installs inside its own instance (Debian packages, the sops release `bootstrap.sh` pins
+by SHA-256, the collections `requirements.yml` pins by commit SHA); nothing of it is installed on the VM.
 
 ## Testing
 
@@ -93,7 +95,9 @@ runs except the container image `molecule/driver/Containerfile` pins by digest a
 - The instances are containers the driver playbooks in `molecule/driver/` start and remove. Never a real host,
   a VM of its own or a cloud instance (Project rules).
 - Default tests never need credentials, a vault password or an inventory of real machines. They fetch only the
-  pinned container image, and what a role under test installs inside its container.
+  pinned container image, and what a role under test, or `sops_decrypt`'s prepare (Debian packages, the sops
+  release `bootstrap.sh` pins by SHA-256, the collections `requirements.yml` pins by commit SHA), installs
+  inside its own container; nothing is installed on the VM.
 
 ## Project rules
 

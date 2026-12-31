@@ -12,11 +12,14 @@
 # decrypted (#138: [community.sops] vars_stage = inventory). Every later role would then write ciphertext to the
 # host (a password hash, a credentials file), so the run stops here, first in the play, before anything changes.
 # Only the variables' names are shown, never a value. The host's variables are read whole: inventory variables
-# (ansible_* connection variables among them), facts set by set_fact and magic variables. Skipped are only the
-# gathered facts (ansible_facts and each ansible_<fact> it injects as a variable), the sops metadata key
-# host_group_vars loads from the same file, whose mac is ciphertext by design, and the two variables a rescue
-# sets (below). A value is searched as JSON, so
-# ciphertext nested in a list or a map (mounts_shares, compose_stacks_env) is found as well.
+# (ansible_* connection variables among them), facts set by set_fact and magic variables. They are read through
+# hostvars, as Ansible renders them, so an inventory value whose template references a variable not defined in
+# the host play (another role's default, a variable only the services play sets) stops this task with an
+# undefined-variable error, hidden by no_log, rather than a ciphertext refusal: inventory templates must resolve
+# in the host play. Skipped are only the gathered facts (ansible_facts and each ansible_<fact> it injects as a
+# variable), the sops metadata key host_group_vars loads from the same file, whose mac is ciphertext by design,
+# and the two variables a rescue sets (below). A value is searched as JSON, so ciphertext nested in a list or a
+# map (mounts_shares, compose_stacks_env) is found as well.
 # The names are computed with no_log, since the search reads the values; the check below shows the names alone.
 - name: Find the host variables that hold undecrypted sops ciphertext
   ansible.builtin.set_fact:

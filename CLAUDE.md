@@ -52,7 +52,8 @@ decisions are ADRs 0009 to 0015.
 - `inventories/`: `example/` and `home/`; real values and secrets come only from the secrets backend.
 - `roles/`: `pull`, `users`, `ssh`, `packages`, `dotfiles`, `mounts`, `backup`, `docker`, `compose_stacks`, in
   that order in the play. A role reads only its own variables and facts, never another role's tasks, and never
-  the secrets backend.
+  the secrets backend. The one exception is the `pull` role's first task, which reads every host variable to
+  refuse undecrypted sops ciphertext (#138, `docs/design/secrets.md`).
 - `stacks/<stack>/`: plain Compose, no Jinja, no literal host path, domain or secret; values from the stack's
   `.env`. Only `compose_stacks` reads `stacks/`. No `depends_on` across stacks.
 - Enforced by ansible-lint and yamllint (`make lint`), molecule (`make test`, including `docker compose
@@ -79,7 +80,8 @@ dependency, by version and SHA-256; the VM and CI install from that file, and no
 runs except the container image `molecule/driver/Containerfile` pins by digest, the hash-pinned wheels of
 `bootstrap/requirements-host.txt`, which `make check` downloads to check them, installing nothing, and what the
 `sops_decrypt` scenario installs inside its own instance (Debian packages, the sops release `bootstrap.sh` pins
-by SHA-256, the collections `requirements.yml` pins by commit SHA); nothing of it is installed on the VM.
+by SHA-256, and every collection `requirements.yml` pins by commit SHA, `community.sops` and `community.docker`);
+nothing of it is installed on the VM.
 
 ## Testing
 
@@ -96,8 +98,8 @@ by SHA-256, the collections `requirements.yml` pins by commit SHA); nothing of i
   a VM of its own or a cloud instance (Project rules).
 - Default tests never need credentials, a vault password or an inventory of real machines. They fetch only the
   pinned container image, and what a role under test, or `sops_decrypt`'s prepare (Debian packages, the sops
-  release `bootstrap.sh` pins by SHA-256, the collections `requirements.yml` pins by commit SHA), installs
-  inside its own container; nothing is installed on the VM.
+  release `bootstrap.sh` pins by SHA-256, and every collection `requirements.yml` pins by commit SHA,
+  `community.sops` and `community.docker`), installs inside its own container; nothing is installed on the VM.
 
 ## Project rules
 

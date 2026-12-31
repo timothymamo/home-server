@@ -87,21 +87,24 @@ What the [Add a secret](../guides/add-a-secret.md) guide does, and why. The back
   plugins then run at the task stage in the order of `vars_plugins_enabled`, `community.sops.sops` last, so the
   decrypted values win. The plugin caches what it decrypted (`vars_cache`, on by default), so a run decrypts
   each file once; at the task stage the plugin still runs for every task, and re-parses its cached YAML each
-  time, which only `vars_stage = inventory` avoids. `task` is kept for correctness. The alternative, `[vars_host_group_vars] stage = inventory` with
-  both plugins at the inventory stage, works too but changes Ansible's own plugin for every vars file, so it
-  was not chosen. Two checks hold this: the `sops_decrypt` molecule scenario runs the repository's
-  `ansible.cfg` against a fixture inventory with a really encrypted file and fails if the value arrives
-  encrypted, and the `pull` role, first in the play, stops a run in which any host variable still holds
-  `ENC[AES256_GCM,` ciphertext, naming the variables and never their values, before any role writes one to
-  the host. That check reads every variable of the host, each value as JSON, so ciphertext nested in a list
-  or map (`mounts_shares`, `compose_stacks_env`) is found too: inventory variables, `ansible_*` connection
-  variables among them (`ansible_ssh_pass`), facts set by `set_fact` and magic variables. It skips only the
-  gathered facts (`ansible_facts` and each `ansible_<fact>` it injects) and the `sops` metadata key that
-  `host_group_vars` loads from every `*.sops.yaml`, whose `mac` is ciphertext by design, and
-  `ansible_failed_task` and `ansible_failed_result`, which a `rescue` sets and no vars file holds (they keep
-  a failed task's own vars as templates that cannot be rendered outside it). A `no_log` task
-  finds the names, and a visible check (`Check that no host variable holds undecrypted sops ciphertext`)
-  refuses them.
+  time, which only `vars_stage = inventory` avoids. `task` is kept for correctness. The alternative,
+  `[vars_host_group_vars] stage = inventory` with both plugins at the inventory stage, works too but changes
+  Ansible's own plugin for every vars file, so it was not chosen. Two checks hold this: the `sops_decrypt`
+  molecule scenario runs the repository's `ansible.cfg` against a fixture inventory with a really encrypted
+  file and fails if the value arrives encrypted, and the `pull` role, first in the play, stops a run in which
+  any host variable still holds `ENC[AES256_GCM,` ciphertext, naming the variables and never their values,
+  before any role writes one to the host. That check reads every variable of the host, each value as JSON, so
+  ciphertext nested in a list or map (`mounts_shares`, `compose_stacks_env`) is found too: inventory
+  variables, `ansible_*` connection variables among them (`ansible_ssh_pass`), facts set by `set_fact` and
+  magic variables. It reads them through `hostvars`, as Ansible renders them, so an inventory value whose
+  template references a variable not defined in the host play (another role's default, a variable only the
+  services play sets) stops the check with an undefined-variable error, hidden by `no_log`, rather than a
+  ciphertext refusal: inventory templates must resolve in the host play. It skips only the gathered facts
+  (`ansible_facts` and each `ansible_<fact>` it injects) and the `sops` metadata key that `host_group_vars`
+  loads from every `*.sops.yaml`, whose `mac` is ciphertext by design, and `ansible_failed_task` and
+  `ansible_failed_result`, which a `rescue` sets and no vars file holds (they keep a failed task's own vars as
+  templates that cannot be rendered outside it). A `no_log` task finds the names, and a visible check
+  (`Check that no host variable holds undecrypted sops ciphertext`) refuses them.
 - **Why the maintainer alone.** Anyone can encrypt to the recipients, and a reviewer cannot read what an
   encrypted file holds, so an encrypted change from anyone else could not be checked. An agent's PR names the
   new variable, in `inventories/example/` with a made-up value and in its PRD; it never touches an encrypted

@@ -48,10 +48,11 @@ backup_restore_executables:
   - grafana/plugins/zipkin/gpx_grafana-zipkin-datasource_linux_amd64
   - homeassistant/shell_commands/check_vpn.sh
   - homeassistant/shell_commands/create_fwd_email.sh
+  # yamllint disable-line rule:line-length
   - plex/Library/Application Support/Plex Media Server/Codecs/EasyAudioEncoder-527-linux-x86_64/EasyAudioEncoder/EasyAudioEncoder
+  # yamllint disable-line rule:line-length
   - plex/Library/Application Support/Plex Media Server/Codecs/EasyAudioEncoder-6a4213e165f8ac3d108a346e-linux-x86_64/EasyAudioEncoder/EasyAudioEncoder
   - transmission/blocklist-update.sh
 # Backup's restore (#15): the service account and the appdata group (docs/design/ownership.md).
 backup_restore_owner: "{{ users_service_uid }}"
 backup_restore_group: "{{ users_appdata_gid }}"
-

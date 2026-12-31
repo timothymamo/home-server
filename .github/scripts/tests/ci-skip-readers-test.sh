@@ -219,10 +219,71 @@ put Makefile $'\t$(CURDIR)/dev/foo.sh\n'
 run_script make-curdir-dev "${root}"
 expect_fail make-curdir-dev "Makefile" "dev/"
 
+new_root quoted-var-dev
+put Makefile $'\tcp "$ROOT"/dev/foo.sh x\n'
+run_script quoted-var-dev "${root}"
+expect_fail quoted-var-dev "Makefile" "dev/"
+
+new_root quoted-brace-var-dev
+put bootstrap/x.sh $'cp "${ROOT}"/dev/foo.sh x\n'
+run_script quoted-brace-var-dev "${root}"
+expect_fail quoted-brace-var-dev "bootstrap/x.sh" "dev/"
+
+new_root quoted-subshell-gitignore
+put bootstrap/x.sh $'cat "$(git rev-parse --show-toplevel)"/.gitignore\n'
+run_script quoted-subshell-gitignore "${root}"
+expect_fail quoted-subshell-gitignore "bootstrap/x.sh" ".gitignore"
+
+new_root array-index-dev
+put bootstrap/x.sh $'cp ${arr[0]}/dev/foo.sh x\n'
+run_script array-index-dev "${root}"
+expect_fail array-index-dev "bootstrap/x.sh" "dev/"
+
+new_root quoted-devnull-ok
+put bootstrap/x.sh $'cat "/dev/null" \'/dev/null\'\n'
+run_script quoted-devnull-ok "${root}"
+expect_ok quoted-devnull-ok
+
 new_root dev-null-ok
 put roles/r/tasks/main.yml $'- name: discard output\n  ansible.builtin.command: cat /dev/null\n'
 run_script dev-null-ok "${root}"
 expect_ok dev-null-ok
+
+# Make rules that make test reaches (its prerequisites, sub-makes and continuations) are never exempt.
+new_root test-prerequisite
+put Makefile $'test: helper\nhelper:\n\t@dev/host-wheels.sh\n'
+run_script test-prerequisite "${root}"
+expect_fail test-prerequisite "Makefile" "dev/"
+
+new_root test-submake
+put Makefile $'test:\n\t$(MAKE) helper\n\nhelper:\n\t@dev/host-wheels.sh\n'
+run_script test-submake "${root}"
+expect_fail test-submake "Makefile" "dev/"
+
+new_root test-indented-header
+put Makefile $' test:\n\t@dev/host-wheels.sh\n'
+run_script test-indented-header "${root}"
+expect_fail test-indented-header "Makefile" "dev/"
+
+new_root test-continued-header
+put Makefile $'test: foo \\\n  bar\n\t@dev/host-wheels.sh\n'
+run_script test-continued-header "${root}"
+expect_fail test-continued-header "Makefile" "dev/"
+
+new_root test-untabbed-continuation
+put Makefile $'test:\n\t@echo a; \\\n@dev/host-wheels.sh\n'
+run_script test-untabbed-continuation "${root}"
+expect_fail test-untabbed-continuation "Makefile" "dev/"
+
+new_root test-variable-target
+put Makefile $'TT := test\n$(TT):\n\t@dev/host-wheels.sh\n'
+run_script test-variable-target "${root}"
+expect_fail test-variable-target "Makefile" "dev/"
+
+new_root allowlisted-line-elsewhere-ok
+put Makefile $'host-wheels-check:\n\t@dev/host-wheels.sh\n'
+run_script allowlisted-line-elsewhere-ok "${root}"
+expect_ok allowlisted-line-elsewhere-ok
 
 # B. Folder entries match with or without their slash, and so do parents of listed paths.
 new_root folder-no-slash
@@ -235,12 +296,23 @@ put roles/r/tasks/main.yml $'- name: list parent\n  ansible.builtin.file:\n    p
 run_script parent-folder-mention "${root}"
 expect_fail parent-folder-mention "roles/r/tasks/main.yml" "inventories/home"
 
+new_root home-subfolder-mention
+put molecule/x/converge.yml $'- name: list subfolder\n  hosts: all\n  tasks:\n    - ansible.builtin.include_vars:\n        dir: "{{ root }}/inventories/home/group_vars"\n'
+run_script home-subfolder-mention "${root}"
+expect_fail home-subfolder-mention "molecule/x/converge.yml" "inventories/home"
+
 new_root symlink-to-parent
 mkdir -p "${root}/roles/r/files" "${root}/inventories/home/host_vars/homeserver"
 put inventories/home/host_vars/homeserver/main.yml $'value: fixture\n'
 ln -s ../../../inventories/home "${root}/roles/r/files/link"
 run_script symlink-to-parent "${root}"
 expect_fail symlink-to-parent "roles/r/files/link" "inventories/home"
+
+new_root symlink-to-home-subfolder
+mkdir -p "${root}/roles/r/files" "${root}/inventories/home/group_vars"
+ln -s ../../../inventories/home/group_vars "${root}/roles/r/files/gv"
+run_script symlink-to-home-subfolder "${root}"
+expect_fail symlink-to-home-subfolder "roles/r/files/gv" "inventories/home"
 
 new_root symlink-chain
 mkdir -p "${root}/roles/r/files" "${root}/dev"
@@ -249,6 +321,13 @@ ln -s dev "${root}/linkdir"
 ln -s ../../../linkdir "${root}/roles/r/files/link"
 run_script symlink-chain "${root}"
 expect_fail symlink-chain "roles/r/files/link" "dev"
+
+new_root symlink-loop
+mkdir -p "${root}/roles/r/files"
+ln -s b "${root}/roles/r/files/a"
+ln -s a "${root}/roles/r/files/b"
+run_script symlink-loop "${root}"
+expect_fail symlink-loop "roles/r/files/a"
 
 new_root symlink-to-file
 mkdir -p "${root}/roles/r/files"
@@ -280,12 +359,12 @@ expect_ok role-sops-ok
 
 # D. The allowlist matches a whole trimmed line, and never inside the test recipe.
 new_root allowlist-rest-checked
-put Makefile $'\tdev/shellcheck.sh && cp .githooks/pre-commit x\n'
+put Makefile $'\t@dev/host-wheels.sh && true\n'
 run_script allowlist-rest-checked "${root}"
-expect_fail allowlist-rest-checked "Makefile" ".githooks/"
+expect_fail allowlist-rest-checked "Makefile" "dev/"
 
 new_root allowlist-in-test-recipe
-put Makefile $'test:\n\tdev/shellcheck.sh\n'
+put Makefile $'test:\n\t@dev/host-wheels.sh\n'
 run_script allowlist-in-test-recipe "${root}"
 expect_fail allowlist-in-test-recipe "Makefile" "dev/"
 
@@ -311,6 +390,17 @@ else
   chmod 600 "${root}/roles/r/tasks/main.yml"
 fi
 
+if [ "$(id -u)" -eq 0 ]; then
+  printf 'SKIP unreadable-input (running as root)\n'
+else
+  new_root unreadable-input
+  put roles/r/tasks/main.yml $'- name: fixture\n  ansible.builtin.debug:\n    msg: ok\n'
+  chmod 000 "${root}/roles"
+  run_script unreadable-input "${root}"
+  expect_fail unreadable-input
+  chmod 755 "${root}/roles"
+fi
+
 new_root binary-file
 mkdir -p "${root}/roles/r/tasks"
 printf 'a\000b dev/foo.sh\n' > "${root}/roles/r/tasks/main.yml"
@@ -323,6 +413,8 @@ stub_append="${stub_ok}"$'skip_folders+=(newdir/)\n'
 stub_second="${stub_ok}"$'skip_files=(\n  .yamllint\n)\n'
 stub_missing=$'skip_folders=(\n  dev/\n)\nskip_suffix=.sops.yaml\nskip_suffix_folder=inventories/home/\n'
 stub_one_line=$'skip_folders=(docs/ dev/)\nskip_files=(\n  .gitignore\n)\nskip_suffix=.sops.yaml\nskip_suffix_folder=inventories/home/\n'
+stub_suffix_twice="${stub_ok}"$'skip_suffix=.sops.yaml\n'
+stub_suffix_quoted=$'skip_folders=(\n  dev/\n)\nskip_files=(\n  .gitignore\n)\nskip_suffix=\'.sops.yaml\'\nskip_suffix_folder=inventories/home/\n'
 
 new_stub_guard list-append "${stub_append}"
 new_root list-append
@@ -353,6 +445,24 @@ new_root list-ok
 put molecule/x/converge.yml $'- name: read dev script\n  hosts: all\n  tasks:\n    - ansible.builtin.script: ../../dev/foo.sh\n'
 run_script list-ok "${root}"
 expect_exit list-ok 1
+
+new_stub_guard list-suffix-twice "${stub_suffix_twice}"
+new_root list-suffix-twice
+put molecule/x/converge.yml $'- name: fixture\n  hosts: all\n  tasks: []\n'
+run_script list-suffix-twice "${root}"
+expect_exit list-suffix-twice 2
+
+new_stub_guard list-suffix-quoted "${stub_suffix_quoted}"
+new_root list-suffix-quoted
+put molecule/x/converge.yml $'- name: fixture\n  hosts: all\n  tasks: []\n'
+run_script list-suffix-quoted "${root}"
+expect_exit list-suffix-quoted 2
+
+new_stub_guard list-ok-clean "${stub_ok}"
+new_root list-ok-clean
+put molecule/x/converge.yml $'- name: fixture\n  hosts: all\n  tasks: []\n'
+run_script list-ok-clean "${root}"
+expect_exit list-ok-clean 0
 
 use_script="${script}"
 

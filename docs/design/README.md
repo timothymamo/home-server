@@ -22,7 +22,7 @@ itself with `ansible-pull`, with no control machine. This page is the design; th
 9. [Security model](security-model.md#security-model), including [what is exposed](security-model.md#exposure)
    and [the old host's risks and their answers](security-model.md#the-old-hosts-risks-and-their-answers)
 10. [Service account and file ownership](ownership.md#service-account-and-file-ownership)
-11. [Testing](testing.md#testing)
+11. [Testing](testing.md#testing), including [which CI jobs a change needs](testing.md#which-ci-jobs-a-change-needs)
 12. [Later: GitOps for Compose](compose-stacks.md#later-gitops-for-compose)
 13. [Mapping from the old setup](old-setup.md#mapping-from-the-old-setup)
 14. [Defects of the old setup that the migration fixes](old-setup.md#defects-of-the-old-setup-that-the-migration-fixes)

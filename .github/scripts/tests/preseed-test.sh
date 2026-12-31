@@ -5,8 +5,10 @@
 #      as \n (a real newline in the shell command starts with an unterminated quoted string). A *_command value
 #      must therefore hold no backslash followed by a letter, and the shell must parse it (sh -n).
 #   2. partman-auto-lvm only matches a real block device, so partman/early_command must resolve the configured
-#      partman-auto/disk symlink (e.g. /dev/disk/by-id/...), refuse it unless it is a block device and not the
+#      partman-auto/disk symlink (e.g. /dev/disk/by-id/...), refuse it unless it is a whole disk other than the
 #      installer's own medium, and set partman-auto/disk and grub-installer/bootdev to the resolved device.
+#      It must also fail closed when the installer's medium cannot be found in /proc/mounts or comes from a
+#      loop device (hd-media), and report a failed debconf-set.
 #
 # The test parses bootstrap/preseed.cfg itself: a `d-i <question> string <value>` whose value ends in a
 # trailing backslash continues on the next line, joined by dropping the backslash and the newline. Every
@@ -17,15 +19,25 @@
 #     `key='...'` assignments are substituted with a 40-hex fake SHA and a fake ssh-ed25519 key (never a real
 #     key). debconf-get, in-target and curl are stub scripts in a scratch folder put first on PATH.
 #   - partman/early_command: `/proc/mounts` becomes a scratch mounts file, `/dev/disk/by-id` a scratch folder of
-#     symlinks, and `[ -b ` becomes a call to the test's `is_block ` shell function, which returns true for the
-#     paths listed in a scratch block-device file (mknod needs root, unavailable to the test). The coder must
-#     write the block-device check as `[ -b "$dev" ]` (an enclosing `!` is fine); `test -b` is not rewritten.
-#     The scratch folder path can contain digits, so derive the parent disk of a /cdrom source by stripping
-#     only its trailing partition digits (e.g. `${source%[0-9]*}` or `sed 's/[0-9]*$//'`).
+#     symlinks, `/sys/block` a scratch folder of whole-disk names, and `[ -b ` becomes a call to the test's
+#     `is_block ` shell function, which returns true for the paths listed in a scratch block-device file
+#     (mknod needs root, unavailable to the test). The coder must write the block-device check as
+#     `[ -b "$dev" ]` (an enclosing `!` is fine); `test -b` is not rewritten. The whole-disk check must be
+#     exactly `[ -d "/sys/block/${dev##*/}" ]`: the test creates `<scratch>/sys-block/<whole-disk-name>` folders
+#     for the whole disks of each case, never for partitions. The scratch folder path can contain digits, so
+#     derive the parent disk of a /cdrom source by stripping only its trailing partition digits (e.g.
+#     `${source%[0-9]*}` or `sed 's/[0-9]*$//'`). The command must refuse when /proc/mounts has no /cdrom entry
+#     or its source is a loop device, before setting either question.
+#   - preseed/late_command: the in-target stub logs each call as `in-target: ...` and marks the curl call with
+#     PRESEED_IN_TARGET=1; curl refuses to run unless it sees that mark, logs its arguments as `curl: ...`,
+#     and fails unless a short flag cluster holds -f. The success case asserts the download went through
+#     in-target and the logged curl flags hold -f and -L.
 #
 # Stable message substrings the coder must use (asserted below):
 #   partman/early_command writes its error to stderr or logger, starting with `home-server preseed:` and holding:
 #     - `does not resolve to a block device`  when the path is missing or resolves to a non-block-device file
+#     - `is not a whole disk`                  when the resolved device has no /sys/block/<name> entry
+#     - `cannot find the installer's medium`   when /proc/mounts has no /cdrom entry or its source is /dev/loop*
 #     - `is the installer's own medium`       when it resolves to the /cdrom source device or its parent disk
 #   preseed/late_command keeps its fail messages exactly:
 #     - `could not write the sshd drop-in`
@@ -68,10 +80,13 @@ if [ ! -f "${preseed}" ]; then
   exit 1
 fi
 
-if [ -x /usr/bin/busybox ]; then
-  shell_cmd=(/usr/bin/busybox sh)
+if busybox_path="$(command -v busybox 2>/dev/null)"; then
+  shell_cmd=("${busybox_path}" sh)
+  shell_label="busybox sh"
 else
   shell_cmd=(sh)
+  shell_label="fallback sh"
+  printf 'NOTE preseed-test: busybox is not on PATH; the *_command checks run under the fallback sh\n'
 fi
 
 cmd_names=()
@@ -135,10 +150,11 @@ for i in "${!cmd_names[@]}"; do
   else
     record "${safe_name}-no-backslash-letter" 1
   fi
+  syntax_name="${safe_name}-sh-syntax (${shell_label})"
   if sh_out="$(printf '%s\n' "${v}" | "${shell_cmd[@]}" -n 2>&1)"; then
-    record "${safe_name}-sh-syntax" 1
+    record "${syntax_name}" 1
   else
-    record "${safe_name}-sh-syntax" 0 "${sh_out}"
+    record "${syntax_name}" 0 "${sh_out}"
   fi
 done
 
@@ -171,7 +187,12 @@ write_late_stubs() {
   write_debconf_get "${dir}"
   cat > "${dir}/curl" <<'STUB'
 #!/bin/sh
-printf '%s\n' "curl $*" >> "${IN_TARGET_LOG}"
+if [ "${PRESEED_IN_TARGET-}" != 1 ]; then
+  printf '%s\n' 'curl: refused: not called through in-target' >&2
+  exit 97
+fi
+printf 'curl: %s\n' "$*" >> "${IN_TARGET_LOG}"
+has_f=0
 out=""
 want_out=0
 for a in "$@"; do
@@ -181,13 +202,18 @@ for a in "$@"; do
     continue
   fi
   case "${a}" in
-    -o | *o)
-      case "${a}" in
-        -*) want_out=1 ;;
-      esac
+    --) break ;;
+    --*) ;;
+    -*)
+      case "${a}" in *f*) has_f=1 ;; esac
+      case "${a}" in -o | *o) want_out=1 ;; esac
       ;;
   esac
 done
+if [ "${has_f}" != 1 ]; then
+  printf '%s\n' 'curl: missing -f' >&2
+  exit 98
+fi
 if [ "${FAIL_DOWNLOAD-}" = 1 ]; then
   printf '%s\n' 'curl: simulated download failure' >&2
   exit 22
@@ -203,7 +229,7 @@ STUB
   chmod 0755 "${dir}/curl"
   cat > "${dir}/in-target" <<'STUB'
 #!/bin/sh
-printf '%s\n' "$*" >> "${IN_TARGET_LOG}"
+printf 'in-target: %s\n' "$*" >> "${IN_TARGET_LOG}"
 cmd="${1-}"
 if [ "$#" -gt 0 ]; then
   shift
@@ -217,7 +243,7 @@ case "${cmd}" in
     done
     ;;
   curl)
-    "${0%/*}/curl" "$@"
+    PRESEED_IN_TARGET=1 "${0%/*}/curl" "$@"
     exit $?
     ;;
   chown | chmod)
@@ -243,6 +269,10 @@ if [ "$#" -gt 0 ]; then
 fi
 v=""
 for a in "$@"; do v="${a}"; done
+if [ -n "${DEBCONF_SET_FAIL_ON-}" ] && [ "${q}" = "${DEBCONF_SET_FAIL_ON}" ]; then
+  printf 'debconf-set: simulated failure for %s\n' "${q}" >&2
+  exit 1
+fi
 printf '%s %s\n' "${q}" "${v}" >> "${DEBCONF_SET_LOG}"
 exit 0
 STUB
@@ -423,10 +453,42 @@ else
   fi
   expected_url="${LATE_URL_PREFIX}/${LATE_SHA}/bootstrap/bootstrap.sh"
   log_text="$(cat "${late_case}/in-target.log" 2>/dev/null || true)"
-  case "${log_text}" in
-    *"${expected_url}"*) ;;
-    *) problems="${problems} the download does not name ${expected_url} (log: ${log_text})" ;;
-  esac
+  went_through_in_target=0
+  curl_logged=0
+  curl_flags_ok=0
+  while IFS= read -r log_line; do
+    case "${log_line}" in
+      "in-target: curl "*"${expected_url}"*)
+        went_through_in_target=1
+        ;;
+      "curl: "*)
+        curl_logged=1
+        read -r -a curl_args <<< "${log_line#curl: }"
+        has_f=0
+        has_L=0
+        for curl_arg in "${curl_args[@]}"; do
+          case "${curl_arg}" in
+            --*) ;;
+            -*)
+              case "${curl_arg}" in *f*) has_f=1 ;; esac
+              case "${curl_arg}" in *L*) has_L=1 ;; esac
+              ;;
+          esac
+        done
+        if [ "${has_f}" = 1 ] && [ "${has_L}" = 1 ]; then
+          curl_flags_ok=1
+        fi
+        ;;
+    esac
+  done <<< "${log_text}"
+  if [ "${went_through_in_target}" != 1 ]; then
+    problems="${problems} the download did not go through in-target (log: ${log_text})"
+  fi
+  if [ "${curl_logged}" != 1 ]; then
+    problems="${problems} curl was not called (log: ${log_text})"
+  elif [ "${curl_flags_ok}" != 1 ]; then
+    problems="${problems} curl arguments do not hold both -f and -L (log: ${log_text})"
+  fi
   if [ ! -f "${late_case}/target/root/bootstrap.sh" ]; then
     problems="${problems} /root/bootstrap.sh was not written in the scratch target"
   fi
@@ -501,7 +563,7 @@ early_case=""
 new_early_case() {
   local name="$1"
   early_case="${work}/${name}"
-  mkdir -p "${early_case}/stubs" "${early_case}/by-id"
+  mkdir -p "${early_case}/stubs" "${early_case}/by-id" "${early_case}/sys-block"
   : > "${early_case}/proc-mounts"
   : > "${early_case}/debconf-set.log"
   : > "${early_case}/logger.log"
@@ -509,10 +571,21 @@ new_early_case() {
   write_early_stubs "${early_case}/stubs"
 }
 
+setup_early_good() {
+  local case_dir="$1"
+  : > "${case_dir}/nvme0n1"
+  : > "${case_dir}/sr0"
+  mkdir -p "${case_dir}/sys-block/nvme0n1" "${case_dir}/sys-block/sr0"
+  ln -s "${case_dir}/nvme0n1" "${case_dir}/by-id/install-disk"
+  printf '%s\n' "${case_dir}/nvme0n1" "${case_dir}/sr0" > "${case_dir}/block-devices"
+  printf '%s\n' "${case_dir}/sr0 /cdrom iso9660 ro 0 0" > "${case_dir}/proc-mounts"
+}
+
 early_rc=0
 run_early() {
-  local case_dir="$1" disk_value="$2"
+  local case_dir="$1" disk_value="$2" fail_on="${3-}"
   local modified="${early_cmd}"
+  modified="${modified//\/sys\/block/${case_dir}/sys-block}"
   modified="${modified//\/proc\/mounts/${case_dir}/proc-mounts}"
   modified="${modified//\/dev\/disk\/by-id/${case_dir}/by-id}"
   modified="${modified//\[ -b /is_block }"
@@ -520,6 +593,7 @@ run_early() {
   if PATH="${case_dir}/stubs:${PATH}" \
     DEBCONF_PARTMAN_DISK="${disk_value}" \
     DEBCONF_BOOTDEV="${disk_value}" \
+    DEBCONF_SET_FAIL_ON="${fail_on}" \
     DEBCONF_SET_LOG="${case_dir}/debconf-set.log" \
     LOGGER_LOG="${case_dir}/logger.log" \
     BLOCK_LIST="${case_dir}/block-devices" \
@@ -533,9 +607,11 @@ run_early() {
 
 record_early_failure() {
   local name="$1" rc="$2" case_dir="$3" expected_msg="$4"
-  local problems="" err_text="" log_text="" combined=""
+  local allowed_partman_set="${5-}"
+  local problems="" err_text="" log_text="" combined="" set_log=""
   err_text="$(cat "${case_dir}/stderr" 2>/dev/null || true)"
   log_text="$(cat "${case_dir}/logger.log" 2>/dev/null || true)"
+  set_log="$(cat "${case_dir}/debconf-set.log" 2>/dev/null || true)"
   combined="${err_text}
 ${log_text}"
   if [ "${rc}" -eq 0 ]; then
@@ -545,12 +621,22 @@ ${log_text}"
     *'home-server preseed:'*) ;;
     *) problems="${problems} error has no 'home-server preseed:' prefix: ${combined}" ;;
   esac
-  case "${combined}" in
-    *"${expected_msg}"*) ;;
-    *) problems="${problems} error does not hold '${expected_msg}': ${combined}" ;;
-  esac
-  if grep -Fq -- 'partman-auto/disk' "${case_dir}/debconf-set.log" 2>/dev/null; then
-    problems="${problems} partman-auto/disk was set: $(cat "${case_dir}/debconf-set.log")"
+  if [ -n "${expected_msg}" ]; then
+    case "${combined}" in
+      *"${expected_msg}"*) ;;
+      *) problems="${problems} error does not hold '${expected_msg}': ${combined}" ;;
+    esac
+  fi
+  if [ -n "${allowed_partman_set}" ]; then
+    if grep -Fq -- 'partman-auto/disk' "${case_dir}/debconf-set.log" 2>/dev/null &&
+      ! grep -Fqx -- "partman-auto/disk ${allowed_partman_set}" "${case_dir}/debconf-set.log" 2>/dev/null; then
+      problems="${problems} partman-auto/disk was set unexpectedly: ${set_log}"
+    fi
+  elif grep -Fq -- 'partman-auto/disk' "${case_dir}/debconf-set.log" 2>/dev/null; then
+    problems="${problems} partman-auto/disk was set: ${set_log}"
+  fi
+  if grep -Fq -- 'grub-installer/bootdev' "${case_dir}/debconf-set.log" 2>/dev/null; then
+    problems="${problems} grub-installer/bootdev was set: ${set_log}"
   fi
   if [ -z "${problems}" ]; then
     record "${name}" 1
@@ -561,9 +647,18 @@ ${log_text}"
 
 early_case_names=(
   partman-by-id-resolved
+  partman-partition-not-whole-disk
   partman-missing-path
   partman-regular-file
   partman-installer-medium
+  partman-medium-partition-of-whole-disk
+  partman-medium-whole-disk
+  partman-medium-nvme-partition
+  partman-medium-mmcblk-partition
+  partman-medium-missing
+  partman-medium-loop
+  partman-debconf-set-disk-fails
+  partman-debconf-set-bootdev-fails
 )
 
 if [ "${early_found}" != 1 ]; then
@@ -571,14 +666,10 @@ if [ "${early_found}" != 1 ]; then
     record "${early_case_name}" 0 "no partman/early_command in bootstrap/preseed.cfg"
   done
 else
-  # Good case: by-id symlink resolves to a scratch block device that is not the medium.
+  # Success: by-id symlink resolves to a whole-disk scratch block device that is not the medium.
   new_early_case partman-by-id-resolved
-  : > "${early_case}/nvme0n1"
-  : > "${early_case}/sr0"
-  ln -s "${early_case}/nvme0n1" "${early_case}/by-id/nvme-Fake_123"
-  printf '%s\n' "${early_case}/nvme0n1" "${early_case}/sr0" > "${early_case}/block-devices"
-  printf '%s\n' "${early_case}/sr0 /cdrom iso9660 ro 0 0" > "${early_case}/proc-mounts"
-  run_early "${early_case}" "${early_case}/by-id/nvme-Fake_123"
+  setup_early_good "${early_case}"
+  run_early "${early_case}" "${early_case}/by-id/install-disk"
   problems=""
   if [ "${early_rc}" -ne 0 ]; then
     problems="${problems} expected exit 0, got ${early_rc} (stderr: $(cat "${early_case}/stderr" 2>/dev/null || true))"
@@ -595,6 +686,16 @@ else
   else
     record partman-by-id-resolved 0 "${problems# }"
   fi
+
+  # By-id link resolves to a partition: a block device, but no /sys/block folder, so not a whole disk.
+  new_early_case partman-partition-not-whole-disk
+  setup_early_good "${early_case}"
+  : > "${early_case}/nvme0n1p2"
+  printf '%s\n' "${early_case}/nvme0n1p2" >> "${early_case}/block-devices"
+  ln -s "${early_case}/nvme0n1p2" "${early_case}/by-id/partition-disk"
+  run_early "${early_case}" "${early_case}/by-id/partition-disk"
+  record_early_failure partman-partition-not-whole-disk "${early_rc}" "${early_case}" \
+    'is not a whole disk'
 
   # Missing path.
   new_early_case partman-missing-path
@@ -614,12 +715,89 @@ else
   new_early_case partman-installer-medium
   : > "${early_case}/sdb"
   : > "${early_case}/sdb1"
+  mkdir -p "${early_case}/sys-block/sdb"
   printf '%s\n' "${early_case}/sdb" "${early_case}/sdb1" > "${early_case}/block-devices"
   ln -s "${early_case}/sdb" "${early_case}/by-id/medium-disk"
   printf '%s\n' "${early_case}/sdb1 /cdrom iso9660 ro 0 0" > "${early_case}/proc-mounts"
   run_early "${early_case}" "${early_case}/by-id/medium-disk"
   record_early_failure partman-installer-medium "${early_rc}" "${early_case}" \
     "is the installer's own medium"
+
+  # /cdrom on the whole disk, by-id pointing at a partition of that same disk: refused either way.
+  new_early_case partman-medium-partition-of-whole-disk
+  : > "${early_case}/sdb"
+  : > "${early_case}/sdb1"
+  mkdir -p "${early_case}/sys-block/sdb"
+  printf '%s\n' "${early_case}/sdb" "${early_case}/sdb1" > "${early_case}/block-devices"
+  ln -s "${early_case}/sdb1" "${early_case}/by-id/sdb1"
+  printf '%s\n' "${early_case}/sdb /cdrom iso9660 ro 0 0" > "${early_case}/proc-mounts"
+  run_early "${early_case}" "${early_case}/by-id/sdb1"
+  record_early_failure partman-medium-partition-of-whole-disk "${early_rc}" "${early_case}" ''
+
+  # /cdrom source is the whole disk chosen as the install disk.
+  new_early_case partman-medium-whole-disk
+  : > "${early_case}/sdb"
+  mkdir -p "${early_case}/sys-block/sdb"
+  printf '%s\n' "${early_case}/sdb" > "${early_case}/block-devices"
+  ln -s "${early_case}/sdb" "${early_case}/by-id/medium-whole-disk"
+  printf '%s\n' "${early_case}/sdb /cdrom iso9660 ro 0 0" > "${early_case}/proc-mounts"
+  run_early "${early_case}" "${early_case}/by-id/medium-whole-disk"
+  record_early_failure partman-medium-whole-disk "${early_rc}" "${early_case}" \
+    "is the installer's own medium"
+
+  # /cdrom source is a partition of an NVMe disk whose whole disk is chosen.
+  new_early_case partman-medium-nvme-partition
+  : > "${early_case}/nvme1n1"
+  : > "${early_case}/nvme1n1p1"
+  mkdir -p "${early_case}/sys-block/nvme1n1"
+  printf '%s\n' "${early_case}/nvme1n1" "${early_case}/nvme1n1p1" > "${early_case}/block-devices"
+  ln -s "${early_case}/nvme1n1" "${early_case}/by-id/nvme1n1"
+  printf '%s\n' "${early_case}/nvme1n1p1 /cdrom iso9660 ro 0 0" > "${early_case}/proc-mounts"
+  run_early "${early_case}" "${early_case}/by-id/nvme1n1"
+  record_early_failure partman-medium-nvme-partition "${early_rc}" "${early_case}" \
+    "is the installer's own medium"
+
+  # /cdrom source is a partition of an mmcblk disk whose whole disk is chosen.
+  new_early_case partman-medium-mmcblk-partition
+  : > "${early_case}/mmcblk0"
+  : > "${early_case}/mmcblk0p1"
+  mkdir -p "${early_case}/sys-block/mmcblk0"
+  printf '%s\n' "${early_case}/mmcblk0" "${early_case}/mmcblk0p1" > "${early_case}/block-devices"
+  ln -s "${early_case}/mmcblk0" "${early_case}/by-id/mmcblk0"
+  printf '%s\n' "${early_case}/mmcblk0p1 /cdrom iso9660 ro 0 0" > "${early_case}/proc-mounts"
+  run_early "${early_case}" "${early_case}/by-id/mmcblk0"
+  record_early_failure partman-medium-mmcblk-partition "${early_rc}" "${early_case}" \
+    "is the installer's own medium"
+
+  # No /cdrom entry in /proc/mounts: fail closed.
+  new_early_case partman-medium-missing
+  setup_early_good "${early_case}"
+  printf '%s\n' "${early_case}/nvme0n1 / ext4 rw 0 0" > "${early_case}/proc-mounts"
+  run_early "${early_case}" "${early_case}/by-id/install-disk"
+  record_early_failure partman-medium-missing "${early_rc}" "${early_case}" \
+    "cannot find the installer's medium"
+
+  # /cdrom from a loop device (hd-media): fail closed.
+  new_early_case partman-medium-loop
+  setup_early_good "${early_case}"
+  printf '%s\n' '/dev/loop0' >> "${early_case}/block-devices"
+  printf '%s\n' '/dev/loop0 /cdrom iso9660 ro 0 0' > "${early_case}/proc-mounts"
+  run_early "${early_case}" "${early_case}/by-id/install-disk"
+  record_early_failure partman-medium-loop "${early_rc}" "${early_case}" \
+    "cannot find the installer's medium"
+
+  # debconf-set fails for partman-auto/disk: neither question ends up set.
+  new_early_case partman-debconf-set-disk-fails
+  setup_early_good "${early_case}"
+  run_early "${early_case}" "${early_case}/by-id/install-disk" 'partman-auto/disk'
+  record_early_failure partman-debconf-set-disk-fails "${early_rc}" "${early_case}" ''
+
+  # debconf-set fails for grub-installer/bootdev: the first set may have succeeded, bootdev never does.
+  new_early_case partman-debconf-set-bootdev-fails
+  setup_early_good "${early_case}"
+  run_early "${early_case}" "${early_case}/by-id/install-disk" 'grub-installer/bootdev'
+  record_early_failure partman-debconf-set-bootdev-fails "${early_rc}" "${early_case}" '' \
+    "${early_case}/nvme0n1"
 fi
 
 printf 'preseed-test: %d passed, %d failed\n' "${passed}" "${failed}"

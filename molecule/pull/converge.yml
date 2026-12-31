@@ -4,11 +4,12 @@
 # and a non-canonical HOME_SERVER_REF line in pull.env refused (D4 and the canonical pull.env grammar), a zero
 # run timeout, a bad variable and an unescaped %, a single quote or a line break in the notify command refused,
 # and every whole-file pull.env
-# grammar rule pinned with the faulty line the only fault, and a host variable holding undecrypted sops
-# ciphertext refused while a plain host variable passes. Every seed and restore reports no change, so the
-# idempotence run starts from the same state and reports no change. Each seed or restore is one command in the
-# instance (#64: a copy, a slurp and a fixture each per case took minutes), which writes the file and prints
-# the bytes it then reads back.
+# grammar rule pinned with the faulty line the only fault, a host variable holding undecrypted sops ciphertext
+# refused (a flat value, ciphertext nested in a list or map, and an ansible_ connection variable) while a plain
+# host variable, gathered facts and the sops metadata key host_group_vars loads from a secrets.sops.yaml pass.
+# Every seed and restore reports no change, so the idempotence run starts from the same state and reports no
+# change. Each seed or restore is one command in the instance (#64: a copy, a slurp and a fixture each per case
+# took minutes), which writes the file and prints the bytes it then reads back.
 - name: Converge
   hosts: all
   gather_facts: false
@@ -818,8 +819,20 @@
           the pull role must refuse HOME_SERVER_REF= in its kept-pull.env check, naming the empty value
 
     # --- A host variable holding undecrypted sops ciphertext (#138): the pull role's early check must refuse it,
-    # naming the cause and the variable, never the value; a plain host variable must pass. The fact is restored in
-    # always so the collections case and the idempotence run see no ciphertext. ---
+    # naming the cause and the variable, never the value; a plain host variable, gathered facts and the sops
+    # metadata key host_group_vars loads from a secrets.sops.yaml must pass. Every fact is restored in always so
+    # the collections case and the idempotence run see no ciphertext. ---
+    - name: Gather facts before the pull role's sops ciphertext checks
+      ansible.builtin.setup:
+
+    - name: The sops ciphertext checks run with gathered facts present
+      ansible.builtin.assert:
+        that:
+          - ansible_facts | length > 0
+        fail_msg: >-
+          the sops ciphertext checks must run after gathering facts, so the ansible_* gathered facts are proven
+          skipped, but ansible_facts is empty
+
     - name: Set a plain made-up host variable before the pull role's sops ciphertext checks
       ansible.builtin.set_fact:
         users_admin_password_hash: changeme
@@ -878,6 +891,9 @@
       ansible.builtin.assert:
         that:
           - pull_ciphertext_host_var_rejected | default(false) | bool
+          - >-
+            pull_ciphertext_host_var_failed_task | default('')
+            == 'Check that no host variable holds undecrypted sops ciphertext'
           - "'users_admin_password_hash' in (pull_ciphertext_host_var_error | default(''))"
           - "(pull_ciphertext_host_var_error | default('')) is search('(?i)sops')"
           - >-
@@ -891,7 +907,143 @@
           (ENC[AES256_GCM,...), naming the cause (the sops vars plugin did not decrypt; check vars_stage /
           SOPS_AGE_KEY_FILE) and the variable name users_admin_password_hash, never its value;
           rejected={{ pull_ciphertext_host_var_rejected | default(false) }},
+          failed_task={{ pull_ciphertext_host_var_failed_task | default('') }},
           error={{ pull_ciphertext_host_var_error | default('') }}
+
+    - name: Set the sops metadata key host_group_vars loads from a secrets.sops.yaml before the acceptance check
+      ansible.builtin.set_fact:
+        sops:
+          age:
+            - recipient: age1aaaa
+              enc: "-----BEGIN AGE ENCRYPTED FILE-----YWJj-----END AGE ENCRYPTED FILE-----"
+          lastmodified: "2020-01-01T00:00:00Z"
+          mac: "ENC[AES256_GCM,data:YWJj,iv:YWJj,tag:YWJj,type:str]"
+          version: "3.13.3"
+      no_log: true
+
+    - name: The pull role accepts the sops metadata key host_group_vars loads from a secrets.sops.yaml
+      block:
+        - name: Apply the pull role with the sops metadata key and its ciphertext mac
+          ansible.builtin.include_role:
+            name: pull
+
+        - name: Record that the pull role accepted the sops metadata key
+          ansible.builtin.set_fact:
+            pull_sops_metadata_accepted: true
+      rescue:
+        - name: Record that the pull role rejected the sops metadata key and its message
+          ansible.builtin.set_fact:
+            pull_sops_metadata_accepted: false
+            pull_sops_metadata_error: "{{ ansible_failed_result.msg | default('') }}"
+      always:
+        - name: Restore the sops metadata key to an empty value after the acceptance check
+          ansible.builtin.set_fact:
+            sops: {}
+          no_log: true
+
+    - name: The pull role accepts the sops metadata key whose mac is ciphertext
+      ansible.builtin.assert:
+        that:
+          - pull_sops_metadata_accepted | default(false) | bool
+        fail_msg: >-
+          the pull role must skip the sops metadata key host_group_vars loads from every secrets.sops.yaml
+          (its mac is ENC ciphertext by design) and not fail its sops ciphertext check:
+          {{ pull_sops_metadata_error | default('') }}
+
+    - name: Set a host variable whose nested map holds undecrypted sops ciphertext before the refusal check
+      ansible.builtin.set_fact:
+        mounts_shares:
+          - name: media
+            password: "ENC[AES256_GCM,data:YWJj,iv:YWJj,tag:YWJj,type:str]"
+      no_log: true
+
+    - name: The pull role refuses ciphertext nested in a host variable's map or list
+      block:
+        - name: Apply the pull role with ciphertext nested in a host variable
+          ansible.builtin.include_role:
+            name: pull
+
+        - name: Record that the pull role accepted ciphertext nested in a host variable
+          ansible.builtin.set_fact:
+            pull_nested_ciphertext_rejected: false
+      rescue:
+        - name: Record that the pull role rejected ciphertext nested in a host variable and its message
+          ansible.builtin.set_fact:
+            pull_nested_ciphertext_rejected: true
+            pull_nested_ciphertext_failed_task: "{{ ansible_failed_task.name }}"
+            pull_nested_ciphertext_error: "{{ ansible_failed_result.msg | default('') }}"
+      always:
+        - name: Restore the nested host variable to an empty list after the check
+          ansible.builtin.set_fact:
+            mounts_shares: []
+          no_log: true
+
+    - name: The pull role rejects host ciphertext nested in a list or map, naming the variable and never the value
+      ansible.builtin.assert:
+        that:
+          - pull_nested_ciphertext_rejected | default(false) | bool
+          - >-
+            pull_nested_ciphertext_failed_task | default('')
+            == 'Check that no host variable holds undecrypted sops ciphertext'
+          - "'mounts_shares' in (pull_nested_ciphertext_error | default(''))"
+          - "(pull_nested_ciphertext_error | default('')) is search('(?i)sops')"
+          - "'ENC[AES256_GCM' not in (pull_nested_ciphertext_error | default(''))"
+          - "'YWJj' not in (pull_nested_ciphertext_error | default(''))"
+          - "'the output has been hidden' not in (pull_nested_ciphertext_error | default(''))"
+        fail_msg: >-
+          the pull role must fail early when a host variable holds undecrypted sops ciphertext nested in a
+          list or map (mounts_shares), naming the cause and the variable name mounts_shares, never its value;
+          rejected={{ pull_nested_ciphertext_rejected | default(false) }},
+          failed_task={{ pull_nested_ciphertext_failed_task | default('') }},
+          error={{ pull_nested_ciphertext_error | default('') }}
+
+    # An ansible_ connection variable is not a gathered fact, so a ciphertext value in it must be refused too.
+    # The scenario's connection is the nerdctl plugin, which ignores ansible_ssh_pass (only the ssh connection
+    # plugin reads it), so setting it breaks neither the include_role nor any connection before the check runs.
+    - name: Set an ansible_ connection variable to undecrypted sops ciphertext before the refusal check
+      ansible.builtin.set_fact:
+        ansible_ssh_pass: "ENC[AES256_GCM,data:YWJj,iv:YWJj,tag:YWJj,type:str]"
+      no_log: true
+
+    - name: The pull role refuses an ansible_ connection variable holding undecrypted sops ciphertext
+      block:
+        - name: Apply the pull role with an ansible_ connection variable holding ciphertext
+          ansible.builtin.include_role:
+            name: pull
+
+        - name: Record that the pull role accepted the ciphertext ansible_ connection variable
+          ansible.builtin.set_fact:
+            pull_ansible_var_rejected: false
+      rescue:
+        - name: Record that the pull role rejected the ciphertext ansible_ connection variable and its message
+          ansible.builtin.set_fact:
+            pull_ansible_var_rejected: true
+            pull_ansible_var_failed_task: "{{ ansible_failed_task.name }}"
+            pull_ansible_var_error: "{{ ansible_failed_result.msg | default('') }}"
+      always:
+        - name: Restore the ansible_ connection variable to an empty value after the check
+          ansible.builtin.set_fact:
+            ansible_ssh_pass: ""
+          no_log: true
+
+    - name: The pull role rejects an ansible_ connection variable holding ciphertext, naming that variable
+      ansible.builtin.assert:
+        that:
+          - pull_ansible_var_rejected | default(false) | bool
+          - >-
+            pull_ansible_var_failed_task | default('')
+            == 'Check that no host variable holds undecrypted sops ciphertext'
+          - "'ansible_ssh_pass' in (pull_ansible_var_error | default(''))"
+          - "(pull_ansible_var_error | default('')) is search('(?i)sops')"
+          - "'ENC[AES256_GCM' not in (pull_ansible_var_error | default(''))"
+          - "'YWJj' not in (pull_ansible_var_error | default(''))"
+          - "'the output has been hidden' not in (pull_ansible_var_error | default(''))"
+        fail_msg: >-
+          the pull role must fail early when an ansible_ connection variable (not a gathered fact) holds
+          undecrypted sops ciphertext, naming ansible_ssh_pass, never its value;
+          rejected={{ pull_ansible_var_rejected | default(false) }},
+          failed_task={{ pull_ansible_var_failed_task | default('') }},
+          error={{ pull_ansible_var_error | default('') }}
 
     # --- Changed requirements.yml: the role installs the collections again and updates the stamp. The fixture
     # ends in this changed state, so the scenario's second converge finds the stamp matching and changes nothing. ---

@@ -9,8 +9,12 @@
 # read from bootstrap.sh rather than copied) and community.sops from requirements.yml, generates the throwaway
 # age identity, builds an inventory laid out like inventories/home/ (hosts.yml, host_vars/homeserver/main.yml and
 # a sops-encrypted host_vars/homeserver/secrets.sops.yaml holding made-up values) and copies the repository's
-# ansible.cfg unchanged into the fixture run directory. ansible-core is Debian's package: the image's Python 3.15
-# is not the host's 3.13 that bootstrap/requirements-host.txt pins, and only the fixture execution needs it.
+# ansible.cfg unchanged into the fixture run directory. ansible-core is Debian's package, deliberately unpinned:
+# the image's Python 3.15 is not the host's 3.13 that bootstrap/requirements-host.txt pins, and only the fixture
+# execution needs it. Debian trixie's 2.19.11 was compared for this purpose with the host's pinned 2.22.1
+# (bootstrap/requirements-host.txt): the vars-plugin staging code (vars/plugins.py _plugin_should_run,
+# vars/manager.py precedence, host_group_vars.py) is identical for this purpose, and prepare.yml refuses an
+# ansible-core older than 2.19, whose staging code would need comparing again.
 # converge.yml runs the fixture playbook twice from that run directory: once with no stage override, so
 # ansible.cfg's [community.sops] vars_stage = task is what decrypts, and once with
 # ANSIBLE_VARS_SOPS_PLUGIN_STAGE=inventory, recording the #138 regression stage's output. verify.yml asserts only

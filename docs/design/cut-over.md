@@ -99,7 +99,9 @@ snapshot of step 6 holds a copy too: once the token is rotated, the old one gran
 The old backup keeps no execute bit (the share's `file_mode`) and holds no `.home-server-executables`, the list
 the new backup writes for later restores, so the first restore takes its executables from
 `backup_restore_executables` alone; the host play writes that list to `/etc/home-server/restore-executables`,
-which is why its commit must be merged before step 8.
+which is why its commit must be merged before step 8. Step 3 lists only files that start with `#!` or are ELF
+programs, in the layout's paths, outside `.git` and ESPHome's `.esphome` cache: the old tree holds thousands of
+files with an execute bit, most of them never run.
 
 ## The final backup and the snapshot
 

@@ -103,19 +103,22 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
   ```
   # old host (ssh <old user>@<old host>)
   ls -la ~/config/wireguard
-  cd ~/config
   paths=(traefik traefik-logs authelia fail2ban-lsio fail2ban-ui wireguard influxdb2 grafana speedtest gluetun
     transmission sabnzbd sonarr sonarr-4k radarr radarr-4k lidarr chaptarr prowlarr bazarr/config plex tautulli
     audiobookshelf notifiarr homeassistant esphome/config)                  # step 10's list
-  have=(); for p in "${paths[@]}"; do if sudo test -e "$p"; then have+=("$p"); else echo "missing: $p"; fi; done
-                                                    # prints nothing (traefik-logs may be missing)
+  have=(); if cd ~/config; then for p in "${paths[@]}"; do
+    if sudo test -e "$p"; then have+=("$p"); else echo "missing: $p"; fi
+  done; fi                                          # prints nothing, or missing: traefik-logs
+  exe=; if [ ${#have[@]} -eq 0 ]; then echo 'no layout paths found'; else
   exe=$(sudo find "${have[@]}" \( -name .git -o -name .esphome \) -prune -o -type f -perm /111 -exec sh -c '
     for f; do
+      case $f in *[![:print:]]*)
+        printf "skipped, unprintable name: %s\n" "$(printf %s "$f" | od -An -c | tr -d "\n")" >&2; continue ;; esac
       case $(head -c 4 "$f" | od -An -tx1 | tr -d " \n") in 2321*|7f454c46) printf "%s\n" "$f" ;; esac
-    done' sh {} + | sort)
+    done' sh {} + | sort); fi                       # prints nothing on stderr
   ex='^(traefik|fail2ban-ui|fail2ban-lsio|homeassistant|esphome/config|grafana)/'
-  printf '%s\n' "$exe" | grep -Ev "$ex"   # first list: scripts and programs, relative to /srv/appdata
-  printf '%s\n' "$exe" | grep -E "$ex"    # second list: below an exception (grafana/..., homeassistant/...)
+  [ -z "$exe" ] || printf '%s\n' "$exe" | grep -Ev "$ex"   # first list: scripts and programs, relative to /srv/appdata
+  [ -z "$exe" ] || printf '%s\n' "$exe" | grep -E "$ex"    # second list: below an exception (grafana/..., homeassistant/...)
   ```
 
 ## 4. Stop the old stacks and copy InfluxDB's volume to the NAS
@@ -256,18 +259,18 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
     -o -type f ! -perm -g+r -print                   # prints nothing
   ```
 
-- [ ] Because an exception with a `mode` strips the execute bits below its path at every restore: for each
-  file of step 3's second list, restore its bit, now and after every later restore.
+- [ ] Restore the execute bits of step 3's second list, now and after every later restore (an exception with a
+  `mode` strips them at every restore).
   ```
   # new host (ssh <admin>@<host>)
-  sudo chmod u+x,g+x /srv/appdata/<path>             # each <path> of step 3's second list
+  sudo find -P /srv/appdata/<path> -maxdepth 0 -type f -exec chmod u+x,g+x {} +   # each <path>; prints nothing
   ```
 
 - [ ] Only for an executable step 3's first list missed: restore its bit and add it to
   `backup_restore_executables`.
   ```
   # new host (ssh <admin>@<host>)
-  sudo chmod u+x,g+x /srv/appdata/<path>
+  sudo find -P /srv/appdata/<path> -maxdepth 0 -type f -exec chmod u+x,g+x {} +   # prints nothing
   ```
 
 - [ ] Copy InfluxDB's configuration: modes first, the owner last (`-depth`); an empty step 4 volume stays empty

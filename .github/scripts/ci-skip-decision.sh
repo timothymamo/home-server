@@ -14,7 +14,9 @@
 # inventories/example/, mk/lang.mk's test, or anything else the molecule jobs run): docs/design/testing.md,
 # section "Which CI jobs a change needs" (its tables "Area, readers and jobs" and "(a) More paths for the
 # molecule skip list", which also name what stays off the list); the first entries' reasons are in the pull
-# request of #65. A path joins only after that section shows it has no such reader.
+# request of #65. A path joins only after that section shows it has no such reader. ci-skip-readers.sh, beside
+# this script, keeps it so: it reads skip_folders and skip_files from here and fails make check (scripts-test)
+# when a molecule input names one of them; keep both arrays in their one-entry-per-line shape for it.
 set -euo pipefail
 export LC_ALL=C
 

@@ -11,6 +11,7 @@ export LC_ALL=C
 
 test_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 script="${test_dir}/../ci-skip-readers.sh"
+use_script="${script}"
 repo_root="$(git -C "${test_dir}" rev-parse --show-toplevel)"
 work="$(mktemp -d)"
 
@@ -31,6 +32,12 @@ record() {
 
 new_root() {
   root="${work}/$1"
+  mkdir -p "${root}/molecule"
+  printf '' > "${root}/Makefile"
+}
+
+new_bare_root() {
+  root="${work}/$1"
   mkdir -p "${root}"
 }
 
@@ -46,7 +53,7 @@ run_script() {
   shift
   rc=0
   out=''
-  if out="$(bash "${script}" "$@" 2>"${work}/${name}.stderr")"; then
+  if out="$(bash "${use_script}" "$@" 2>"${work}/${name}.stderr")"; then
     rc=0
   else
     rc=$?
@@ -56,8 +63,8 @@ run_script() {
 
 expect_ok() {
   local name="$1"
-  if [ ! -f "${script}" ]; then
-    record "${name}" 0 "missing ${script}"
+  if [ ! -f "${use_script}" ]; then
+    record "${name}" 0 "missing ${use_script}"
   elif [ "${rc}" -eq 0 ]; then
     record "${name}" 1
   else
@@ -68,8 +75,8 @@ expect_ok() {
 expect_fail() {
   local name="$1" missing='' token
   shift
-  if [ ! -f "${script}" ]; then
-    record "${name}" 0 "missing ${script}"
+  if [ ! -f "${use_script}" ]; then
+    record "${name}" 0 "missing ${use_script}"
     return
   fi
   if [ "${rc}" -eq 0 ]; then
@@ -84,6 +91,27 @@ expect_fail() {
   else
     record "${name}" 1
   fi
+}
+
+expect_exit() {
+  local name="$1" want="$2"
+  if [ ! -f "${use_script}" ]; then
+    record "${name}" 0 "missing ${use_script}"
+  elif [ "${rc}" -eq "${want}" ]; then
+    record "${name}" 1
+  else
+    record "${name}" 0 "expected exit ${want}, got ${rc} (stderr: ${err})"
+  fi
+}
+
+new_stub_guard() {
+  local name="$1" content="$2" guard_dir
+  use_script="${script}"
+  [ -f "${script}" ] || return 0
+  guard_dir="$(mktemp -d "${work}/${name}.guard.XXXXXX")"
+  cp "${script}" "${guard_dir}/ci-skip-readers.sh"
+  printf '%s' "${content}" > "${guard_dir}/ci-skip-decision.sh"
+  use_script="${guard_dir}/ci-skip-readers.sh"
 }
 
 # A clean molecule input exits 0.
@@ -146,7 +174,7 @@ mkdir -p "${root}/roles/r/files" "${root}/dev"
 put dev/foo.sh $'#!/bin/sh\necho ok\n'
 ln -s ../../../dev/foo.sh "${root}/roles/r/files/link"
 run_script symlink "${root}"
-expect_fail symlink
+expect_fail symlink "roles/r/files/link" "dev/"
 
 # A folder entry matches only at the repository root: roles/dev/ is not dev/.
 new_root folder-boundary-roles-dev
@@ -164,6 +192,180 @@ new_root gitignore-nested
 put roles/r/tasks/main.yml $'- name: copy nested gitignore\n  ansible.builtin.copy:\n    src: roles/x/.gitignore\n    dest: /tmp/gitignore\n'
 run_script gitignore-nested "${root}"
 expect_ok gitignore-nested
+
+# A. Mentions after a template or shell expansion still name the entry.
+new_root jinja-root-dev
+put roles/r/tasks/main.yml $'- name: run dev script\n  ansible.builtin.script:\n    src: "{{ playbook_dir }}/../../dev/foo.sh"\n'
+run_script jinja-root-dev "${root}"
+expect_fail jinja-root-dev "roles/r/tasks/main.yml" "dev/"
+
+new_root jinja-var-dev
+put roles/r/tasks/main.yml $'- name: run dev script\n  ansible.builtin.script:\n    src: "{{ repo_root }}/dev/foo.sh"\n'
+run_script jinja-var-dev "${root}"
+expect_fail jinja-var-dev "roles/r/tasks/main.yml" "dev/"
+
+new_root shell-brace-var-githooks
+put molecule/x/molecule.yml $'env:\n  X: "${MOLECULE_PROJECT_DIRECTORY}/.githooks/pre-commit"\n'
+run_script shell-brace-var-githooks "${root}"
+expect_fail shell-brace-var-githooks "molecule/x/molecule.yml" ".githooks/"
+
+new_root shell-var-dev
+put mk/x.mk $'\t$MOLECULE_PROJECT_DIRECTORY/dev/foo.sh\n'
+run_script shell-var-dev "${root}"
+expect_fail shell-var-dev "mk/x.mk" "dev/"
+
+new_root make-curdir-dev
+put Makefile $'\t$(CURDIR)/dev/foo.sh\n'
+run_script make-curdir-dev "${root}"
+expect_fail make-curdir-dev "Makefile" "dev/"
+
+new_root dev-null-ok
+put roles/r/tasks/main.yml $'- name: discard output\n  ansible.builtin.command: cat /dev/null\n'
+run_script dev-null-ok "${root}"
+expect_ok dev-null-ok
+
+# B. Folder entries match with or without their slash, and so do parents of listed paths.
+new_root folder-no-slash
+put molecule/x/molecule.yml $'host_vars: ../../inventories/home/host_vars\n'
+run_script folder-no-slash "${root}"
+expect_fail folder-no-slash "molecule/x/molecule.yml" "inventories/home/host_vars"
+
+new_root parent-folder-mention
+put roles/r/tasks/main.yml $'- name: list parent\n  ansible.builtin.file:\n    path: "{{ playbook_dir }}/../../inventories/home"\n    state: directory\n'
+run_script parent-folder-mention "${root}"
+expect_fail parent-folder-mention "roles/r/tasks/main.yml" "inventories/home"
+
+new_root symlink-to-parent
+mkdir -p "${root}/roles/r/files" "${root}/inventories/home/host_vars/homeserver"
+put inventories/home/host_vars/homeserver/main.yml $'value: fixture\n'
+ln -s ../../../inventories/home "${root}/roles/r/files/link"
+run_script symlink-to-parent "${root}"
+expect_fail symlink-to-parent "roles/r/files/link" "inventories/home"
+
+new_root symlink-chain
+mkdir -p "${root}/roles/r/files" "${root}/dev"
+put dev/foo.sh $'#!/bin/sh\necho ok\n'
+ln -s dev "${root}/linkdir"
+ln -s ../../../linkdir "${root}/roles/r/files/link"
+run_script symlink-chain "${root}"
+expect_fail symlink-chain "roles/r/files/link" "dev"
+
+new_root symlink-to-file
+mkdir -p "${root}/roles/r/files"
+put .gitignore $'ignored\n'
+ln -s ../../../.gitignore "${root}/roles/r/files/link"
+run_script symlink-to-file "${root}"
+expect_fail symlink-to-file "roles/r/files/link" ".gitignore"
+
+new_root devnull-word
+put roles/r/tasks/main.yml $'- name: developer notes\n  ansible.builtin.debug:\n    msg: "developer device devnull"\n'
+run_script devnull-word "${root}"
+expect_ok devnull-word
+
+# C. The *.sops.yaml suffix rule is guarded too.
+new_root reads-home-sops
+put roles/r/tasks/main.yml $'- name: read encrypted values\n  ansible.builtin.copy:\n    src: inventories/home/group_vars/all.sops.yaml\n    dest: /tmp/values.yml\n'
+run_script reads-home-sops "${root}"
+expect_fail reads-home-sops "roles/r/tasks/main.yml"
+
+new_root reads-root-sops
+put molecule/x/converge.yml $'- name: read root encrypted values\n  hosts: all\n  tasks:\n    - ansible.builtin.include_vars: ../../secrets.sops.yaml\n'
+run_script reads-root-sops "${root}"
+expect_fail reads-root-sops "molecule/x/converge.yml"
+
+new_root role-sops-ok
+put roles/r/tasks/main.yml $'- name: read role fixture\n  ansible.builtin.copy:\n    src: roles/r/files/x.sops.yaml\n    dest: /tmp/x.yml\n'
+run_script role-sops-ok "${root}"
+expect_ok role-sops-ok
+
+# D. The allowlist matches a whole trimmed line, and never inside the test recipe.
+new_root allowlist-rest-checked
+put Makefile $'\tdev/shellcheck.sh && cp .githooks/pre-commit x\n'
+run_script allowlist-rest-checked "${root}"
+expect_fail allowlist-rest-checked "Makefile" ".githooks/"
+
+new_root allowlist-in-test-recipe
+put Makefile $'test:\n\tdev/shellcheck.sh\n'
+run_script allowlist-in-test-recipe "${root}"
+expect_fail allowlist-in-test-recipe "Makefile" "dev/"
+
+# E. Missing inputs and unreadable or binary files fail closed.
+new_bare_root missing-makefile
+mkdir -p "${root}/molecule"
+run_script missing-makefile "${root}"
+expect_exit missing-makefile 2
+
+new_bare_root missing-molecule
+put Makefile ''
+run_script missing-molecule "${root}"
+expect_exit missing-molecule 2
+
+if [ "$(id -u)" -eq 0 ]; then
+  printf 'SKIP unreadable-file (running as root)\n'
+else
+  new_root unreadable-file
+  put roles/r/tasks/main.yml $'- name: fixture\n  ansible.builtin.debug:\n    msg: ok\n'
+  chmod 000 "${root}/roles/r/tasks/main.yml"
+  run_script unreadable-file "${root}"
+  expect_fail unreadable-file
+  chmod 600 "${root}/roles/r/tasks/main.yml"
+fi
+
+new_root binary-file
+mkdir -p "${root}/roles/r/tasks"
+printf 'a\000b dev/foo.sh\n' > "${root}/roles/r/tasks/main.yml"
+run_script binary-file "${root}"
+expect_fail binary-file
+
+# F. The list's shape is checked, and the guard fails closed when it is not the one-entry-per-line form.
+stub_ok=$'skip_folders=(\n  dev/\n)\nskip_files=(\n  .gitignore\n)\nskip_suffix=.sops.yaml\nskip_suffix_folder=inventories/home/\n'
+stub_append="${stub_ok}"$'skip_folders+=(newdir/)\n'
+stub_second="${stub_ok}"$'skip_files=(\n  .yamllint\n)\n'
+stub_missing=$'skip_folders=(\n  dev/\n)\nskip_suffix=.sops.yaml\nskip_suffix_folder=inventories/home/\n'
+stub_one_line=$'skip_folders=(docs/ dev/)\nskip_files=(\n  .gitignore\n)\nskip_suffix=.sops.yaml\nskip_suffix_folder=inventories/home/\n'
+
+new_stub_guard list-append "${stub_append}"
+new_root list-append
+put molecule/x/converge.yml $'- name: fixture\n  hosts: all\n  tasks: []\n'
+run_script list-append "${root}"
+expect_exit list-append 2
+
+new_stub_guard list-second-assignment "${stub_second}"
+new_root list-second-assignment
+put molecule/x/converge.yml $'- name: fixture\n  hosts: all\n  tasks: []\n'
+run_script list-second-assignment "${root}"
+expect_exit list-second-assignment 2
+
+new_stub_guard list-missing "${stub_missing}"
+new_root list-missing
+put molecule/x/converge.yml $'- name: fixture\n  hosts: all\n  tasks: []\n'
+run_script list-missing "${root}"
+expect_exit list-missing 2
+
+new_stub_guard list-one-line "${stub_one_line}"
+new_root list-one-line
+put molecule/x/converge.yml $'- name: fixture\n  hosts: all\n  tasks: []\n'
+run_script list-one-line "${root}"
+expect_exit list-one-line 2
+
+new_stub_guard list-ok "${stub_ok}"
+new_root list-ok
+put molecule/x/converge.yml $'- name: read dev script\n  hosts: all\n  tasks:\n    - ansible.builtin.script: ../../dev/foo.sh\n'
+run_script list-ok "${root}"
+expect_exit list-ok 1
+
+use_script="${script}"
+
+# G. More inputs: CI workflows and collections are scanned too.
+new_root reads-in-ci-yml
+put .github/workflows/ci.yml $'jobs:\n  lint:\n    steps:\n      - run: dev/setup.sh\n'
+run_script reads-in-ci-yml "${root}"
+expect_fail reads-in-ci-yml ".github/workflows/ci.yml" "dev/"
+
+new_root reads-in-collections
+put collections/ansible_collections/x/y/plugins/z.py $'#!/usr/bin/env python3\nHOOK = ".githooks/pre-commit"\n'
+run_script reads-in-collections "${root}"
+expect_fail reads-in-collections "collections/ansible_collections/x/y/plugins/z.py" ".githooks/"
 
 # Wrong invocations fail.
 run_script no-arg

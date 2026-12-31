@@ -102,6 +102,13 @@ scripts-test: ## The tests of the CI scripts under .github/scripts/tests
 
 check-extra: host-requirements-check host-wheels-check scripts-test
 
+# The maintainer's check, on the Mac, that the home inventory holds every value the host needs before the
+# cut-over (docs/guides/cut-over.md, step 1): it decrypts secrets.sops.yaml with sops into memory only and prints
+# key names, never values (dev/check-home-values.sh). Agents never run it: they never decrypt.
+.PHONY: check-home-values
+check-home-values: ## Check that the home inventory holds every required value (the maintainer's, on the Mac)
+	@dev/check-home-values.sh
+
 ##@ Workflow
 
 .PHONY: worktree

@@ -124,7 +124,7 @@ step 5.
   op document get '<age identity item>' --vault '<vault>' | age-keygen -y   # the public key bootstrap.sh printed
   ```
 
-- [ ] Register it: the public key in `.sops.yaml`, `sops updatekeys` every `*.sops.yaml`, a signed commit of
+- [ ] Register it: the public key in `.sops.yaml`, `sops updatekeys` every `inventories/home/*.sops.yaml`, a signed commit of
   your own, merged once its checks pass ([Add a secret](add-a-secret.md#7-add-or-replace-a-recipient)).
 
 ## 5. Run the first ansible-pull

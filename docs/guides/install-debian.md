@@ -28,10 +28,10 @@ Goal: Debian 13 (trixie) on the host from the preseed, with SSH and `/root/boots
 
 ## 1. Install the tools on the Mac
 
-- [ ] Install GnuPG, xorriso, age and the 1Password CLI, and sign in.
+- [ ] Install GnuPG, xorriso, age, yq and the 1Password CLI, and sign in.
   ```
   # Mac
-  brew install gnupg xorriso age
+  brew install gnupg xorriso age yq
   brew install --cask 1password-cli
   op signin
   ```

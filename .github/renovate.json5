@@ -39,11 +39,11 @@
       ],
     },
     {
-      // dev/actionlint.sh and dev/gitleaks.sh pin their tool by version and by a SHA-256 per platform, and
-      // ci.yml pins shellcheck by version and its linux x86_64 SHA-256, each a dependency of its own: bump them
-      // in one PR per tool, so the version never moves without its digests.
-      description: 'actionlint, gitleaks and shellcheck: version and digests together',
-      matchDepNames: ['rhysd/actionlint', 'gitleaks/gitleaks', 'koalaman/shellcheck'],
+      // dev/actionlint.sh, dev/gitleaks.sh and dev/yq.sh pin their tool by version and by a SHA-256 per platform,
+      // and ci.yml pins shellcheck by version and its linux x86_64 SHA-256, each a dependency of its own: bump
+      // them in one PR per tool, so the version never moves without its digests.
+      description: 'actionlint, gitleaks, yq and shellcheck: version and digests together',
+      matchDepNames: ['rhysd/actionlint', 'gitleaks/gitleaks', 'mikefarah/yq', 'koalaman/shellcheck'],
       groupName: '{{depName}}',
       prBodyNotes: [
         '**Before merging:** every `digestVersion` in the `dev/` script (or `ci.yml`, for shellcheck) must equal the new version, and `make check` must pass in CI, which downloads the new release and checks it against the pinned digest for the runner\'s platform; shellcheck releases carry no signature or attestation. Compare the other platforms\' digests with those GitHub lists for the release assets. New findings the version reports are fixed in this PR.',
@@ -208,10 +208,10 @@
       // compromised release looks, so it gets a PR of its own that is never automerged. Defence in depth
       // only: the github-release-attachments datasource keeps the pinned digest when the tag is unchanged,
       // so it proposes no such PR today; the scripts' own digest check is what fails on a replaced asset.
-      description: 'actionlint, gitleaks and shellcheck: a release asset changed under an existing tag',
-      matchDepNames: ['rhysd/actionlint', 'gitleaks/gitleaks', 'koalaman/shellcheck'],
+      description: 'actionlint, gitleaks, yq and shellcheck: a release asset changed under an existing tag',
+      matchDepNames: ['rhysd/actionlint', 'gitleaks/gitleaks', 'mikefarah/yq', 'koalaman/shellcheck'],
       matchUpdateTypes: ['digest'],
-      groupName: 'replaced actionlint, gitleaks or shellcheck release asset',
+      groupName: 'replaced actionlint, gitleaks, yq or shellcheck release asset',
       addLabels: ['security-review'],
       automerge: false,
       prBodyNotes: [

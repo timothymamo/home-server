@@ -1,0 +1,33 @@
+---
+# Plain, non-secret values for dev/check-home-values.sh's OK fixture. Made-up fixture data only, in the shape
+# of inventories/example/host_vars/homeserver.yml split into plain and secret/real-data files. A comment here
+# must never hold one of the placeholder strings the script refuses.
+ssh_authorized_keys:
+  - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJC
+pull_repo_url: https://git.homeserver.test/fixture/home-server.git
+pull_full_run_time: "03:00:00"
+users_service_name: svc-fixture
+users_service_uid: 2000
+users_service_gid: 2000
+users_appdata_group: appdata-fixture
+users_appdata_gid: 2001
+packages_timezone: Europe/Amsterdam
+packages_locale: de_DE.UTF-8
+packages_keyboard_layout: uslayout
+packages_keyboard_model: pc105
+packages_uplink_interface: eth0
+backup_restore_owner: "{{ users_service_uid }}"
+backup_restore_group: "{{ users_appdata_gid }}"
+backup_restore_ownership_exceptions:
+  - path: traefik-fixture
+    owner: 911
+    group: 2001
+    mode: u=rwX,go=
+  - path: fail2ban-ui-fixture
+    owner: 911
+    group: 2001
+    mode: u=rwX,go=
+backup_restore_executables:
+  - fixture-service-9f3a/scripts/start-9f3a.sh
+compose_stacks_enabled: []
+compose_stacks_deploy: false

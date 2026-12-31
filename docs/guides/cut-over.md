@@ -10,6 +10,11 @@ service back on its restored data ([PRD #16](../../prds/16-cut-over-and-decommis
 - [ ] Have the mini-PC inventory (never committed), your clone with `sops` and your age identity
   ([Add a secret](add-a-secret.md#1-set-up-your-mac)), the router's and NAS's admin pages, the USB stick, the
   host's console.
+- [ ] Install yq on the Mac, for step 1's check.
+  ```
+  # Mac
+  brew install yq
+  ```
 - [ ] Type real values for `<...>`, never a shell variable.
 - [ ] Know the [rollback](#rollback) of each step.
 
@@ -69,6 +74,12 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
   ls -l /dev/serial/by-id/ ; lsusb                            # the Zigbee stick, no other device a service uses
   grep -oE '^[A-Z0-9_]+=' ~/docker-compose/.env | sort        # the keys only, never the values
   systemctl list-timers --all ; ls /etc/cron.d /etc/cron.daily ; crontab -l ; sudo crontab -l
+  ```
+- [ ] Check the inventory in your clone, on `main` with your values merged: fix what it lists, then run it again
+  until it prints `OK` ([why](../design/cut-over.md#checking-the-values-before-step-4)).
+  ```
+  # Mac
+  make check-home-values   # prints OK
   ```
 
 ## 2. Write down the router's port forwards

@@ -105,6 +105,10 @@ keyboard. It deliberately stops short of the bootstrap: it **downloads** `bootst
 runs it, so the maintainer checks it against their own clone and reads it before it runs as root, as the old
 setup's `wget ... | bash` never allowed.
 
+**Why `curl` fetches the CD signing key.** `keyring.debian.org` serves Debian's CD signing key without a user
+ID, which GnuPG refuses, and GnuPG's `dirmngr` may not reach a keyserver from the Mac; `curl` fetches it over
+HTTPS like the image, and the fingerprint compared against Debian's web page stays the deciding check.
+
 **Only built into the image.** The preseed goes into the netinst image's initrds (the text and the graphical
 installer's), because the installer reads `/preseed.cfg` from its initrd before it asks anything, so the whole
 install, language and network included, is automatic. The maintainer decided against serving it over HTTP on

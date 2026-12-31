@@ -15,6 +15,7 @@ Goal: Debian 13 (trixie) on the host from the preseed, with SSH and `/root/boots
 | `<clone>` | Your clone of this repository on the Mac |
 | `<iso>` | The netinst image's file name, the second field step 2's `grep` prints after `<sha512>` (its checksum): `debian-13.x.y-amd64-netinst.iso` |
 | `<fingerprint>` | The Debian CD signing key's fingerprint, from <https://www.debian.org/CD/verify> |
+| `<key file>` | The file you saved the key into from <https://www.debian.org/CD/verify>, if step 2's `curl` fails |
 | `<sha>` | The full 40-character SHA of the reviewed commit on `main` whose `bootstrap.sh` you will run |
 | `<admin>` | The admin user (`passwd/username` in the preseed) |
 | `<host>` | The host's name, as the Mac reaches it (`homeserver`) |
@@ -54,10 +55,19 @@ Goal: Debian 13 (trixie) on the host from the preseed, with SSH and `/root/boots
   ```
   # Mac
   cd ~/home-server-install
-  gpg --keyserver keyring.debian.org --recv-keys <fingerprint>
+  curl -fsSL 'https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x<fingerprint>' | gpg --import   # imports "Debian CD signing key"
   gpg --fingerprint <fingerprint>                  # the fingerprint on the web page
   gpg --verify SHA512SUMS.sign SHA512SUMS          # "Good signature from Debian CD signing key"
   grep -- " <iso>\$" SHA512SUMS | shasum -a 512 -c # <iso>: OK
+  ```
+
+- [ ] If the `curl` fails: save the key from <https://www.debian.org/CD/verify> into `~/home-server-install`,
+  import it, then compare the fingerprint and carry on with `gpg --verify` as above.
+  ```
+  # Mac
+  cd ~/home-server-install
+  gpg --import <key file>
+  gpg --fingerprint <fingerprint>                  # the fingerprint on the web page
   ```
 
 ## 3. Fill in the preseed

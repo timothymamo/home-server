@@ -3,6 +3,7 @@
 ssh_authorized_keys:
   - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAIUVrLYuMImaXmOkU3picEHpph3dfIg2YQQOiPvFMaF
 users_service_uid: 2000
+users_service_name: svc-home
 users_service_gid: 2000
 users_appdata_gid: 2001
 backup_restore_ownership_exceptions:

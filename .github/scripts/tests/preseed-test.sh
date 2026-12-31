@@ -1,0 +1,626 @@
+#!/usr/bin/env bash
+# Tests bootstrap/preseed.cfg, the Debian 13 installer answers for the host, for the two bugs of issue #135:
+#
+#   1. debconf stores a preseed value's continued lines joined on one line and breaks any backslash escape such
+#      as \n (a real newline in the shell command starts with an unterminated quoted string). A *_command value
+#      must therefore hold no backslash followed by a letter, and the shell must parse it (sh -n).
+#   2. partman-auto-lvm only matches a real block device, so partman/early_command must resolve the configured
+#      partman-auto/disk symlink (e.g. /dev/disk/by-id/...), refuse it unless it is a block device and not the
+#      installer's own medium, and set partman-auto/disk and grub-installer/bootdev to the resolved device.
+#
+# The test parses bootstrap/preseed.cfg itself: a `d-i <question> string <value>` whose value ends in a
+# trailing backslash continues on the next line, joined by dropping the backslash and the newline. Every
+# *_command value is checked as joined from the file.
+#
+# Nothing in bootstrap/preseed.cfg is a test hook. Instead the test rewrites the joined command in memory:
+#   - preseed/late_command: `/target` becomes a scratch target folder; the single-quoted `sha='...'` and
+#     `key='...'` assignments are substituted with a 40-hex fake SHA and a fake ssh-ed25519 key (never a real
+#     key). debconf-get, in-target and curl are stub scripts in a scratch folder put first on PATH.
+#   - partman/early_command: `/proc/mounts` becomes a scratch mounts file, `/dev/disk/by-id` a scratch folder of
+#     symlinks, and `[ -b ` becomes a call to the test's `is_block ` shell function, which returns true for the
+#     paths listed in a scratch block-device file (mknod needs root, unavailable to the test). The coder must
+#     write the block-device check as `[ -b "$dev" ]` (an enclosing `!` is fine); `test -b` is not rewritten.
+#     The scratch folder path can contain digits, so derive the parent disk of a /cdrom source by stripping
+#     only its trailing partition digits (e.g. `${source%[0-9]*}` or `sed 's/[0-9]*$//'`).
+#
+# Stable message substrings the coder must use (asserted below):
+#   partman/early_command writes its error to stderr or logger, starting with `home-server preseed:` and holding:
+#     - `does not resolve to a block device`  when the path is missing or resolves to a non-block-device file
+#     - `is the installer's own medium`       when it resolves to the /cdrom source device or its parent disk
+#   preseed/late_command keeps its fail messages exactly:
+#     - `could not write the sshd drop-in`
+#     - `passwd/username is empty`
+#     - `sha is not filled in`
+#     - `sha must be the full 40-character commit SHA`
+#     - `key is not filled in`
+#     - `the password hash is not filled in`
+#     - `could not download bootstrap.sh for that commit`
+#
+# Usage: .github/scripts/tests/preseed-test.sh
+# Prints one line per case (PASS <name> or FAIL <name>: <why>) and exits non-zero when any case fails. No
+# network.
+set -euo pipefail
+export LC_ALL=C
+
+test_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(cd "${test_dir}/../../.." && pwd)"
+preseed="${repo_root}/bootstrap/preseed.cfg"
+work="$(mktemp -d)"
+
+passed=0
+failed=0
+
+record() {
+  local name="$1" ok="$2" detail="${3-}"
+  detail="${detail//$'\n'/ | }"
+  if [ "${ok}" = 1 ]; then
+    printf 'PASS %s\n' "${name}"
+    passed=$((passed + 1))
+  else
+    printf 'FAIL %s%s\n' "${name}" "${detail:+: ${detail}}"
+    failed=$((failed + 1))
+  fi
+}
+
+if [ ! -f "${preseed}" ]; then
+  record preseed-file-exists 0 "missing ${preseed}"
+  printf 'preseed-test: %d passed, %d failed\n' "${passed}" "${failed}"
+  exit 1
+fi
+
+if [ -x /usr/bin/busybox ]; then
+  shell_cmd=(/usr/bin/busybox sh)
+else
+  shell_cmd=(sh)
+fi
+
+cmd_names=()
+cmd_values=()
+late_cmd=""
+early_cmd=""
+late_found=0
+early_found=0
+
+parse_preseed() {
+  local file="$1"
+  local line accum="" have_accum=0 q v
+  while IFS= read -r line || [ -n "${line}" ]; do
+    line="${line%$'\r'}"
+    if [ "${have_accum}" = 1 ]; then
+      accum="${accum}${line}"
+    else
+      accum="${line}"
+      have_accum=1
+    fi
+    if [[ "${accum}" == *\\ ]]; then
+      accum="${accum%\\}"
+      continue
+    fi
+    if [[ "${accum}" =~ ^d-i[[:space:]]+([^[:space:]]+)[[:space:]]+string(.*)$ ]]; then
+      q="${BASH_REMATCH[1]}"
+      v="${BASH_REMATCH[2]}"
+      v="${v# }"
+      if [[ "${q}" == *_command ]]; then
+        cmd_names+=("${q}")
+        cmd_values+=("${v}")
+        if [ "${q}" = "preseed/late_command" ]; then
+          late_cmd="${v}"
+          late_found=1
+        fi
+        if [ "${q}" = "partman/early_command" ]; then
+          early_cmd="${v}"
+          early_found=1
+        fi
+      fi
+    fi
+    accum=""
+    have_accum=0
+  done < "${file}"
+}
+
+parse_preseed "${preseed}"
+
+# --- A. Every *_command value, as debconf stores it ---
+if [ "${#cmd_names[@]}" -eq 0 ]; then
+  record preseed-has-command 0 "no d-i <question> string *_command found in ${preseed}"
+fi
+
+sh_out=""
+for i in "${!cmd_names[@]}"; do
+  q="${cmd_names[$i]}"
+  v="${cmd_values[$i]}"
+  safe_name="${q//\//-}"
+  if [[ "${v}" =~ \\[[:alpha:]] ]]; then
+    record "${safe_name}-no-backslash-letter" 0 "value holds the backslash escape ${BASH_REMATCH[0]}"
+  else
+    record "${safe_name}-no-backslash-letter" 1
+  fi
+  if sh_out="$(printf '%s\n' "${v}" | "${shell_cmd[@]}" -n 2>&1)"; then
+    record "${safe_name}-sh-syntax" 1
+  else
+    record "${safe_name}-sh-syntax" 0 "${sh_out}"
+  fi
+done
+
+if [ "${early_found}" = 1 ]; then
+  record partman-early-command-present 1
+else
+  record partman-early-command-present 0 "no d-i partman/early_command string in bootstrap/preseed.cfg"
+fi
+
+# --- Stubs and helpers ---
+write_debconf_get() {
+  local dir="$1"
+  mkdir -p "${dir}"
+  cat > "${dir}/debconf-get" <<'STUB'
+#!/bin/sh
+q=""
+for a in "$@"; do q="$a"; done
+case "${q}" in
+  passwd/username) printf '%s\n' "${DEBCONF_USERNAME-}" ;;
+  partman-auto/disk) printf '%s\n' "${DEBCONF_PARTMAN_DISK-}" ;;
+  grub-installer/bootdev) printf '%s\n' "${DEBCONF_BOOTDEV-}" ;;
+esac
+exit 0
+STUB
+  chmod 0755 "${dir}/debconf-get"
+}
+
+write_late_stubs() {
+  local dir="$1"
+  write_debconf_get "${dir}"
+  cat > "${dir}/curl" <<'STUB'
+#!/bin/sh
+printf '%s\n' "curl $*" >> "${IN_TARGET_LOG}"
+out=""
+want_out=0
+for a in "$@"; do
+  if [ "${want_out}" = 1 ]; then
+    out="${a}"
+    want_out=0
+    continue
+  fi
+  case "${a}" in
+    -o | *o)
+      case "${a}" in
+        -*) want_out=1 ;;
+      esac
+      ;;
+  esac
+done
+if [ "${FAIL_DOWNLOAD-}" = 1 ]; then
+  printf '%s\n' 'curl: simulated download failure' >&2
+  exit 22
+fi
+if [ -z "${out}" ]; then
+  printf '%s\n' 'curl: no -o output path' >&2
+  exit 2
+fi
+mkdir -p "$(dirname "${TARGET_ROOT}${out}")"
+printf '%s\n' '#!/bin/sh' '# fake bootstrap for preseed test' > "${TARGET_ROOT}${out}"
+exit 0
+STUB
+  chmod 0755 "${dir}/curl"
+  cat > "${dir}/in-target" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "${IN_TARGET_LOG}"
+cmd="${1-}"
+if [ "$#" -gt 0 ]; then
+  shift
+fi
+case "${cmd}" in
+  install)
+    for a in "$@"; do
+      case "${a}" in
+        /*) mkdir -p "${TARGET_ROOT}${a}" ;;
+      esac
+    done
+    ;;
+  curl)
+    "${0%/*}/curl" "$@"
+    exit $?
+    ;;
+  chown | chmod)
+    ;;
+  *)
+    printf 'in-target: unexpected command: %s %s\n' "${cmd}" "$*" >&2
+    exit 1
+    ;;
+esac
+exit 0
+STUB
+  chmod 0755 "${dir}/in-target"
+}
+
+write_early_stubs() {
+  local dir="$1"
+  write_debconf_get "${dir}"
+  cat > "${dir}/debconf-set" <<'STUB'
+#!/bin/sh
+q="${1-}"
+if [ "$#" -gt 0 ]; then
+  shift
+fi
+v=""
+for a in "$@"; do v="${a}"; done
+printf '%s %s\n' "${q}" "${v}" >> "${DEBCONF_SET_LOG}"
+exit 0
+STUB
+  chmod 0755 "${dir}/debconf-set"
+  cat > "${dir}/logger" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "${LOGGER_LOG}"
+exit 0
+STUB
+  chmod 0755 "${dir}/logger"
+}
+
+cat > "${work}/preseed-is-block.sh" <<'SH'
+is_block() {
+  while IFS= read -r dev; do
+    [ -n "${dev}" ] || continue
+    if [ "${dev}" = "${1-}" ]; then
+      return 0
+    fi
+  done < "${BLOCK_LIST}"
+  return 1
+}
+SH
+
+set_assignment() {
+  local value="$1" var="$2" newval="$3"
+  local pattern="${var}='[^']*'"
+  local old
+  if [[ "${value}" =~ ${pattern} ]]; then
+    old="${BASH_REMATCH[0]}"
+    value="${value%%"${old}"*}${var}='${newval}'${value#*"${old}"}"
+  fi
+  printf '%s' "${value}"
+}
+
+dropin_problem() {
+  local file="$1" with_admin="$2"
+  local expected="${file}.expected" mode content
+  if [ ! -f "${file}" ]; then
+    printf '%s' "the sshd drop-in was not written at ${file}"
+    return 0
+  fi
+  if [ "${with_admin}" = 1 ]; then
+    printf '%s\n' \
+      'PermitRootLogin no' \
+      'PasswordAuthentication no' \
+      'KbdInteractiveAuthentication no' \
+      'AllowUsers admin' > "${expected}"
+  else
+    printf '%s\n' \
+      'PermitRootLogin no' \
+      'PasswordAuthentication no' \
+      'KbdInteractiveAuthentication no' > "${expected}"
+  fi
+  if ! cmp -s "${expected}" "${file}"; then
+    content="$(tr '\n' '|' < "${file}")"
+    printf '%s' "the sshd drop-in holds '${content}', expected the refused-login lines"
+    if [ "${with_admin}" = 1 ]; then
+      printf '%s' ' and AllowUsers admin'
+    fi
+    return 0
+  fi
+  mode="$(stat -c '%a' "${file}")"
+  if [ "${mode}" != 644 ]; then
+    printf '%s' "the sshd drop-in mode is ${mode}, expected 644"
+  fi
+  return 0
+}
+
+# --- B. The late command against a scratch target ---
+late_case=""
+new_late_case() {
+  local name="$1"
+  late_case="${work}/${name}"
+  mkdir -p "${late_case}/stubs" \
+    "${late_case}/target/etc/ssh/sshd_config.d" \
+    "${late_case}/target/home" \
+    "${late_case}/target/root"
+  printf '%s\n' \
+    'root:!*:20000:0:99999:7:::' \
+    "admin:\$y\$j9T\$fixture\$notarealhash:20000:0:99999:7:::" \
+    > "${late_case}/target/etc/shadow"
+  : > "${late_case}/in-target.log"
+  write_late_stubs "${late_case}/stubs"
+}
+
+late_rc=0
+run_late() {
+  local case_dir="$1" value="$2" username="$3" fail_download="$4"
+  local modified="${value//\/target/${case_dir}/target}"
+  late_rc=0
+  if PATH="${case_dir}/stubs:${PATH}" \
+    TARGET_ROOT="${case_dir}/target" \
+    IN_TARGET_LOG="${case_dir}/in-target.log" \
+    DEBCONF_USERNAME="${username}" \
+    FAIL_DOWNLOAD="${fail_download}" \
+    "${shell_cmd[@]}" -c "${modified}" \
+    > "${case_dir}/stdout" 2> "${case_dir}/stderr"; then
+    late_rc=0
+  else
+    late_rc=$?
+  fi
+}
+
+record_late_failure() {
+  local name="$1" rc="$2" case_dir="$3" expected_msg="$4" dropin_want="$5"
+  local problems="" stderr_text="" dp=""
+  stderr_text="$(cat "${case_dir}/stderr" 2>/dev/null || true)"
+  if [ "${rc}" -eq 0 ]; then
+    problems="${problems} expected a non-zero exit, got 0"
+  fi
+  case "${stderr_text}" in
+    *"${expected_msg}"*) ;;
+    *) problems="${problems} stderr does not hold '${expected_msg}': ${stderr_text}" ;;
+  esac
+  case "${dropin_want}" in
+    four) dp="$(dropin_problem "${case_dir}/target/etc/ssh/sshd_config.d/10-home-server.conf" 1)" ;;
+    three) dp="$(dropin_problem "${case_dir}/target/etc/ssh/sshd_config.d/10-home-server.conf" 0)" ;;
+    none) ;;
+  esac
+  if [ -n "${dp}" ]; then
+    problems="${problems} ${dp}"
+  fi
+  if [ -z "${problems}" ]; then
+    record "${name}" 1
+  else
+    record "${name}" 0 "${problems# }"
+  fi
+}
+
+LATE_SHA='0123456789abcdef0123456789abcdef01234567'
+LATE_SHA_SHORT='0123456789abcdef0123456789abcdef0123456'
+LATE_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTestsOnly'
+LATE_URL_PREFIX='https://raw.githubusercontent.com/timothymamo/home-server'
+
+late_case_names=(
+  late-command-success
+  late-command-dropin-not-writable
+  late-command-empty-username
+  late-command-sha-placeholder
+  late-command-sha-too-short
+  late-command-key-placeholder
+  late-command-password-placeholder
+  late-command-download-fails
+)
+
+if [ "${late_found}" != 1 ]; then
+  for late_case_name in "${late_case_names[@]}"; do
+    record "${late_case_name}" 0 "no preseed/late_command in bootstrap/preseed.cfg"
+  done
+else
+  # Success: full drop-in, key with one line, curl URL, bootstrap.sh in the scratch target.
+  new_late_case late-command-success
+  value="$(set_assignment "${late_cmd}" sha "${LATE_SHA}")"
+  value="$(set_assignment "${value}" key "${LATE_KEY}")"
+  run_late "${late_case}" "${value}" admin 0
+  problems=""
+  if [ "${late_rc}" -ne 0 ]; then
+    problems="${problems} expected exit 0, got ${late_rc} (stderr: $(cat "${late_case}/stderr" 2>/dev/null || true))"
+  fi
+  dp="$(dropin_problem "${late_case}/target/etc/ssh/sshd_config.d/10-home-server.conf" 1)"
+  if [ -n "${dp}" ]; then
+    problems="${problems} ${dp}"
+  fi
+  keys="${late_case}/target/home/admin/.ssh/authorized_keys"
+  if [ ! -f "${keys}" ]; then
+    problems="${problems} authorized_keys was not written"
+  else
+    content="$(cat "${keys}")"
+    if [ "${content}" != "${LATE_KEY}" ]; then
+      problems="${problems} authorized_keys holds '${content}', expected the key"
+    fi
+    lines="$(wc -l < "${keys}")"
+    lines="${lines// /}"
+    if [ "${lines}" != 1 ]; then
+      problems="${problems} authorized_keys has ${lines} lines, expected 1"
+    fi
+  fi
+  expected_url="${LATE_URL_PREFIX}/${LATE_SHA}/bootstrap/bootstrap.sh"
+  log_text="$(cat "${late_case}/in-target.log" 2>/dev/null || true)"
+  case "${log_text}" in
+    *"${expected_url}"*) ;;
+    *) problems="${problems} the download does not name ${expected_url} (log: ${log_text})" ;;
+  esac
+  if [ ! -f "${late_case}/target/root/bootstrap.sh" ]; then
+    problems="${problems} /root/bootstrap.sh was not written in the scratch target"
+  fi
+  if [ -z "${problems}" ]; then
+    record late-command-success 1
+  else
+    record late-command-success 0 "${problems# }"
+  fi
+
+  # Drop-in not writable: a directory stands where the drop-in file goes.
+  new_late_case late-command-dropin-not-writable
+  mkdir -p "${late_case}/target/etc/ssh/sshd_config.d/10-home-server.conf"
+  value="$(set_assignment "${late_cmd}" sha "${LATE_SHA}")"
+  value="$(set_assignment "${value}" key "${LATE_KEY}")"
+  run_late "${late_case}" "${value}" admin 0
+  record_late_failure late-command-dropin-not-writable "${late_rc}" "${late_case}" \
+    'could not write the sshd drop-in' none
+
+  # Empty passwd/username: the drop-in has its first three lines only.
+  new_late_case late-command-empty-username
+  value="$(set_assignment "${late_cmd}" sha "${LATE_SHA}")"
+  value="$(set_assignment "${value}" key "${LATE_KEY}")"
+  run_late "${late_case}" "${value}" '' 0
+  record_late_failure late-command-empty-username "${late_rc}" "${late_case}" \
+    'passwd/username is empty' three
+
+  # SHA left as the committed placeholder.
+  new_late_case late-command-sha-placeholder
+  value="$(set_assignment "${late_cmd}" key "${LATE_KEY}")"
+  run_late "${late_case}" "${value}" admin 0
+  record_late_failure late-command-sha-placeholder "${late_rc}" "${late_case}" \
+    'sha is not filled in' four
+
+  # SHA with 39 hex characters.
+  new_late_case late-command-sha-too-short
+  value="$(set_assignment "${late_cmd}" sha "${LATE_SHA_SHORT}")"
+  value="$(set_assignment "${value}" key "${LATE_KEY}")"
+  run_late "${late_case}" "${value}" admin 0
+  record_late_failure late-command-sha-too-short "${late_rc}" "${late_case}" \
+    'sha must be the full 40-character commit SHA' four
+
+  # Key left as the committed placeholder.
+  new_late_case late-command-key-placeholder
+  value="$(set_assignment "${late_cmd}" sha "${LATE_SHA}")"
+  run_late "${late_case}" "${value}" admin 0
+  record_late_failure late-command-key-placeholder "${late_rc}" "${late_case}" \
+    'key is not filled in' four
+
+  # Password hash left as CHANGEME.
+  new_late_case late-command-password-placeholder
+  printf '%s\n' \
+    'root:!*:20000:0:99999:7:::' \
+    'admin:CHANGEME-PASSWORD-HASH:20000:0:99999:7:::' \
+    > "${late_case}/target/etc/shadow"
+  value="$(set_assignment "${late_cmd}" sha "${LATE_SHA}")"
+  value="$(set_assignment "${value}" key "${LATE_KEY}")"
+  run_late "${late_case}" "${value}" admin 0
+  record_late_failure late-command-password-placeholder "${late_rc}" "${late_case}" \
+    'the password hash is not filled in' four
+
+  # Download fails inside the target.
+  new_late_case late-command-download-fails
+  value="$(set_assignment "${late_cmd}" sha "${LATE_SHA}")"
+  value="$(set_assignment "${value}" key "${LATE_KEY}")"
+  run_late "${late_case}" "${value}" admin 1
+  record_late_failure late-command-download-fails "${late_rc}" "${late_case}" \
+    'could not download bootstrap.sh for that commit' four
+fi
+
+# --- C. The partman early command against a scratch folder of symlinks ---
+early_case=""
+new_early_case() {
+  local name="$1"
+  early_case="${work}/${name}"
+  mkdir -p "${early_case}/stubs" "${early_case}/by-id"
+  : > "${early_case}/proc-mounts"
+  : > "${early_case}/debconf-set.log"
+  : > "${early_case}/logger.log"
+  : > "${early_case}/block-devices"
+  write_early_stubs "${early_case}/stubs"
+}
+
+early_rc=0
+run_early() {
+  local case_dir="$1" disk_value="$2"
+  local modified="${early_cmd}"
+  modified="${modified//\/proc\/mounts/${case_dir}/proc-mounts}"
+  modified="${modified//\/dev\/disk\/by-id/${case_dir}/by-id}"
+  modified="${modified//\[ -b /is_block }"
+  early_rc=0
+  if PATH="${case_dir}/stubs:${PATH}" \
+    DEBCONF_PARTMAN_DISK="${disk_value}" \
+    DEBCONF_BOOTDEV="${disk_value}" \
+    DEBCONF_SET_LOG="${case_dir}/debconf-set.log" \
+    LOGGER_LOG="${case_dir}/logger.log" \
+    BLOCK_LIST="${case_dir}/block-devices" \
+    "${shell_cmd[@]}" -c ". '${work}/preseed-is-block.sh'; ${modified}" \
+    > "${case_dir}/stdout" 2> "${case_dir}/stderr"; then
+    early_rc=0
+  else
+    early_rc=$?
+  fi
+}
+
+record_early_failure() {
+  local name="$1" rc="$2" case_dir="$3" expected_msg="$4"
+  local problems="" err_text="" log_text="" combined=""
+  err_text="$(cat "${case_dir}/stderr" 2>/dev/null || true)"
+  log_text="$(cat "${case_dir}/logger.log" 2>/dev/null || true)"
+  combined="${err_text}
+${log_text}"
+  if [ "${rc}" -eq 0 ]; then
+    problems="${problems} expected a non-zero exit, got 0"
+  fi
+  case "${combined}" in
+    *'home-server preseed:'*) ;;
+    *) problems="${problems} error has no 'home-server preseed:' prefix: ${combined}" ;;
+  esac
+  case "${combined}" in
+    *"${expected_msg}"*) ;;
+    *) problems="${problems} error does not hold '${expected_msg}': ${combined}" ;;
+  esac
+  if grep -Fq -- 'partman-auto/disk' "${case_dir}/debconf-set.log" 2>/dev/null; then
+    problems="${problems} partman-auto/disk was set: $(cat "${case_dir}/debconf-set.log")"
+  fi
+  if [ -z "${problems}" ]; then
+    record "${name}" 1
+  else
+    record "${name}" 0 "${problems# }"
+  fi
+}
+
+early_case_names=(
+  partman-by-id-resolved
+  partman-missing-path
+  partman-regular-file
+  partman-installer-medium
+)
+
+if [ "${early_found}" != 1 ]; then
+  for early_case_name in "${early_case_names[@]}"; do
+    record "${early_case_name}" 0 "no partman/early_command in bootstrap/preseed.cfg"
+  done
+else
+  # Good case: by-id symlink resolves to a scratch block device that is not the medium.
+  new_early_case partman-by-id-resolved
+  : > "${early_case}/nvme0n1"
+  : > "${early_case}/sr0"
+  ln -s "${early_case}/nvme0n1" "${early_case}/by-id/nvme-Fake_123"
+  printf '%s\n' "${early_case}/nvme0n1" "${early_case}/sr0" > "${early_case}/block-devices"
+  printf '%s\n' "${early_case}/sr0 /cdrom iso9660 ro 0 0" > "${early_case}/proc-mounts"
+  run_early "${early_case}" "${early_case}/by-id/nvme-Fake_123"
+  problems=""
+  if [ "${early_rc}" -ne 0 ]; then
+    problems="${problems} expected exit 0, got ${early_rc} (stderr: $(cat "${early_case}/stderr" 2>/dev/null || true))"
+  fi
+  expected_disk="${early_case}/nvme0n1"
+  if ! grep -Fqx -- "partman-auto/disk ${expected_disk}" "${early_case}/debconf-set.log"; then
+    problems="${problems} did not set partman-auto/disk ${expected_disk} (log: $(tr '\n' '|' < "${early_case}/debconf-set.log"))"
+  fi
+  if ! grep -Fqx -- "grub-installer/bootdev ${expected_disk}" "${early_case}/debconf-set.log"; then
+    problems="${problems} did not set grub-installer/bootdev ${expected_disk} (log: $(tr '\n' '|' < "${early_case}/debconf-set.log"))"
+  fi
+  if [ -z "${problems}" ]; then
+    record partman-by-id-resolved 1
+  else
+    record partman-by-id-resolved 0 "${problems# }"
+  fi
+
+  # Missing path.
+  new_early_case partman-missing-path
+  run_early "${early_case}" "${early_case}/by-id/missing"
+  record_early_failure partman-missing-path "${early_rc}" "${early_case}" \
+    'does not resolve to a block device'
+
+  # Path resolving to a regular file, not a block device.
+  new_early_case partman-regular-file
+  : > "${early_case}/plain"
+  ln -s "${early_case}/plain" "${early_case}/by-id/regular-disk"
+  run_early "${early_case}" "${early_case}/by-id/regular-disk"
+  record_early_failure partman-regular-file "${early_rc}" "${early_case}" \
+    'does not resolve to a block device'
+
+  # Path resolving to the disk holding the installer's own medium.
+  new_early_case partman-installer-medium
+  : > "${early_case}/sdb"
+  : > "${early_case}/sdb1"
+  printf '%s\n' "${early_case}/sdb" "${early_case}/sdb1" > "${early_case}/block-devices"
+  ln -s "${early_case}/sdb" "${early_case}/by-id/medium-disk"
+  printf '%s\n' "${early_case}/sdb1 /cdrom iso9660 ro 0 0" > "${early_case}/proc-mounts"
+  run_early "${early_case}" "${early_case}/by-id/medium-disk"
+  record_early_failure partman-installer-medium "${early_rc}" "${early_case}" \
+    "is the installer's own medium"
+fi
+
+printf 'preseed-test: %d passed, %d failed\n' "${passed}" "${failed}"
+[ "${failed}" -eq 0 ]

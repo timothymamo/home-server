@@ -1,0 +1,52 @@
+---
+# Runs the fixture playbook inside the instance, from the run directory holding the repository's ansible.cfg
+# unchanged, against the fixture home inventory (hosts.yml, host_vars/homeserver/main.yml and
+# host_vars/homeserver/secrets.sops.yaml encrypted with sops to the throwaway age key from prepare.yml).
+#
+# The first run sets no stage override: ansible.cfg's [community.sops] vars_stage = task is what must make the
+# secret arrive decrypted, and verify.yml asserts on its result (the repository-config case for #138). The second
+# run forces the pre-#139 stage with ANSIBLE_VARS_SOPS_PLUGIN_STAGE=inventory and records what arrives in
+# results/inventory-stage.json; it is not asserted, only recorded to show the regression's effect. Both tasks
+# report no change, so molecule's idempotence run writes the same result files and changes nothing.
+- name: Converge
+  hosts: all
+  gather_facts: false
+  vars:
+    sops_run_dir: /opt/sops-test/run
+    sops_results_dir: /opt/sops-test/results
+    sops_test_age_key: /opt/sops-test/age.key
+  tasks:
+    - name: Run the fixture playbook with the repository's ansible.cfg
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/ansible-playbook
+          - --inventory
+          - "{{ sops_run_dir }}/inventories/home/hosts.yml"
+          - --extra-vars
+          - "sops_probe_result={{ sops_results_dir }}/repo-config.json"
+          - "{{ sops_run_dir }}/playbook.yml"
+        chdir: "{{ sops_run_dir }}"
+      environment:
+        ANSIBLE_CONFIG: "{{ sops_run_dir }}/ansible.cfg"
+        SOPS_AGE_KEY_FILE: "{{ sops_test_age_key }}"
+        LC_ALL: C.UTF-8
+        HOME: /root
+      changed_when: false
+
+    - name: Run the fixture playbook with the sops vars stage forced to inventory
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/ansible-playbook
+          - --inventory
+          - "{{ sops_run_dir }}/inventories/home/hosts.yml"
+          - --extra-vars
+          - "sops_probe_result={{ sops_results_dir }}/inventory-stage.json"
+          - "{{ sops_run_dir }}/playbook.yml"
+        chdir: "{{ sops_run_dir }}"
+      environment:
+        ANSIBLE_CONFIG: "{{ sops_run_dir }}/ansible.cfg"
+        SOPS_AGE_KEY_FILE: "{{ sops_test_age_key }}"
+        ANSIBLE_VARS_SOPS_PLUGIN_STAGE: inventory
+        LC_ALL: C.UTF-8
+        HOME: /root
+      changed_when: false

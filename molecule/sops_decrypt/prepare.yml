@@ -1,0 +1,224 @@
+---
+# Builds the starting state of the sops_decrypt scenario inside the instance: age and the pinned sops,
+# ansible-core to run the fixture, community.sops where ansible.cfg's collections_path finds it, a throwaway age
+# identity, an inventory laid out like inventories/home/ with a plain host_vars file and a sops-encrypted
+# secrets.sops.yaml holding made-up values, and the repository's ansible.cfg copied unchanged. Everything here is
+# test-time fixture state in the container: the age key is generated inside it and the plaintext secrets source is
+# removed after sops encrypts it; neither is committed.
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  vars:
+    sops_test_dir: /opt/sops-test
+    sops_run_dir: /opt/sops-test/run
+    sops_results_dir: /opt/sops-test/results
+    sops_test_age_key: /opt/sops-test/age.key
+    sops_plain_secrets: /opt/sops-test/run/secrets.plain.yaml
+    sops_secrets_sops: >-
+      /opt/sops-test/run/inventories/home/host_vars/homeserver/secrets.sops.yaml
+    sops_bootstrap_script: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../../bootstrap/bootstrap.sh') }}"
+    sops_version: "{{ sops_bootstrap_script | regex_findall('(?m)^sops_version=\"([^\"]+)\"$') | first }}"
+    sops_sha256_linux_amd64: >-
+      {{ sops_bootstrap_script | regex_findall('(?m)^sops_sha256_linux_amd64=\"([0-9a-f]+)\"$') | first }}
+    sops_sha256_linux_arm64: >-
+      {{ sops_bootstrap_script | regex_findall('(?m)^sops_sha256_linux_arm64=\"([0-9a-f]+)\"$') | first }}
+    sops_download_base: "https://github.com/getsops/sops/releases/download/{{ sops_version }}"
+    sops_expected_secret: changeme
+    sops_expected_plain: example.com
+  tasks:
+    - name: Create the fixture directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: "{{ sops_test_dir }}", mode: "0700" }
+        - { path: "{{ sops_run_dir }}", mode: "0755" }
+        - { path: "{{ sops_results_dir }}", mode: "0700" }
+        - { path: "{{ sops_run_dir }}/inventories/home/host_vars/homeserver", mode: "0755" }
+        - { path: /opt/home-server/collections, mode: "0755" }
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Install age, git, curl, ca-certificates and ansible-core
+      ansible.builtin.apt:
+        name:
+          - age
+          - git
+          - curl
+          - ca-certificates
+          - ansible-core
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Read the instance's machine architecture
+      ansible.builtin.command:
+        argv:
+          - uname
+          - -m
+      register: sops_uname_machine
+      changed_when: false
+
+    - name: Select the pinned sops architecture and SHA-256
+      ansible.builtin.set_fact:
+        sops_arch: >-
+          {{ 'amd64' if (sops_uname_machine.stdout | trim) in ['x86_64', 'amd64']
+             else ('arm64' if (sops_uname_machine.stdout | trim) in ['aarch64', 'arm64'] else '') }}
+        sops_sha256: >-
+          {{ sops_sha256_linux_amd64 if (sops_uname_machine.stdout | trim) in ['x86_64', 'amd64']
+             else (sops_sha256_linux_arm64 if (sops_uname_machine.stdout | trim) in ['aarch64', 'arm64']
+             else '') }}
+
+    - name: Refuse an architecture without a pinned sops binary
+      ansible.builtin.assert:
+        that:
+          - sops_arch in ['amd64', 'arm64']
+          - sops_sha256 | length == 64
+        fail_msg: >-
+          bootstrap/bootstrap.sh pins sops only for Linux amd64 and arm64; the instance reported
+          {{ sops_uname_machine.stdout | trim }}
+        quiet: true
+
+    - name: Download and verify the pinned sops binary
+      ansible.builtin.get_url:
+        url: "{{ sops_download_base }}/sops-{{ sops_version }}.linux.{{ sops_arch }}"
+        dest: /usr/local/bin/sops
+        checksum: "sha256:{{ sops_sha256 }}"
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Copy the collections requirements file into the instance
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../requirements.yml"
+        dest: "{{ sops_test_dir }}/requirements.yml"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Install community.sops where the repository ansible.cfg finds collections
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/ansible-galaxy
+          - collection
+          - install
+          - -r
+          - "{{ sops_test_dir }}/requirements.yml"
+          - -p
+          - /opt/home-server/collections
+      environment:
+        LC_ALL: C.UTF-8
+      changed_when: true
+
+    - name: Generate the throwaway age identity inside the instance under umask 077
+      ansible.builtin.command:
+        argv:
+          - /bin/sh
+          - -c
+          - 'umask 077 && exec age-keygen -o "$1" 2>/dev/null'
+          - sh
+          - "{{ sops_test_age_key }}"
+        creates: "{{ sops_test_age_key }}"
+
+    - name: Keep the throwaway age identity root's alone, mode 0600
+      ansible.builtin.file:
+        path: "{{ sops_test_age_key }}"
+        state: file
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Derive the throwaway age public key without printing the private key
+      ansible.builtin.command:
+        argv:
+          - age-keygen
+          - -y
+          - "{{ sops_test_age_key }}"
+      register: sops_age_public_key
+      changed_when: false
+
+    - name: Copy the repository's ansible.cfg unchanged into the run directory
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../ansible.cfg"
+        dest: "{{ sops_run_dir }}/ansible.cfg"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Copy the fixture playbook into the run directory
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/playbook.yml"
+        dest: "{{ sops_run_dir }}/playbook.yml"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Write the fixture home inventory's hosts file
+      ansible.builtin.copy:
+        content: |
+          ---
+          all:
+            hosts:
+              homeserver:
+                ansible_connection: local
+        dest: "{{ sops_run_dir }}/inventories/home/hosts.yml"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Write the fixture host's plain host_vars file
+      ansible.builtin.copy:
+        content: |
+          ---
+          sops_probe_plain: {{ sops_expected_plain }}
+        dest: "{{ sops_run_dir }}/inventories/home/host_vars/homeserver/main.yml"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Write the made-up plaintext secrets source inside a root-only temp file
+      ansible.builtin.copy:
+        content: |
+          ---
+          sops_probe_secret: {{ sops_expected_secret }}
+        dest: "{{ sops_plain_secrets }}"
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+
+    - name: Encrypt the made-up secrets file to the throwaway age public key with sops
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/sops
+          - encrypt
+          - --age
+          - "{{ sops_age_public_key.stdout | trim }}"
+          - --input-type
+          - yaml
+          - --output-type
+          - yaml
+          - "{{ sops_plain_secrets }}"
+        chdir: "{{ sops_test_dir }}"
+      environment:
+        SOPS_AGE_KEY_FILE: "{{ sops_test_age_key }}"
+      register: sops_encrypted_secrets
+      no_log: true
+      changed_when: false
+
+    - name: Write the encrypted host_vars secrets.sops.yaml for the fixture host
+      ansible.builtin.copy:
+        content: "{{ sops_encrypted_secrets.stdout }}"
+        dest: "{{ sops_secrets_sops }}"
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+
+    - name: Remove the plaintext secrets source after encrypting it
+      ansible.builtin.file:
+        path: "{{ sops_plain_secrets }}"
+        state: absent

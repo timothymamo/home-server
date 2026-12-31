@@ -1,0 +1,61 @@
+---
+# The sops_decrypt scenario (#138): decrypts a real sops-encrypted host_vars file through the repository's own
+# ansible.cfg inside one container, with a throwaway age identity generated there at prepare time (never
+# committed, never printed). Its instance is a container the project's own driver playbooks start and remove
+# (molecule/driver/), through nerdctl in the VM and docker in CI; molecule's driver is "default", which runs those
+# playbooks and nothing else.
+#
+# prepare.yml installs age, the sops release bootstrap/bootstrap.sh pins (its version and per-architecture SHA-256
+# read from bootstrap.sh rather than copied) and community.sops from requirements.yml, generates the throwaway
+# age identity, builds an inventory laid out like inventories/home/ (hosts.yml, host_vars/homeserver/main.yml and
+# a sops-encrypted host_vars/homeserver/secrets.sops.yaml holding made-up values) and copies the repository's
+# ansible.cfg unchanged into the fixture run directory. ansible-core is Debian's package: the image's Python 3.15
+# is not the host's 3.13 that bootstrap/requirements-host.txt pins, and only the fixture execution needs it.
+# converge.yml runs the fixture playbook twice from that run directory: once with no stage override, so
+# ansible.cfg's [community.sops] vars_stage = task is what decrypts, and once with
+# ANSIBLE_VARS_SOPS_PLUGIN_STAGE=inventory, recording the #138 regression stage's output. verify.yml asserts only
+# on the repository-config run, never on the control result, so a later community.sops that decrypts at the
+# inventory stage too cannot make this scenario fail.
+#
+# RED for the repository-config assertion: set vars_stage = inventory in ansible.cfg at the repository root (the
+# exact #138 regression), run `make test SCENARIO=sops_decrypt`, and expect the assertion task "The repository
+# ansible.cfg delivers the sops secret decrypted, not as ENC ciphertext" to fail with prefix 'ENC' and a long
+# length; restore vars_stage = task. The control run's result (results/inventory-stage.json) records the same
+# lookup at the inventory stage for comparison.
+driver:
+  name: default
+
+platforms:
+  - name: "${MOLECULE_INSTANCE:-molecule-instance}"
+
+provisioner:
+  name: ansible
+  playbooks:
+    create: ../driver/create.yml
+    destroy: ../driver/destroy.yml
+  env:
+    ANSIBLE_ROLES_PATH: "${MOLECULE_PROJECT_DIRECTORY}/roles"
+    ANSIBLE_CONNECTION_PLUGINS: "${MOLECULE_PROJECT_DIRECTORY}/molecule/driver/connection_plugins"
+  inventory:
+    group_vars:
+      all:
+        # Every task reaches the instance through the container CLI's exec, never over SSH.
+        ansible_connection: nerdctl
+        ansible_python_interpreter: /usr/local/bin/python3
+
+verifier:
+  name: ansible
+
+# make test's steps (molecule test). Molecule's own list, with prepare after create for the tools, throwaway age
+# identity, fixture inventory and repository ansible.cfg copy, and the steps the scenario has: no dependency,
+# cleanup or side-effect playbook exists, so those steps have nothing to run.
+scenario:
+  test_sequence:
+    - destroy
+    - syntax
+    - create
+    - prepare
+    - converge
+    - idempotence
+    - verify
+    - destroy

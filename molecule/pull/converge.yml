@@ -4,7 +4,8 @@
 # and a non-canonical HOME_SERVER_REF line in pull.env refused (D4 and the canonical pull.env grammar), a zero
 # run timeout, a bad variable and an unescaped %, a single quote or a line break in the notify command refused,
 # and every whole-file pull.env
-# grammar rule pinned with the faulty line the only fault. Every seed and restore reports no change, so the
+# grammar rule pinned with the faulty line the only fault, and a host variable holding undecrypted sops
+# ciphertext refused while a plain host variable passes. Every seed and restore reports no change, so the
 # idempotence run starts from the same state and reports no change. Each seed or restore is one command in the
 # instance (#64: a copy, a slurp and a fixture each per case took minutes), which writes the file and prints
 # the bytes it then reads back.
@@ -815,6 +816,82 @@
             'HOME_SERVER_REF=' in (pull_empty_ref_error | default(''))
         fail_msg: >-
           the pull role must refuse HOME_SERVER_REF= in its kept-pull.env check, naming the empty value
+
+    # --- A host variable holding undecrypted sops ciphertext (#138): the pull role's early check must refuse it,
+    # naming the cause and the variable, never the value; a plain host variable must pass. The fact is restored in
+    # always so the collections case and the idempotence run see no ciphertext. ---
+    - name: Set a plain made-up host variable before the pull role's sops ciphertext checks
+      ansible.builtin.set_fact:
+        users_admin_password_hash: changeme
+      no_log: true
+
+    - name: The pull role accepts a host variable without sops ciphertext
+      block:
+        - name: Apply the pull role with a plain host variable
+          ansible.builtin.include_role:
+            name: pull
+
+        - name: Record that the pull role accepted the plain host variable
+          ansible.builtin.set_fact:
+            pull_plain_host_var_accepted: true
+      rescue:
+        - name: Record that the pull role rejected the plain host variable and its message
+          ansible.builtin.set_fact:
+            pull_plain_host_var_accepted: false
+            pull_plain_host_var_error: "{{ ansible_failed_result.msg | default('') }}"
+
+    - name: The pull role accepts a host variable that does not hold sops ciphertext
+      ansible.builtin.assert:
+        that:
+          - pull_plain_host_var_accepted | default(false) | bool
+        fail_msg: >-
+          the pull role must accept a plain host variable (no ENC[AES256_GCM, value) and not fail its sops
+          ciphertext check: {{ pull_plain_host_var_error | default('') }}
+
+    - name: Set a made-up host variable to undecrypted sops ciphertext before the refusal check
+      ansible.builtin.set_fact:
+        users_admin_password_hash: "ENC[AES256_GCM,data:YWJj,iv:YWJj,tag:YWJj,type:str]"
+      no_log: true
+
+    - name: The pull role refuses a host variable holding undecrypted sops ciphertext
+      block:
+        - name: Apply the pull role with a host variable holding undecrypted sops ciphertext
+          ansible.builtin.include_role:
+            name: pull
+
+        - name: Record that the pull role accepted the ciphertext host variable
+          ansible.builtin.set_fact:
+            pull_ciphertext_host_var_rejected: false
+      rescue:
+        - name: Record that the pull role rejected the ciphertext host variable and its message
+          ansible.builtin.set_fact:
+            pull_ciphertext_host_var_rejected: true
+            pull_ciphertext_host_var_failed_task: "{{ ansible_failed_task.name }}"
+            pull_ciphertext_host_var_error: "{{ ansible_failed_result.msg | default('') }}"
+      always:
+        - name: Restore the plain made-up host variable after the ciphertext check
+          ansible.builtin.set_fact:
+            users_admin_password_hash: changeme
+          no_log: true
+
+    - name: The pull role rejects a host variable holding undecrypted sops ciphertext, naming the cause and variable
+      ansible.builtin.assert:
+        that:
+          - pull_ciphertext_host_var_rejected | default(false) | bool
+          - "'users_admin_password_hash' in (pull_ciphertext_host_var_error | default(''))"
+          - "(pull_ciphertext_host_var_error | default('')) is search('(?i)sops')"
+          - >-
+            ('vars_stage' in (pull_ciphertext_host_var_error | default('')))
+            or ('SOPS_AGE_KEY_FILE' in (pull_ciphertext_host_var_error | default('')))
+          - "'ENC[AES256_GCM' not in (pull_ciphertext_host_var_error | default(''))"
+          - "'YWJj' not in (pull_ciphertext_host_var_error | default(''))"
+          - "'the output has been hidden' not in (pull_ciphertext_host_var_error | default(''))"
+        fail_msg: >-
+          the pull role must fail early when a host variable holds undecrypted sops ciphertext
+          (ENC[AES256_GCM,...), naming the cause (the sops vars plugin did not decrypt; check vars_stage /
+          SOPS_AGE_KEY_FILE) and the variable name users_admin_password_hash, never its value;
+          rejected={{ pull_ciphertext_host_var_rejected | default(false) }},
+          error={{ pull_ciphertext_host_var_error | default('') }}
 
     # --- Changed requirements.yml: the role installs the collections again and updates the stamp. The fixture
     # ends in this changed state, so the scenario's second converge finds the stamp matching and changes nothing. ---

@@ -110,10 +110,10 @@
         group: root
         mode: "0755"
 
-    - name: Install the rsync before-match hook for the recopy-rule-decoy case
+    - name: Install the rsync after-first-call hook for the recopy-rule-decoy case
       ansible.builtin.copy:
-        src: "{{ playbook_dir }}/files/create-rule-decoy-hook.sh"
-        dest: /opt/backup-test/create-rule-decoy-hook.sh
+        src: "{{ playbook_dir }}/files/recopy-decoy-hook.sh"
+        dest: /opt/backup-test/recopy-decoy-hook.sh
         owner: root
         group: root
         mode: "0755"

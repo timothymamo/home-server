@@ -381,7 +381,7 @@
     - name: The re-copy skips the excluded paths even for a file changed after pass 1
       ansible.builtin.include_tasks: tasks/backup_recopy_exclude_case.yml
 
-    - name: The re-copy copies only its listed wildcard names and never a decoy created after find
+    - name: The re-copy copies only its listed wildcard names and never an old decoy
       ansible.builtin.include_tasks: tasks/backup_recopy_rule_decoy_case.yml
 
     - name: A failed re-copy exits non-zero without pass 2 and restarts the services

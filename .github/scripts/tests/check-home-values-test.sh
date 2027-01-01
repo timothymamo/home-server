@@ -20,6 +20,9 @@ fixtures="${test_dir}/fixtures/check-home-values"
 base_main="${fixtures}/main.yml"
 base_secrets="${fixtures}/secrets-plain.yml"
 work="$(mktemp -d)"
+# Remove the scratch folder however the script ends; a signal exits through the EXIT trap too.
+trap 'rm -rf -- "${work}"' EXIT
+trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 
 passed=0
 failed=0

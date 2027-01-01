@@ -2,7 +2,7 @@
 # Tests for stacks/proxy/wg-easy/home-dnat.sh (issue #148): WireGuard clients reach home-only Traefik names
 # by the host's LAN addresses. The script runs in wg-easy's network namespace and, for each address in
 # HOST_LAN_ADDRESSES, adds idempotently (check with -C before adding):
-#   in table mangle: PREROUTING, tcp from wg0 to the LAN address (or to Traefik's wg address) on ports 80 and
+#   in table mangle: PREROUTING, tcp from wg0 to the LAN address on ports 80 and
 #     443, MARK --set-xmark 0x148/0x148 (or --set-mark with the mask), so the SNAT below catches only traffic
 #     that came in on wg0;
 #   in table nat: PREROUTING, tcp from wg0 to the IPv4 LAN address on ports 80 and 443, DNAT to
@@ -13,7 +13,7 @@
 #   in table mangle: FORWARD appended or inserted (-A or -I, either), tcp from wg0 to Traefik's wg address NOT
 #     ports 80,443 (`-m multiport ! --dports 80,443`), DROP, and the same for all non-tcp (`! -p tcp`), DROP, so
 #     VPN clients reach Traefik's wg address on 80 and 443 only, never metrics :8082 or any other port; no rule
-#     is added to the filter table's FORWARD (wg-easy's per-client firewall inserts its own jump above them there).
+#     is added to the filter table's FORWARD (where wg-easy's per-client firewall inserts its own jump at the top).
 # The real firewall is never touched: stub iptables and ip6tables first on PATH log their arguments and answer
 # -C from the rules already added. The script must exit non-zero with a message on stderr when a required
 # variable is missing or an address is not an address, before running any firewall command.

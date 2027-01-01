@@ -1995,6 +1995,56 @@
         forbidden_values:
           - "2001:db8::zz/64"
           - "2001:db8::2a"
+      # Match the CIDR pattern but fail the IPv6 macro's group rules (two ::, nine groups): the macro returns
+      # none, and the check must refuse it as such (issue #148).
+      - name: wg-subnet-v6-malformed-groups
+        env:
+          GREETING: hello-example
+          WG_SUBNET_V6: "2001::db8::/64"
+          WG_ADDRESS_V6: "2001:db8::2a"
+        deploy: true
+        media_net_subnet: "192.0.2.0/24"
+        proxy_net_subnet: "198.51.100.0/24"
+        proxy_net_ip_range: "198.51.100.128/25"
+        networks:
+          - name: proxy-net
+            subnet: "198.51.100.0/24"
+            ip_range: "198.51.100.128/25"
+          - name: media-net
+            subnet: "192.0.2.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - hello
+          - WG_SUBNET_V6
+        expected_violation: >-
+          the stack hello's WG_SUBNET_V6 is not an IPv6 CIDR naming its network's own address
+        expected_failed_task: "Check where the pinned subnets and the fixed addresses lie"
+        forbidden_values:
+          - "2001::db8::/64"
+          - "2001:db8::2a"
+      - name: wg-subnet-v6-nine-groups
+        env:
+          GREETING: hello-example
+          WG_SUBNET_V6: "1:2:3:4:5:6:7:8:9/64"
+        deploy: true
+        media_net_subnet: "192.0.2.0/24"
+        proxy_net_subnet: "198.51.100.0/24"
+        proxy_net_ip_range: "198.51.100.128/25"
+        networks:
+          - name: proxy-net
+            subnet: "198.51.100.0/24"
+            ip_range: "198.51.100.128/25"
+          - name: media-net
+            subnet: "192.0.2.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - hello
+          - WG_SUBNET_V6
+        expected_violation: >-
+          the stack hello's WG_SUBNET_V6 is not an IPv6 CIDR naming its network's own address
+        expected_failed_task: "Check where the pinned subnets and the fixed addresses lie"
+        forbidden_values:
+          - "1:2:3:4:5:6:7:8:9/64"
       - name: wg-address-not-an-ipv4-address
         env:
           GREETING: hello-example
@@ -2044,6 +2094,31 @@
         expected_failed_task: "Check where the pinned subnets and the fixed addresses lie"
         forbidden_values:
           - not-an-ipv6
+      - name: wg-address-v6-malformed-groups
+        env:
+          GREETING: hello-example
+          WG_SUBNET_V6: "2001:db8::/64"
+          WG_ADDRESS_V6: "2001::db8::2a"
+        deploy: true
+        media_net_subnet: "192.0.2.0/24"
+        proxy_net_subnet: "198.51.100.0/24"
+        proxy_net_ip_range: "198.51.100.128/25"
+        networks:
+          - name: proxy-net
+            subnet: "198.51.100.0/24"
+            ip_range: "198.51.100.128/25"
+          - name: media-net
+            subnet: "192.0.2.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - hello
+          - WG_ADDRESS_V6
+          - "#148"
+        expected_violation: >-
+          the stack hello's WG_ADDRESS_V6 is not an IPv6 address
+        expected_failed_task: "Check where the pinned subnets and the fixed addresses lie"
+        forbidden_values:
+          - "2001::db8::2a"
       - name: proxy-net-ip-range-not-a-cidr
         env:
           GREETING: hello-example

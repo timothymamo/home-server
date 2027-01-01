@@ -12,7 +12,9 @@ export LC_ALL=C
 test_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 runner="${test_dir}/run-script-tests.sh"
 work="$(mktemp -d)"
-trap 'rm -rf "${work}"' EXIT
+# Remove the scratch folder however the script ends; a signal exits through the EXIT trap too.
+trap 'rm -rf -- "${work}"' EXIT
+trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 
 passed=0
 failed=0
@@ -88,12 +90,12 @@ else
   record fails-clean 0 "exit ${run_rc}, tmp left: ${leftover}, output: ${run_out}"
 fi
 
-# Two tests, the first leaving a folder: the run is non-zero and the second test still runs.
+# Two tests, the first failing: the run is non-zero and the second test still runs.
 fixture="${work}/two-tests"
 tmp="${work}/tmp/two-tests"
 marker="${work}/second-test-marker"
 mkdir -p "${fixture}" "${tmp}"
-write_test "${fixture}/a-leaves-folder-test.sh" 'mktemp -d >/dev/null'
+write_test "${fixture}/a-fails-test.sh" 'exit 1'
 # shellcheck disable=SC2016 # the fake test expands RUNNER_TEST_MARKER itself when the runner runs it
 write_test "${fixture}/b-runs-test.sh" 'printf "ran\n" > "${RUNNER_TEST_MARKER}"'
 run_runner "${fixture}" "${tmp}"
@@ -101,6 +103,66 @@ if [ "${run_rc}" -ne 0 ] && [ -f "${marker}" ] && [ "$(cat "${marker}")" = "ran"
   record second-test-runs 1
 else
   record second-test-runs 0 "exit ${run_rc}, marker: ${marker}, output: ${run_out}"
+fi
+
+# A failing test: non-zero, and the summary names it.
+fixture="${work}/failed-summary"
+tmp="${work}/tmp/failed-summary"
+mkdir -p "${fixture}" "${tmp}"
+write_test "${fixture}/fails-summary-test.sh" 'exit 1'
+run_runner "${fixture}" "${tmp}"
+if [ "${run_rc}" -ne 0 ] &&
+  [[ "${run_out}" == *"scripts-test: failed:"* ]] &&
+  [[ "${run_out}" == *"fails-summary-test.sh"* ]]; then
+  record failed-summary 1
+else
+  record failed-summary 0 "exit ${run_rc}, output: ${run_out}"
+fi
+
+# A path that is not a folder: non-zero.
+not_a_dir="${work}/not-a-directory"
+tmp="${work}/tmp/not-a-directory"
+mkdir -p "${tmp}"
+printf 'not a folder\n' > "${not_a_dir}"
+run_runner "${not_a_dir}" "${tmp}"
+if [ "${run_rc}" -ne 0 ]; then
+  record not-a-directory 1
+else
+  record not-a-directory 0 "exit ${run_rc}, output: ${run_out}"
+fi
+
+# A folder with no test scripts: non-zero, since running no test must not pass.
+fixture="${work}/empty-folder"
+tmp="${work}/tmp/empty-folder"
+mkdir -p "${fixture}" "${tmp}"
+run_runner "${fixture}" "${tmp}"
+if [ "${run_rc}" -ne 0 ]; then
+  record empty-folder 1
+else
+  record empty-folder 0 "exit ${run_rc}, output: ${run_out}"
+fi
+
+if [ "$(id -u)" -eq 0 ]; then
+  printf 'SKIP test-breaks-its-tmpdir (running as root)\n'
+else
+  # A test that makes its TMPDIR unreadable: the runner reports it failed, still runs the second test, and
+  # exits non-zero.
+  fixture="${work}/breaks-tmpdir"
+  tmp="${work}/tmp/breaks-tmpdir"
+  marker="${work}/breaks-tmpdir-marker"
+  mkdir -p "${fixture}" "${tmp}"
+  # shellcheck disable=SC2016 # the fake test expands TMPDIR itself when the runner runs it
+  write_test "${fixture}/a-breaks-tmpdir-test.sh" 'chmod 000 "${TMPDIR}"'
+  # shellcheck disable=SC2016 # the fake test expands RUNNER_TEST_MARKER itself when the runner runs it
+  write_test "${fixture}/b-runs-test.sh" 'printf "ran\n" > "${RUNNER_TEST_MARKER}"'
+  run_runner "${fixture}" "${tmp}"
+  if [ "${run_rc}" -ne 0 ] && [ -f "${marker}" ] && [ "$(cat "${marker}")" = "ran" ] &&
+    [[ "${run_out}" == *"scripts-test: failed:"* ]] &&
+    [[ "${run_out}" == *"a-breaks-tmpdir-test.sh"* ]]; then
+    record test-breaks-its-tmpdir 1
+  else
+    record test-breaks-its-tmpdir 0 "exit ${run_rc}, marker: ${marker}, output: ${run_out}"
+  fi
 fi
 
 printf 'run-script-tests-test: %d passed, %d failed\n' "${passed}" "${failed}"

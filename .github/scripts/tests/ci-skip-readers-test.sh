@@ -243,6 +243,21 @@ put bootstrap/x.sh $'cp ${arr[0]}/dev/foo.sh x\n'
 run_script array-index-dev "${root}"
 expect_fail array-index-dev "bootstrap/x.sh" "dev/"
 
+new_root positional-dev
+put bootstrap/x.sh $'cp $1/dev/a.sh x\n'
+run_script positional-dev "${root}"
+expect_fail positional-dev "bootstrap/x.sh" "dev/"
+
+new_root quoted-positional-gitignore
+put bootstrap/x.sh $'cat "$1"/.gitignore\n'
+run_script quoted-positional-gitignore "${root}"
+expect_fail quoted-positional-gitignore "bootstrap/x.sh" ".gitignore"
+
+new_root double-slash-var-dev
+put bootstrap/x.sh $'cp "$ROOT"//dev/x.sh y\n'
+run_script double-slash-var-dev "${root}"
+expect_fail double-slash-var-dev "bootstrap/x.sh" "dev/"
+
 new_root quoted-devnull-ok
 put bootstrap/x.sh $'cat "/dev/null" \'/dev/null\'\n'
 run_script quoted-devnull-ok "${root}"
@@ -284,6 +299,42 @@ put Makefile $'TT := test\n$(TT):\n\t@dev/host-wheels.sh\n'
 run_script test-variable-target "${root}"
 expect_fail test-variable-target "Makefile" "dev/"
 
+new_root test-plain-make
+put Makefile $'test:\n\t@make --no-print-directory helper\n\nhelper:\n\t@dev/host-wheels.sh\n'
+run_script test-plain-make "${root}"
+expect_fail test-plain-make "Makefile" "dev/"
+
+new_root test-brace-make
+put Makefile $'test:\n\t${MAKE} helper\n\nhelper:\n\t@dev/host-wheels.sh\n'
+run_script test-brace-make "${root}"
+expect_fail test-brace-make "Makefile" "dev/"
+
+new_root test-variable-prereq
+put Makefile $'test: $(DEPS)\n\nother:\n\t@dev/host-wheels.sh\n'
+run_script test-variable-prereq "${root}"
+expect_fail test-variable-prereq "Makefile" "dev/"
+
+new_root test-variable-submake
+put Makefile $'test:\n\t$(MAKE) $(HELPER)\n\nother:\n\t@dev/host-wheels.sh\n'
+run_script test-variable-submake "${root}"
+expect_fail test-variable-submake "Makefile" "dev/"
+
+new_root test-in-mk-reaches-makefile
+put Makefile $'helper:\n\t@dev/host-wheels.sh\n'
+put mk/x.mk $'test: helper\n'
+run_script test-in-mk-reaches-makefile "${root}"
+expect_fail test-in-mk-reaches-makefile "Makefile" "dev/"
+
+new_root define-block-ok
+put Makefile $'define X\ntest: ; @dev/host-wheels.sh\nendef\n\nother:\n\t@dev/host-wheels.sh\n'
+run_script define-block-ok "${root}"
+expect_ok define-block-ok
+
+new_root conditional-keeps-rule
+put Makefile $'test:\nifeq ($(A),1)\n\t@dev/host-wheels.sh\nendif\n'
+run_script conditional-keeps-rule "${root}"
+expect_fail conditional-keeps-rule "Makefile" "dev/"
+
 new_root allowlisted-line-elsewhere-ok
 put Makefile $'host-wheels-check:\n\t@dev/host-wheels.sh\n'
 run_script allowlisted-line-elsewhere-ok "${root}"
@@ -304,6 +355,11 @@ new_root home-subfolder-mention
 put molecule/x/converge.yml $'- name: list subfolder\n  hosts: all\n  tasks:\n    - ansible.builtin.include_vars:\n        dir: "{{ root }}/inventories/home/group_vars"\n'
 run_script home-subfolder-mention "${root}"
 expect_fail home-subfolder-mention "molecule/x/converge.yml" "inventories/home"
+
+new_root double-slash-home
+put molecule/x/converge.yml $'- name: read host vars\n  hosts: all\n  tasks:\n    - ansible.builtin.include_vars:\n        dir: inventories/home//host_vars/homeserver\n'
+run_script double-slash-home "${root}"
+expect_fail double-slash-home "molecule/x/converge.yml" "inventories/home"
 
 new_root symlink-to-parent
 mkdir -p "${root}/roles/r/files" "${root}/inventories/home/host_vars/homeserver"

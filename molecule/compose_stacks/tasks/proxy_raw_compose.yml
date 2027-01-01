@@ -699,6 +699,29 @@
       {{ verify_proxy_raw_wg_easy_entrypoint_list[2]
          if verify_proxy_raw_wg_easy_entrypoint_list | length > 2 else '' }}
 
+- name: Traefik reaches wg-easy's UI over the shared wg network and no wg-net network exists
+  ansible.builtin.assert:
+    that:
+      - "'wg-net' not in verify_proxy_raw_networks.keys()"
+      - "'wg-net' not in verify_proxy_raw_services.get('web', {}).get('networks', {}).keys()"
+      - "'wg-net' not in verify_proxy_raw_services.get('wg-easy', {}).get('networks', {}).keys()"
+      - "'wg' in verify_proxy_raw_services.get('web', {}).get('networks', {}).keys()"
+      - "'wg' in verify_proxy_raw_services.get('wg-easy', {}).get('networks', {}).keys()"
+      - >-
+        verify_proxy_raw_services.get('wg-easy', {}).get('labels', {})
+        .get('traefik.docker.network', '') in ['', 'wg']
+      - >-
+        verify_proxy_raw_services.get('wg-easy', {}).get('labels', {})
+        .get('traefik.http.services.wg-easy.loadbalancer.server.port', '') == '51821'
+    fail_msg: >-
+      issue #153: Traefik (web) must reach wg-easy's UI on port 51821 over the shared wg network, and no
+      wg-net network may remain: neither the top-level networks nor web or wg-easy may name wg-net, both must
+      join wg, wg-easy's traefik.docker.network label must be wg (or absent), and its loadbalancer port must be
+      51821; found networks {{ verify_proxy_raw_networks.keys() | list }}, web networks
+      {{ verify_proxy_raw_services.get('web', {}).get('networks', {}).keys() | list }}, wg-easy networks
+      {{ verify_proxy_raw_services.get('wg-easy', {}).get('networks', {}).keys() | list }}, wg-easy labels
+      {{ verify_proxy_raw_services.get('wg-easy', {}).get('labels', {}) }}
+
 - name: Check which services join the internal socket-proxy network in the raw compose file
   ansible.builtin.set_fact:
     verify_proxy_raw_internal_network_name: "{{ verify_proxy_raw_internal_networks[0] | default('') }}"

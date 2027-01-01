@@ -182,7 +182,7 @@ services:
   # linuxserver's fail2ban: host network and NET_ADMIN, NET_RAW to ban on the host's own firewall (D14(a)).
   # PUID is left unset (the image's 911); PGID is the appdata group, so fail2ban-lsio is 911:APPDATA_GID.
   fail2ban:
-    image: lscr.io/linuxserver/fail2ban:1.1.0-r2-ls48@sha256:6a1739858eff10e3e89f8ce1348edc1b7d4b07bcbaafcc747704190fe68048b4
+    image: lscr.io/linuxserver/fail2ban:1.1.0@sha256:6a1739858eff10e3e89f8ce1348edc1b7d4b07bcbaafcc747704190fe68048b4
     container_name: fail2ban
     hostname: fail2ban
     network_mode: host

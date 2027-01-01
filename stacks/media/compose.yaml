@@ -1,5 +1,5 @@
 # The media stack (PRD #13): gluetun and Transmission behind it, SABnzbd, the *arr services, Prowlarr and
-# FlareSolverr, Bazarr, Plex and Tautulli, Audiobookshelf and Notifiarr, the Compose project "media" (ADR 0011).
+# FlareSolverr, Plex and Tautulli, Audiobookshelf and Notifiarr, the Compose project "media" (ADR 0011).
 # Plain Compose: every per-host value and path comes from the .env the compose_stacks role renders beside this
 # file, and the secrets an image reads from a file come from the stack's secrets/ folder, which the role renders.
 #
@@ -226,7 +226,7 @@ services:
     restart: unless-stopped
 
   lidarr:
-    image: lscr.io/linuxserver/lidarr:4.0.0-nightly@sha256:25abe7dd8ff3968778a3617caf2d922e23ec9678055cec56ec737a3793b51157
+    image: lscr.io/linuxserver/lidarr:3.1.6@sha256:bf97a09d257a9b6545ffd6dc1d14ac9c1d87ad8a59e7ff18cc008ef20de9038a
     container_name: lidarr
     hostname: lidarr
     environment:
@@ -276,7 +276,7 @@ services:
     restart: unless-stopped
 
   prowlarr:
-    image: lscr.io/linuxserver/prowlarr:3.3.0-nightly@sha256:f8c3ea8f40225bd319af82760bd8e3e0bd80704ef09fb41b10e36fb11b9ed517
+    image: lscr.io/linuxserver/prowlarr:3.2.1@sha256:1e7ebf860496bf38d1fd2886a8589ec13b833f56f41e5a02f2ced826292673ae
     container_name: prowlarr
     hostname: prowlarr
     depends_on:
@@ -324,32 +324,6 @@ services:
       - traefik.http.routers.flaresolverr.entrypoints=web
       - traefik.http.routers.flaresolverr.middlewares=home-only@docker
       - traefik.http.services.flaresolverr.loadbalancer.server.port=8191
-    restart: unless-stopped
-
-  bazarr:
-    image: ghcr.io/lavx/bazarr:2.8.3@sha256:073b3fa13d47a45cb3a340f559d88efa0f448fb74977d09af9d44908fba7c0d3
-    container_name: bazarr
-    hostname: bazarr
-    environment:
-      PUID: ${PUID}
-      PGID: ${PGID}
-      TZ: ${TZ}
-    volumes:
-      - ${APPDATA}/bazarr/config:/config
-      - ${MEDIA_ROOT}/media/movies:/movies
-      - ${MEDIA_ROOT}/media/tv:/tv
-    expose:
-      - 6767
-    networks:
-      - media-net
-    security_opt:
-      - no-new-privileges:true
-    labels:
-      - traefik.enable=true
-      - traefik.http.routers.bazarr.rule=Host(`bazarr.${HOME_DOMAIN}`)
-      - traefik.http.routers.bazarr.entrypoints=web
-      - traefik.http.routers.bazarr.middlewares=home-only@docker
-      - traefik.http.services.bazarr.loadbalancer.server.port=6767
     restart: unless-stopped
 
   # Host network, as today (D14(a)): its own port, 32400, is reached at home and over the VPN, and Traefik

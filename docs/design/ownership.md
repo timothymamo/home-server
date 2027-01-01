@@ -150,21 +150,32 @@ the copy asks for nothing more:
   default: Plex's `Cache/`, `Codecs/`, `Crash Reports/` and `Logs/` (under `plex/Library/Application
   Support/Plex Media Server/`) and ESPHome's build folder `esphome/config/.esphome/`. Each is safe to lose:
   Plex rebuilds its caches and downloads its codecs again, crash reports and logs are of no use after a
-  restore, and ESPHome rebuilds its toolchains and firmware at the next compile. A restore therefore brings
-  back none of them, and the services start without them. Each entry is a literal path anchored at
-  `/srv/appdata`'s top (a folder ends with `/`; no wildcard, no empty, `.` or `..` component), which the role
-  and the script both check, so the script can leave exactly those paths out of `.home-server-executables`.
-  The copy has no `--delete-excluded`: an excluded path already on the NAS stays there, untouched, until the
-  maintainer removes it once by hand ([Measure the backup](../guides/measure-the-backup.md)). So an exclude
-  only ever narrows what a pass copies or deletes.
+  restore, and ESPHome rebuilds its toolchains and firmware at the next compile. Each entry is a literal path
+  anchored at `/srv/appdata`'s top (a folder ends with `/`; no wildcard, no empty, `.` or `..` component),
+  which the role and the script both check, so the script can leave exactly those paths out of
+  `.home-server-executables`. The script reads the list after it takes the pull lock, before any copy and any
+  stop: it refuses a path that is not absolute (rsync reads `-` as standard input) and copies the checked lines
+  to a root-only file of the run, which both passes, the re-copy and the manifest read alone, so a list an
+  ansible-pull run rewrites while the backup waits for the lock cannot make the copy and the manifest disagree.
+  The copy has no `--delete-excluded`: an excluded path already on the NAS stays there, untouched, so an
+  exclude only ever narrows what a pass copies or deletes. The old copies from before #155 therefore stay on
+  the NAS until the maintainer removes them once by hand ([Measure the backup](../guides/measure-the-backup.md),
+  step 4), and until then a restore brings them back: the restore reads no exclude list (a follow-up issue makes
+  it skip the excluded paths).
 - **Two passes.** When `backup_quiesce` names services, pass 1 copies with every service running and without
   `--delete`; it moves nearly all of a night's changes. A failure of pass 1 ends the run before any service
   stops; exit 24 (files that vanished while rsync read them, a running service's temporary files) is logged
-  and the run goes on. The destination check runs again, the services stop, the check runs once more, and
-  pass 2 copies with `--delete --max-delete=<backup_max_delete>` what changed since pass 1, then the services
-  restart at once, before the manifest is written. The services are down for pass 2 alone, which has little
-  left to copy, and pass 2 is the consistent copy of their databases, as the one pass was. The destination
-  check runs after the wait for the pull lock, between the passes and right before pass 2; the lock is held
+  and the run goes on. The destination check runs again, the services stop, the check runs once more, and the
+  regular files pass 1 transferred (it lists them with `--out-format`) are copied again with `--ignore-times
+  --from0 --files-from=<list>`, without `--delete`. Why: pass 1 gives each copy the modification time rsync
+  read before it read the file, and rsync compares times in whole seconds (`--modify-window=1` widens that to
+  one second either way), so a database a service wrote in place during pass 1, at the same size and within
+  that window, would look unchanged to pass 2's quick check and keep its torn copy. A failed re-copy fails the
+  run, the services restarted. Then the check runs again and pass 2 copies with `--delete
+  --max-delete=<backup_max_delete>` what changed since pass 1, then the services restart at once, before the
+  manifest is written. The services are down for the re-copy and pass 2 alone, which have little to copy, and
+  together they are the consistent copy of their databases, as the one pass was. The destination check runs
+  after the wait for the pull lock, between the passes, after the stops and right before pass 2; the lock is held
   from before pass 1 to the run's end; each pass's start and duration, and how long the services were
   stopped, go to the journal and the dated log.
 

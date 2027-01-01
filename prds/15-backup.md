@@ -87,9 +87,20 @@ that passed the checks by mistake cannot empty the share.
 - [x] Given an empty source, then the script exits non-zero and the destination is unchanged.
 - [x] Given a non-empty source and the restore marker present, then the script exits non-zero, logs that a
   restore is pending, and the destination is unchanged.
-- [x] Given `backup_quiesce` with services, then the script stops each listed service before `rsync` and
-  restarts it after, also when `rsync` fails, and never calls `start` (issue #70) (checked with a stub
-  `docker` command on the `PATH` in the container that records its calls).
+- [x] Given `backup_quiesce` with services, then the script runs pass 1 before it stops any service, stops
+  each listed service before the re-copy and pass 2 and restarts it after them, also when a copy fails, and
+  never calls `start` (issue #70, issue #155) (checked with a stub `docker` command on the `PATH` in the
+  container that records its calls).
+- [x] Given `backup_quiesce` with services, then pass 1 runs without `--delete`, a failure of pass 1 other than
+  exit 24 ends the run before any service stops, the destination check runs again after the lock, after
+  pass 1 and after the stops, and pass 2 runs with `--delete --max-delete` (issue #155).
+- [x] Given a file pass 1 copied that is rewritten at the same size and modification time before the services
+  stop, then the script copies pass 1's files again with `--ignore-times --files-from` while the services are
+  stopped, and the destination holds the new content (issue #155).
+- [x] Given `BACKUP_EXCLUDE_FILE` holding a rule prefix, a wildcard, a relative path, a `..` component or a
+  backslash, or set to a relative path or `-`, then the script exits non-zero before any copy or stop; given a
+  list rewritten while the script waits for the pull lock, then the copy and `.home-server-executables` both
+  follow the list read after the lock, and the excluded paths are neither copied nor listed (issue #155).
 - [x] Given the restore script run inside the container with the marker present, a source folder holding a
   file, a nested folder and a symlink to a file outside the destination, `backup_restore_owner` and
   `backup_restore_group` set to a test uid and gid, and one exception (`path: traefik`, owner `0`, group `0`),
@@ -229,7 +240,9 @@ that passed the checks by mistake cannot empty the share.
     `/mnt/nas/backup`, `backup_log_dir` a `logs` folder beside the destination (never created: missing, or on
     an unmounted share, the run logs to the journal alone), `backup_log_retention_days` `30`,
     `backup_max_delete` `1000`, `backup_schedule` `*-*-* 04:00:00` (after the daily full pull run at 03:00,
-    `Persistent=true`), `backup_quiesce` the database writers above. `backup_destination` has no default (real
+    `Persistent=true`), `backup_quiesce` the database writers above, `backup_exclude` (issue #155) Plex's
+    `Cache/`, `Codecs/`, `Crash Reports/` and `Logs/` under `/plex/Library/Application Support/Plex Media
+    Server/` and ESPHome's `/esphome/config/.esphome/`. `backup_destination` has no default (real
     data, from the secrets backend on the host); `backup_restore_owner` and `backup_restore_group` are empty
     and the restore refuses to run until both are set; the exceptions are empty.
   - **An exception path missing from the source is refused**, like a symlinked one, before the copy, and

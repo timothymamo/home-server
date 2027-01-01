@@ -15,7 +15,6 @@ copies of the excluded caches removed from the NAS, and the numbers on #155 for 
 |---|---|
 | `<admin>`, `<host>` | The admin user and the host's name (`homeserver`) |
 | `<backup_destination>` | The `BACKUP_DESTINATION=` value step 1 prints |
-| `<excluded path>` | One line of `/etc/home-server/backup-exclude` (step 3), as printed, spaces included |
 
 ## 1. Before: measure with the old flags
 
@@ -58,11 +57,11 @@ after a backup that completed.
 
 Do this after the first nightly backup with #155 applied (or start one: `systemctl start home-server-backup`).
 
-- [ ] Read each pass's duration and how long the services were stopped.
+- [ ] Read each pass's duration, the re-copy's, and how long the services were stopped.
   ```
   # new host (ssh <admin>@<host>), as root (sudo -i)
   systemctl status home-server-backup --no-pager | head -5                # inactive, the last run succeeded
-  journalctl -u home-server-backup --since yesterday | grep -E 'pass [12] (started|ended)|stopped for|copy complete|backup (finished|failed)'
+  journalctl -u home-server-backup --since yesterday | grep -E 'pass [12] (started|ended)|re-copy|nothing to copy again|stopped for|copy complete|backup (finished|failed)'
   ```
 - [ ] Count what the new flags would still change (right after a completed backup: few lines, only files the
   running services wrote since).
@@ -74,25 +73,52 @@ Do this after the first nightly backup with #155 applied (or start one: `systemc
 
 ## 4. Remove the excluded caches from the NAS copy
 
-The backup never deletes an excluded path from the NAS copy, so the copies from before #155 stay until you
-remove them. Once per line of `/etc/home-server/backup-exclude`:
+The backup never deletes an excluded path from the NAS copy, so the copies from before #155 stay, and a
+restore brings them back, until you remove them. For each default line of `/etc/home-server/backup-exclude`,
+check what is there (a cache, a codec, a log or ESPHome's build folder, nothing else), then remove it. Type only
+`<backup_destination>`; run each `rm` only after its own check. A line you added yourself needs its own two
+commands, written out the same way.
 
-- [ ] Check what is there: a cache, a codec, a log or ESPHome's build folder, nothing else.
+- [ ] Plex's `Cache/`.
   ```
   # new host (ssh <admin>@<host>), as root (sudo -i)
-  du -sh "<backup_destination><excluded path>"
-  ls -A "<backup_destination><excluded path>" | head
+  du -sh "<backup_destination>/plex/Library/Application Support/Plex Media Server/Cache"
+  ls -A "<backup_destination>/plex/Library/Application Support/Plex Media Server/Cache" | head
+  rm -r --one-file-system -- "<backup_destination>/plex/Library/Application Support/Plex Media Server/Cache"
   ```
-- [ ] Remove it.
+- [ ] Plex's `Codecs/`.
   ```
   # new host (ssh <admin>@<host>), as root (sudo -i)
-  rm -r -- "<backup_destination><excluded path>"
+  du -sh "<backup_destination>/plex/Library/Application Support/Plex Media Server/Codecs"
+  ls -A "<backup_destination>/plex/Library/Application Support/Plex Media Server/Codecs" | head
+  rm -r --one-file-system -- "<backup_destination>/plex/Library/Application Support/Plex Media Server/Codecs"
+  ```
+- [ ] Plex's `Crash Reports/`.
+  ```
+  # new host (ssh <admin>@<host>), as root (sudo -i)
+  du -sh "<backup_destination>/plex/Library/Application Support/Plex Media Server/Crash Reports"
+  ls -A "<backup_destination>/plex/Library/Application Support/Plex Media Server/Crash Reports" | head
+  rm -r --one-file-system -- "<backup_destination>/plex/Library/Application Support/Plex Media Server/Crash Reports"
+  ```
+- [ ] Plex's `Logs/`.
+  ```
+  # new host (ssh <admin>@<host>), as root (sudo -i)
+  du -sh "<backup_destination>/plex/Library/Application Support/Plex Media Server/Logs"
+  ls -A "<backup_destination>/plex/Library/Application Support/Plex Media Server/Logs" | head
+  rm -r --one-file-system -- "<backup_destination>/plex/Library/Application Support/Plex Media Server/Logs"
+  ```
+- [ ] ESPHome's `.esphome/`.
+  ```
+  # new host (ssh <admin>@<host>), as root (sudo -i)
+  du -sh "<backup_destination>/esphome/config/.esphome"
+  ls -A "<backup_destination>/esphome/config/.esphome" | head
+  rm -r --one-file-system -- "<backup_destination>/esphome/config/.esphome"
   ```
 - [ ] The next backup's log shows no error and copies none of them back.
   ```
   # new host (ssh <admin>@<host>), as root (sudo -i)
   journalctl -u home-server-backup -n 40 --no-pager   # backup finished
-  ls "<backup_destination><excluded path>"            # No such file or directory
+  ls -d "<backup_destination>/plex/Library/Application Support/Plex Media Server/"{Cache,Codecs,"Crash Reports",Logs} "<backup_destination>/esphome/config/.esphome"   # No such file or directory, five times
   ```
 
 ## 5. Report the numbers

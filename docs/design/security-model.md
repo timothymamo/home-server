@@ -191,23 +191,24 @@ So the request never reaches the host:
 - At every start, before its image's own entrypoint, wg-easy runs `stacks/proxy/wg-easy/home-dnat.sh`
   (mounted read-only). In wg-easy's own network namespace, IPv4 with `iptables` and IPv6 with `ip6tables`, for
   each of the host's LAN addresses (`HOST_LAN_ADDRESSES`) and each of ports 80 and 443: TCP in on `wg0` to that
-  address is marked (bit `0x148`, table `mangle`) and DNATed to Traefik's `wg` address, and TCP to Traefik's
-  address carrying the mark is SNATed to wg-easy's own (`WG_ADDRESS_V4`, `WG_ADDRESS_V6`). The mark, not a
-  source range, says the packet came in on `wg0`: nothing from another interface is ever SNATed to wg-easy's
-  address. And once per family, inserted at the top of `FORWARD`: TCP in on `wg0` to Traefik's `wg` address on
-  any port but 80 and 443 is dropped, and so is every other protocol, so a client reaches Traefik on those two
-  ports alone (never its metrics on `:8082`). The rules name one interface, `wg0`, the WireGuard interface
-  wg-easy creates under that fixed name, and never Docker's `eth0` or `eth1`, whose order Docker does not
-  keep; they are checked before they are added, and a bad value stops the container before any rule.
-  wg-easy's own PostUp appends its MASQUERADE and its `FORWARD` accepts and its PostDown deletes only those;
-  neither flushes a table (wg-easy 15.5.0's default hooks), so the rules keep their place across an interface
-  restart, the drops ahead of wg-easy's `-A FORWARD -i wg0 -j ACCEPT`. Its MASQUERADE would give the same
-  address where it matches first. No capability is added: wg-easy's `NET_ADMIN` is D14(a)'s.
-- **wg-easy's per-client firewall stays off.** When it is turned on (its UI, Admin, Interface; off by default,
-  `firewall_enabled`), wg-easy 15.5.0 inserts a jump to its own chain at the top of `FORWARD`
-  (`-I FORWARD 1 -i wg0 -j WG_CLIENTS`, `src/server/utils/firewall.ts`), ahead of the drops above, and that
-  chain accepts whatever each client's allowed destinations hold, Traefik's other ports included. The cut-over
-  checks that it is off; turning it on needs the drops moved first.
+  address is given the mark `0x148` (mask `0x148/0x148`, table `mangle`) and DNATed to Traefik's `wg` address,
+  and TCP to Traefik's address carrying the mark is SNATed to wg-easy's own (`WG_ADDRESS_V4`, `WG_ADDRESS_V6`).
+  The mark, not a source range, says the packet came in on `wg0`: nothing from another interface is ever
+  SNATed to wg-easy's address. And once per family, in `mangle`'s `FORWARD`: TCP in on `wg0` to Traefik's `wg`
+  address on any port but 80 and 443 is dropped, and so is every other protocol, so a client reaches Traefik
+  on those two ports alone (never its metrics on `:8082`). `mangle`'s `FORWARD` runs before `filter`'s and sees
+  the destination after DNAT. The rules name one interface, `wg0`, the WireGuard interface wg-easy creates
+  under that fixed name, and never Docker's `eth0` or `eth1`, whose order Docker does not keep; they are
+  checked before they are added, and a bad value stops the container before any rule. wg-easy's own PostUp
+  appends its MASQUERADE and its `filter` `FORWARD` accepts and its PostDown deletes only those; neither
+  flushes a table nor touches `mangle` (wg-easy 15.5.0's default hooks), so the rules keep their place across
+  an interface restart. Its MASQUERADE would give the same address where it matches first. No capability is
+  added: wg-easy's `NET_ADMIN` is D14(a)'s.
+- **wg-easy's per-client firewall does not bypass the drops.** When it is turned on (its UI, Admin, Interface;
+  off by default, `firewall_enabled`), wg-easy 15.5.0 inserts a jump to its own chain at the top of `filter`'s
+  `FORWARD` (`-I FORWARD 1 -i wg0 -j WG_CLIENTS`, `src/server/utils/firewall.ts`), and that chain accepts
+  whatever each client's allowed destinations hold. It never writes to `mangle`, whose `FORWARD` has already
+  dropped Traefik's other ports by then, so the firewall can only narrow what a client reaches.
 - `HOME_SUBNETS` then names the LAN and `WG_ADDRESS_V4/32` and `WG_ADDRESS_V6/128` alone, and holds both
   whenever they are set: only wg-easy's clients, and wg-easy itself, reach Traefik from those addresses. The
   deployer refuses the rest (above).
@@ -226,7 +227,8 @@ So the request never reaches the host:
 
 IPv6 works the same way where the host has a LAN IPv6 address for a client to reach (a ULA, since the uplink
 has no global one, [below](#the-routers-port-forwards)) and wg-easy gives its clients IPv6; with IPv4
-addresses alone in `HOST_LAN_ADDRESSES`, no IPv6 rule is added.
+addresses alone in `HOST_LAN_ADDRESSES`, no IPv6 mark, DNAT or SNAT rule is added, while the two `ip6tables`
+drops to `TRAEFIK_WG_ADDRESS_V6` are added always.
 
 `WG_SUBNET_V4` and `WG_SUBNET_V6` are the subnets of the Docker network `wg`, where wg-easy and Traefik sit.
 They are not the range wg-easy gives its clients, which lives in its database (`wg-easy.db`, set once by

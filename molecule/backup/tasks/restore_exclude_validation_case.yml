@@ -1,0 +1,91 @@
+---
+# Case (issue #164): the restore refuses each invalid BACKUP_EXCLUDE_FILE with the same message text the backup
+# gives for the same file, before creating a missing target or copying anything: a relative BACKUP_EXCLUDE_FILE
+# path, a missing file, a line with a glob (*, ? and [), a line with a .. component, and a line not anchored at
+# /. Each case runs both scripts against the same file and asserts the same message substring in both stderrs.
+- name: Reset the restore exclude validation workspace and backup destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/restore/exclude-validation
+    - /mnt/testshare/work/restore-exclude-validation
+  changed_when: false
+
+- name: Create the restore exclude validation source, backup source, logs, excludes and destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/restore/exclude-validation/source
+    - /var/tmp/backup-test/restore/exclude-validation/backup-source
+    - /var/tmp/backup-test/restore/exclude-validation/excludes
+    - /var/tmp/backup-test/restore/exclude-validation/logs
+    - /mnt/testshare/work/restore-exclude-validation
+  changed_when: false
+
+- name: Create the restore exclude validation source and destination sentinel files
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - dest: /var/tmp/backup-test/restore/exclude-validation/source/payload.txt
+      content: "appdata\n"
+    - dest: /var/tmp/backup-test/restore/exclude-validation/backup-source/payload.txt
+      content: "appdata\n"
+    - dest: /mnt/testshare/work/restore-exclude-validation/keep.txt
+      content: "old data\n"
+    - dest: /var/tmp/backup-test/restore/exclude-validation/restore-pending
+      content: "changeme\n"
+    - dest: /var/tmp/backup-test/restore/exclude-validation/exceptions
+      content: "# none\n"
+    - dest: /var/tmp/backup-test/restore/exclude-validation/executables
+      content: "# none\n"
+  changed_when: false
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Snapshot the backup destination before the invalid restore and backup exclude runs
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /mnt/testshare/work/restore-exclude-validation
+
+- name: Record the backup destination manifest before the invalid exclude runs
+  ansible.builtin.set_fact:
+    restore_exclude_validation_before: "{{ tree_snapshot_manifest }}"
+
+- name: Check each invalid BACKUP_EXCLUDE_FILE is refused by both the restore and the backup
+  ansible.builtin.include_tasks: tasks/restore_exclude_validation_one_case.yml
+  loop:
+    - name: relative-file
+      exclude_file: "backup-exclude"
+      stderr_token: "the exclude file backup-exclude is not an absolute path"
+    - name: missing-file
+      exclude_file: /var/tmp/backup-test/restore/exclude-validation/excludes/missing-file
+      stderr_token: >-
+        the exclude file /var/tmp/backup-test/restore/exclude-validation/excludes/missing-file is not a readable
+        file
+    - name: glob-star
+      content: "/plex/*"
+      stderr_token: "holds /plex/\\*, not a literal path anchored at the source's top"
+    - name: glob-question
+      content: "/plex/?.txt"
+      stderr_token: "holds /plex/\\?.txt, not a literal path anchored at the source's top"
+    - name: glob-bracket
+      content: "/plex/[abc]"
+      stderr_token: "holds /plex/\\[abc\\], not a literal path anchored at the source's top"
+    - name: dotdot-pattern
+      content: "/plex/../etc/"
+      stderr_token: "holds /plex/../etc/, not a literal path anchored at the source's top"
+    - name: relative-pattern
+      content: "plex/Cache/"
+      stderr_token: "holds plex/Cache/, not a literal path anchored at the source's top"
+  loop_control:
+    loop_var: restore_exclude_validation_c
+    label: "{{ restore_exclude_validation_c.name }}"

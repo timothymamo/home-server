@@ -1,0 +1,105 @@
+---
+# One invalid BACKUP_EXCLUDE_FILE case: writes the file when the case has a content line, runs the backup script
+# and the restore script against the same file, and asserts both refuse with the same message substring, the
+# backup leaves its destination unchanged, and the restore leaves a missing target missing and the marker
+# unchanged.
+- name: Set the invalid restore exclude file path and message token for {{ restore_exclude_validation_c.name }}
+  ansible.builtin.set_fact:
+    restore_exclude_validation_file: >-
+      {{ restore_exclude_validation_c.exclude_file
+         | default('/var/tmp/backup-test/restore/exclude-validation/excludes/'
+                   ~ restore_exclude_validation_c.name) }}
+    restore_exclude_validation_token: "{{ restore_exclude_validation_c.stderr_token }}"
+
+- name: Write the invalid restore exclude file for {{ restore_exclude_validation_c.name }}
+  ansible.builtin.copy:
+    content: "{{ restore_exclude_validation_c.content }}\n"
+    dest: "{{ restore_exclude_validation_file }}"
+    owner: root
+    group: root
+    mode: "0600"
+  when: restore_exclude_validation_c.content is defined
+  changed_when: false
+
+- name: Remove the restore exclude validation target before the invalid case {{ restore_exclude_validation_c.name }}
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/restore/exclude-validation/target
+    state: absent
+  changed_when: false
+
+- name: Run the backup script with the invalid restore exclude case {{ restore_exclude_validation_c.name }}
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    BACKUP_SOURCE: /var/tmp/backup-test/restore/exclude-validation/backup-source
+    BACKUP_DESTINATION: /mnt/testshare/work/restore-exclude-validation
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/restore/exclude-validation/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/restore/exclude-validation/backup-marker-absent
+    BACKUP_QUIESCE: ""
+    BACKUP_EXCLUDE_FILE: "{{ restore_exclude_validation_file }}"
+  register: restore_exclude_validation_backup_run
+  changed_when: false
+  failed_when: false
+
+- name: Run the restore script with the invalid restore exclude case {{ restore_exclude_validation_c.name }}
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - /var/tmp/backup-test/restore/exclude-validation/source
+  environment:
+    BACKUP_RESTORE_TARGET: /var/tmp/backup-test/restore/exclude-validation/target
+    BACKUP_RESTORE_OWNER: "3000"
+    BACKUP_RESTORE_GROUP: "3001"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/restore/exclude-validation/restore-pending
+    BACKUP_RESTORE_EXCEPTIONS_FILE: /var/tmp/backup-test/restore/exclude-validation/exceptions
+    BACKUP_RESTORE_EXECUTABLES_FILE: /var/tmp/backup-test/restore/exclude-validation/executables
+    BACKUP_LOG_DIR: /var/tmp/backup-test/restore/exclude-validation/logs
+    BACKUP_EXCLUDE_FILE: "{{ restore_exclude_validation_file }}"
+  register: restore_exclude_validation_restore_run
+  changed_when: false
+  failed_when: false
+
+- name: Stat the restore exclude validation target after the invalid case {{ restore_exclude_validation_c.name }}
+  ansible.builtin.stat:
+    path: /var/tmp/backup-test/restore/exclude-validation/target
+  register: restore_exclude_validation_target_stat
+  changed_when: false
+
+- name: Read the restore exclude validation marker after the invalid case {{ restore_exclude_validation_c.name }}
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/restore/exclude-validation/restore-pending
+  register: restore_exclude_validation_marker_slurp
+  changed_when: false
+
+- name: Snapshot the backup destination after the invalid restore exclude case {{ restore_exclude_validation_c.name }}
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /mnt/testshare/work/restore-exclude-validation
+
+- name: The invalid exclude case is refused by both scripts with the same message and leaves the target untouched
+  ansible.builtin.assert:
+    that:
+      - restore_exclude_validation_backup_run.rc != 0
+      - restore_exclude_validation_restore_run.rc != 0
+      - restore_exclude_validation_token in restore_exclude_validation_backup_run.stderr
+      - restore_exclude_validation_token in restore_exclude_validation_restore_run.stderr
+      - restore_exclude_validation_file in restore_exclude_validation_backup_run.stderr
+      - restore_exclude_validation_file in restore_exclude_validation_restore_run.stderr
+      - not restore_exclude_validation_target_stat.stat.exists
+      - (restore_exclude_validation_marker_slurp.content | b64decode) == "changeme\n"
+      - restore_exclude_validation_before == tree_snapshot_manifest
+    fail_msg: >-
+      the restore script must refuse the invalid exclude case {{ restore_exclude_validation_c.name }} with the
+      same message text the backup script gives for the same file, before creating a missing target or copying
+      anything, leaving the target missing, the marker unchanged and the backup destination unchanged; backup
+      rc={{ restore_exclude_validation_backup_run.rc }}, backup stderr={{
+      restore_exclude_validation_backup_run.stderr }}, restore rc={{
+      restore_exclude_validation_restore_run.rc }}, restore stderr={{
+      restore_exclude_validation_restore_run.stderr }}, target exists={{
+      restore_exclude_validation_target_stat.stat.exists }}, marker={{
+      (restore_exclude_validation_marker_slurp.content | default('')) | b64decode }}, backup destination
+      before={{ restore_exclude_validation_before }}, after={{ tree_snapshot_manifest }}

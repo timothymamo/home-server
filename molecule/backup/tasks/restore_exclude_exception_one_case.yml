@@ -1,0 +1,136 @@
+---
+# One ownership exception at or under an excluded path: builds a source holding the exception path and a target
+# holding a sentinel, snapshots the target and the marker, runs the restore and asserts the refusal while both
+# the target and the marker stay unchanged.
+- name: Reset the restore exclude exception workspace
+  ansible.builtin.file:
+    path: "/var/tmp/backup-test/restore/exclude-exception/{{ restore_exclude_exception_c.name }}"
+    state: absent
+  changed_when: false
+
+- name: Record the restore exclude exception workspace path
+  ansible.builtin.set_fact:
+    restore_exclude_exception_workspace: >-
+      /var/tmp/backup-test/restore/exclude-exception/{{ restore_exclude_exception_c.name }}
+
+- name: Create the restore exclude exception source, target and log folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ restore_exclude_exception_workspace }}/source/plex/Cache/nested"
+    - "{{ restore_exclude_exception_workspace }}/source/plex/keep"
+    - "{{ restore_exclude_exception_workspace }}/target"
+    - "{{ restore_exclude_exception_workspace }}/logs"
+  changed_when: false
+
+- name: Create the restore exclude exception source files, target sentinel, marker and files
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: "{{ restore_exclude_exception_workspace }}/source/plex/Cache/nested/file.txt"
+      content: "nested\n"
+      mode: "0644"
+    - dest: "{{ restore_exclude_exception_workspace }}/source/plex/Cache/top.txt"
+      content: "top\n"
+      mode: "0644"
+    - dest: "{{ restore_exclude_exception_workspace }}/source/plex/keep/keep.txt"
+      content: "keep\n"
+      mode: "0644"
+    - dest: "{{ restore_exclude_exception_workspace }}/target/old.txt"
+      content: "old data\n"
+      mode: "0640"
+    - dest: "{{ restore_exclude_exception_workspace }}/restore-pending"
+      content: "changeme\n"
+      mode: "0644"
+    - dest: "{{ restore_exclude_exception_workspace }}/exceptions"
+      content: "{{ restore_exclude_exception_c.exception_path }} 0 0 -\n"
+      mode: "0644"
+    - dest: "{{ restore_exclude_exception_workspace }}/executables"
+      content: "# none\n"
+      mode: "0644"
+    - dest: "{{ restore_exclude_exception_workspace }}/exclude-file"
+      content: "/plex/Cache/\n"
+      mode: "0600"
+  changed_when: false
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Snapshot the restore exclude exception target before the refused run
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: "{{ restore_exclude_exception_workspace }}/target"
+
+- name: Record the restore exclude exception target manifest before the refused run
+  ansible.builtin.set_fact:
+    restore_exclude_exception_before: "{{ tree_snapshot_manifest }}"
+
+- name: Read the restore exclude exception marker before the refused run
+  ansible.builtin.slurp:
+    src: "{{ restore_exclude_exception_workspace }}/restore-pending"
+  register: restore_exclude_exception_marker_before_slurp
+  changed_when: false
+
+- name: Record the restore exclude exception marker before the refused run
+  ansible.builtin.set_fact:
+    restore_exclude_exception_marker_before: >-
+      {{ restore_exclude_exception_marker_before_slurp.content | b64decode }}
+
+- name: Run the restore script with an exception at or under an excluded path
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - "{{ restore_exclude_exception_workspace }}/source"
+  environment:
+    BACKUP_RESTORE_TARGET: "{{ restore_exclude_exception_workspace }}/target"
+    BACKUP_RESTORE_OWNER: "3000"
+    BACKUP_RESTORE_GROUP: "3001"
+    BACKUP_RESTORE_MARKER: "{{ restore_exclude_exception_workspace }}/restore-pending"
+    BACKUP_RESTORE_EXCEPTIONS_FILE: "{{ restore_exclude_exception_workspace }}/exceptions"
+    BACKUP_RESTORE_EXECUTABLES_FILE: "{{ restore_exclude_exception_workspace }}/executables"
+    BACKUP_LOG_DIR: "{{ restore_exclude_exception_workspace }}/logs"
+    BACKUP_EXCLUDE_FILE: "{{ restore_exclude_exception_workspace }}/exclude-file"
+  register: restore_exclude_exception_run
+  changed_when: false
+  failed_when: false
+
+- name: Snapshot the restore exclude exception target after the refused run
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: "{{ restore_exclude_exception_workspace }}/target"
+
+- name: Record the restore exclude exception target after the refused run
+  ansible.builtin.set_fact:
+    restore_exclude_exception_after: "{{ tree_snapshot_manifest }}"
+
+- name: Read the restore exclude exception marker after the refused run
+  ansible.builtin.slurp:
+    src: "{{ restore_exclude_exception_workspace }}/restore-pending"
+  register: restore_exclude_exception_marker_slurp
+  changed_when: false
+
+- name: The restore refuses an exception at or under an excluded path before copying
+  ansible.builtin.assert:
+    that:
+      - restore_exclude_exception_run.rc != 0
+      - >-
+        ('the exception path ' ~ restore_exclude_exception_c.exception_path
+         ~ ' is at or under the excluded path /plex/Cache/') in restore_exclude_exception_run.stderr
+      - restore_exclude_exception_before == restore_exclude_exception_after
+      - >-
+        (restore_exclude_exception_marker_slurp.content | b64decode)
+        == restore_exclude_exception_marker_before
+    fail_msg: >-
+      the restore script must refuse the contradictory exception {{ restore_exclude_exception_c.exception_path }}
+      whose path is at or under the excluded path /plex/Cache/ before anything is copied, naming both paths in
+      the message 'the exception path <path> is at or under the excluded path <exclude>', and leave the target
+      and the marker unchanged; rc={{ restore_exclude_exception_run.rc }}, stderr={{
+      restore_exclude_exception_run.stderr }}, before={{ restore_exclude_exception_before }}, after={{
+      restore_exclude_exception_after }}

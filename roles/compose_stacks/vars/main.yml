@@ -526,11 +526,6 @@ compose_stacks_variable_problems: >-
   {{ compose_stacks_label }} must not overlap any entry of HOME_SUBNETS (the stack {{ compose_stacks_stack }}'s);
   {{- ' ' }}
   {%- endfor -%}
-  {%- elif compose_stacks_key == 'HOST_LAN_ADDRESSES'
-        and compose_stacks_host_lan_addresses_problem(compose_stacks_value | string) | length > 0 -%}
-  the stack {{ compose_stacks_stack }}'s HOST_LAN_ADDRESSES, a comma-separated list of the host's IPv4 and IPv6
-  addresses, has {{ compose_stacks_host_lan_addresses_problem(compose_stacks_value | string) }} (issue
-  #148);{{ ' ' }}
   {%- elif compose_stacks_key in compose_stacks_env_dedicated_uid_keys
         and (compose_stacks_value is boolean or compose_stacks_value | string is not match('^[1-9][0-9]*\Z')
              or compose_stacks_value | int > compose_stacks_dedicated_id_max | int
@@ -550,6 +545,12 @@ compose_stacks_variable_problems: >-
   the stack {{ compose_stacks_stack }}'s {{ compose_stacks_key }} is not a string, number or boolean;{{ ' ' }}
   {%- elif compose_stacks_value | string is search(compose_stacks_env_line_break_pattern) -%}
   the stack {{ compose_stacks_stack }}'s {{ compose_stacks_key }} is not on one line;{{ ' ' }}
+  {#- After the type and line-break checks, so a list or a line break gets their message, not this one. -#}
+  {%- elif compose_stacks_key == 'HOST_LAN_ADDRESSES'
+        and compose_stacks_host_lan_addresses_problem(compose_stacks_value | string) | length > 0 -%}
+  the stack {{ compose_stacks_stack }}'s HOST_LAN_ADDRESSES, a comma-separated list of the host's IPv4 and IPv6
+  addresses, has {{ compose_stacks_host_lan_addresses_problem(compose_stacks_value | string) }} (issue
+  #148);{{ ' ' }}
   {%- elif compose_stacks_value | string is not match(compose_stacks_env_plain_pattern)
         and compose_stacks_value | string is search("['\\\\]") -%}
   the stack {{ compose_stacks_stack }}'s {{ compose_stacks_key }} needs quoting and holds a single quote or a

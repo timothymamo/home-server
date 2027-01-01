@@ -5,22 +5,23 @@
 # and masquerades it to proxy-net's gateway, an address every container shares, and home-only refuses it.
 #
 # For each address in HOST_LAN_ADDRESSES (comma-separated, IPv4 or IPv6, no space), with iptables or ip6tables:
-#   mangle PREROUTING: tcp in on wg0 to that address on port 80 or 443 is marked 0x148 (the bit alone, the rest of
-#                the mark kept), before nat PREROUTING rewrites its destination;
+#   mangle PREROUTING: tcp in on wg0 to that address on port 80 or 443 is given the mark 0x148 (mask 0x148/0x148:
+#                those bits alone set, the rest of the mark kept), before nat PREROUTING rewrites its destination;
 #   nat PREROUTING: the same traffic is DNATed to Traefik's own address on the wg network
 #                (TRAEFIK_WG_ADDRESS_V4 or _V6), so it never reaches the host;
 #   nat POSTROUTING: traffic carrying the mark, to Traefik's address on that port, is SNATed to wg-easy's own
 #                address on the wg network (WG_ADDRESS_V4 or _V6), the one address HOME_SUBNETS holds for the VPN.
 #                The mark, not a source range, says the packet came in on wg0: nothing from another interface
 #                is ever SNATed to wg-easy's address.
-# And once per family, in filter FORWARD, inserted (-I) ahead of wg-easy's own `-A FORWARD -i wg0 -j ACCEPT`:
+# And once per family, in mangle FORWARD:
 #   tcp in on wg0 to Traefik's wg address on any port but 80 and 443 is dropped, and so is every other protocol,
 #   so a client reaches Traefik on those two ports alone (never its metrics on :8082, or its dashboard).
+#   mangle FORWARD runs before filter FORWARD and sees the destination after DNAT, and wg-easy never writes to it:
+#   its FORWARD ACCEPTs and its per-client firewall's jump (inserted at the top of filter FORWARD) come too late.
 # The rules name one interface, wg0, the WireGuard interface wg-easy creates under that fixed name; never a
 # Docker interface (eth0, eth1), whose order Docker does not keep. wg-easy's PostUp appends (-A) its own
 # MASQUERADE and FORWARD ACCEPTs and its PostDown deletes only those (-D); it never flushes a table, so these
-# rules keep their place across an interface restart. Its per-client firewall (off by default) inserts a jump
-# to its own chain at the top of FORWARD, ahead of the drops: docs/design/security-model.md says to leave it off.
+# rules keep their place across an interface restart.
 # Each rule is checked (-C) before it is added, so a second run adds nothing. Every value is checked before any
 # rule: a bad value stops the container with a message, never half the rules.
 set -eu
@@ -61,7 +62,9 @@ is_ipv6() {
   case "$1" in
     :[!:]* | *[!:]:) return 1 ;;
   esac
-  groups="$(printf '%s' "$1" | tr -s ':' '\n' | grep -c .)"
+  # grep -c prints 0 and exits 1 when there is no group (`::`); `|| true` keeps set -e from stopping the script
+  # wherever is_ipv6 is called.
+  groups="$(printf '%s' "$1" | tr -s ':' '\n' | grep -c . || true)"
   case "$1" in
     *::*) [ "${groups}" -le 7 ] ;;
     *) [ "${groups}" -eq 8 ] ;;
@@ -113,7 +116,7 @@ for lan in ${HOST_LAN_ADDRESSES}; do
 done
 IFS="${old_ifs}"
 
-# The mark the mangle rule sets and the SNAT matches: one bit, 0x148 (the issue's number), under its own mask.
+# The mark the mangle rule sets and the SNAT matches: 0x148 (the issue's number, three bits) under the mask 0x148.
 mark=0x148/0x148
 
 # Appends a rule to a table unless it is there already.
@@ -123,15 +126,6 @@ ensure() {
   shift 2
   if ! "${tool}" -t "${table}" -C "$@" 2>/dev/null; then
     "${tool}" -t "${table}" -A "$@"
-  fi
-}
-
-# Inserts a rule at the top of table filter unless it is there already.
-ensure_first() {
-  tool="$1"
-  shift
-  if ! "${tool}" -t filter -C "$@" 2>/dev/null; then
-    "${tool}" -t filter -I "$@"
   fi
 }
 
@@ -168,6 +162,6 @@ for family in 4 6; do
     tool=ip6tables
     traefik="${TRAEFIK_WG_ADDRESS_V6}"
   fi
-  ensure_first "${tool}" FORWARD -i wg0 -d "${traefik}" -p tcp -m multiport ! --dports 80,443 -j DROP
-  ensure_first "${tool}" FORWARD -i wg0 -d "${traefik}" ! -p tcp -j DROP
+  ensure "${tool}" mangle FORWARD -i wg0 -d "${traefik}" -p tcp -m multiport ! --dports 80,443 -j DROP
+  ensure "${tool}" mangle FORWARD -i wg0 -d "${traefik}" ! -p tcp -j DROP
 done

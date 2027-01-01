@@ -15,6 +15,10 @@ backup_restore_ownership_exceptions:
     owner: 0
     group: 0
     mode: u=rwX,go=
+  - path: traefik-logs
+    owner: 0
+    group: "{{ users_appdata_gid }}"
+    mode: u=rwX,g=rX,o=
   - path: fail2ban-lsio
     owner: 911
     group: "{{ users_appdata_gid }}"

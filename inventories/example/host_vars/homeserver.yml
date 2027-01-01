@@ -7,24 +7,23 @@
 # (docs/guides/add-a-secret.md), and only the maintainer writes that file. Every other value here is neither,
 # and the host keeps the role's default or a plain value in inventories/home/.
 #
-# pull_ref, pull_playbook and pull_interval keep the pull role's defaults (main, playbooks/site.yml, 30min):
-# the site scenario checks those defaults.
+# pull_ref, pull_playbook, pull_interval and pull_full_run_time keep the pull role's defaults (main,
+# playbooks/site.yml, 30min, 03:00:00): the site scenario checks those defaults, and this inventory sets no
+# copy of a role default the host does not set (so the site scenario catches a cross-play read of one, #145).
 
 # pull (#5). pull_repo_url: not encrypted; the host keeps the role's default, the public repository.
 pull_repo_url: https://example.com/example/home-server.git
-pull_full_run_time: "03:00:00"
 # Encrypted: the mail address the failure notice goes to is real data. The role's default mails root and names
 # no address; it needs no encrypted value unless the maintainer sets one with an address.
 pull_notify_command: '/usr/bin/mail -s "home-server: an ansible-pull run failed" admin@example.com'
 
 # users (#6). Encrypted: users_admin_name (real data, D2) and users_admin_password_hash (a secret, the first in
-# the backend). The fixed ids and names below them are the plan's (A17), not real data, and not encrypted.
+# the backend). The fixed ids below them are the plan's (A17), not real data, and not encrypted; the host sets
+# them in its main.yml. users_service_name and users_appdata_group keep the role's defaults, as on the host.
 users_admin_name: admin
 users_admin_password_hash: '$5$homeserversalt$RW0ZqZNzUUze/aAPPDEGUXqaeNH/UqRXqyPxsHEabW4'
-users_service_name: svc-home
 users_service_uid: 2000
 users_service_gid: 2000
-users_appdata_group: appdata
 users_appdata_gid: 2001
 
 # ssh (#6). ssh_authorized_keys: a made-up public key; the host's keys, without their comments, are plain text
@@ -34,13 +33,9 @@ ssh_authorized_keys:
 ssh_allow_users:
   - admin
 
-# packages (#6). None is real data: not encrypted. On the host packages_uplink_interface keeps its default, the
-# default route's interface (A17); the example names one, since the site scenario's container has no ip command
-# and so no default-route fact.
-packages_timezone: Europe/Amsterdam
-packages_locale: C.UTF-8
-packages_keyboard_layout: nl
-packages_keyboard_model: pc105
+# packages (#6). None is real data: not encrypted. The time zone, locale and keyboard keep the role's defaults,
+# as on the host. On the host packages_uplink_interface keeps its default, the default route's interface (A17);
+# the example names one, since the site scenario's container has no ip command and so no default-route fact.
 packages_uplink_interface: eth0
 
 # dotfiles (#7). Encrypted: dotfiles_user, dotfiles_git_name, dotfiles_git_email and dotfiles_ssh_aliases (the
@@ -135,7 +130,6 @@ backup_restore_executables:
 compose_stacks_media_net_subnet: 198.51.100.0/24
 compose_stacks_proxy_net_subnet: 198.18.0.0/24
 compose_stacks_proxy_net_ip_range: 198.18.0.0/25
-compose_stacks_enabled: []
 compose_stacks_deploy: false
 
 # The proxy stack's .env (PRD #11). The role adds PUID, PGID, APPDATA and DOCKER_GID (the host's docker group)
@@ -160,9 +154,9 @@ compose_stacks_deploy: false
 # allowlist's paths and SOCKET_PROXY_HOST, which keep these values on the host.
 compose_stacks_env:
   proxy:
-    # A literal, not "{{ packages_timezone }}": the services play (playbooks/services.yml) does not load the
-    # packages role, so where an inventory leaves packages_timezone to that role's default the name is undefined
-    # there. Keep it the same as packages_timezone above.
+    # A literal, not "{{ packages_timezone }}": the services play does not load the packages role, so where an
+    # inventory leaves packages_timezone to that role's default the name is undefined there. Keep it the same as
+    # packages_timezone's default (Europe/Amsterdam).
     TZ: Europe/Amsterdam
     APPDATA_GID: "{{ users_appdata_gid }}"
     DOMAIN: example.duckdns.org
@@ -193,7 +187,7 @@ compose_stacks_env:
   # password and Notifiarr's API key and UI password are secret files below, never .env variables.
   media:
     # A literal, not "{{ packages_timezone }}", for the proxy stack's reason above. Keep it the same as
-    # packages_timezone.
+    # packages_timezone's default (Europe/Amsterdam).
     TZ: Europe/Amsterdam
     HOME_DOMAIN: home.arpa
     MEDIA_ROOT: /mnt/nas/data/media-example
@@ -211,7 +205,7 @@ compose_stacks_env:
   # Assistant's secrets are in its config data.
   home_automation:
     # A literal, not "{{ packages_timezone }}", for the proxy stack's reason above. Keep it the same as
-    # packages_timezone.
+    # packages_timezone's default (Europe/Amsterdam).
     TZ: Europe/Amsterdam
     HOME_DOMAIN: home.arpa
     HA_SERIAL_DEVICE: /dev/serial/by-id/usb-EXAMPLE-if00
@@ -231,7 +225,7 @@ compose_stacks_env:
   # the docker group's gid, and held by no group of the host.
   monitoring:
     # A literal, not "{{ packages_timezone }}", for the proxy stack's reason above. Keep it the same as
-    # packages_timezone.
+    # packages_timezone's default (Europe/Amsterdam).
     TZ: Europe/Amsterdam
     HOME_DOMAIN: home.arpa
     TELEGRAF_UID: 65530

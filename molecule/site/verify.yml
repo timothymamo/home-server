@@ -55,3 +55,31 @@
           - verify_site_timer is search('(?m)^OnUnitActiveSec=30min\s*$')
           - verify_site_timer is search('(?m)^RandomizedDelaySec=5min\s*$')
           - verify_site_timer is search('(?m)^Unit=home-server-pull\.service\s*$')
+
+    - name: Stat the compose_stacks paths the services play creates with the users role's ids
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /srv/appdata
+        - /opt/home-server/stacks
+      register: verify_site_stack_stats
+
+    - name: The services play creates the appdata root with the users role's appdata gid and the stacks folder
+      ansible.builtin.assert:
+        that:
+          - verify_site_stack_stats.results[0].stat.exists
+          - verify_site_stack_stats.results[0].stat.isdir
+          - verify_site_stack_stats.results[0].stat.uid == 0
+          - verify_site_stack_stats.results[0].stat.gid == (users_appdata_gid | int)
+          - verify_site_stack_stats.results[0].stat.mode == '0750'
+          - verify_site_stack_stats.results[1].stat.exists
+          - verify_site_stack_stats.results[1].stat.isdir
+          - verify_site_stack_stats.results[1].stat.uid == 0
+          - verify_site_stack_stats.results[1].stat.gid == 0
+          - verify_site_stack_stats.results[1].stat.mode == '0755'
+        fail_msg: >-
+          site.yml must converge with the example inventory without copies of role defaults and the services
+          play's compose_stacks ids must equal the users role's: /srv/appdata must be root:{{ users_appdata_gid
+          }} 0750 from compose_stacks_appdata_gid and /opt/home-server/stacks root:root 0755; stat
+          {{ verify_site_stack_stats.results[0].stat | default({}) }} and
+          {{ verify_site_stack_stats.results[1].stat | default({}) }}

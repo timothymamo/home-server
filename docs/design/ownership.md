@@ -121,8 +121,62 @@ What the inventory shows of the shares' contents, and what follows:
 - **Backup share.** It is shared with other machines: its top holds this host's folder, another machine's
   backup and the NAS's recycle-bin folder. The backup writes only inside this host's folder
   (`backup_destination`), never at the share's top, because its `rsync --delete` would remove everything
-  else there ([#15](../../prds/15-backup.md)). The cut-over points `backup_destination` at a new folder for
+  else there; it keeps no owner or mode there, which the share could not store ([Backup](#backup)) ([#15](../../prds/15-backup.md)). The cut-over points `backup_destination` at a new folder for
   the new host rather than the old `<host folder>/config` ([unmapped folders](#unmapped-folders)).
+
+## Backup
+
+The nightly backup (`home-server-backup`, [#15](../../prds/15-backup.md)) copies `/srv/appdata` into this
+host's folder on the backup share. The share stores none of what `/srv/appdata` holds besides names, contents,
+file times and symlinks: every file shows as `root:root` `0600` and every folder `0700` ([NAS
+mounts](#nas-mounts)), whatever the copy asks. Since [#155](https://github.com/timothymamo/home-server/issues/155)
+the copy asks for nothing more:
+
+- **The flags.** `--recursive --links --times --omit-dir-times --modify-window=1 --no-perms --no-owner
+  --no-group --no-devices --no-specials`, where #15 used `--archive` (`-rlptgoD`) and `--numeric-ids`. With
+  `--archive`, rsync compared each file's owner, group, mode and each folder's time with the source's, found
+  them different on the share at every run, and tried a `chown`, `chmod` or `utime` over the network for
+  every one of them: on an unchanged tree of tens of thousands of files, that work was the run. Without them a
+  rerun compares names, sizes and modification times and, for an unchanged file, does nothing.
+  `--modify-window=1` lets a file time the share stores with less precision than ext4 count as equal, so a
+  file is not copied again for a fraction of a second. Symlinks stay symlinks (`--links`), as before.
+- **The restore never used what the flags drop.** It sets every owner and mode itself
+  ([Restore](#restore), steps 2 to 6: `--chown=0:0`, every file `0640`, every folder `2750`, the
+  exceptions, then the owners), and it gives execute bits back only from `.home-server-executables` and
+  `backup_restore_executables` (step 4), because the share never kept one. Folder times were never kept on the
+  share either; a restored folder has the time of its restore, which no service reads.
+- **The excludes.** `backup_exclude` lists paths under `/srv/appdata` that the backup leaves out, written to
+  `/etc/home-server/backup-exclude` (root, `0600`) and given to both passes with `--exclude-from`. By
+  default: Plex's `Cache/`, `Codecs/`, `Crash Reports/` and `Logs/` (under `plex/Library/Application
+  Support/Plex Media Server/`) and ESPHome's build folder `esphome/config/.esphome/`. Each is safe to lose:
+  Plex rebuilds its caches and downloads its codecs again, crash reports and logs are of no use after a
+  restore, and ESPHome rebuilds its toolchains and firmware at the next compile. A restore therefore brings
+  back none of them, and the services start without them. Each entry is a literal path anchored at
+  `/srv/appdata`'s top (a folder ends with `/`; no wildcard, no empty, `.` or `..` component), which the role
+  and the script both check, so the script can leave exactly those paths out of `.home-server-executables`.
+  The copy has no `--delete-excluded`: an excluded path already on the NAS stays there, untouched, until the
+  maintainer removes it once by hand ([Measure the backup](../guides/measure-the-backup.md)). So an exclude
+  only ever narrows what a pass copies or deletes.
+- **Two passes.** When `backup_quiesce` names services, pass 1 copies with every service running and without
+  `--delete`; it moves nearly all of a night's changes. A failure of pass 1 ends the run before any service
+  stops; exit 24 (files that vanished while rsync read them, a running service's temporary files) is logged
+  and the run goes on. The destination check runs again, the services stop, the check runs once more, and
+  pass 2 copies with `--delete --max-delete=<backup_max_delete>` what changed since pass 1, then the services
+  restart at once, before the manifest is written. The services are down for pass 2 alone, which has little
+  left to copy, and pass 2 is the consistent copy of their databases, as the one pass was. The destination
+  check runs after the wait for the pull lock, between the passes and right before pass 2; the lock is held
+  from before pass 1 to the run's end; each pass's start and duration, and how long the services were
+  stopped, go to the journal and the dated log.
+
+**Why these four and not the transport.** Issue #155 weighed four changes after the first nightly run took
+2 h 34 min with the database writers stopped throughout, and a rerun with almost nothing changed was still slow:
+per-file work on unchanged files, not the amount of data. The flags remove that per-file work, the excludes
+remove the largest folders of small files that need no backup, and the two passes move what remains out of
+the services' downtime; none changes what a restore gets back but the excluded caches. The fourth, a
+different transport (an rsync daemon or SSH on the NAS, so rsync compares on the NAS's side rather than over
+SMB), is deferred: it needs a NAS-side rsync daemon or SSH user, a secret for it, a new destination check in
+place of the mount's (the share mounted is what the checks above rely on) and an ADR. It is decided after the
+host's numbers with the three changes above ([Measure the backup](../guides/measure-the-backup.md)).
 
 ## Restore
 

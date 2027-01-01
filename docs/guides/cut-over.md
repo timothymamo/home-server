@@ -426,6 +426,8 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
   sudo ls /mnt/nas/backup/<host folder>                 # both folders
   sudo ls /mnt/nas/backup/<host folder>/logs | tail -n 1
   ```
+- [ ] Measure the backup, before and after #155, and remove the excluded caches from the NAS copy once
+  ([Measure the backup](measure-the-backup.md)).
 
 ## 19. Check every service
 

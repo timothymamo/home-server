@@ -24,6 +24,7 @@
     - { path: /var/tmp/backup-test/restore-happy/source/nested, owner: 3000, group: 3001, mode: "0777" }
     - { path: /var/tmp/backup-test/restore-happy/source/bin, owner: 3000, group: 3001, mode: "0770" }
     - { path: /var/tmp/backup-test/restore-happy/source/traefik, owner: 0, group: 0, mode: "0700" }
+    - { path: /var/tmp/backup-test/restore-happy/source/traefik-logs, owner: 3000, group: 3001, mode: "0700" }
     - { path: "{{ backup_restore_target }}", owner: 0, group: 0, mode: "0755" }
     - { path: /var/tmp/backup-test/restore-happy/outside, owner: 0, group: 0, mode: "0700" }
     - { path: /var/tmp/backup-test/restore-happy/outside/linkdir, owner: 0, group: 0, mode: "0755" }
@@ -47,6 +48,7 @@
     - { path: bin/tool.sh, content: "#!/bin/sh\n", mode: "0600" }
     - { path: from-list.sh, content: "#!/bin/sh\n", mode: "0600" }
     - { path: traefik/acme.json, content: "acme\n", mode: "0600" }
+    - { path: traefik-logs/access.log, content: "access\n", mode: "0600" }
     - path: .home-server-executables
       content: "bin/tool.sh\nlink-out\nnested\nmissing-file.txt\nlinkdir/tool2.sh\n"
       mode: "0644"
@@ -106,7 +108,9 @@
     - dest: /var/tmp/backup-test/restore-happy/restore-pending
       content: "changeme\n"
     - dest: /var/tmp/backup-test/restore-happy/exceptions
-      content: "traefik 0 0 -\n"
+      content: |
+        traefik 0 0 -
+        traefik-logs 0 2001 u=rwX,g=rX,o=
   changed_when: false
 
 - name: Run the restore script with the marker present
@@ -145,9 +149,11 @@
     - { path: "{{ backup_restore_target }}/bin/tool.sh", kind: reg, mode: "0750" }
     - { path: "{{ backup_restore_target }}/from-list.sh", kind: reg, mode: "0750" }
     - { path: "{{ backup_restore_target }}/traefik/acme.json", kind: reg, mode: "0640" }
+    - { path: "{{ backup_restore_target }}/traefik-logs/access.log", kind: reg, mode: "0640" }
     - { path: "{{ backup_restore_target }}/nested", kind: dir, mode: "2750" }
     - { path: "{{ backup_restore_target }}/bin", kind: dir, mode: "2750" }
     - { path: "{{ backup_restore_target }}/traefik", kind: dir, mode: "2750" }
+    - { path: "{{ backup_restore_target }}/traefik-logs", kind: dir, mode: "2750" }
   register: restore_happy_mode_stats
   changed_when: false
   loop_control:
@@ -174,15 +180,20 @@
       {{ restore_happy_find.files | rejectattr('path', 'equalto', backup_restore_target) | list }}
     restore_happy_traefik_entries: >-
       {{ restore_happy_find.files | selectattr('path', 'search', restore_happy_traefik_pattern) | list }}
+    restore_happy_traefik_logs_entries: >-
+      {{ restore_happy_find.files | selectattr('path', 'search', restore_happy_traefik_logs_pattern) | list }}
     restore_happy_default_entries: >-
       {{ restore_happy_find.files | rejectattr('path', 'equalto', backup_restore_target)
-         | rejectattr('path', 'search', restore_happy_traefik_pattern) | list }}
+         | rejectattr('path', 'search', restore_happy_traefik_pattern)
+         | rejectattr('path', 'search', restore_happy_traefik_logs_pattern) | list }}
     restore_happy_dirs: >-
       {{ restore_happy_find.files | rejectattr('path', 'equalto', backup_restore_target)
          | selectattr('isdir') | list }}
   vars:
     restore_happy_traefik_pattern: >-
       ^{{ (backup_restore_target ~ '/traefik') | regex_escape }}(/|$)
+    restore_happy_traefik_logs_pattern: >-
+      ^{{ (backup_restore_target ~ '/traefik-logs') | regex_escape }}(/|$)
 
 - name: The restore exits 0, resets the target to root:<group> 0750 and leaves the outside file alone
   ansible.builtin.assert:
@@ -228,11 +239,17 @@
       - >-
         restore_happy_entries | map(attribute='path')
         | select('equalto', backup_restore_target ~ '/traefik/acme.json') | list | length == 1
+      - >-
+        restore_happy_entries | map(attribute='path')
+        | select('equalto', backup_restore_target ~ '/traefik-logs') | list | length == 1
+      - >-
+        restore_happy_entries | map(attribute='path')
+        | select('equalto', backup_restore_target ~ '/traefik-logs/access.log') | list | length == 1
     fail_msg: >-
-      the restore script must copy the file, nested folder, top-level dotfile, symlink and traefik folder;
-      restored paths {{ restore_happy_entries | map(attribute='path') | list }}
+      the restore script must copy the file, nested folder, top-level dotfile, symlink, traefik folder and
+      traefik-logs folder; restored paths {{ restore_happy_entries | map(attribute='path') | list }}
 
-- name: Every restored entry outside traefik belongs to the test owner and group, and traefik below to root
+- name: Every restored entry outside traefik and traefik-logs belongs to the test owner and group
   ansible.builtin.assert:
     that:
       - restore_happy_default_entries | length >= 6
@@ -251,8 +268,24 @@
         == (restore_happy_traefik_entries | length)
     fail_msg: >-
       the restore script must give every entry below the target owner {{ backup_restore_owner }} and group
-      {{ backup_restore_group }}, except the exception path traefik and what is under it (0:0); entries={{
-      restore_happy_entries | map(attribute='path') | list }}
+      {{ backup_restore_group }}, except the exception paths traefik and what is under it (0:0) and
+      traefik-logs and what is under it (0:2001); entries=
+      {{ restore_happy_entries | map(attribute='path') | list }}
+
+- name: The restored traefik-logs folder and file are root-owned with the appdata group
+  ansible.builtin.assert:
+    that:
+      - restore_happy_traefik_logs_entries | length >= 2
+      - >-
+        (restore_happy_traefik_logs_entries | selectattr('uid', 'equalto', 0) | list | length)
+        == (restore_happy_traefik_logs_entries | length)
+      - >-
+        (restore_happy_traefik_logs_entries | selectattr('gid', 'equalto', 2001) | list | length)
+        == (restore_happy_traefik_logs_entries | length)
+    fail_msg: >-
+      the restore script must give the traefik-logs exception path and what is under it owner 0 and group
+      2001 (the example appdata gid), so Traefik can write the log and fail2ban and fail2ban-ui can read it;
+      entries {{ restore_happy_traefik_logs_entries }}
 
 - name: The restored top-level dotfile belongs to the test owner and group
   ansible.builtin.assert:
@@ -323,6 +356,23 @@
   loop: "{{ restore_happy_mode_stats.results }}"
   loop_control:
     label: "{{ item.item.path }}"
+
+- name: The restore's last line says the next step is the full ansible-pull run and the marker stays until then
+  ansible.builtin.assert:
+    that:
+      - restore_happy_last_line == restore_happy_expected_last_line
+      - restore_happy_last_line is not search('(?i)remove')
+    fail_msg: >-
+      home-server-restore's last line must say the restore is complete, that the next step is the full
+      ansible-pull run (home-server-pull-full), which starts the stacks, and that the restore marker stays
+      until then (never telling the maintainer to remove it now); expected exactly
+      '{{ restore_happy_expected_last_line }}', got '{{ restore_happy_last_line }}'
+  vars:
+    restore_happy_last_line: "{{ (restore_happy_run.stderr | trim).splitlines() | last }}"
+    restore_happy_expected_last_line: >-
+      home-server-restore: restore into {{ backup_restore_target }} complete: check it; the next step is the
+      full ansible-pull run (home-server-pull-full), which starts the stacks; keep
+      /var/tmp/backup-test/restore-happy/restore-pending until then (cut-over guide, step 17)
 
 - name: The restore logs a skip line for each skipped manifest entry
   ansible.builtin.assert:

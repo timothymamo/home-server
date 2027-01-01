@@ -57,6 +57,11 @@ SOPS_NOT_REGISTERED = (
     "  - path_regex: ^inventories/home/.*\\.sops\\.yaml$\n"
     "    age: age1otherrecipientexample\n"
 )
+SOPS_TRAILING_COMMENT = (
+    "creation_rules:\n"
+    "  - path_regex: ^inventories/home/.*\\.sops\\.yaml$\n"
+    "    age: age1otherrecipientexample # was age1examplepublickeyexample\n"
+)
 # The non-root run, as the scenario has always run it: a Python child that drops to nobody (65534) and runs the
 # script, passing its output on.
 NONROOT_CODE = """import os
@@ -719,6 +724,7 @@ def main():
         key_rerun()
         sops_yaml_case("sops-registered", SOPS_REGISTERED)
         sops_yaml_case("sops-not-registered", SOPS_NOT_REGISTERED)
+        sops_yaml_case("sops-trailing-comment", SOPS_TRAILING_COMMENT)
         refused_ref(
             "tag-ref",
             "HOME_SERVER_REPO=https://example.com/old/home-server.git\nHOME_SERVER_REF=v1.2.3\n",

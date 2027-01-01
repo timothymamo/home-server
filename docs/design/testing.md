@@ -30,7 +30,9 @@ criterion names.
 
 The script tests, `.github/scripts/tests/*-test.sh`, run through `run-script-tests.sh` (`make scripts-test`),
 each with a private `TMPDIR` that it must leave empty: a test removes its scratch folder in an `EXIT` trap, and
-the runner fails a test that leaves anything behind (issue #133).
+the runner fails a test that leaves anything behind (issue #133). It also fails a test that makes its scratch
+folder unreadable, and a folder that holds no test at all. An interrupted runner (INT, TERM or HUP) removes its
+current scratch folder when it is empty, and never one that is not.
 
 ## Which CI jobs a change needs
 
@@ -127,10 +129,12 @@ It scans the molecule jobs' inputs (the scope of the search above, but `bootstra
 is not a comment names a listed path:
 
 - A path is named at a path's start: the start of the line, a character that cannot be part of a path, `./`,
-  `../`, `}/` (`{{ repo_root }}/dev/`), `)/` (`$(CURDIR)/dev/`), `]/` (`${arr[0]}/dev/`) or `$NAME/`
-  (`$MOLECULE_PROJECT_DIRECTORY/dev/`), each of the last four also with a closing quote before the slash
-  (`"$ROOT"/dev/`, `"$(git rev-parse --show-toplevel)"/.gitignore`). `roles/dev/` is not `dev/`, and
-  `/dev/null` after a blank or a quote (`"/dev/null"`) is not either.
+  `../`, `}/` (`{{ repo_root }}/dev/`), `)/` (`$(CURDIR)/dev/`), `]/` (`${arr[0]}/dev/`), `$NAME/`
+  (`$MOLECULE_PROJECT_DIRECTORY/dev/`) or a positional parameter's `$1/` (`$1/dev/`), each of the last five also
+  with a closing quote before the slash (`"$ROOT"/dev/`, `"$1"/.gitignore`,
+  `"$(git rev-parse --show-toplevel)"/.gitignore`). A slash counts doubled or more, at the start and inside the
+  path alike (`"$ROOT"//dev/`, `inventories/home//host_vars/`). `roles/dev/` is not `dev/`, and `/dev/null`
+  after a blank or a quote (`"/dev/null"`) is not either.
 - A folder entry counts with or without its slash, followed by a character that cannot be part of a name
   (`dev/x`, `dev/` and the word `dev`; not `devnull`). A file entry counts when nothing of a name follows it
   (`.gitignore`; not `roles/x/.gitignore`).
@@ -146,10 +150,13 @@ trimmed, with its reason, never a substring of a line. A line of a make rule tha
 or `make test-scenarios` reach, header or recipe, is not exempt. It tracks these forms only: it reads
 `Makefile` and `mk/*.mk` together, joins lines continued with `\` (an untabbed continuation of a recipe line
 included), accepts headers with leading blanks, and counts a rule as reached when one of its targets is `test`, `test-scenarios`, a
-prerequisite of a reached rule or a word after `$(MAKE)` or `${MAKE}` in a reached recipe, transitively. It
+prerequisite of a reached rule or a word after `$(MAKE)`, `${MAKE}` or a plain `make` (at a command's start,
+or after `;`, `&&`, `||`, `|`, `(` or a backquote) in a reached recipe, transitively. It skips the body of a
+`define` ... `endef` block as rules, so a line there is checked like any other line outside a reached rule. It
 fails closed: a rule whose target is a make variable (`$(TT):`) is always counted as reached, and a reached
 rule with a variable among its prerequisites or its sub-make's targets makes every rule count. The items are
-messages and task names that name a guide, a design page, `.sops.yaml` or a `secrets.sops.yaml`, the pull unit's
+`mk/lang.mk`'s `ANSIBLE_DIRS` assignment and `lint` help text, the `git-hooks:` header and recipe, messages and
+task names that name a guide, a design page, `.sops.yaml` or a `secrets.sops.yaml`, the pull unit's
 template and `bootstrap.sh`'s `--inventory` and the `pull` scenario's regular expression for it, the
 `sops_decrypt` scenario's own fixture inventory under `{{ sops_run_dir }}/inventories/home/` inside its
 instance, words that are no path (Jinja variables
@@ -164,8 +171,11 @@ The guard reads text, so it has limits, and review has to catch what falls outsi
 - A path split inside a component (`'dev' ~ '/x.sh'` is caught, `'d' ~ 'ev/x.sh'` is not), or built from text
   outside the scanned inputs (a Jinja `{{ root ~ '/dev/x.sh' }}` whose `root` comes from an extra variable or
   the environment), names nothing it can see.
-- A makefile included from anywhere but `Makefile` and `mk/*.mk` is not tracked, so its rules' recipes are
-  exempt like any other line.
+- A makefile other than `Makefile` and `mk/*.mk` is not tracked, so its rules' recipes are exempt like any
+  other line; if it is not under a scanned input, it is not scanned at all.
+- A sub-make into another makefile (`$(MAKE) -C <dir>`, `make -f <file>`) is not followed there: only its
+  target words are taken, as targets of `Makefile` and `mk/*.mk`.
+- Rules that `$(eval ...)` generates are not seen.
 - A rule hard-coded in `ci-skip-decision.sh`'s `skippable()`, outside the four lists, is invisible to the
   guard: only review and `ci-skip-decision-test.sh` catch it.
 - A new top-level input of the molecule jobs outside the guard's fixed `inputs` list is not scanned until it

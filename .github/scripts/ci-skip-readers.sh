@@ -14,8 +14,9 @@
 # (docs/design/testing.md, section "Which CI jobs a change needs"). Every file is read as text, binary ones too.
 #
 # A line that is not a comment (its first non-blank character is not #) names a listed path when, at a path's
-# start (the start of the line, a character that cannot be part of a path, ./, ../, or }/, )/, ]/ or $NAME/ with
-# or without a closing quote before the slash, as in "$ROOT"/), it holds:
+# start (the start of the line, a character that cannot be part of a path, ./, ../, or }/, )/, ]/, $NAME/ or $1/
+# with or without a closing quote before the slash, as in "$ROOT"/ or "$1"/), and with any slash in it doubled or
+# more ("$ROOT"//dev, inventories/home//host_vars), it holds:
 # - a folder entry, with or without its slash, then a character that cannot be part of a name or the line's end
 #   (dev/x, dev/ and dev all name dev/; roles/dev/, /dev/null and devnull do not);
 # - a file entry, then such a character or the line's end (.gitignore; not roles/x/.gitignore or .gitignore.d);
@@ -174,11 +175,15 @@ inputs=(molecule .config/molecule roles playbooks inventories/example stacks boo
   Makefile collections .github/workflows/ci.yml)
 
 # Each listed path as an extended regular expression that matches its mention at a path's start.
-# An expansion's closer (}, ) or ]) or a $NAME may be followed by a closing quote before the slash ("$ROOT"/dev).
-start='(^|[^A-Za-z0-9_./-]|\./|([]})]|\$[A-Za-z_][A-Za-z0-9_]*)["'\'']?/)'
+# An expansion's closer (}, ) or ]) or a $NAME or $1 may be followed by a closing quote before the slash
+# ("$ROOT"/dev, "$1"/.gitignore). A slash may be doubled anywhere in the path ("$ROOT"//dev, inventories/home//x).
+# The $ in it is a literal of the regular expression, never an expansion (SC2016).
+# shellcheck disable=SC2016
+start='(^|[^A-Za-z0-9_./-]|\./+|([]})]|\$([A-Za-z_][A-Za-z0-9_]*|[0-9]))["'\'']?/+)'
 end='([^A-Za-z0-9_.-]|$)'
+# A path as an extended regular expression: its special characters escaped, each slash one or more slashes.
 ere_escape() {
-  printf '%s' "$1" | sed 's/[][\.*^$+?(){}|/]/\\&/g'
+  printf '%s' "$1" | sed 's/[][\.*^$+?(){}|]/\\&/g; s#/#/+#g'
 }
 entries=()
 patterns=()
@@ -218,7 +223,7 @@ for parent in "${parents[@]}"; do
     [ "${parent}" = "${input}" ] && continue 2
   done
   entries+=("${parent}, a parent of a listed path")
-  patterns+=("${start}$(ere_escape "${parent}")/?([^A-Za-z0-9_./-]|\$)")
+  patterns+=("${start}$(ere_escape "${parent}")/*([^A-Za-z0-9_./-]|\$)")
 done
 any="$(IFS='|'; printf '%s' "${patterns[*]}")"
 
@@ -272,7 +277,8 @@ check_line() {
 # allowed) is a line whose first colon has no = before it and none right after it; a recipe line (a tab first)
 # belongs to the current rule; a blank, comment or conditional line keeps it; any other line ends it. A rule is
 # reached when one of its targets is test, test-scenarios, a prerequisite of a reached rule or a word after
-# $(MAKE) or ${MAKE} in a reached recipe. Fails closed: a rule whose target holds a $ is always reached, and a
+# $(MAKE), ${MAKE} or a plain make (at a command's start, or after ;, &, |, ( or a backquote) in a reached
+# recipe. A sub-make's -C <dir> or -f <file> into another makefile is not followed. Fails closed: a rule whose target holds a $ is always reached, and a
 # reached rule with a $ in a prerequisite or a sub-make's target reaches every rule.
 reached_rule_lines() {
   awk '
@@ -308,9 +314,16 @@ reached_rule_lines() {
         else deps[cur] = deps[cur] " " ws[i]
       }
     }
-    function submake(text, r,    rest, stop, n, ws, i) {
-      while (match(text, /\$[({]MAKE[)}]/)) {
-        text = substr(text, RSTART + RLENGTH)
+    function submake(text, r,    rest, pos, len, n, ws, i) {
+      while (1) {
+        pos = 0
+        if (match(text, /\$[({]MAKE[)}]/)) { pos = RSTART; len = RLENGTH }
+        if (match(text, /(^|[;&|(`])[[:space:]]*[-@+]*[[:space:]]*make([[:space:]]|$)/) && (pos == 0 || RSTART < pos)) {
+          pos = RSTART
+          len = RLENGTH
+        }
+        if (pos == 0) break
+        text = substr(text, pos + len)
         rest = text
         if (match(rest, /[;&|)`]/)) rest = substr(rest, 1, RSTART - 1)
         n = split(rest, ws, /[[:space:]]+/)

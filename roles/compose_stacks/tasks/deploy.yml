@@ -77,25 +77,7 @@
           | selectattr('compose_stacks_secret.0.key', 'equalto', compose_stacks_stack)
           | selectattr('changed') | list | length > 0) }}
 
-# A service with network_mode: service:<host> keeps the namespace of the host container it joined: when the
-# bring-up created, recreated, started or restarted the host (gluetun), the dependant (Transmission) is left
-# without a network, and Compose, which sees its configuration unchanged, leaves it so (issue #145). Each such
-# dependant is recreated, alone (no dependencies: the host is up), so it joins the host's new namespace.
-# vars/main.yml's compose_stacks_namespace_recreate reads the bring-up's actions: after a bring-up that changed
-# nothing it is empty, and nothing is recreated.
+# The bring-up above is the one task that brings the enabled stacks up, in compose_stacks_enabled order; what it
+# leaves without a network, namespace.yml recreates (issue #145).
 - name: Recreate the services that share a recreated service's network namespace
-  community.docker.docker_compose_v2:
-    project_src: "{{ compose_stacks_dir }}/{{ compose_stacks_namespace.stack }}"
-    state: present
-    services: "{{ compose_stacks_namespace.services }}"
-    dependencies: false
-    recreate: always
-    pull: missing
-  loop: "{{ compose_stacks_namespace_recreate }}"
-  loop_control:
-    loop_var: compose_stacks_namespace
-    label: "{{ compose_stacks_namespace.stack }}: {{ compose_stacks_namespace.services | join(', ') }}"
-  when: compose_stacks_brought_up is changed
-  register: compose_stacks_namespace_recreated
-  # Compose's result holds each container's labels and command: kept out of the journal of an ansible-pull run.
-  no_log: true
+  ansible.builtin.import_tasks: namespace.yml

@@ -94,7 +94,7 @@ volumes: they are not in the appdata backup, and the reinstall removes them. One
 configuration folder, `/etc/influxdb2` ([#12](../../prds/12-monitoring-stack.md#decisions-and-open-questions)),
 which the new host mounts from `/srv/appdata/influxdb2-config`. Step 4 copies it to a folder **outside** the
 old backup folder, because the old backup's `rsync --delete` would remove it from inside. Its `influx-configs`
-holds InfluxDB's operator (all-access) token in plain text, which is why step 21 rotates that token, and why
+holds InfluxDB's operator (all-access) token in plain text, which is why step 22 rotates that token, and why
 the copy on the share is removed once the maintainer no longer means to roll back (the rollback needs it). The
 snapshot of step 6 holds a copy too: once the token is rotated, the old one grants nothing.
 
@@ -119,8 +119,18 @@ Many NAS show snapshots read-only in a folder of the share (`#snapshot`, `.snaps
 [restore mapping](../../prds/16-cut-over-and-decommission.md#restore-mapping)'s paths and nothing else: one
 per volume source of the old Compose file, the [appdata layout](compose-stacks.md#appdata-layout)'s rows.
 `fail2ban-run` is not restored (a runtime socket folder, a named volume now), `influxdb2-config` comes from
-step 4's folder, and `traefik-logs` holds logs only, so it may be missing. The backup share is root's alone,
+step 4's folder, and `traefik-logs` holds logs only, so it may be missing; step 10 then creates it empty,
+since the restore refuses an exception whose path its source lacks (#157). The backup share is root's alone,
 and its first access mounts it.
+
+Step 10's copy reads the snapshot and writes `restore-source` over SMB, both on the NAS, so every byte goes
+NAS to host to NAS; step 11's restore then reads it all over SMB again. Plex's folder alone holds a great many
+small files, each one an SMB round trip, so this is slow. The restore takes any source outside its target, so
+the guide offers two faster ways: run step 10's copy on the NAS itself, over ssh, and stream the restore
+source to the host's local disk with `tar` over ssh, one stream instead of a round trip per file, then
+restore from that local copy. ssh to the NAS asks for a password: an ssh agent that offers many keys first
+is refused with `Too many authentication failures` before the prompt, so the guide turns public keys off for
+those commands (`-o PubkeyAuthentication=no`).
 
 The restore sets every owner without following a symlink ([ownership plan](ownership.md#restore)), which `cp`,
 `rsync` alone or a `chown -R` would not. The exception list grants no group write and no uid 1000 (the admin
@@ -149,7 +159,13 @@ the service account, no command changes anything through it again.
   so both keys come out of the restored `configuration.yml`.
 - **Home Assistant** sees Traefik at its fixed address on `proxy-net`, `TRAEFIK_PROXY_NET_ADDRESS`
   ([#14](../../prds/14-home-automation-stack.md#decisions-and-open-questions), #81), so `http.trusted_proxies`
-  lists that one address and nothing else, never a subnet or the home subnets.
+  lists that one address and nothing else, never a subnet or the home subnets. Current Home Assistant no
+  longer reads `http:` from `configuration.yaml` (#145): it migrated the old block into its own storage once,
+  and the setting now lives in its UI (Settings, System, Network). `check_config` still parses the YAML, so a
+  check on the file passes while the old, migrated proxy setting stays in effect. So the guide sets Use
+  X-Forwarded-For and the one trusted proxy in the UI, reached directly on the host's port 8123 (Home
+  Assistant is on the host network, so that port needs no proxy), removes the `http:` block so the file
+  claims nothing it does not do, and checks Home Assistant's own log.
 - **The backup destination.** #15's role does not create `backup_destination`, and its script refuses a missing
   one, so step 15 creates it with the share mounted, before the marker is removed and so before the first
   backup. The `findmnt` line is the form the backup script uses to check the destination is on the share
@@ -181,8 +197,25 @@ the service account, no command changes anything through it again.
   configuration) and `traefik` (Traefik writes `acme.json` only when it issues or renews a certificate, so its
   time may be old). `traefik-logs/access.log`'s own time shows today's write, while the folder's own time
   does not move. A missing row is a question to check, not by itself a fault.
+- **The first backup is long, and stops services meanwhile.** The backup stops every service of
+  `backup_quiesce` (those that write a database, D16) for the whole copy and starts them after. The first copy
+  into the new `backup_destination` copies everything, so it takes far longer than a nightly one: meanwhile
+  Traefik answers 404 for those services' names (their containers are stopped, so no router exists) and
+  Telegraf cannot reach InfluxDB. So steps 19 and 20 wait for that backup to finish (`backup finished` in its log).
+  Stopping it part way is safe: on every way out, a stop included, the script restarts each service it
+  stopped (and logs `backup failed`, since it did not finish), and the next timer run (`backup_schedule`, 04:00)
+  copies the rest.
+- **App-to-app addresses** (#145). The restored apps point at each other by their old `*.home`-style names,
+  which now resolve to Traefik, whose `home-only` middleware refuses them with 403: a container on
+  `media-net` is neither at home nor on the VPN. Inside the stack an app reaches another by its service name
+  and its own port on `media-net`, with no proxy in between, and Plex, on the host network, at the host's LAN
+  address. So a step after the restore sets those addresses in each app.
+- **Logins that moved into the secrets.** Transmission's and Notifiarr's logins now come from the secrets
+  backend (PRD #13), so each app that stored the old ones (the \*arr apps' download client, Notifiarr's
+  integrations) is given the new ones. SABnzbd checks the host name and the proxy of each request, so its
+  `sabnzbd.ini` names Traefik's network and the LAN as trusted.
 - **The home-only names** answer only at home and over the VPN, on plain HTTP
-  ([D12(a)](decisions.md), [security model](security-model.md#exposure)), so step 19 checks each from both.
+  ([D12(a)](decisions.md), [security model](security-model.md#exposure)), so step 20 checks each from both.
 - **Authelia's check** (`authelia config validate`) reads both files, `X_AUTHELIA_CONFIG`, with the `template`
   filter, `X_AUTHELIA_CONFIG_FILTERS`, as the service loads them (#11).
 - **The Traefik dashboard** stays on during the migration (A3) and goes off a week later. The proxy stack sets
@@ -193,7 +226,7 @@ the service account, no command changes anything through it again.
 
 The `influx` CLI in the `influxdb` container reads `influx-configs` (the image's `INFLUX_CONFIGS_PATH`,
 `/etc/influxdb2/influx-configs`) and runs as the service account (the service's `user:`), so it keeps the
-file's owner. No command of step 21 prints a token or puts one on the host's command line, where `sudo` would
+file's owner. No command of step 22 prints a token or puts one on the host's command line, where `sudo` would
 log it: the CLI in the container takes the new token as a flag only for the moment `config set` runs, and the
 token goes from `influx auth create` to `influx config set` through a shell variable and a pipe. `read -rs`
 takes a token from the terminal without showing it and without putting it in the shell's history; `printf` is

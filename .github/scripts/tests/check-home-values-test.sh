@@ -1014,16 +1014,17 @@ expect_rule_failure rule-secret-file-mode "${case_dir}/main.yml" \
   "${case_dir}/secrets-plain.yml" compose_stacks_secret_files.monitoring.influxdb_password mode
 
 # --- Issue #157 (auditor, low): a value with an underscore is never printed as a key. The rule failure sits on
-#     a secret file entry whose valid name and content both hold the made-up secret value; the message names the
-#     entry, and check_no_leaks refuses that value in either stream. ---
+#     a secret file entry named underscore_probe whose content is the made-up secret value (the underscore
+#     value, never a key name); the message names the entry, and check_no_leaks refuses the content in either
+#     stream. ---
 case_dir="${work}/rule-secret-file-underscore-value"
 copy_base "${case_dir}"
-add_secret_entry "${case_dir}/secrets-plain.yml" monitoring fixture_secret_value_9f3a \
+add_secret_entry "${case_dir}/secrets-plain.yml" monitoring underscore_probe \
   fixture_secret_value_9f3a "0644"
 run_normal rule-secret-file-underscore-value "${case_dir}" "${case_dir}/main.yml" \
   "${case_dir}/secrets-plain.yml"
 expect_rule_failure rule-secret-file-underscore-value "${case_dir}/main.yml" \
-  "${case_dir}/secrets-plain.yml"
+  "${case_dir}/secrets-plain.yml" compose_stacks_secret_files.monitoring.underscore_probe.mode
 
 case_dir="${work}/rule-secret-file-owner"
 copy_base "${case_dir}"

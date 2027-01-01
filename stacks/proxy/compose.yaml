@@ -97,7 +97,6 @@ services:
         gw_priority: 1
       media-net: {}
       monitoring-net: {}
-      wg-net: {}
       wg:
         ipv4_address: ${TRAEFIK_WG_ADDRESS_V4}
         ipv6_address: ${TRAEFIK_WG_ADDRESS_V6}
@@ -192,6 +191,10 @@ services:
     environment:
       TZ: ${TZ}
       PGID: ${APPDATA_GID}
+      # wg-easy's addresses on wg, which every VPN client's request reaches Traefik from: ./fail2ban/seed-config.sh
+      # writes them into fail2ban's ignoreip as host addresses, so one client never bans them all (issue #153).
+      WG_ADDRESS_V4: ${WG_ADDRESS_V4}
+      WG_ADDRESS_V6: ${WG_ADDRESS_V6}
     volumes:
       # The live configuration, shared with fail2ban-ui.
       - ${APPDATA}/fail2ban-lsio:/config
@@ -238,8 +241,9 @@ services:
 
   # wg-easy 15 keeps its host, port, DNS, allowed IPs and login in its own database (${APPDATA}/wireguard), so
   # it reads none of the old WG_* variables. Its UI is plain HTTP behind Traefik (INSECURE) and publishes no
-  # port: Traefik reaches it on wg-net, a network of their own, never proxy-net, whose other containers would
-  # reach the UI without Authelia. An empty ${APPDATA}/wireguard opens the UI's setup wizard: the cut-over
+  # port: Traefik reaches it on wg, the network only the two of them join (issue #153), never proxy-net, whose
+  # other containers would reach the UI without Authelia; home-dnat.sh drops a VPN client's own request for the
+  # UI's port from wg0. An empty ${APPDATA}/wireguard opens the UI's setup wizard: the cut-over
   # restores the database before the first up (PRD #16).
   # Its clients reach Traefik's home-only names (issue #148): at every start, before the image's own entrypoint,
   # ./wg-easy/home-dnat.sh DNATs their requests for the host's LAN addresses (HOST_LAN_ADDRESSES) on ports 80
@@ -284,7 +288,6 @@ services:
       wg:
         ipv4_address: ${WG_ADDRESS_V4}
         ipv6_address: ${WG_ADDRESS_V6}
-      wg-net: {}
     cap_add:
       - NET_ADMIN
       - SYS_MODULE
@@ -298,8 +301,7 @@ services:
       - net.ipv6.conf.default.forwarding=1
     labels:
       - traefik.enable=true
-      # wg-easy joins two networks: Traefik reaches it on wg-net, which no other container joins.
-      - traefik.docker.network=wg-net
+      # No traefik.docker.network: wg-easy joins wg alone, so Traefik reaches it there, at WG_ADDRESS_V4.
       - traefik.http.routers.wg-easy.rule=Host(`${WG_UI_HOST}`)
       - traefik.http.routers.wg-easy.entrypoints=websecure
       - traefik.http.routers.wg-easy.tls=true
@@ -320,13 +322,10 @@ networks:
     external: true
   monitoring-net:
     external: true
-  # wg-easy's UI network: only wg-easy and Traefik join it, so no other container reaches the UI past Authelia.
-  # Named, so traefik.docker.network names it without the project's prefix.
-  wg-net:
-    name: wg-net
   # The stack's own network for wg-easy and Traefik, with its IPv4 and IPv6 subnets (WG_SUBNET_V4 and
   # WG_SUBNET_V6): wg-easy at WG_ADDRESS_V4/V6, the two addresses HOME_SUBNETS holds, and Traefik at
-  # TRAEFIK_WG_ADDRESS_V4/V6. Not wg-easy's client range, which is in its database. No other container joins it.
+  # TRAEFIK_WG_ADDRESS_V4/V6. Not wg-easy's client range, which is in its database. No other container joins it,
+  # so Traefik reaches wg-easy's UI here and no other container reaches the UI past Authelia (issue #153).
   wg:
     enable_ipv6: true
     ipam:

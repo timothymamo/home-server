@@ -14,20 +14,23 @@
 # (docs/design/testing.md, section "Which CI jobs a change needs"). Every file is read as text, binary ones too.
 #
 # A line that is not a comment (its first non-blank character is not #) names a listed path when, at a path's
-# start (the start of the line, a character that cannot be part of a path, ./, ../, }/, )/ or $NAME/), it holds:
+# start (the start of the line, a character that cannot be part of a path, ./, ../, or }/, )/, ]/ or $NAME/ with
+# or without a closing quote before the slash, as in "$ROOT"/), it holds:
 # - a folder entry, with or without its slash, then a character that cannot be part of a name or the line's end
 #   (dev/x, dev/ and dev all name dev/; roles/dev/, /dev/null and devnull do not);
 # - a file entry, then such a character or the line's end (.gitignore; not roles/x/.gitignore or .gitignore.d);
 # - a proper parent of a listed path (inventories/home, inventories), with or without its slash and with nothing
 #   after it but such a character, unless that parent is itself a scanned input (bootstrap);
-# - a name ending in the skip suffix (.sops.yaml) at the root (x.sops.yaml) or under the suffix folder
-#   (inventories/home/group_vars/x.sops.yaml); a role's roles/r/files/x.sops.yaml is not one.
+# - a name ending in the skip suffix (.sops.yaml) at the root (x.sops.yaml); a role's roles/r/files/x.sops.yaml
+#   is not one;
+# - any path under the suffix folder (inventories/home/group_vars), whatever its name: molecule reads none of it.
 # A symlink among the inputs is followed, hop by hop and to its end, and fails when any hop or its end is a listed
-# path, under one, a parent of one (the root included) or a suffix file, and when it loops.
+# path, under one or under the suffix folder, a parent of one (the root included) or a suffix file, and when it
+# loops.
 #
 # The allowlist below exempts lines that are text, not reads: each item a file and one whole line of it, compared
-# after trimming the line's leading and trailing blanks. A line in the recipe of make's test or test-scenarios
-# target (Makefile, mk/*.mk), which the molecule jobs run, is never exempt.
+# after trimming the line's leading and trailing blanks. A line of a make rule that make test or make
+# test-scenarios reaches, in the forms reached_rule_lines below tracks, header or recipe, is not exempt.
 # Prints each finding to stderr and exits 1. Fails closed: exits 2 on a usage error, a missing Makefile or
 # molecule/, a missing, unreadable or reshaped list, a find or grep error, or an unreadable file.
 set -euo pipefail
@@ -44,6 +47,8 @@ allow=(
   # unit is only written, and bootstrap.sh's --pull step, which passes the same inventory, is stubbed.
   'roles/pull/templates/pull-service.j2|--inventory inventories/home/hosts.yml --limit homeserver \'
   'bootstrap/bootstrap.sh|--inventory inventories/home/hosts.yml --limit homeserver \'
+  # The scenario's regular expression for that ExecStart, searched in the rendered unit's text: it reads no file.
+  'molecule/pull/verify.yml|- item is search("(?m)^ExecStart=.*(--inventory|-i)\s+['\''\"]?inventories/home/hosts\.yml['\''\"]?")'
   # bootstrap.sh's messages to the maintainer name a guide and .sops.yaml; they are printed, never read.
   'bootstrap/bootstrap.sh|say "next (docs/guides/bootstrap-a-host.md, \"Back up and register a new age identity\"): store a copy of" \'
   'bootstrap/bootstrap.sh|".sops.yaml, re-encrypt and merge; then run: bash $0 --pull"'
@@ -156,7 +161,8 @@ inputs=(molecule .config/molecule roles playbooks inventories/example stacks boo
   Makefile collections .github/workflows/ci.yml)
 
 # Each listed path as an extended regular expression that matches its mention at a path's start.
-start='(^|[^A-Za-z0-9_./-]|\./|[})]/|\$[A-Za-z_][A-Za-z0-9_]*/)'
+# An expansion's closer (}, ) or ]) or a $NAME may be followed by a closing quote before the slash ("$ROOT"/dev).
+start='(^|[^A-Za-z0-9_./-]|\./|([]})]|\$[A-Za-z_][A-Za-z0-9_]*)["'\'']?/)'
 end='([^A-Za-z0-9_.-]|$)'
 ere_escape() {
   printf '%s' "$1" | sed 's/[][\.*^$+?(){}|/]/\\&/g'
@@ -173,9 +179,10 @@ for entry in "${skip_files[@]}"; do
   entries+=("${entry}")
   patterns+=("${start}$(ere_escape "${entry}")${end}")
 done
-entries+=("a ${skip_suffix} file at the root" "a ${skip_suffix} file under ${skip_suffix_folder}")
+# Any path under the suffix folder counts: molecule must not read that folder at all, whatever the name.
+entries+=("a ${skip_suffix} file at the root" "a path under ${skip_suffix_folder}, which holds ${skip_suffix} files")
 patterns+=("${start}[A-Za-z0-9_.-]+$(ere_escape "${skip_suffix}")${end}"
-  "${start}$(ere_escape "${skip_suffix_folder}")[A-Za-z0-9_./-]*$(ere_escape "${skip_suffix}")${end}")
+  "${start}$(ere_escape "${skip_suffix_folder}")[A-Za-z0-9_.-]")
 
 # The proper parents of the listed paths (the suffix folder counts as one, as it holds suffix files).
 parents=()
@@ -221,8 +228,9 @@ listed() {
   for entry in "${parents[@]}"; do
     [[ "${path}" == "${entry}" ]] && return 0
   done
+  [[ "${path}/" == "${skip_suffix_folder}"* ]] && return 0
   [[ "${path}" == *"${skip_suffix}" ]] || return 1
-  [[ "${path}" != */* || "${path}" == "${skip_suffix_folder}"* ]]
+  [[ "${path}" != */* ]]
 }
 
 allowed() {
@@ -245,39 +253,124 @@ check_line() {
   done
 }
 
-# The numbers of the lines in the recipes of make's test and test-scenarios targets, one per line: each rule
-# header sets the current targets, a recipe line (a tab first) belongs to them, a blank, comment or conditional
-# line keeps them, and any other line ends the recipe.
-test_recipe_lines() {
+# The lines of every make rule that make test or make test-scenarios reaches, as <file>:<number>, one per line,
+# from Makefile and mk/*.mk read together: the header's lines and its recipe's. Physical lines joined by a closing
+# \ are one logical line (an untabbed continuation of a recipe line is still recipe). A header (leading blanks
+# allowed) is a line whose first colon has no = before it and none right after it; a recipe line (a tab first)
+# belongs to the current rule; a blank, comment or conditional line keeps it; any other line ends it. A rule is
+# reached when one of its targets is test, test-scenarios, a prerequisite of a reached rule or a word after
+# $(MAKE) or ${MAKE} in a reached recipe. Fails closed: a rule whose target holds a $ is always reached, and a
+# reached rule with a $ in a prerequisite or a sub-make's target reaches every rule.
+reached_rule_lines() {
   awk '
-    /^\t/ { if (intest) print NR; next }
-    /^[[:space:]]*(#|$)/ { next }
-    /^[[:space:]]*(ifeq|ifneq|ifdef|ifndef|else|endif)([[:space:]]|$)/ { next }
-    /^[^:=#[:space:]][^:=#]*:([^=]|$)/ {
-      n = split(substr($0, 1, index($0, ":") - 1), targets, /[[:space:]]+/)
-      intest = 0
-      for (i = 1; i <= n; i++) if (targets[i] == "test" || targets[i] == "test-scenarios") intest = 1
-      if (intest) print NR
-      next
+    function process(text, lines, tabbed,    t, p, before, after, n, ws, i, semi) {
+      if (indefine) { if (text ~ /^[[:space:]]*endef([[:space:]]|$)/) indefine = 0; return }
+      if (tabbed && cur > 0) { rlines[cur] = rlines[cur] " " lines; submake(text, cur); return }
+      t = text
+      sub(/^[[:space:]]+/, "", t)
+      if (t ~ /^(#|$)/) return
+      if (t ~ /^(ifeq|ifneq|ifdef|ifndef|else|endif)([[:space:]]|$)/) return
+      if (t ~ /^((export|override)[[:space:]]+)?define([[:space:]]|$)/) { indefine = 1; cur = 0; return }
+      p = index(t, ":")
+      before = substr(t, 1, p - 1)
+      after = substr(t, p + 1)
+      if (p == 0 || before ~ /=/ || after ~ /^:*=/) { cur = 0; return }
+      cur = ++nrules
+      hlines[cur] = lines
+      n = split(before, ws, /[[:space:]]+/)
+      for (i = 1; i <= n; i++) {
+        if (ws[i] == "") continue
+        if (ws[i] ~ /\$/) varrule[cur] = 1
+        else targets[cur] = targets[cur] " " ws[i]
+      }
+      sub(/^:+/, "", after)
+      sub(/#.*/, "", after)
+      semi = index(after, ";")
+      if (semi) { submake(substr(after, semi + 1), cur); after = substr(after, 1, semi - 1) }
+      if (after ~ /=/) return
+      n = split(after, ws, /[[:space:]]+/)
+      for (i = 1; i <= n; i++) {
+        if (ws[i] == "" || ws[i] == "|") continue
+        if (ws[i] ~ /\$/) wild[cur] = 1
+        else deps[cur] = deps[cur] " " ws[i]
+      }
     }
-    { intest = 0 }
-  ' "$1"
+    function submake(text, r,    rest, stop, n, ws, i) {
+      while (match(text, /\$[({]MAKE[)}]/)) {
+        text = substr(text, RSTART + RLENGTH)
+        rest = text
+        if (match(rest, /[;&|)`]/)) rest = substr(rest, 1, RSTART - 1)
+        n = split(rest, ws, /[[:space:]]+/)
+        for (i = 1; i <= n; i++) {
+          if (ws[i] == "" || ws[i] ~ /^-/ || ws[i] ~ /=/) continue
+          if (ws[i] ~ /\$/) wild[r] = 1
+          else deps[r] = deps[r] " " ws[i]
+        }
+      }
+    }
+    function flush() {
+      if (pending) process(buf, plines, ptab)
+      pending = 0
+      buf = ""
+      plines = ""
+    }
+    FNR == 1 { flush(); cur = 0; indefine = 0 }
+    {
+      line = $0
+      if (!pending) { ptab = (substr(line, 1, 1) == "\t"); pending = 1 }
+      plines = plines " " FILENAME ":" FNR
+      if (line ~ /\\$/) { sub(/\\$/, "", line); buf = buf line " "; next }
+      buf = buf line
+      flush()
+    }
+    END {
+      flush()
+      reach["test"] = 1
+      reach["test-scenarios"] = 1
+      changed = 1
+      while (changed) {
+        changed = 0
+        for (r = 1; r <= nrules; r++) {
+          if (done[r]) continue
+          hit = varrule[r] || all
+          if (!hit) {
+            n = split(targets[r], ws, " ")
+            for (i = 1; i <= n; i++) if (ws[i] in reach) hit = 1
+          }
+          if (!hit) continue
+          done[r] = 1
+          changed = 1
+          if (wild[r]) all = 1
+          n = split(deps[r], ws, " ")
+          for (i = 1; i <= n; i++) reach[ws[i]] = 1
+        }
+      }
+      for (r = 1; r <= nrules; r++) {
+        if (!done[r]) continue
+        n = split(hlines[r] " " rlines[r], ws, " ")
+        for (i = 1; i <= n; i++) print ws[i]
+      }
+    }
+  ' "$@"
 }
 
+makefiles=(Makefile)
+for path in "${root}"/mk/*.mk; do
+  [ -f "${path}" ] && makefiles+=("mk/${path##*/}")
+done
+recipe="$(cd -- "${root}" && reached_rule_lines "${makefiles[@]}")" || die "cannot read the makefiles in ${root}"
+
 check_file() {
-  local file="$1" hits status=0 hit number line recipe=''
+  local file="$1" hits status=0 hit number line
   # Binary files are read as text (-a); NUL bytes are dropped. grep's status 1 is no match, above 1 an error.
   hits="$(grep -naE -- "${any}" "${root}/${file}" | tr -d '\000'; exit "${PIPESTATUS[0]}")" || status=$?
   [ "${status}" -le 1 ] || die "cannot read ${file} (grep exited ${status})"
   [ -n "${hits}" ] || return 0
-  if [[ "${file}" == Makefile || "${file}" == mk/*.mk ]]; then
-    recipe="$(test_recipe_lines "${root}/${file}")" || die "cannot read ${file}"
-  fi
   while IFS= read -r hit; do
     number="${hit%%:*}"
     line="${hit#*:}"
     [[ "${line}" =~ ^[[:space:]]*# ]] && continue
-    if [[ $'\n'"${recipe}"$'\n' == *$'\n'"${number}"$'\n'* ]]; then
+    if [[ $'\n'"${recipe}"$'\n' == *$'\n'"${file}:${number}"$'\n'* ]]; then
       check_line "${file}" "${number}" "${line}" 0
     else
       check_line "${file}" "${number}" "${line}" 1

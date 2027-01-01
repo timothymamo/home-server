@@ -13,8 +13,10 @@ What needs the host is left to the role:
 - a getent task's result stands for a host where only Docker's group exists (the gid 65534, above every id the
   role accepts for a service), so the checks against the host's own accounts and groups find nothing to refuse;
 - an assert that reads another task's result (a stat, the daemon's networks) cannot be evaluated and is skipped.
-Every stack folder of stacks/ counts as enabled, as the script's own checks do, whatever compose_stacks_enabled
-says: at the cut-over every stack's values must hold.
+The inventory's own compose_stacks_enabled is checked first, by the conditions of the role's stacks-list assert
+that read it (an unknown or repeated stack fails, named as compose_stacks_enabled, never by the stack). Then every
+stack folder of stacks/ counts as enabled, as the script's own checks do, whatever compose_stacks_enabled says:
+at the cut-over every stack's values must hold.
 
 Input, on stdin only (never a file): the main file's text and the decrypted secrets' text, each as its length in
 bytes on a line of its own followed by the text. Output: one "rule: <keys> (compose_stacks: <task>)" line per
@@ -41,6 +43,8 @@ TEMPLATE_EXPR = re.compile(r"\{\{(.*?)\}\}", re.S)
 # A key name in a message: a name holding an underscore, and the dotted path after it.
 KEY_NAME = re.compile(r"[A-Za-z0-9]*_[A-Za-z0-9_]*(?:\.[A-Za-z0-9_-]*[A-Za-z0-9_])*")
 DOCKER_GID_STAND_IN = "65534"
+# The role's check of the stacks to deploy, run first on the inventory's own compose_stacks_enabled.
+STACKS_CHECK = "Check the stacks to deploy and to take down"
 
 
 def fail(message):
@@ -143,6 +147,31 @@ def shown_lines(templar, task_name, fail_msg):
     return lines or ["rule: (compose_stacks: " + task_name + ")"]
 
 
+def enabled_problems(loader, variables, tasks):
+    """The role's own check of compose_stacks_enabled, on the inventory's list (the role's default [] when the
+    inventory sets none), before every stack folder stands in for it: the conditions of the stacks-list assert
+    that read the list, so an unknown or repeated stack name fails here. The line names the key, never a stack."""
+    for task in tasks:
+        module, args = module_of(task)
+        if module != "assert" or str(task.get("name", "")) != STACKS_CHECK:
+            continue
+        context = dict(variables)
+        context.update(task.get("vars") or {})
+        templar = Templar(loader=loader, variables=context)
+        conditions = [c for c in as_list(args.get("that"))
+                      if "compose_stacks_enabled" in str(c) or "compose_stacks_missing" in str(c)]
+        try:
+            passed = all(templar.evaluate_conditional(c) for c in conditions)
+        except Exception:  # pylint: disable=broad-except
+            # The text can quote a value: it is never shown.
+            passed = False
+        if not passed:
+            return ["rule: compose_stacks_enabled (compose_stacks: " + STACKS_CHECK + ")"]
+        return []
+    # A renamed task would leave the list unchecked: refuse rather than pass.
+    return ["rule: compose_stacks_enabled (compose_stacks: no task named '" + STACKS_CHECK + "' to check it)"]
+
+
 def main():
     if len(sys.argv) != 2:
         fail("usage: check-home-values-rules.py <repository folder>")
@@ -161,15 +190,16 @@ def main():
     variables.update(services_play_vars(loader, root))
     variables.update(load_file(loader, os.path.join(role_path, "vars", "main.yml")))
     variables["role_path"] = role_path
+    tasks = [task for task in as_list(load_list(loader, os.path.join(role_path, "tasks", "main.yml")))
+             if isinstance(task, dict)]
+
+    problems = enabled_problems(loader, variables, tasks)
     stacks_dir = os.path.join(root, "stacks")
     variables["compose_stacks_enabled"] = sorted(
         name for name in os.listdir(stacks_dir) if os.path.isfile(os.path.join(stacks_dir, name, "compose.yaml")))
 
     registered = set()
-    problems = []
-    for task in as_list(load_list(loader, os.path.join(role_path, "tasks", "main.yml"))):
-        if not isinstance(task, dict):
-            continue
+    for task in tasks:
         module, args = module_of(task)
         if task.get("register") and module == "getent":
             variables[task["register"]] = stand_in(module, args)

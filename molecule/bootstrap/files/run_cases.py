@@ -62,6 +62,35 @@ SOPS_TRAILING_COMMENT = (
     "  - path_regex: ^inventories/home/.*\\.sops\\.yaml$\n"
     "    age: age1otherrecipientexample # was age1examplepublickeyexample\n"
 )
+# A public key glued to another token is one scalar, never that recipient (issue #158): grep -w treats # and -
+# as word boundaries, so each of these must still take the not-registered next step.
+SOPS_KEY_JOINED_HASH = (
+    "creation_rules:\n"
+    "  - path_regex: ^inventories/home/.*\\.sops\\.yaml$\n"
+    "    age: age1otherrecipientexample#age1examplepublickeyexample\n"
+)
+SOPS_KEY_HYPHEN_PREFIXED = (
+    "creation_rules:\n"
+    "  - path_regex: ^inventories/home/.*\\.sops\\.yaml$\n"
+    "    age: foo-age1examplepublickeyexample\n"
+)
+# The public key as a comma-separated recipient (with and without a space) and as a YAML list item is listed.
+SOPS_COMMA = (
+    "creation_rules:\n"
+    "  - path_regex: ^inventories/home/.*\\.sops\\.yaml$\n"
+    "    age: age1otherrecipientexample,age1examplepublickeyexample\n"
+)
+SOPS_COMMA_SPACE = (
+    "creation_rules:\n"
+    "  - path_regex: ^inventories/home/.*\\.sops\\.yaml$\n"
+    "    age: age1otherrecipientexample, age1examplepublickeyexample\n"
+)
+SOPS_LIST_ITEM = (
+    "creation_rules:\n"
+    "  - path_regex: ^inventories/home/.*\\.sops\\.yaml$\n"
+    "    age:\n"
+    "      - age1examplepublickeyexample\n"
+)
 # The non-root run, as the scenario has always run it: a Python child that drops to nobody (65534) and runs the
 # script, passing its output on.
 NONROOT_CODE = """import os
@@ -723,8 +752,13 @@ def main():
         no_key()
         key_rerun()
         sops_yaml_case("sops-registered", SOPS_REGISTERED)
+        sops_yaml_case("sops-registered-comma", SOPS_COMMA)
+        sops_yaml_case("sops-registered-comma-space", SOPS_COMMA_SPACE)
+        sops_yaml_case("sops-registered-list-item", SOPS_LIST_ITEM)
         sops_yaml_case("sops-not-registered", SOPS_NOT_REGISTERED)
         sops_yaml_case("sops-trailing-comment", SOPS_TRAILING_COMMENT)
+        sops_yaml_case("sops-key-joined-hash", SOPS_KEY_JOINED_HASH)
+        sops_yaml_case("sops-key-hyphen-prefixed", SOPS_KEY_HYPHEN_PREFIXED)
         refused_ref(
             "tag-ref",
             "HOME_SERVER_REPO=https://example.com/old/home-server.git\nHOME_SERVER_REF=v1.2.3\n",

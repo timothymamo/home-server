@@ -31,10 +31,20 @@
       - /opt/bootstrap-test/results/key-rerun/ansible-pull.log
       - /opt/bootstrap-test/results/sops-registered/rc
       - /opt/bootstrap-test/results/sops-registered/out
+      - /opt/bootstrap-test/results/sops-registered-comma/rc
+      - /opt/bootstrap-test/results/sops-registered-comma/out
+      - /opt/bootstrap-test/results/sops-registered-comma-space/rc
+      - /opt/bootstrap-test/results/sops-registered-comma-space/out
+      - /opt/bootstrap-test/results/sops-registered-list-item/rc
+      - /opt/bootstrap-test/results/sops-registered-list-item/out
       - /opt/bootstrap-test/results/sops-not-registered/rc
       - /opt/bootstrap-test/results/sops-not-registered/out
       - /opt/bootstrap-test/results/sops-trailing-comment/rc
       - /opt/bootstrap-test/results/sops-trailing-comment/out
+      - /opt/bootstrap-test/results/sops-key-joined-hash/rc
+      - /opt/bootstrap-test/results/sops-key-joined-hash/out
+      - /opt/bootstrap-test/results/sops-key-hyphen-prefixed/rc
+      - /opt/bootstrap-test/results/sops-key-hyphen-prefixed/out
       - /opt/bootstrap-test/results/key-rerun-no-comment/rc
       - /opt/bootstrap-test/results/key-rerun-no-comment/out
       - /opt/bootstrap-test/results/key-rerun-no-comment/age-key.sha256.before
@@ -473,22 +483,31 @@
     - name: The first step's next step for a registered public key is --pull or --pull --host-only
       ansible.builtin.assert:
         that:
-          - verify_bootstrap_files['/opt/bootstrap-test/results/sops-registered/rc'] | trim | int == 0
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/' ~ item ~ '/rc'] | trim | int == 0
           - >-
             'age1examplepublickeyexample' in
-            verify_bootstrap_files['/opt/bootstrap-test/results/sops-registered/out']
-          - "'--pull' in verify_bootstrap_files['/opt/bootstrap-test/results/sops-registered/out']"
+            verify_bootstrap_files['/opt/bootstrap-test/results/' ~ item ~ '/out']
+          - >-
+            "'--pull' in verify_bootstrap_files['/opt/bootstrap-test/results/' ~ item ~ '/out']"
           - >-
             '--pull --host-only' in
-            verify_bootstrap_files['/opt/bootstrap-test/results/sops-registered/out']
+            verify_bootstrap_files['/opt/bootstrap-test/results/' ~ item ~ '/out']
           - >-
-            verify_bootstrap_files['/opt/bootstrap-test/results/sops-registered/out']
+            verify_bootstrap_files['/opt/bootstrap-test/results/' ~ item ~ '/out']
             is not search('(?i)not yet in|register (?:this|the) (?:public )?key')
         fail_msg: >-
-          issue #158: when the checked-out repository's .sops.yaml lists the host's public key, the first step
-          must print the one next step for a registered key: run --pull (or --pull --host-only at a cut-over),
-          with the commands, and not the unregistered-key step; output was
-          {{ verify_bootstrap_files['/opt/bootstrap-test/results/sops-registered/out'] }}
+          issue #158: when the checked-out repository's .sops.yaml lists the host's public key ({{ item }}),
+          the first step must print the one next step for a registered key: run --pull (or --pull --host-only
+          at a cut-over), with the commands, and not the unregistered-key step; output was
+          {{ verify_bootstrap_files['/opt/bootstrap-test/results/' ~ item ~ '/out'] }}
+      loop:
+        - sops-registered
+        - sops-registered-comma
+        - sops-registered-comma-space
+        - sops-registered-list-item
+      loop_control:
+        label: "{{ item }}"
 
     - name: The first step's next step for an unregistered public key is to back up and register it, not --pull
       ansible.builtin.assert:
@@ -513,14 +532,16 @@
             '--host-only' not in
             verify_bootstrap_files['/opt/bootstrap-test/results/' ~ item ~ '/out']
         fail_msg: >-
-          issue #158: when the checked-out repository's .sops.yaml does not list the host's public key (a
-          whole-line comment, or {{ item }}'s trailing comment), the first step must print the one next step
-          for an unregistered key: back up the identity and register the key in .sops.yaml first, and must not
-          print the --pull next step; output was
+          issue #158: when the checked-out repository's .sops.yaml does not list the host's public key
+          ({{ item }}: a whole-line comment, a trailing comment, or the key glued to another token in the same
+          scalar), the first step must print the one next step for an unregistered key: back up the identity
+          and register the key in .sops.yaml first, and must not print the --pull next step; output was
           {{ verify_bootstrap_files['/opt/bootstrap-test/results/' ~ item ~ '/out'] }}
       loop:
         - sops-not-registered
         - sops-trailing-comment
+        - sops-key-joined-hash
+        - sops-key-hyphen-prefixed
       loop_control:
         label: "{{ item }}"
 

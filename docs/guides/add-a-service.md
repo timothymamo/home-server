@@ -1,135 +1,49 @@
 # Add a service to a stack
 
-Goal: a new service running on the host from one stack's Compose file, tested first, reviewed and pulled by
-the host. Why: [Compose stacks](../design/compose-stacks.md#adding-or-removing-a-service).
+Goal: a new service running on the host from one stack's Compose file, written and tested by the agents,
+reviewed and merged by you, and pulled by the host. Why: [Compose stacks](../design/compose-stacks.md#adding-or-removing-a-service).
 
 ## Before you start
 
-- [ ] The service needs no PRD of its own: it fits one of the four stacks (step 1), is reached only at home or
-  over the VPN, and needs no `privileged`, host network, added capability or Docker socket. Otherwise write its
-  PRD first (decisions D13 and D14 of the [design](../design/decisions.md#decisions-for-the-maintainer)).
-- [ ] On the Mac: your clone of this repository, where `make check` runs, and Docker (`docker buildx`).
-- [ ] In the Mac's terminal, run `setopt interactivecomments` (or put it in `~/.zshrc`).
+- [ ] The service needs no PRD of its own: it fits one of the four stacks (`proxy`, `monitoring`, `media`,
+  `home_automation`), is reached only at home or over the VPN, and needs no `privileged`, host network, added
+  capability or Docker socket. Otherwise ask the dispatcher for its PRD first (decisions D13 and D14 of the
+  [design](../design/decisions.md#decisions-for-the-maintainer)).
+- [ ] On the Mac: your clone of this repository, set up for [Add a secret](add-a-secret.md).
+- [ ] In the Mac's terminal, run `setopt interactivecomments` (or put it in `~/.zshrc`); in the host's shell
+  over ssh (zsh), run it too before you paste a block.
 
 | Placeholder | What to type |
 |---|---|
 | `<clone>` | Your clone of this repository on the Mac |
-| `<stack>` | The stack from step 1 |
+| `<stack>` | The stack the service goes in |
 | `<service>` | The service's name in the Compose file |
-| `<image>`, `<tag>`, `<digest>` | The image, its release tag, and the digest step 3 prints |
+| `<pr>` | The number of the agents' PR |
 | `<path>` | The service's appdata folder under `${APPDATA}`, never empty |
-| `<backup destination>` | The NAS folder the nightly backup copies `/srv/appdata` to (step 7 prints it) |
+| `<backup destination>` | The NAS folder the nightly backup copies `/srv/appdata` to (step 5 prints it) |
 | `<kept folder>` | A new folder on the backup share, outside `<backup destination>`: `/mnt/nas/backup/<host folder>/kept-<service>`, where `<host folder>` is the folder that holds `<backup destination>` |
-| `<count>` | The next multiple of 1000 strictly above the number step 7's `find` prints (2000 for 1001 to 1999, 3000 for 2000) |
-| `<branch>` | Your branch: `feat/<issue>-<service>` |
-| `<VARIABLE>` | A value the service reads from the stack's `.env` |
+| `<count>` | The next multiple of 1000 strictly above the number step 5's `find` prints (2000 for 1001 to 1999, 3000 for 2000) |
 | `<admin>`, `<host>` | The admin user and the host's name (`homeserver`) |
 
-## 1. Choose the stack
+## 1. Ask for the service
 
-- [ ] Pick the stack it belongs to; one that fits none is a new stack, with a PRD of its own.
+- [ ] Ask the dispatcher for it, as an issue: the service, its image and release, the stack, the name it is
+  reached at, and what it needs from the host (appdata, media, a device).
+- [ ] Wait for the agents' PR, `<pr>`. It names every host value the service needs, each with a made-up value
+  in `inventories/example/`.
 
-  | Stack | For |
-  |---|---|
-  | `proxy` | Reverse proxy, authentication, access control, remote access |
-  | `monitoring` | Metrics, dashboards, uptime and speed checks |
-  | `media` | Media servers and their automation, downloaders |
-  | `home_automation` | Home Assistant and what talks to devices |
+## 2. Review and merge the PR
 
-## 2. Write the test first
+- [ ] Add the host values first (step 3) if you can: merged before the PR, they let the host's next run deploy
+  the service. Merged after it, every run stops at `compose_stacks`, for every stack, until they are in.
+- [ ] **GitHub**: review `<pr>`; once its checks pass, merge it.
 
-- [ ] Branch from `main`.
-  ```
-  # Mac
-  cd <clone>
-  git fetch origin
-  git switch -c <branch> origin/main
-  ```
+## 3. Add the host values
 
-- [ ] Add the service's assertions to the `compose_stacks` scenario: its raw Compose entry
-  (`molecule/compose_stacks/tasks/<stack>_raw_compose.yml`), its `docker compose config` output
-  (`<stack>_config.yml`) and its `.env` values (`<stack>_env.yml`); its made-up values in
-  `inventories/example/`.
-- [ ] Check it fails.
-  ```
-  # Mac
-  make test SCENARIO=compose_stacks   # fails at the new assertions, and only there
-  ```
+- [ ] Each value the PR names, plain or secret, in the host's encrypted file, in a commit of your own:
+  [Add a secret](add-a-secret.md), with `<service pr>` = `<pr>`. Never in the agents' PR.
 
-## 3. Add it to the stack's Compose file
-
-- [ ] Find the image's digest.
-  ```
-  # Mac
-  docker buildx imagetools inspect <image>:<tag>   # Digest: sha256:<digest>
-  ```
-
-- [ ] Add it to `stacks/<stack>/compose.yaml`:
-  - [ ] the image pinned by tag and digest, `<image>:<tag>@sha256:<digest>`, never `latest`;
-  - [ ] data under `${APPDATA}/<path>`, media under `${MEDIA_ROOT}`; no literal host path;
-  - [ ] any other host path or device as a variable of the
-    [host-path allowlist](../design/compose-stacks.md#host-path-allowlist), read-only unless its row says
-    otherwise;
-  - [ ] a secret as a file (Compose `secrets:` or a `*_FILE` variable) where the image supports it;
-  - [ ] `TZ=${TZ}`, and every other per-host value or secret as `${VARIABLE}`; no domain, address or secret;
-  - [ ] the shared networks it needs (`proxy-net` to be routed by Traefik), `external: true`;
-  - [ ] Traefik labels: entrypoint `web`, host `<service>.${HOME_DOMAIN}`, middleware `home-only@docker`, no
-    Authelia ([exposure](../design/security-model.md#exposure));
-  - [ ] no published port except on `127.0.0.1`;
-  - [ ] `depends_on` only on services of the same stack.
-  ```
-  # Mac: stacks/monitoring/compose.yaml in <clone> (example)
-  services:
-    uptime:
-      image: example/uptime:1.2.3@sha256:<digest>
-      environment:
-        - TZ=${TZ}
-      volumes:
-        - ${APPDATA}/uptime:/data
-      networks:
-        - proxy-net
-      labels:
-        - traefik.enable=true
-        - traefik.http.routers.uptime.rule=Host(`uptime.${HOME_DOMAIN}`)
-        - traefik.http.routers.uptime.entrypoints=web
-        - traefik.http.routers.uptime.middlewares=home-only@docker
-      restart: unless-stopped
-
-  networks:
-    proxy-net:
-      external: true
-  ```
-
-- [ ] In the same PR: a row for `<path>` in the [appdata layout](../design/compose-stacks.md#appdata-layout) and
-  in [#16](../../prds/16-cut-over-and-decommission.md)'s restore mapping; a row for each new host path or device
-  in the [host-path allowlist](../design/compose-stacks.md#host-path-allowlist).
-
-## 4. Add its variables
-
-- [ ] Each variable, under `compose_stacks_env.<stack>` (a secret as a file: `compose_stacks_secret_files.<stack>`)
-  in `inventories/example/host_vars/homeserver.yml`: a value that is neither secret nor real data as it is, a
-  secret or a real value made up (`changeme`, `example.com`). Name each in the PR.
-- [ ] Never touch an encrypted file in this PR. The host's `compose_stacks_env` and `compose_stacks_secret_files`
-  are in `inventories/home/host_vars/homeserver/secrets.sops.yaml`, so after the merge add every host value,
-  plain or secret, in your own commit, as [Add a secret](add-a-secret.md) says. Until it is merged, each run
-  stops at `compose_stacks` with a message naming the stack and the missing key.
-
-## 5. Check, open the PR and merge
-
-- [ ] Run the checks, commit, push and open the PR.
-  ```
-  # Mac
-  make check                                # passes, docker compose config on the stack included
-  git add stacks/<stack>/ molecule/compose_stacks/tasks/<stack>_raw_compose.yml molecule/compose_stacks/tasks/<stack>_config.yml molecule/compose_stacks/tasks/<stack>_env.yml inventories/example/host_vars/homeserver.yml docs/design/compose-stacks.md prds/16-cut-over-and-decommission.md
-  git status --short                        # only the files you changed, all staged: M or A in the first column, nothing in the second
-  git commit -m 'feat(<stack>): add <service>'
-  git push -u origin <branch>
-  gh pr create --fill
-  ```
-
-- [ ] **GitHub**: once its checks pass, review and merge the PR.
-
-## 6. Check it on the host
+## 4. Check it on the host
 
 - [ ] Start a run (or wait for the next one), then check the container.
   ```
@@ -138,25 +52,15 @@ the host. Why: [Compose stacks](../design/compose-stacks.md#adding-or-removing-a
   sudo docker compose -p <stack> ps        # <service> running
   ```
 
-## 7. Remove a service
+## 5. Remove a service
 
-- [ ] Branch from `main` (the first checkbox of step 2).
-- [ ] In one PR, remove:
-  - [ ] the service from `stacks/<stack>/compose.yaml`, and its assertions from the `compose_stacks` scenario's
-    three files (step 2);
-  - [ ] the keys only this service read from `compose_stacks_env.<stack>` (shared stack keys such as `TZ`
-    stay), and its entry from `compose_stacks_secret_files.<stack>`, in
-    `inventories/example/host_vars/homeserver.yml`;
-  - [ ] its `<path>` row from the [appdata layout](../design/compose-stacks.md#appdata-layout) and from
-    [#16](../../prds/16-cut-over-and-decommission.md)'s restore mapping, only if no other service uses that
-    `<path>`;
-  - [ ] each [host-path allowlist](../design/compose-stacks.md#host-path-allowlist) row only this service used.
-- [ ] Check, open the PR and merge it as step 5 says (`git status --short`: also `D` in the first column). The
-  host's next run removes the container.
-- [ ] After the merge, remove the same keys and secret file entry from the host's encrypted file, in your own
-  commit, with `sops edit` as [Add a secret](add-a-secret.md) says (steps 3 and 4).
+- [ ] Ask the dispatcher to remove it, as an issue. Review and merge the agents' PR as step 2 says; the host's
+  next run removes the container.
+- [ ] After the merge, never before (the Compose file reads them until then): remove the keys the PR names from
+  the host's encrypted file, in your own commit, with `sops edit` as [Add a secret](add-a-secret.md) says
+  (steps 3 and 4).
 - [ ] On the Mac, check no service on `main` still mounts `<path>`. If the check prints any line, stop here:
-  copy and delete nothing, and keep `<path>`'s row in the appdata layout.
+  copy and delete nothing.
   ```
   # Mac
   cd <clone>

@@ -5,20 +5,23 @@ the host's next ansible-pull run. Why: [secrets](../design/secrets.md#the-mainta
 
 ## Before you start
 
-- [ ] The variable is named by a merged PR, with a made-up value in `inventories/example/` (or it is harmless
-  unset until then).
+- [ ] The variable is named by an agents' PR, open or merged, with a made-up value in `inventories/example/`.
+  Your encrypted commit may merge before that PR: the host accepts a value no stack or role reads yet.
 - [ ] Do every step yourself; never hand an agent `.sops.yaml`, a `*.sops.yaml`, a decryption or a real value.
 - [ ] **GitHub**: your account has 2FA on, and no classic personal access token with `repo` scope sits on a
   shared machine.
 - [ ] **GitHub**: a key (SSH or GPG) is registered on your account as a signing key, and git on the Mac signs
   with it ([Set up the maintainer's workstation](set-up-the-maintainer-workstation.md)).
 - [ ] On the Mac: Homebrew, `op` signed in, your clone of this repository.
-- [ ] In the Mac's terminal, run `setopt interactivecomments` (or put it in `~/.zshrc`).
+- [ ] In the Mac's terminal, run `setopt interactivecomments` (or put it in `~/.zshrc`); in the host's shell
+  over ssh (zsh), run it too before you paste a block.
 
 | Placeholder | What to type |
 |---|---|
 | `<clone>` | Your clone of this repository on the Mac |
 | `<sops version>` | The value of `sops_version` in `bootstrap/bootstrap.sh` (`v3.13.3`) |
+| `<arch>` | The Mac's architecture: `arm64` when `uname -m` prints `arm64` (Apple silicon), `amd64` when it prints `x86_64` (Intel) |
+| `<service pr>` | The number of the agents' PR that names the variable |
 | `<variable>` | The variable's name, as `inventories/example/` holds it |
 | `<stack>` | For a stack's variable, the stack whose `compose_stacks_env` holds it |
 | `<short-name>` | A name for your branch (`add-duckdns-token`), a new one for each branch |
@@ -33,23 +36,37 @@ the host's next ansible-pull run. Why: [secrets](../design/secrets.md#the-mainta
 
 Once per Mac.
 
-- [ ] Install age, and download the pinned `sops` from its release.
+- [ ] Install age, and download the pinned `sops` for your Mac's architecture from its release.
   ```
   # Mac
   brew install age
+  uname -m                                               # arm64 or x86_64: <arch> is arm64 or amd64
   grep '^sops_version=' <clone>/bootstrap/bootstrap.sh   # sops_version="<sops version>"
   mkdir -p ~/sops-<sops version> && cd ~/sops-<sops version>
-  curl -fLO https://github.com/getsops/sops/releases/download/<sops version>/sops-<sops version>.darwin
+  curl -fLO https://github.com/getsops/sops/releases/download/<sops version>/sops-<sops version>.darwin.<arch>
   curl -fLO https://github.com/getsops/sops/releases/download/<sops version>/sops-<sops version>.checksums.txt
   ```
 
-- [ ] Check the download and install it only if it matches; on any other result, stop and delete the download.
+- [ ] Check the download against the SHA-256 the repository pins for it (`sops_sha256_darwin_<arch>` in
+  `bootstrap/bootstrap.sh`) and against the release's `checksums.txt`, and install it only if both match; on any
+  other result, stop and delete the download.
   ```
   # Mac
   cd ~/sops-<sops version>
+  pin="$(sed -n 's/^sops_sha256_darwin_<arch>="\([0-9a-f]\{64\}\)"$/\1/p' <clone>/bootstrap/bootstrap.sh)"
+  echo "${pin}"                                          # 64 hex characters, nothing else
+  grep -qx "${pin}  sops-<sops version>.darwin.<arch>" sops-<sops version>.checksums.txt && echo listed   # listed
   sudo install -d -m 0755 /usr/local/bin
-  grep -- " sops-<sops version>.darwin\$" sops-<sops version>.checksums.txt | shasum -a 256 -c && sudo install -m 0755 sops-<sops version>.darwin /usr/local/bin/sops   # sops-<sops version>.darwin: OK
+  echo "${pin}  sops-<sops version>.darwin.<arch>" | shasum -a 256 -c && sudo install -m 0755 sops-<sops version>.darwin.<arch> /usr/local/bin/sops   # sops-<sops version>.darwin.<arch>: OK
   sops --version --disable-version-check                 # sops <sops version>, without the v
+  ```
+
+- [ ] A `sops` you installed before, from the release's universal `sops-<sops version>.darwin`: check it
+  against the pin; on any other result, install it again with the two checkboxes above.
+  ```
+  # Mac
+  pin="$(sed -n 's/^sops_sha256_darwin_<arch>="\([0-9a-f]\{64\}\)"$/\1/p' <clone>/bootstrap/bootstrap.sh)"
+  echo "${pin}  /usr/local/bin/sops" | shasum -a 256 -c  # /usr/local/bin/sops: OK
   ```
 
 - [ ] Only if you have no age identity yet: generate an X25519 one where `sops` reads it on macOS. If
@@ -82,16 +99,20 @@ Once per Mac.
 
 ## 2. Check the variable's name
 
-- [ ] Check `inventories/example/` on `main` holds it with a made-up value.
+- [ ] Check the agents' PR holds it in `inventories/example/` with a made-up value, whether it is open or
+  merged.
   ```
   # Mac
   cd <clone>
-  git fetch origin
-  git grep -n '<variable>' origin/main -- inventories/example/   # a made-up value: changeme, example.com, ...
+  git fetch origin pull/<service pr>/head
+  git grep -n '<variable>' FETCH_HEAD -- inventories/example/   # a made-up value: changeme, example.com, ...
   ```
 
 - [ ] Check the name: a role's variable starts with the role's name (`mounts_smb_password`); a stack's sits
-  under `compose_stacks_env.<stack>`, named as the Compose file reads it (`DUCKDNS_TOKEN`).
+  under `compose_stacks_env.<stack>` (a secret file under `compose_stacks_secret_files.<stack>`), named as the
+  Compose file reads it (`DUCKDNS_TOKEN`). `<stack>` is a stack's name, lower-case letters, digits, `_` and
+  `-`, as the PR's `stacks/<stack>/` folder is named: the host refuses any other stack key, and stops every
+  run at `compose_stacks` until it is fixed.
 - [ ] An SSH public key (`ssh_authorized_keys`): stop here; it goes in plain text in `inventories/home/`, its
   comment removed, through a PR.
 - [ ] A real value that is not a secret (the domain, the NAS's address, an e-mail address, the admin user's

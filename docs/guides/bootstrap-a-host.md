@@ -96,10 +96,12 @@ Goal: a freshly installed host that applies this repository to itself with ansib
 
 - [ ] Note the public key it prints (`age1...`). Its last line names your one next step: the script looks for
   that key among the recipients of the checked-out `.sops.yaml`.
-  - **Registered** (a reinstall with the host's copied identity): it names `bash /root/bootstrap.sh --pull`,
-    or `--pull --host-only` for a reinstall or the cut-over. Skip step 4; go to step 5.
-  - **Not registered** (a new host, or an identity it generated): it says to back up the identity and
-    register it first. Step 4, then step 5.
+  - **Registered** (a reinstall with the host's copied identity), `next: this public key is a recipient in
+    the checkout's .sops.yaml already`: it names `bash /root/bootstrap.sh --pull`, or `--pull --host-only` at
+    a cut-over or a reinstall that restores the services' data. Skip step 4; go to step 5.
+  - **Not registered** (a new host, or an identity it generated), `next: this public key is not a recipient in
+    the checkout's .sops.yaml`: it says to back up the identity and register it first, then to run this first
+    step again, which then names the registered step. Step 4, then step 5.
 
 ## 4. Back up and register a new age identity
 
@@ -130,6 +132,14 @@ Only when step 3's last line says the public key is not registered yet.
 
 - [ ] Register it: the public key in `.sops.yaml`, `sops updatekeys` every `inventories/home/*.sops.yaml`, a signed commit of
   your own, merged once its checks pass ([Add a secret](add-a-secret.md#7-add-or-replace-a-recipient)).
+
+- [ ] Run the first step again: it keeps the identity, checks out the merged `.sops.yaml` and names the next step.
+  ```
+  # new host (ssh <admin>@<host>), as root (sudo -i)
+  bash /root/bootstrap.sh
+  # last line: bootstrap.sh: next: this public key is a recipient in the checkout's .sops.yaml already, ...
+  # Run: bash /root/bootstrap.sh --pull, or ...
+  ```
 
 ## 5. Run the first ansible-pull
 

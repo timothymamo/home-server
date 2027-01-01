@@ -239,7 +239,8 @@ if [[ ! "${BACKUP_RESTORE_OWNER}" =~ ${id_pattern} ]] || [[ ! "${BACKUP_RESTORE_
 fi
 
 # The excluded paths (issue #164), the backup's own list: read once and checked here, before the target is created
-# or changed, with the same rule and the same messages as home-server-backup (keep this block as the backup's).
+# or changed, with the same rule and the same messages as home-server-backup (keep the path checks and the read loop
+# byte-identical to the backup's; the :- default and the warning are the restore's own).
 # Each line is a literal path (is_exclude_path), never expanded: it is only compared as a string, and rsync gets
 # the checked lines from a root-only copy (step 2), never the file itself. Unset or empty (a backup.env from before
 # the key existed) means nothing is left out, with a warning.

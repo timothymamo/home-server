@@ -76,42 +76,63 @@ Do this after the first nightly backup with #155 applied (or start one: `systemc
 The backup never deletes an excluded path from the NAS copy, so the copies from before #155 stay, and a
 restore brings them back, until you remove them. For each default line of `/etc/home-server/backup-exclude`,
 check what is there (a cache, a codec, a log or ESPHome's build folder, nothing else), then remove it. Type only
-`<backup_destination>`; run each `rm` only after its own check. A line you added yourself needs its own two
-commands, written out the same way.
+`<backup_destination>`. Each path has two blocks: run the check, read its output, and run the `rm` block only
+once the check shows what you expect. A line you added yourself needs its own three commands, written out the
+same way.
 
-- [ ] Plex's `Cache/`.
+- [ ] Check Plex's `Cache/`: its size, and cache files only.
   ```
   # new host (ssh <admin>@<host>), as root (sudo -i)
   du -sh "<backup_destination>/plex/Library/Application Support/Plex Media Server/Cache"
   ls -A "<backup_destination>/plex/Library/Application Support/Plex Media Server/Cache" | head
+  ```
+- [ ] Once the check shows what you expect, remove it.
+  ```
+  # new host (ssh <admin>@<host>), as root (sudo -i)
   rm -r --one-file-system -- "<backup_destination>/plex/Library/Application Support/Plex Media Server/Cache"
   ```
-- [ ] Plex's `Codecs/`.
+- [ ] Check Plex's `Codecs/`: its size, and codec files only.
   ```
   # new host (ssh <admin>@<host>), as root (sudo -i)
   du -sh "<backup_destination>/plex/Library/Application Support/Plex Media Server/Codecs"
   ls -A "<backup_destination>/plex/Library/Application Support/Plex Media Server/Codecs" | head
+  ```
+- [ ] Once the check shows what you expect, remove it.
+  ```
+  # new host (ssh <admin>@<host>), as root (sudo -i)
   rm -r --one-file-system -- "<backup_destination>/plex/Library/Application Support/Plex Media Server/Codecs"
   ```
-- [ ] Plex's `Crash Reports/`.
+- [ ] Check Plex's `Crash Reports/`: its size, and crash reports only.
   ```
   # new host (ssh <admin>@<host>), as root (sudo -i)
   du -sh "<backup_destination>/plex/Library/Application Support/Plex Media Server/Crash Reports"
   ls -A "<backup_destination>/plex/Library/Application Support/Plex Media Server/Crash Reports" | head
+  ```
+- [ ] Once the check shows what you expect, remove it.
+  ```
+  # new host (ssh <admin>@<host>), as root (sudo -i)
   rm -r --one-file-system -- "<backup_destination>/plex/Library/Application Support/Plex Media Server/Crash Reports"
   ```
-- [ ] Plex's `Logs/`.
+- [ ] Check Plex's `Logs/`: its size, and log files only.
   ```
   # new host (ssh <admin>@<host>), as root (sudo -i)
   du -sh "<backup_destination>/plex/Library/Application Support/Plex Media Server/Logs"
   ls -A "<backup_destination>/plex/Library/Application Support/Plex Media Server/Logs" | head
+  ```
+- [ ] Once the check shows what you expect, remove it.
+  ```
+  # new host (ssh <admin>@<host>), as root (sudo -i)
   rm -r --one-file-system -- "<backup_destination>/plex/Library/Application Support/Plex Media Server/Logs"
   ```
-- [ ] ESPHome's `.esphome/`.
+- [ ] Check ESPHome's `.esphome/`: its size, and build files only.
   ```
   # new host (ssh <admin>@<host>), as root (sudo -i)
   du -sh "<backup_destination>/esphome/config/.esphome"
   ls -A "<backup_destination>/esphome/config/.esphome" | head
+  ```
+- [ ] Once the check shows what you expect, remove it.
+  ```
+  # new host (ssh <admin>@<host>), as root (sudo -i)
   rm -r --one-file-system -- "<backup_destination>/esphome/config/.esphome"
   ```
 - [ ] The next backup's log shows no error and copies none of them back.
@@ -123,6 +144,6 @@ commands, written out the same way.
 
 ## 5. Report the numbers
 
-- [ ] Comment on #155 with step 1's and step 3's numbers: files, the two `wc -l` counts, pass 1, pass 2, the
-  time the services were stopped. They decide whether a different transport (an rsync daemon or SSH on the NAS)
+- [ ] Comment on #155 with step 1's and step 3's numbers: files, the two `wc -l` counts, pass 1, the re-copy,
+  pass 2, the time the services were stopped. They decide whether a different transport (an rsync daemon or SSH on the NAS)
   is worth its own PR ([why it waits](../design/ownership.md#backup)).

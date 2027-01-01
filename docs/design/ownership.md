@@ -154,9 +154,10 @@ the copy asks for nothing more:
   anchored at `/srv/appdata`'s top (a folder ends with `/`; no wildcard, no empty, `.` or `..` component),
   which the role and the script both check, so the script can leave exactly those paths out of
   `.home-server-executables`. The script reads the list after it takes the pull lock, before any copy and any
-  stop: it refuses a path that is not absolute (rsync reads `-` as standard input) and copies the checked lines
-  to a root-only file of the run, which both passes, the re-copy and the manifest read alone, so a list an
-  ansible-pull run rewrites while the backup waits for the lock cannot make the copy and the manifest disagree.
+  stop: it refuses an exclude file whose own path is not absolute (rsync reads `-` as standard input), copies
+  the checked lines to a root-only file of the run, which both passes read, and keeps the same checked lines
+  for the manifest and the re-copy's rules, so a list an ansible-pull run rewrites while the backup waits for
+  the lock cannot make the copy and the manifest disagree.
   The copy has no `--delete-excluded`: an excluded path already on the NAS stays there, untouched, so an
   exclude only ever narrows what a pass copies or deletes. The old copies from before #155 therefore stay on
   the NAS until the maintainer removes them once by hand ([Measure the backup](../guides/measure-the-backup.md),
@@ -166,18 +167,36 @@ the copy asks for nothing more:
   `--delete`; it moves nearly all of a night's changes. A failure of pass 1 ends the run before any service
   stops; exit 24 (files that vanished while rsync read them, a running service's temporary files) is logged
   and the run goes on. The destination check runs again, the services stop, the check runs once more, and the
-  regular files pass 1 transferred (it lists them with `--out-format`) are copied again with `--ignore-times
-  --from0 --files-from=<list>`, without `--delete`. Why: pass 1 gives each copy the modification time rsync
-  read before it read the file, and rsync compares times in whole seconds (`--modify-window=1` widens that to
-  one second either way), so a database a service wrote in place during pass 1, at the same size and within
-  that window, would look unchanged to pass 2's quick check and keep its torn copy. A failed re-copy fails the
-  run, the services restarted. Then the check runs again and pass 2 copies with `--delete
-  --max-delete=<backup_max_delete>` what changed since pass 1, then the services restart at once, before the
-  manifest is written. The services are down for the re-copy and pass 2 alone, which have little to copy, and
-  together they are the consistent copy of their databases, as the one pass was. The destination check runs
-  after the wait for the pull lock, between the passes, after the stops and right before pass 2; the lock is held
-  from before pass 1 to the run's end; each pass's start and duration, and how long the services were
-  stopped, go to the journal and the dated log.
+  re-copy copies again, with `--ignore-times` and without `--delete`, every regular file changed since pass 1
+  started. Why: pass 1 gives each copy the modification time rsync read before it read the file, and rsync
+  compares times in whole seconds (`--modify-window=1` widens that to one second either way), so a database a
+  service wrote in place during pass 1, at the same size and within that window, would look unchanged to pass
+  2's quick check and keep its torn copy.
+  - *Which files.* The script notes the time before pass 1 starts, less 2 seconds for the whole seconds of the
+    clock and of the file times. After the stops, `find -P` lists the regular files of the source whose
+    modification or change time is later; any write during pass 1 sets the change time, which no service can
+    set back. It follows no symlink and skips the excluded paths.
+  - *How they are copied.* Not by replaying the names: a stored name read back through the kernel would follow
+    a folder a service swapped for a symlink after the listing, out of the source. The re-copy is a recursive
+    rsync with the passes' flags, restricted by filter rules in a NUL-separated merge file (`--from0
+    --filter='merge <file>'`): the checked excludes first (`- /<path>`), then `+ /<folder>/` for every folder
+    above a listed file and `+ /<file>` for the file, then `- *`. rsync's recursion with `--links` never enters
+    a symlink, so a swapped folder is copied as the symlink it now is, or not at all. Every pattern starts with
+    `/`, so no name reads as a comment or a rule prefix; a pattern that holds `*`, `?` or `[` has each `\`, `*`,
+    `?` and `[` escaped by a `\`, and one without them is literal, so each rule matches exactly its one name,
+    a line break, a leading `-` or a trailing space included.
+  - *When.* With no file changed the re-copy is skipped and logged. Exit 24 is logged; any other failure of the
+    re-copy fails the run, the services restarted.
+
+  Then the check runs again and pass 2 copies with `--delete --max-delete=<backup_max_delete>` what changed
+  since pass 1, then the services restart at once, before the manifest is written. The services are down for
+  the re-copy and pass 2 alone, which have little to copy, and together they are the consistent copy of their
+  databases, as the one pass was. The destination check runs after the wait for the pull lock, after pass 1,
+  after the stops and right before pass 2, on every path (with no service to stop, or no file to copy again,
+  too); the lock is held from before pass 1 to the run's end; each pass's start and duration, and how long the
+  services were stopped, go to the journal and the dated log. The run's temporary files (the checked excludes
+  and the re-copy's rules) are root-only files in `/run/home-server`, removed on every way out: success,
+  failure, refusal and signal.
 
 **Why these four and not the transport.** Issue #155 weighed four changes after the first nightly run took
 2 h 34 min with the database writers stopped throughout, and a rerun with almost nothing changed was still slow:

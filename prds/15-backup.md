@@ -47,9 +47,10 @@ exits non-zero, deleting and copying nothing, at the first that fails:
    system mounted there, the top of the stack, in one call) gives a `TARGET` equal to `mount`, and an
    `FSTYPE` that is not `autofs` (Decisions).
 
-The script runs the same check again right before `rsync`, after the wait of up to two hours for the
-ansible-pull lock (Decisions), and refuses when the destination no longer passes it or now resolves elsewhere
-(issue #58).
+The script runs the same check again, and refuses when the destination no longer passes it or now resolves
+elsewhere (issue #58): after the wait of up to two hours for the ansible-pull lock (Decisions), and, with
+`backup_quiesce`, after pass 1 and after the stops (issue #155); and right before pass 2, the `rsync` with
+`--delete`, on every path, whether or not services were stopped and files copied again.
 
 As a second layer, `rsync` runs with `--max-delete` set to `backup_max_delete` (default `1000`, the host's
 value too, A17; a run that
@@ -95,8 +96,12 @@ that passed the checks by mistake cannot empty the share.
   exit 24 ends the run before any service stops, the destination check runs again after the lock, after
   pass 1 and after the stops, and pass 2 runs with `--delete --max-delete` (issue #155).
 - [x] Given a file pass 1 copied that is rewritten at the same size and modification time before the services
-  stop, then the script copies pass 1's files again with `--ignore-times --files-from` while the services are
-  stopped, and the destination holds the new content (issue #155).
+  stop, then the script copies the files changed since pass 1 started again with `--ignore-times`, by a
+  recursive `rsync` restricted by filter rules and never `--files-from`, while the services are stopped, and
+  the destination holds the new content, for names with a leading `#` or `;`, a backslash, a line break, a
+  wildcard, a leading `-` or a trailing space too; given a folder swapped for a symlink to a folder outside the
+  source after pass 1, then nothing from outside the source reaches the destination; and the run's temporary
+  files are removed on every way out (issue #155).
 - [x] Given `BACKUP_EXCLUDE_FILE` holding a rule prefix, a wildcard, a relative path, a `..` component or a
   backslash, or set to a relative path or `-`, then the script exits non-zero before any copy or stop; given a
   list rewritten while the script waits for the pull lock, then the copy and `.home-server-executables` both

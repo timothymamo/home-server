@@ -93,22 +93,37 @@ jobs:
       # Entrypoint and Cmd, which a new image may change without a word in its tag. The image is the one the
       # compose file pins, tag and digest, read from the file (never a second pin here), pulled for both the
       # host's platforms and checked by .github/scripts/wg-easy-entrypoint.sh. In the lint job, so it runs on
-      # every event and the molecule skip list does not apply to it.
+      # every event and the molecule skip list does not apply to it. The configuration checked is the platform
+      # just pulled: inspected with --platform where the runner's docker has it (28.1 and later), and in any case
+      # refused unless its Os/Architecture is that platform, so a store holding both never hands over the other.
       - name: Check wg-easy's entrypoint and command against the pinned image
         run: |
           set -euo pipefail
           compose=stacks/proxy/compose.yaml
-          images="$(grep -E '^[[:space:]]+image:[[:space:]]*ghcr\.io/wg-easy/wg-easy:' "${compose}" |
+          images="$({ grep -E '^[[:space:]]+image:[[:space:]]*ghcr\.io/wg-easy/wg-easy:' "${compose}" || true; } |
             sed -E 's/^[[:space:]]+image:[[:space:]]*//; s/[[:space:]]+$//')"
-          if [ "$(printf '%s\n' "${images}" | grep -c .)" -ne 1 ] ||
+          if [ -z "${images}" ] || [ "$(printf '%s\n' "${images}" | grep -c .)" -ne 1 ] ||
             ! [[ "${images}" =~ ^ghcr\.io/wg-easy/wg-easy:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$ ]]; then
             echo "::error file=${compose}::expected one wg-easy image pinned as <name>:<tag>@sha256:<digest>"
             exit 1
           fi
+          inspect_has_platform=false
+          if grep -q -- '--platform' <<<"$(docker image inspect --help)"; then
+            inspect_has_platform=true
+          fi
           for platform in linux/amd64 linux/arm64; do
             echo "wg-easy ${images} (${platform})"
             docker pull --quiet --platform "${platform}" "${images}"
-            docker image inspect --format '{{json .Config}}' "${images}" > "${RUNNER_TEMP}/wg-easy-config.json"
+            inspect=(docker image inspect)
+            if [ "${inspect_has_platform}" = true ]; then
+              inspect+=(--platform "${platform}")
+            fi
+            inspected="$("${inspect[@]}" --format '{{.Os}}/{{.Architecture}}' "${images}")"
+            if [ "${inspected}" != "${platform}" ]; then
+              echo "::error file=${compose}::docker inspected ${inspected}, not the ${platform} image just pulled"
+              exit 1
+            fi
+            "${inspect[@]}" --format '{{json .Config}}' "${images}" > "${RUNNER_TEMP}/wg-easy-config.json"
             .github/scripts/wg-easy-entrypoint.sh "${compose}" "${RUNNER_TEMP}/wg-easy-config.json"
           done
       - name: make check-lint

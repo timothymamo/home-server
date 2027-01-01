@@ -489,7 +489,7 @@
             'age1examplepublickeyexample' in
             verify_bootstrap_files['/opt/bootstrap-test/results/' ~ item ~ '/out']
           - >-
-            "'--pull' in verify_bootstrap_files['/opt/bootstrap-test/results/' ~ item ~ '/out']"
+            '--pull' in verify_bootstrap_files['/opt/bootstrap-test/results/' ~ item ~ '/out']
           - >-
             '--pull --host-only' in
             verify_bootstrap_files['/opt/bootstrap-test/results/' ~ item ~ '/out']

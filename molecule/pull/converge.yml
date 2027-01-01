@@ -1047,11 +1047,13 @@
 
     # --- Issue #145: a host variable whose value is a template referring to a variable the host play does not
     # define must fail the pull role's early host-variable check naming the host variable (the key), never its
-    # value. The raw block stores the literal template text in the fact, so it is rendered only when hostvars
-    # reads the variable during the role's first task. ---
-    - name: Set a host variable whose value is a template referring to an undefined variable
-      ansible.builtin.set_fact:
-        pull_fixture_undefined_template_var: "{% raw %}{{ fixture_undefined_template_target }}{% endraw %}"
+    # value. The value comes from a scenario file loaded with include_vars, a trusted source as the host's
+    # inventory is, so hostvars renders the template during the role's first task; a set_fact value is not
+    # trusted as a template in ansible-core 2.19 and later and would stay a plain string. The always task
+    # overrides the variable with set_fact (which outranks include_vars) so later tasks see a plain value. ---
+    - name: Load a host variable whose value is a template referring to an undefined variable
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/files/undefined_template_fixture.yml"
       no_log: true
 
     - name: The pull role refuses a host variable whose template refers to an undefined variable

@@ -182,7 +182,55 @@
         env:
           GREETING: hello-example
           HOST_LAN_ADDRESSES: "192.0.2.10,2001:DB8:1::10"
+      # Issue #123 item 2: a value the maintainer adds to the encrypted values before the service PR that reads
+      # it is accepted: an extra variable under an existing stack key that no compose file references yet, and a
+      # future stack key in compose_stacks_env or compose_stacks_secret_files that no stacks/<stack>/ folder uses
+      # yet, as long as the stack key is a valid stack name.
+      - name: unused-variable-in-existing-stack
+        env:
+          GREETING: hello-example
+          FUTURE_SERVICE_SETTING: changeme-future-setting-15
+      - name: unused-future-stack-env-accepted
+        env:
+          GREETING: hello-example
+        extra_env:
+          future_service:
+            FUTURE_SETTING: changeme-future-setting-15
+      - name: unused-future-stack-secret-file-accepted
+        env:
+          GREETING: hello-example
+        extra_secret_files:
+          future_service:
+            - name: future_secret
+              content: changeme-future-secret-15
+              owner: root
+              group: root
+              mode: "0600"
     compose_refusal_cases:
+      - name: env-stack-key-invalid-name
+        env:
+          GREETING: hello-example
+        extra_env:
+          "../evil":
+            FUTURE_SETTING: changeme-invalid-stack-value-15
+        expect_patterns:
+          - compose_stacks_env
+        forbidden_values:
+          - changeme-invalid-stack-value-15
+      - name: secret-files-stack-key-invalid-name
+        env:
+          GREETING: hello-example
+        extra_secret_files:
+          "evil$(x)":
+            - name: future_secret
+              content: changeme-invalid-stack-secret-15
+              owner: root
+              group: root
+              mode: "0600"
+        expect_patterns:
+          - compose_stacks_secret_files
+        forbidden_values:
+          - changeme-invalid-stack-secret-15
       - name: quoted-backslash
         env:
           QUOTED_VALUE: "abc\\"

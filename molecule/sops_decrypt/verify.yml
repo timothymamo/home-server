@@ -1,0 +1,72 @@
+---
+# Asserts on the repository-config run's result: the community.sops vars plugin, loaded through the repository's
+# own ansible.cfg, delivered the host_vars/homeserver/secrets.sops.yaml value decrypted and main.yml's plain
+# value loaded. The secret is a made-up value: no task logs it, and the assertion's fail_msg shows only its
+# prefix and length. The inventory-stage control result is recorded by converge.yml and is not asserted here.
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars:
+    sops_results_dir: /opt/sops-test/results
+    sops_expected_secret: changeme
+    sops_expected_plain: example.com
+  tasks:
+    - name: Slurp the repository-config run's result file
+      ansible.builtin.slurp:
+        src: "{{ sops_results_dir }}/repo-config.json"
+      register: sops_repo_config_result
+      no_log: true
+
+    - name: Derive only safe summaries and match flags from the repository-config result
+      ansible.builtin.set_fact:
+        sops_repo_config_matches: >-
+          {{ sops_repo_config_secret == sops_expected_secret
+             and sops_repo_config_plain == sops_expected_plain }}
+        sops_repo_config_prefix: "{{ sops_repo_config_secret[:3] }}"
+        sops_repo_config_length: "{{ sops_repo_config_secret | length }}"
+        sops_repo_config_is_ciphertext: "{{ sops_repo_config_secret.startswith('ENC[') }}"
+      vars:
+        sops_repo_config_secret: >-
+          {{ (sops_repo_config_result.content | b64decode | from_json).secret | default('') }}
+        sops_repo_config_plain: >-
+          {{ (sops_repo_config_result.content | b64decode | from_json).plain | default('') }}
+      no_log: true
+
+    - name: The repository ansible.cfg delivers the sops secret decrypted, not as ENC ciphertext
+      ansible.builtin.assert:
+        that:
+          - sops_repo_config_matches | bool
+          - sops_repo_config_prefix == 'cha'
+          - sops_repo_config_length | int == 8
+          - not (sops_repo_config_is_ciphertext | bool)
+        fail_msg: >-
+          the community.sops vars plugin with the repository's ansible.cfg (vars_stage = task) must deliver
+          host_vars/homeserver/secrets.sops.yaml decrypted and main.yml loaded: the secret arrived as prefix
+          '{{ sops_repo_config_prefix }}' with length {{ sops_repo_config_length }}
+          (ciphertext: {{ sops_repo_config_is_ciphertext }}); check ansible.cfg's [community.sops] vars_stage
+          (task, not inventory) and SOPS_AGE_KEY_FILE
+        quiet: true
+
+    - name: Slurp the fixture encrypted secrets file
+      ansible.builtin.slurp:
+        src: /opt/sops-test/run/inventories/home/host_vars/homeserver/secrets.sops.yaml
+      register: sops_fixture_secrets_file
+
+    - name: Stat the plaintext source that must be removed after encryption
+      ansible.builtin.stat:
+        path: /opt/sops-test/run/secrets.plain.yaml
+      register: sops_fixture_plain_stat
+
+    - name: The fixture secrets file is really sops-encrypted and its plaintext source is gone
+      ansible.builtin.assert:
+        that:
+          - >-
+            (sops_fixture_secrets_file.content | b64decode) is search('ENC\\[AES256_GCM,')
+          - (sops_fixture_secrets_file.content | b64decode) is search('(?m)^sops:$')
+          - (sops_fixture_secrets_file.content | b64decode) is search('age1[0-9a-z]+')
+          - not (sops_expected_secret in (sops_fixture_secrets_file.content | b64decode))
+          - not sops_fixture_plain_stat.stat.exists
+        fail_msg: >-
+          the fixture secrets.sops.yaml must be encrypted by sops for the throwaway age identity, hold no
+          plaintext value, and the plaintext source must be removed after encryption
+        quiet: true

@@ -1,0 +1,17 @@
+---
+# The fixture playbook the sops_decrypt scenario runs inside the instance with the repository's ansible.cfg and
+# the fixture home inventory. It records the host values the run loaded to a root-only file without logging
+# them (the secret is a made-up value); verify.yml asserts on the repository-config run's file.
+- name: Record the host values the sops run loaded
+  hosts: homeserver
+  gather_facts: false
+  tasks:
+    - name: Write the host values to a root-only result file without logging them
+      ansible.builtin.copy:
+        content: "{{ {'secret': sops_probe_secret, 'plain': sops_probe_plain} | to_json }}\n"
+        dest: "{{ sops_probe_result }}"
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+      changed_when: false

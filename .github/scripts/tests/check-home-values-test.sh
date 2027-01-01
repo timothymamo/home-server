@@ -196,6 +196,35 @@ drop_secret_field() {
   mv "${file}.tmp" "${file}"
 }
 
+# Replaces one field (e.g. mode or owner) of one secret-file entry under compose_stacks_secret_files.<stack>.
+replace_secret_field() {
+  local file="$1" stack="$2" secret="$3" field="$4" value="$5"
+  if ! awk -v stack="${stack}" -v secret="${secret}" -v field="${field}" -v value="${value}" '
+    BEGIN { replaced = 0; q = sprintf("%c", 34) }
+    /^compose_stacks_secret_files:[[:space:]]*$/ { in_files = 1; print; next }
+    in_files && /^[^[:space:]]/ { in_files = 0; in_stack = 0; in_entry = 0; print; next }
+    in_files && /^  [^[:space:]]/ {
+      in_stack = ($0 ~ ("^  " stack ":[[:space:]]*$"))
+      in_entry = 0
+      print; next
+    }
+    in_stack && /^    - / {
+      in_entry = ($0 ~ ("^    - name:[[:space:]]*" secret "[[:space:]]*$"))
+      print; next
+    }
+    in_stack && in_entry && $0 ~ ("^      " field ":") {
+      print "      " field ": " q value q
+      replaced = 1
+      next
+    }
+    { print }
+    END { if (!replaced) exit 1 }
+  ' "${file}" > "${file}.tmp"; then
+    helper_nothing_removed replace_secret_field "${stack}.${secret}.${field} in ${file}"
+  fi
+  mv "${file}.tmp" "${file}"
+}
+
 # Prints the 0-based position of the secret-file entry named $3 in compose_stacks_secret_files.$2 of $1.
 secret_entry_index() {
   local file="$1" stack="$2" secret="$3" index
@@ -396,6 +425,36 @@ ${last_stderr}"
     ok=0
     detail="the run changed the scratch dir or the repository status"
   elif ! check_no_leaks "${main_file}" "${secrets_file}" "${last_stdout}" "${last_stderr}"; then
+    ok=0
+    detail="stdout or stderr leaked a fixture value"
+  fi
+  record "${name}" "${ok}" "${detail}"
+}
+
+# A rule violation: a non-zero exit, the output naming every key given (substring), without leaking any
+# fixture value, and no change to the scratch dir or repository.
+expect_rule_failure() {
+  local name="$1" main_file="$2" secrets_file="$3"
+  shift 3
+  local ok=1 detail="" combined key
+  combined="${last_stdout}
+${last_stderr}"
+  if [ "${last_rc}" -eq 0 ]; then
+    ok=0
+    detail="expected a non-zero exit, got 0: ${combined}"
+  elif [ "${last_changed}" -ne 0 ]; then
+    ok=0
+    detail="the run changed the scratch dir or the repository status"
+  else
+    for key in "$@"; do
+      if ! printf '%s\n' "${combined}" | grep -F -- "${key}" >/dev/null; then
+        ok=0
+        detail="expected output to name ${key}, got '${combined}'"
+        break
+      fi
+    done
+  fi
+  if [ "${ok}" -eq 1 ] && ! check_no_leaks "${main_file}" "${secrets_file}" "${last_stdout}" "${last_stderr}"; then
     ok=0
     detail="stdout or stderr leaked a fixture value"
   fi
@@ -703,6 +762,357 @@ cat >> "${case_dir}/roles/pull/tasks/main.yml" <<'YAML'
 YAML
 run_normal roles-in-sync "${case_dir}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" "${case_dir}"
 expect_failure roles-in-sync "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" "missing: newrole_required_x"
+
+# --- Issue #145 fix 3: a variable a playbook reads that is defined only in another role's defaults is
+#     required unless playbooks/group_vars/ defines it. ---
+case_dir="${work}/cross-role-default-required"
+copy_base "${case_dir}"
+make_scratch_root "${case_dir}"
+mkdir -p "${case_dir}/roles/fixture_shared/defaults"
+cat > "${case_dir}/roles/fixture_shared/defaults/main.yml" <<'YAML'
+---
+fixture_shared_value: fixture-value
+YAML
+cat > "${case_dir}/playbooks/fixture_shared.yml" <<'YAML'
+---
+- name: Fixture play reading another role's default
+  hosts: homeserver
+  gather_facts: false
+  vars:
+    fixture_play_alias: "{{ fixture_shared_value }}"
+  roles: []
+YAML
+run_normal cross-role-default-required "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" "${case_dir}"
+expect_rule_failure cross-role-default-required "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" \
+  fixture_shared_value
+
+case_dir="${work}/cross-role-group-vars-provided"
+copy_base "${case_dir}"
+make_scratch_root "${case_dir}"
+mkdir -p "${case_dir}/roles/fixture_shared/defaults"
+cat > "${case_dir}/roles/fixture_shared/defaults/main.yml" <<'YAML'
+---
+fixture_shared_value: fixture-value
+YAML
+cat > "${case_dir}/playbooks/fixture_shared.yml" <<'YAML'
+---
+- name: Fixture play reading another role's default
+  hosts: homeserver
+  gather_facts: false
+  vars:
+    fixture_play_alias: "{{ fixture_shared_value }}"
+  roles: []
+YAML
+mkdir -p "${case_dir}/playbooks/group_vars"
+if [ -f "${case_dir}/playbooks/group_vars/all.yml" ]; then
+  printf '\nfixture_shared_value: fixture-value\n' >> "${case_dir}/playbooks/group_vars/all.yml"
+else
+  cat > "${case_dir}/playbooks/group_vars/all.yml" <<'YAML'
+---
+fixture_shared_value: fixture-value
+YAML
+fi
+run_normal cross-role-group-vars-provided "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" "${case_dir}"
+expect_success cross-role-group-vars-provided "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" "OK"
+
+# --- Issue #157 §2: check-home-values runs the compose_stacks role's static value-and-secret-file checks
+#     that need no host (values only), fails non-zero naming the keys and never a value. ---
+case_dir="${work}/rule-home-subnets-overlaps-proxy-net"
+copy_base "${case_dir}"
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy HOME_SUBNETS \
+  "10.99.2.0/24,10.99.3.42/32,fd00:9f3a::2a/128,10.99.16.128/25"
+run_normal rule-home-subnets-overlaps-proxy-net "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-home-subnets-overlaps-proxy-net "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" HOME_SUBNETS compose_stacks_proxy_net_subnet
+
+case_dir="${work}/rule-home-subnets-overlaps-media-net"
+copy_base "${case_dir}"
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy HOME_SUBNETS \
+  "10.99.2.0/24,10.99.3.42/32,fd00:9f3a::2a/128,10.99.0.128/25"
+run_normal rule-home-subnets-overlaps-media-net "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-home-subnets-overlaps-media-net "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" HOME_SUBNETS compose_stacks_media_net_subnet
+
+case_dir="${work}/rule-home-subnets-proxy-gateway"
+copy_base "${case_dir}"
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy HOME_SUBNETS \
+  "10.99.2.0/24,10.99.3.42/32,fd00:9f3a::2a/128,10.99.16.1/32"
+run_normal rule-home-subnets-proxy-gateway "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-home-subnets-proxy-gateway "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" HOME_SUBNETS compose_stacks_proxy_net_subnet
+
+case_dir="${work}/rule-home-subnets-whole-wg-subnet"
+copy_base "${case_dir}"
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy HOME_SUBNETS \
+  "10.99.2.0/24,10.99.3.0/24,10.99.3.42/32,fd00:9f3a::2a/128"
+run_normal rule-home-subnets-whole-wg-subnet "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-home-subnets-whole-wg-subnet "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" HOME_SUBNETS WG_SUBNET_V4
+
+case_dir="${work}/rule-home-subnets-missing-wg-address-v4"
+copy_base "${case_dir}"
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy HOME_SUBNETS \
+  "10.99.2.0/24,fd00:9f3a::2a/128"
+run_normal rule-home-subnets-missing-wg-address-v4 "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-home-subnets-missing-wg-address-v4 "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" HOME_SUBNETS WG_ADDRESS_V4
+
+case_dir="${work}/rule-home-subnets-docker-pool"
+copy_base "${case_dir}"
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy HOME_SUBNETS \
+  "10.99.2.0/24,10.99.3.42/32,fd00:9f3a::2a/128,172.20.0.0/24"
+run_normal rule-home-subnets-docker-pool "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-home-subnets-docker-pool "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" HOME_SUBNETS
+
+case_dir="${work}/rule-home-subnets-zero-prefix"
+copy_base "${case_dir}"
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy HOME_SUBNETS \
+  "0.0.0.0/0,10.99.2.0/24,10.99.3.42/32,fd00:9f3a::2a/128"
+run_normal rule-home-subnets-zero-prefix "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-home-subnets-zero-prefix "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" HOME_SUBNETS
+
+case_dir="${work}/rule-host-lan-addresses-cidr"
+copy_base "${case_dir}"
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy HOST_LAN_ADDRESSES "10.99.8.0/24"
+run_normal rule-host-lan-addresses-cidr "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-host-lan-addresses-cidr "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" HOST_LAN_ADDRESSES
+
+case_dir="${work}/rule-host-lan-addresses-empty-entry"
+copy_base "${case_dir}"
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy HOST_LAN_ADDRESSES "10.99.8.10,"
+run_normal rule-host-lan-addresses-empty-entry "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-host-lan-addresses-empty-entry "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" HOST_LAN_ADDRESSES
+
+case_dir="${work}/rule-traefik-wg-address-v4-outside"
+copy_base "${case_dir}"
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy TRAEFIK_WG_ADDRESS_V4 "10.99.4.43"
+run_normal rule-traefik-wg-address-v4-outside "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-traefik-wg-address-v4-outside "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" TRAEFIK_WG_ADDRESS_V4 WG_SUBNET_V4
+
+case_dir="${work}/rule-traefik-wg-address-v4-equals-wg-address"
+copy_base "${case_dir}"
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy TRAEFIK_WG_ADDRESS_V4 "10.99.3.42"
+run_normal rule-traefik-wg-address-v4-equals-wg-address "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-traefik-wg-address-v4-equals-wg-address "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" TRAEFIK_WG_ADDRESS_V4 WG_ADDRESS_V4
+
+case_dir="${work}/rule-traefik-wg-address-v6-outside"
+copy_base "${case_dir}"
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy TRAEFIK_WG_ADDRESS_V6 "fd00:9f3b::2b"
+run_normal rule-traefik-wg-address-v6-outside "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-traefik-wg-address-v6-outside "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" TRAEFIK_WG_ADDRESS_V6 WG_SUBNET_V6
+
+case_dir="${work}/rule-plex-transcode-dir-outside-cache"
+copy_base "${case_dir}"
+replace_env_scalar "${case_dir}/secrets-plain.yml" media PLEX_TRANSCODE_DIR "/tmp/plex-transcode"
+run_normal rule-plex-transcode-dir-outside-cache "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-plex-transcode-dir-outside-cache "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" PLEX_TRANSCODE_DIR
+
+case_dir="${work}/rule-secret-file-mode"
+copy_base "${case_dir}"
+replace_secret_field "${case_dir}/secrets-plain.yml" monitoring influxdb_password mode "0644"
+run_normal rule-secret-file-mode "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-secret-file-mode "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" compose_stacks_secret_files.monitoring.influxdb_password mode
+
+case_dir="${work}/rule-secret-file-owner"
+copy_base "${case_dir}"
+replace_secret_field "${case_dir}/secrets-plain.yml" monitoring influxdb_password owner "svc-home"
+run_normal rule-secret-file-owner "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-secret-file-owner "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" compose_stacks_secret_files.monitoring.influxdb_password owner
+
+case_dir="${work}/rule-secret-file-group"
+copy_base "${case_dir}"
+replace_secret_field "${case_dir}/secrets-plain.yml" monitoring influxdb_password group "472"
+run_normal rule-secret-file-group "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-secret-file-group "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" compose_stacks_secret_files.monitoring.influxdb_password group
+
+case_dir="${work}/rule-secret-file-content-whitespace"
+copy_base "${case_dir}"
+replace_secret_field "${case_dir}/secrets-plain.yml" monitoring influxdb_password content "   "
+run_normal rule-secret-file-content-whitespace "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-secret-file-content-whitespace "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" compose_stacks_secret_files.monitoring.influxdb_password content
+
+case_dir="${work}/rule-secret-file-groups-appdata-gid"
+copy_base "${case_dir}"
+drop_top_key "${case_dir}/secrets-plain.yml" compose_stacks_secret_file_groups
+cat >> "${case_dir}/secrets-plain.yml" <<'YAML'
+compose_stacks_secret_file_groups:
+  monitoring:
+    - 2001
+YAML
+run_normal rule-secret-file-groups-appdata-gid "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-secret-file-groups-appdata-gid "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" compose_stacks_secret_file_groups monitoring
+
+case_dir="${work}/rule-traefik-address-outside-subnet"
+copy_base "${case_dir}"
+replace_top_scalar "${case_dir}/main.yml" compose_stacks_deploy true
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy TRAEFIK_PROXY_NET_ADDRESS "10.99.17.10"
+run_normal rule-traefik-address-outside-subnet "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-traefik-address-outside-subnet "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" TRAEFIK_PROXY_NET_ADDRESS compose_stacks_proxy_net_subnet
+
+case_dir="${work}/rule-traefik-address-inside-ip-range"
+copy_base "${case_dir}"
+replace_top_scalar "${case_dir}/main.yml" compose_stacks_deploy true
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy TRAEFIK_PROXY_NET_ADDRESS "10.99.16.10"
+run_normal rule-traefik-address-inside-ip-range "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-traefik-address-inside-ip-range "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" TRAEFIK_PROXY_NET_ADDRESS compose_stacks_proxy_net_ip_range
+
+case_dir="${work}/rule-traefik-address-network-address"
+copy_base "${case_dir}"
+replace_top_scalar "${case_dir}/main.yml" compose_stacks_deploy true
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy TRAEFIK_PROXY_NET_ADDRESS "10.99.16.0"
+run_normal rule-traefik-address-network-address "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-traefik-address-network-address "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" TRAEFIK_PROXY_NET_ADDRESS compose_stacks_proxy_net_subnet
+
+case_dir="${work}/rule-traefik-address-broadcast"
+copy_base "${case_dir}"
+replace_top_scalar "${case_dir}/main.yml" compose_stacks_deploy true
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy TRAEFIK_PROXY_NET_ADDRESS "10.99.16.255"
+run_normal rule-traefik-address-broadcast "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-traefik-address-broadcast "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" TRAEFIK_PROXY_NET_ADDRESS compose_stacks_proxy_net_subnet
+
+case_dir="${work}/rule-wg-address-v4-outside-subnet"
+copy_base "${case_dir}"
+replace_top_scalar "${case_dir}/main.yml" compose_stacks_deploy true
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy WG_ADDRESS_V4 "10.99.4.42"
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy HOME_SUBNETS \
+  "10.99.2.0/24,10.99.4.42/32,fd00:9f3a::2a/128"
+run_normal rule-wg-address-v4-outside-subnet "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-wg-address-v4-outside-subnet "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" WG_ADDRESS_V4 WG_SUBNET_V4
+
+case_dir="${work}/rule-wg-address-v4-network-address"
+copy_base "${case_dir}"
+replace_top_scalar "${case_dir}/main.yml" compose_stacks_deploy true
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy WG_ADDRESS_V4 "10.99.3.0"
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy HOME_SUBNETS \
+  "10.99.2.0/24,10.99.3.0/32,fd00:9f3a::2a/128"
+run_normal rule-wg-address-v4-network-address "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-wg-address-v4-network-address "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" WG_ADDRESS_V4 WG_SUBNET_V4
+
+case_dir="${work}/rule-wg-address-v6-outside-subnet"
+copy_base "${case_dir}"
+replace_top_scalar "${case_dir}/main.yml" compose_stacks_deploy true
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy WG_ADDRESS_V6 "fd00:9f3b::2a"
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy HOME_SUBNETS \
+  "10.99.2.0/24,10.99.3.42/32,fd00:9f3b::2a/128"
+run_normal rule-wg-address-v6-outside-subnet "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-wg-address-v6-outside-subnet "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" WG_ADDRESS_V6 WG_SUBNET_V6
+
+case_dir="${work}/rule-wg-subnet-v4-host-bits"
+copy_base "${case_dir}"
+replace_top_scalar "${case_dir}/main.yml" compose_stacks_deploy true
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy WG_SUBNET_V4 "10.99.3.4/24"
+run_normal rule-wg-subnet-v4-host-bits "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-wg-subnet-v4-host-bits "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" WG_SUBNET_V4
+
+case_dir="${work}/rule-media-net-in-docker-pool"
+copy_base "${case_dir}"
+replace_top_scalar "${case_dir}/main.yml" compose_stacks_deploy true
+replace_top_scalar "${case_dir}/secrets-plain.yml" compose_stacks_media_net_subnet "172.20.0.0/24"
+run_normal rule-media-net-in-docker-pool "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-media-net-in-docker-pool "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" compose_stacks_media_net_subnet
+
+case_dir="${work}/rule-media-net-overlaps-proxy-net"
+copy_base "${case_dir}"
+replace_top_scalar "${case_dir}/main.yml" compose_stacks_deploy true
+replace_top_scalar "${case_dir}/secrets-plain.yml" compose_stacks_media_net_subnet "10.99.16.0/24"
+run_normal rule-media-net-overlaps-proxy-net "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-media-net-overlaps-proxy-net "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" compose_stacks_media_net_subnet compose_stacks_proxy_net_subnet
+
+case_dir="${work}/rule-proxy-net-in-docker-pool"
+copy_base "${case_dir}"
+replace_top_scalar "${case_dir}/main.yml" compose_stacks_deploy true
+replace_top_scalar "${case_dir}/secrets-plain.yml" compose_stacks_proxy_net_subnet "172.20.0.0/24"
+replace_top_scalar "${case_dir}/secrets-plain.yml" compose_stacks_proxy_net_ip_range "172.20.0.0/25"
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy TRAEFIK_PROXY_NET_ADDRESS "172.20.0.254"
+run_normal rule-proxy-net-in-docker-pool "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-proxy-net-in-docker-pool "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" compose_stacks_proxy_net_subnet
+
+case_dir="${work}/rule-proxy-ip-range-outside-subnet"
+copy_base "${case_dir}"
+replace_top_scalar "${case_dir}/main.yml" compose_stacks_deploy true
+replace_top_scalar "${case_dir}/secrets-plain.yml" compose_stacks_proxy_net_ip_range "10.99.0.0/24"
+run_normal rule-proxy-ip-range-outside-subnet "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-proxy-ip-range-outside-subnet "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" compose_stacks_proxy_net_ip_range compose_stacks_proxy_net_subnet
+
+case_dir="${work}/rule-proxy-ip-range-host-bits"
+copy_base "${case_dir}"
+replace_top_scalar "${case_dir}/main.yml" compose_stacks_deploy true
+replace_top_scalar "${case_dir}/secrets-plain.yml" compose_stacks_proxy_net_ip_range "10.99.16.1/25"
+run_normal rule-proxy-ip-range-host-bits "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-proxy-ip-range-host-bits "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" compose_stacks_proxy_net_ip_range
+
+case_dir="${work}/rule-wg-subnet-v4-overlaps-media-net"
+copy_base "${case_dir}"
+replace_top_scalar "${case_dir}/main.yml" compose_stacks_deploy true
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy WG_SUBNET_V4 "10.99.0.0/24"
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy WG_ADDRESS_V4 "10.99.0.42"
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy TRAEFIK_WG_ADDRESS_V4 "10.99.0.43"
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy HOME_SUBNETS \
+  "10.99.2.0/24,10.99.0.42/32,fd00:9f3a::2a/128"
+run_normal rule-wg-subnet-v4-overlaps-media-net "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-wg-subnet-v4-overlaps-media-net "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" WG_SUBNET_V4 compose_stacks_media_net_subnet
 
 # --- A cached pinned yq is re-verified on every use: a planted executable is refused with a digest mismatch,
 #     never run and never replaced (curl is fake and records any download attempt). ---

@@ -178,6 +178,19 @@
       ],
     },
     {
+      // stacks/proxy/compose.yaml runs ./wg-easy/home-dnat.sh before wg-easy's own entrypoint and so sets the
+      // image's Entrypoint and Cmd again, copied from the pinned image's config (issue #148); the script's rules
+      // rely on wg-easy's PostUp and PostDown appending and deleting theirs alone, and on wg-easy never writing
+      // to the mangle table, where the FORWARD drops are. A new wg-easy can change any of these without a word
+      // in the tag.
+      description: 'wg-easy: re-check the entrypoint, command and firewall hooks home-dnat.sh relies on',
+      matchDatasources: ['docker'],
+      matchPackageNames: ['ghcr.io/wg-easy/wg-easy'],
+      prBodyNotes: [
+        '**Before merging:** `docker image inspect` the new image (linux/amd64 and linux/arm64) and check that its `Entrypoint`, `Cmd` and `WorkingDir` still equal what wg-easy\'s `entrypoint:` and `command:` in `stacks/proxy/compose.yaml` set again after `./wg-easy/home-dnat.sh`. Read the release\'s default PostUp and PostDown hooks (`src/server/database/migrations/`) and its `src/server/utils/firewall.ts`: the hooks must still only append (`-A`) and delete (`-D`) their own rules and never flush a table, neither they nor the per-client firewall may write to the mangle table (whose FORWARD holds the drops `home-dnat.sh` adds), and the WireGuard interface must still be `wg0`. Any change is fixed in this PR, with `home-dnat.sh` and `docs/design/security-model.md`.',
+      ],
+    },
+    {
       // molecule/driver/Containerfile: the image of molecule's instances, tag and digest together.
       description: 'molecule: the instances\' image',
       matchManagers: ['dockerfile'],

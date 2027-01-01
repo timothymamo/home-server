@@ -29,7 +29,7 @@ service back on its restored data ([PRD #16](../../prds/16-cut-over-and-decommis
 | `<backup_destination>` | The value of `backup_destination` (step 1) |
 | `<uplink>` | The value of `packages_uplink_interface` (`ip -br link` names it) |
 | `<home domain>` | `HOME_DOMAIN`, the home-only names' suffix |
-| `<WG_UI_HOST>`, `<TRAEFIK_PROXY_NET_ADDRESS>` | Those values of `compose_stacks_env.proxy` |
+| `<WG_UI_HOST>`, `<TRAEFIK_PROXY_NET_ADDRESS>`, `<WG_ADDRESS_V4>`, `<WG_ADDRESS_V6>`, `<TRAEFIK_WG_ADDRESS_V4>`, `<TRAEFIK_WG_ADDRESS_V6>` | Those values of `compose_stacks_env.proxy` |
 | `<host address>` | The host's address at home |
 | `<jail>` | One of the jails `fail2ban-client status` lists |
 | `<folder>` | The media folder's name in the data share (the old host's `nas/data`) |
@@ -61,10 +61,18 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
   encrypted file.
 - [ ] `compose_stacks_media_net_subnet`, `compose_stacks_proxy_net_subnet`, `WG_SUBNET_V4`: outside
   `172.16.0.0/12` (else move them, with `TRAEFIK_PROXY_NET_ADDRESS`, `compose_stacks_proxy_net_ip_range`,
-  `WG_ADDRESS_V4` and the WireGuard `HOME_SUBNETS` entry); no two overlap; neither shared network's overlaps
-  `HOME_SUBNETS`.
+  `WG_ADDRESS_V4`, `TRAEFIK_WG_ADDRESS_V4` and the WireGuard `HOME_SUBNETS` entry); no two overlap; neither
+  shared network's overlaps `HOME_SUBNETS`.
 - [ ] `TRAEFIK_PROXY_NET_ADDRESS` in the proxy subnet, outside its IP range; `WG_ADDRESS_V4` in `WG_SUBNET_V4`;
-  neither the network, first host (`.1` of a `/24`) or broadcast address.
+  neither the network, first host (`.1` of a `/24`) or broadcast address. `WG_ADDRESS_V6` in `WG_SUBNET_V6`,
+  neither its network nor its first host (`::1` of a `/64`) address.
+- [ ] Encrypted, in `compose_stacks_env.proxy` (#148): `TRAEFIK_WG_ADDRESS_V4` and `TRAEFIK_WG_ADDRESS_V6`,
+  Traefik's addresses in `WG_SUBNET_V4` and `WG_SUBNET_V6`, neither the network, first host or (IPv4)
+  broadcast address nor `WG_ADDRESS_V4` or `WG_ADDRESS_V6` (as `inventories/example/`: `203.0.113.43`,
+  `2001:db8::2b`); `HOST_LAN_ADDRESSES`, the host's LAN addresses, comma-separated with no space and no CIDR
+  (`<host address>`, and its LAN IPv6 address if it has one).
+- [ ] `HOME_SUBNETS`: the LAN, `<WG_ADDRESS_V4>/32` and `<WG_ADDRESS_V6>/128` only (both of them), never a
+  whole `WG_SUBNET_V4` or `WG_SUBNET_V6`.
 - [ ] `compose_stacks_enabled` **not** set (step 17 sets it); `backup_max_delete` at its default, `1000`.
 - [ ] Compare the inventory with the old host; turn each difference into a value, a PRD change or a recorded
   "not needed".
@@ -429,11 +437,12 @@ Check each `<home domain>` name from home and over the VPN, on plain HTTP.
   sudo docker inspect web --format '{{.HostConfig.CapDrop}} {{.HostConfig.CapAdd}}'   # [ALL] [NET_BIND_SERVICE]
   sudo ls -l /srv/appdata/traefik-logs/access.log        # today, after a request
   sudo stat -c '%U %a' /srv/appdata/traefik/acme.json    # root 600
-  sudo docker logs web 2>&1 | grep -i acme               # no write error
+  sudo docker logs web 2>&1 | grep -i acme               # no write error, no "network is unreachable"
   sudo docker exec authelia authelia config validate     # passes
   sudo grep -nE '^[[:space:]]*(access_control|regulation):' /srv/appdata/authelia/configuration.yml   # prints nothing
   sudo docker exec fail2ban fail2ban-client status       # three jails
   sudo docker network inspect wg-net --format '{{range .Containers}}{{.Name}} {{end}}'   # only web and wg-easy
+  sudo docker network inspect proxy_wg --format '{{range .Containers}}{{.Name}} {{end}}'   # only web and wg-easy
   sudo ls -A /srv/appdata/influxdb2-config               # as step 11
   sudo docker logs telegraf --since 10m                  # no write error
   sudo stat -c '%U:%G %a' /opt/home-server/stacks/monitoring/secrets/grafana_influxdb_token   # root:root 440
@@ -450,8 +459,42 @@ Check each `<home domain>` name from home and over the VPN, on plain HTTP.
   sudo docker exec fail2ban fail2ban-client set <jail> unbanip 192.0.2.1
   ```
 
-- [ ] `web`: `https://<WG_UI_HOST>` has a valid certificate; a home-only name's access log shows a VPN client's
-  WireGuard address, not a Docker bridge address.
+- [ ] Check wg-easy's client range and its rules to Traefik (#148). The `-s` range of its `MASQUERADE` line is
+  the range its clients get: the one you expect, outside every Docker network the last command lists and
+  outside the LAN; else change it in wg-easy's UI. For each IPv4 address of `HOST_LAN_ADDRESSES`: a MARK line
+  (`--set-xmark 0x148/0x148`) and a DNAT line to `<TRAEFIK_WG_ADDRESS_V4>`, each for port 80 and for 443, and
+  POSTROUTING has two SNAT lines to `<WG_ADDRESS_V4>` (ports 80 and 443, `-m mark --mark 0x148/0x148`). For an
+  IPv6 address the same with `ip6tables`, to `<TRAEFIK_WG_ADDRESS_V6>` and `<WG_ADDRESS_V6>`. The mangle table's
+  FORWARD has two DROP lines to `<TRAEFIK_WG_ADDRESS_V4>` (tcp `! --dports 80,443`, and `! -p tcp`), and
+  `ip6tables` the same to `<TRAEFIK_WG_ADDRESS_V6>`, whether or not wg-easy's per-client firewall is on
+  ([why](../design/security-model.md#how-a-wireguard-client-reaches-a-home-only-name)). A line missing, or
+  wg-easy restarting: `sudo docker logs wg-easy 2>&1 | grep home-dnat` says which value is wrong.
+  ```
+  # new host (ssh <admin>@<host>)
+  sudo docker exec wg-easy iptables -t mangle -S PREROUTING   # MARK ... --set-xmark 0x148/0x148, per address and port
+  sudo docker exec wg-easy iptables -t nat -S PREROUTING      # DNAT ... --to-destination <TRAEFIK_WG_ADDRESS_V4>
+  sudo docker exec wg-easy iptables -t nat -S POSTROUTING     # SNAT ... -m mark --mark 0x148/0x148 ... --to-source <WG_ADDRESS_V4>; MASQUERADE -s <client range>
+  sudo docker exec wg-easy iptables -t mangle -S FORWARD      # the two DROP lines to <TRAEFIK_WG_ADDRESS_V4>
+  sudo docker exec wg-easy ip6tables -t mangle -S PREROUTING  # the same for an IPv6 host address, if you set one
+  sudo docker exec wg-easy ip6tables -t nat -S                # DNAT to <TRAEFIK_WG_ADDRESS_V6>, SNAT to <WG_ADDRESS_V6>
+  sudo docker exec wg-easy ip6tables -t mangle -S FORWARD     # the two DROP lines to <TRAEFIK_WG_ADDRESS_V6>
+  sudo docker network inspect $(sudo docker network ls -q) --format '{{.Name}} {{range .IPAM.Config}}{{.Subnet}} {{end}}'
+  ```
+- [ ] From a WireGuard client on mobile data (VPN on): open one home-only name (`http://grafana.<home domain>`);
+  it loads, never Traefik's `Forbidden`. Its line in Traefik's access log has `<WG_ADDRESS_V4>` as the client
+  address, never a Docker gateway.
+  ```
+  # new host (ssh <admin>@<host>)
+  sudo tail -n 5 /srv/appdata/traefik-logs/access.log    # the first field: <WG_ADDRESS_V4>
+  ```
+- [ ] `web`: `https://<WG_UI_HOST>` has a valid certificate, and Traefik still reaches Let's Encrypt, which it
+  renews the certificate through, with its IPv6 default route on `wg` (#148,
+  [why](../design/security-model.md#how-a-wireguard-client-reaches-a-home-only-name)): the host-side checks'
+  `acme` line shows no error, and
+  ```
+  # new host (ssh <admin>@<host>)
+  sudo docker exec web wget -q -O /dev/null https://acme-v02.api.letsencrypt.org/directory && echo reached   # reached
+  ```
 - [ ] `authelia`: `https://<WG_UI_HOST>` asks for login and second factor.
 - [ ] `fail2ban-ui`: via `ssh -L 8095:127.0.0.1:8095 <admin>@<host>` (Mac), `http://127.0.0.1:8095` shows the
   jails; `fail2ban.<home domain>` finds no router.

@@ -626,6 +626,9 @@ while IFS='|' read -r name stack key; do
 done <<'CASES'
 cutover-missing-ha-serial-device|home_automation|HA_SERIAL_DEVICE
 cutover-missing-media-root|media|MEDIA_ROOT
+cutover-missing-host-lan-addresses|proxy|HOST_LAN_ADDRESSES
+cutover-missing-traefik-wg-address-v4|proxy|TRAEFIK_WG_ADDRESS_V4
+cutover-missing-traefik-wg-address-v6|proxy|TRAEFIK_WG_ADDRESS_V6
 CASES
 
 # --- A secret-named key at any depth in main.yml is misplaced, reported by its dotted path. ---

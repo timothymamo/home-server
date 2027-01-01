@@ -99,11 +99,14 @@ The rule:
 - **A value more than one play uses is defined once, in `playbooks/group_vars/all.yml`.** Ansible loads that
   file for every play of `site.yml` (and of `host.yml` and `services.yml` alone), below the inventory's
   `host_vars` in precedence, so the inventory still overrides each value. The role that owns the value reads
-  the same name and keeps no second default for it, so the two can never differ. `docker_requires_mounts` and
-  the service account's values passed to `compose_stacks` follow this rule.
-- **`dev/check-home-values.sh` counts a variable a play reads as required** unless `playbooks/group_vars/all.yml`
-  defines it: subtracting the role defaults is right for a role's own variables, never for a play's, so the
-  check fails on the Mac wherever the services play would fail on the host.
+  the same name and keeps no second default for it (it checks the value is set), so the two can never differ.
+  Today the file holds the `users` role's `users_service_name`, `users_service_uid`, `users_service_gid` and
+  `users_appdata_gid`, which `services.yml` passes to `compose_stacks`, and the `mounts` role's `mounts_shares`
+  (`[]`), whose mount points it passes to `docker` as `docker_requires_mounts`. A role's own scenario sets the
+  values it needs itself, as the `users`, `ssh` and `mounts` scenarios do.
+- **`dev/check-home-values.sh` counts a variable a play reads as required** unless the plays' vars or
+  `playbooks/group_vars/all.yml` define it: subtracting the role defaults is right for a role's own variables,
+  never for a play's, so the check fails on the Mac wherever the services play would fail on the host.
 - The `site` scenario applies `site.yml` with an inventory that sets only what the home inventory must set,
   so a play that reads a role's default fails in the test.
 

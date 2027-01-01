@@ -1,12 +1,14 @@
 ---
 # The services (#10): docker, then compose_stacks, which deploys the stacks of compose_stacks_enabled in order.
 # A role reads only its own variables, so the play passes the other roles' values on: Docker waits for the NAS's
-# shares (the mounts role's mount points), and the stacks run as the users role's service account.
+# shares (the mounts role's mount points), and the stacks run as the users role's service account. Those values
+# are never another role's defaults, which this play cannot see: playbooks/group_vars/all.yml defines them for
+# every play, and the inventory overrides them (docs/design/roles-and-playbooks.md, #145).
 - name: Deploy the services
   hosts: homeserver
   gather_facts: false
   vars:
-    docker_requires_mounts: "{{ mounts_shares | default([]) | map(attribute='path') | list }}"
+    docker_requires_mounts: "{{ mounts_shares | map(attribute='path') | list }}"
     compose_stacks_service_name: "{{ users_service_name }}"
     compose_stacks_service_uid: "{{ users_service_uid }}"
     compose_stacks_service_gid: "{{ users_service_gid }}"

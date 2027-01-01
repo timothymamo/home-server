@@ -139,18 +139,21 @@
       {{ backup_happy_manifest_stat.stat | default({}) }}, content
       {{ ((backup_happy_manifest_slurp.content | default('')) | b64decode) | default('') }}
 
-- name: The happy-path destination matches the source
+- name: The happy-path destination copies every source entry and its content
   ansible.builtin.assert:
     that:
-      - backup_happy_destination_manifest == backup_happy_source_manifest
+      - backup_happy_destination_manifest.paths == backup_happy_source_manifest.paths
+      - backup_happy_destination_manifest.checksums == backup_happy_source_manifest.checksums
+      - backup_happy_destination_manifest.dirs == backup_happy_source_manifest.dirs
+      - backup_happy_destination_manifest.links == backup_happy_source_manifest.links
       - >-
         backup_happy_destination_manifest.paths | select('equalto', 'nested/deep.txt') | list | length == 1
       - >-
         backup_happy_destination_manifest.paths | select('equalto', 'nested') | list | length == 1
     fail_msg: >-
-      the backup script must make backup_destination match backup_source (including the nested folder) with
-      rsync --archive; source manifest {{ backup_happy_source_manifest }}, destination manifest
-      {{ backup_happy_destination_manifest }}
+      the backup script must copy every entry and content of backup_source to backup_destination (including the
+      nested folder), without preserving owner, group or mode on the share; source manifest
+      {{ backup_happy_source_manifest }}, destination manifest {{ backup_happy_destination_manifest }}
 
 - name: Find the log files left in the backup log directory
   ansible.builtin.find:

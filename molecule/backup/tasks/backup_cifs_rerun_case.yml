@@ -1,0 +1,370 @@
+---
+# Case 26 (issue #155): a rerun against a destination whose file system cannot store owner, group or mode (a CIFS
+# share mounted file_mode=0600, dir_mode=0700) does no metadata work. A source tree of 20000 small files in 250
+# folders, owned by 2000:2001, is copied once; the destination is then made root:root with files 0600 and folders
+# 0700 and a sample of file mtimes is shifted by one second. A second run with the source unchanged must leave
+# every appdata file and folder's ctime, every file's 0600 root:root and every file's content as before, and a
+# file changed in the source afterwards must still be copied on a third run. The script-owned manifest at the
+# destination's top is excluded from the ctime and owner check because the script rewrites it every run.
+# The PR's measurement (file count, rsync --itemize-changes line counts with the old archive flags and with the
+# share-friendly flags, and the second run's elapsed seconds) is printed with debug.
+- name: Reset the CIFS rerun workspace, destination and log folder
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/cifs-rerun
+    - /mnt/testshare/work/cifs-rerun
+  changed_when: false
+
+- name: Create the CIFS rerun source, destination and log folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/cifs-rerun/source
+    - /var/tmp/backup-test/backup/cifs-rerun/logs
+    - /mnt/testshare/work/cifs-rerun
+  changed_when: false
+
+- name: Build the CIFS rerun source tree of 20000 small files in 250 folders
+  ansible.builtin.shell: |
+    set -euo pipefail
+    src=/var/tmp/backup-test/backup/cifs-rerun/source
+    folder=0
+    while [ "${folder}" -lt 250 ]; do
+      section=$((folder / 50))
+      path="${src}/plex/Library/Section$(printf '%02d' "${section}")/Item$(printf '%03d' "${folder}")"
+      mkdir -p "${path}"
+      file=0
+      while [ "${file}" -lt 80 ]; do
+        printf 'small payload for folder %d file %d\n' "${folder}" "${file}" \
+          > "${path}/file-$(printf '%03d' "${file}").dat"
+        file=$((file + 1))
+      done
+      folder=$((folder + 1))
+    done
+  args:
+    executable: /bin/bash
+  changed_when: false
+
+- name: Give the source its uid, gid and modes (files 0640, some 0750, folders 0750)
+  ansible.builtin.shell: |
+    set -euo pipefail
+    src=/var/tmp/backup-test/backup/cifs-rerun/source
+    find "${src}" -type d -exec chmod 0750 {} +
+    find "${src}" -type f -exec chmod 0640 {} +
+    find "${src}" -type f -name 'file-000.dat' -exec chmod 0750 {} +
+    chown -R 2000:2001 "${src}"
+  args:
+    executable: /bin/bash
+  changed_when: false
+
+- name: Create an empty exclude file for the CIFS rerun runs
+  ansible.builtin.copy:
+    content: ""
+    dest: /var/tmp/backup-test/backup/cifs-rerun/exclude-patterns
+    owner: root
+    group: root
+    mode: "0600"
+  changed_when: false
+
+- name: Run the backup script once into the empty CIFS rerun destination
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/cifs-rerun/source
+    BACKUP_DESTINATION: /mnt/testshare/work/cifs-rerun
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/cifs-rerun/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/cifs-rerun/marker-absent
+    BACKUP_QUIESCE: ""
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/cifs-rerun/exclude-patterns
+  register: backup_cifs_first_run
+  changed_when: false
+  failed_when: false
+
+- name: The first CIFS rerun backup exits 0
+  ansible.builtin.assert:
+    that:
+      - backup_cifs_first_run.rc == 0
+    fail_msg: >-
+      the first backup run into the empty CIFS rerun destination must exit 0; rc={{
+      backup_cifs_first_run.rc }}, stderr={{ backup_cifs_first_run.stderr }}
+
+- name: Make the destination look like the CIFS share and shift a sample of file mtimes by one second
+  ansible.builtin.shell: |
+    set -euo pipefail
+    dest=/mnt/testshare/work/cifs-rerun
+    chown -R 0:0 "${dest}"
+    find "${dest}" -type d -exec chmod 0700 {} +
+    find "${dest}" -type f -exec chmod 0600 {} +
+    find "${dest}" -type f -name 'file-000.dat' -print0 | while IFS= read -r -d '' file; do
+      mtime=$(stat -c %Y "${file}")
+      touch -d "@$((mtime + 1))" "${file}"
+    done
+  args:
+    executable: /bin/bash
+  changed_when: false
+
+- name: Count the CIFS rerun source files
+  ansible.builtin.command:
+    argv:
+      - find
+      - /var/tmp/backup-test/backup/cifs-rerun/source
+      - -type
+      - f
+      - -printf
+      - x
+  register: backup_cifs_file_count
+  changed_when: false
+
+- name: The CIFS rerun source holds at least 20000 regular files
+  ansible.builtin.assert:
+    that:
+      - backup_cifs_file_count.stdout | length >= 20000
+    fail_msg: >-
+      the CIFS rerun source must hold at least 20000 regular files; found
+      {{ backup_cifs_file_count.stdout | length }}
+
+- name: Count the itemized changes with the old archive flags from the source to the CIFS-like destination
+  ansible.builtin.command:
+    argv:
+      - rsync
+      - -ain
+      - --itemize-changes
+      - --archive
+      - --delete
+      - --numeric-ids
+      - --no-devices
+      - --no-specials
+      - --exclude=/.home-server-executables
+      - --exclude-from=/var/tmp/backup-test/backup/cifs-rerun/exclude-patterns
+      - /var/tmp/backup-test/backup/cifs-rerun/source/
+      - /mnt/testshare/work/cifs-rerun/
+  register: backup_cifs_itemize_archive
+  changed_when: false
+  failed_when: false
+
+- name: Count the itemized changes with the share-friendly flags from the source to the CIFS-like destination
+  ansible.builtin.command:
+    argv:
+      - rsync
+      - -ain
+      - --itemize-changes
+      - --archive
+      - --no-perms
+      - --no-owner
+      - --no-group
+      - --omit-dir-times
+      - --modify-window=1
+      - --delete
+      - --numeric-ids
+      - --no-devices
+      - --no-specials
+      - --exclude=/.home-server-executables
+      - --exclude-from=/var/tmp/backup-test/backup/cifs-rerun/exclude-patterns
+      - /var/tmp/backup-test/backup/cifs-rerun/source/
+      - /mnt/testshare/work/cifs-rerun/
+  register: backup_cifs_itemize_share
+  changed_when: false
+  failed_when: false
+
+- name: Record the destination ctimes before the second backup run
+  ansible.builtin.command:
+    argv:
+      - find
+      - /mnt/testshare/work/cifs-rerun
+      - -mindepth
+      - "1"
+      - "!"
+      - -name
+      - .home-server-executables*
+      - -printf
+      - '%P %C@\n'
+  register: backup_cifs_ctime_before_find
+  changed_when: false
+
+- name: Store the sorted destination ctimes before the second run
+  ansible.builtin.set_fact:
+    backup_cifs_ctime_before: "{{ backup_cifs_ctime_before_find.stdout_lines | sort }}"
+
+- name: Run the backup script a second time with the source unchanged and time it
+  ansible.builtin.shell: |
+    set -u
+    start=$(date +%s)
+    status=0
+    /usr/local/sbin/home-server-backup || status=$?
+    end=$(date +%s)
+    printf '%s %s\n' "${status}" "$((end - start))"
+    exit "${status}"
+  args:
+    executable: /bin/bash
+  environment:
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/cifs-rerun/source
+    BACKUP_DESTINATION: /mnt/testshare/work/cifs-rerun
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/cifs-rerun/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/cifs-rerun/marker-absent
+    BACKUP_QUIESCE: ""
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/cifs-rerun/exclude-patterns
+  register: backup_cifs_second_run
+  changed_when: false
+  failed_when: false
+
+- name: The second CIFS rerun backup exits 0
+  ansible.builtin.assert:
+    that:
+      - backup_cifs_second_run.rc == 0
+    fail_msg: >-
+      the second backup run against the CIFS-like destination must exit 0; rc={{ backup_cifs_second_run.rc }},
+      stderr={{ backup_cifs_second_run.stderr }}
+
+- name: Parse the second CIFS rerun run's status and elapsed seconds
+  ansible.builtin.set_fact:
+    backup_cifs_second_status: "{{ (backup_cifs_second_run.stdout | trim).split()[0] | int }}"
+    backup_cifs_second_seconds: "{{ (backup_cifs_second_run.stdout | trim).split()[1] | int }}"
+
+- name: Print the CIFS rerun measurement
+  ansible.builtin.debug:
+    msg:
+      file_count: "{{ backup_cifs_file_count.stdout | length }}"
+      itemize_lines_archive_flags: "{{ backup_cifs_itemize_archive.stdout_lines | length }}"
+      itemize_lines_share_flags: "{{ backup_cifs_itemize_share.stdout_lines | length }}"
+      second_run_status: "{{ backup_cifs_second_status }}"
+      second_run_seconds: "{{ backup_cifs_second_seconds }}"
+
+- name: Record the destination ctimes after the second backup run
+  ansible.builtin.command:
+    argv:
+      - find
+      - /mnt/testshare/work/cifs-rerun
+      - -mindepth
+      - "1"
+      - "!"
+      - -name
+      - .home-server-executables*
+      - -printf
+      - '%P %C@\n'
+  register: backup_cifs_ctime_after_find
+  changed_when: false
+
+- name: Store the sorted destination ctimes after the second run
+  ansible.builtin.set_fact:
+    backup_cifs_ctime_after: "{{ backup_cifs_ctime_after_find.stdout_lines | sort }}"
+
+- name: A rerun against a CIFS-like destination changes no file or folder ctime
+  ansible.builtin.assert:
+    that:
+      - backup_cifs_ctime_before | length >= 20250
+      - backup_cifs_ctime_after == backup_cifs_ctime_before
+    fail_msg: >-
+      the backup script must run rsync with --no-perms --no-owner --no-group --omit-dir-times --modify-window=1
+      so a rerun against the CIFS-like destination does no chmod, chown or utime and every appdata file and
+      folder keeps its ctime; before={{ backup_cifs_ctime_before | length }} entries, after={{
+      backup_cifs_ctime_after | length }} entries, changed samples={{
+      (backup_cifs_ctime_before | difference(backup_cifs_ctime_after) | list)[:5] }}
+
+- name: List the destination appdata files' mode and owner after the second run
+  ansible.builtin.command:
+    argv:
+      - find
+      - /mnt/testshare/work/cifs-rerun
+      - -mindepth
+      - "1"
+      - "!"
+      - -name
+      - .home-server-executables*
+      - -type
+      - f
+      - -printf
+      - '%m %u %g\n'
+  register: backup_cifs_file_modes
+  changed_when: false
+
+- name: Every destination appdata file is still 0600 root:root after the second run
+  ansible.builtin.assert:
+    that:
+      - backup_cifs_file_modes.stdout_lines | unique == ['600 root root']
+    fail_msg: >-
+      every destination appdata file must stay 0600 root:root after the second run (no chmod or chown);
+      found {{ backup_cifs_file_modes.stdout_lines | unique }}
+
+- name: Compare the source and destination file content digests after the second run
+  ansible.builtin.shell: |
+    set -euo pipefail
+    src=/var/tmp/backup-test/backup/cifs-rerun/source
+    dest=/mnt/testshare/work/cifs-rerun
+    src_digest=$(cd "${src}" && find . -type f -print0 | LC_ALL=C sort -z \
+      | xargs -0 -r sha256sum | sha256sum | cut -d' ' -f1)
+    dest_digest=$(cd "${dest}" && find . -type f ! -name '.home-server-executables*' -print0 \
+      | LC_ALL=C sort -z | xargs -0 -r sha256sum | sha256sum | cut -d' ' -f1)
+    printf '%s %s\n' "${src_digest}" "${dest_digest}"
+  args:
+    executable: /bin/bash
+  register: backup_cifs_digests
+  changed_when: false
+
+- name: Every destination file still equals the source after the second run
+  ansible.builtin.assert:
+    that:
+      - >-
+        (backup_cifs_digests.stdout | trim).split() | length == 2 and
+        (backup_cifs_digests.stdout | trim).split()[0] == (backup_cifs_digests.stdout | trim).split()[1]
+    fail_msg: >-
+      the destination file contents must still equal the source after the second run; digests were
+      {{ backup_cifs_digests.stdout | trim }}
+
+- name: Change one source file's content and size after the second run
+  ansible.builtin.shell: |
+    set -euo pipefail
+    printf 'changed payload after the second run, clearly longer than before\n' \
+      > /var/tmp/backup-test/backup/cifs-rerun/source/plex/Library/Section00/Item000/file-000.dat
+  args:
+    executable: /bin/bash
+  changed_when: false
+
+- name: Run the backup script a third time after the source file changed
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/cifs-rerun/source
+    BACKUP_DESTINATION: /mnt/testshare/work/cifs-rerun
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/cifs-rerun/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/cifs-rerun/marker-absent
+    BACKUP_QUIESCE: ""
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/cifs-rerun/exclude-patterns
+  register: backup_cifs_third_run
+  changed_when: false
+  failed_when: false
+
+- name: Read the changed destination file after the third run
+  ansible.builtin.slurp:
+    src: /mnt/testshare/work/cifs-rerun/plex/Library/Section00/Item000/file-000.dat
+  register: backup_cifs_changed_file
+  changed_when: false
+  failed_when: false
+
+- name: A file changed in the source after the second run is copied on the third run
+  ansible.builtin.assert:
+    that:
+      - backup_cifs_third_run.rc == 0
+      - >-
+        ((backup_cifs_changed_file.content | default('')) | b64decode)
+        == 'changed payload after the second run, clearly longer than before\n'
+    fail_msg: >-
+      a source file whose content and size changed after the second run must be copied on the third run even
+      with the share-friendly flags; rc={{ backup_cifs_third_run.rc }}, destination content={{
+      ((backup_cifs_changed_file.content | default('')) | b64decode) | default('') }}

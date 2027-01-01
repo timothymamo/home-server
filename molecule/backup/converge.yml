@@ -77,3 +77,16 @@
       loop_control:
         loop_var: backup_executable_unsafe_case
         label: "{{ backup_executable_unsafe_case.name }}"
+
+    - name: Check the backup role refuses each unsafe backup_exclude entry
+      ansible.builtin.include_tasks: tasks/exclude_entry_refusal_case.yml
+      loop:
+        - name: empty
+          entry: ""
+        - name: newline
+          entry: "/cache\n/logs/"
+        - name: dotdot
+          entry: "/cache/../etc/"
+      loop_control:
+        loop_var: backup_exclude_unsafe_case
+        label: "{{ backup_exclude_unsafe_case.name }}"

@@ -38,7 +38,7 @@
         group: root
         mode: "0755"
 
-    - name: Install the findmnt stub for the destination re-check case
+    - name: Install the findmnt stub for the destination re-check and two-pass cases
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/files/findmnt-stub.sh"
         dest: /opt/backup-test/bin/findmnt
@@ -46,10 +46,18 @@
         group: root
         mode: "0755"
 
-    - name: Install the flock stub for the destination re-check case
+    - name: Install the flock stub for the destination re-check and two-pass cases
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/files/flock-stub.sh"
         dest: /opt/backup-test/bin/flock
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the mv stub for the two-pass case
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/mv-stub.sh"
+        dest: /opt/backup-test/bin/mv
         owner: root
         group: root
         mode: "0755"

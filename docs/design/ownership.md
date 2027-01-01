@@ -174,29 +174,42 @@ the copy asks for nothing more:
   2's quick check and keep its torn copy.
   - *Which files.* The script notes the time before pass 1 starts, less 2 seconds for the whole seconds of the
     clock and of the file times. After the stops, `find -P` lists the regular files of the source whose
-    modification or change time is later; any write during pass 1 sets the change time, which no service can
-    set back. It follows no symlink and skips the excluded paths.
+    modification or change time is later; a write during pass 1 sets the change time, which no service can
+    set back. It follows no symlink and skips the excluded paths. The change time covers a write through
+    `write()` and a write fault on a clean mapped page. A service that writes again through a shared mapping
+    (`MAP_SHARED`) to a page already dirty before pass 1 may leave the file its older times: a narrow window,
+    as the kernel writes such pages back within about 30 seconds. No service of today's stacks is known to write
+    so (SQLite writes through `write()`); add such a service's folder to the stopped window only with care.
   - *How they are copied.* Not by replaying the names: a stored name read back through the kernel would follow
     a folder a service swapped for a symlink after the listing, out of the source. The re-copy is a recursive
     rsync with the passes' flags, restricted by filter rules in a NUL-separated merge file (`--from0
     --filter='merge <file>'`): the checked excludes first (`- /<path>`), then `+ /<folder>/` for every folder
     above a listed file and `+ /<file>` for the file, then `- *`. rsync's recursion with `--links` never enters
-    a symlink, so a swapped folder is copied as the symlink it now is, or not at all. Every pattern starts with
+    a symlink. A folder swapped for a symlink is not descended into and, as its `+ /<folder>/` rule matches only
+    a folder, not copied by the re-copy at all (pass 2 copies it as the symlink it now is); only a listed file
+    replaced by a symlink is copied, as a symlink. Every pattern starts with
     `/`, so no name reads as a comment or a rule prefix; a pattern that holds `*`, `?` or `[` has each `\`, `*`,
     `?` and `[` escaped by a `\`, and one without them is literal, so each rule matches exactly its one name,
     a line break, a leading `-` or a trailing space included.
-  - *When.* With no file changed the re-copy is skipped and logged. Exit 24 is logged; any other failure of the
-    re-copy fails the run, the services restarted.
+  - *When.* With no file changed the re-copy is skipped and logged. Otherwise the destination check runs once
+    more after the rules are written, right before the re-copy, since the listing can take minutes on a large
+    tree. A list of more than 5000 files is logged as a warning naming the count: the services stay stopped
+    while rsync matches every file against that many rules, so such a night's numbers go on #155. Exit 24 is
+    logged; any other failure of the re-copy fails the run, the services restarted.
 
   Then the check runs again and pass 2 copies with `--delete --max-delete=<backup_max_delete>` what changed
   since pass 1, then the services restart at once, before the manifest is written. The services are down for
   the re-copy and pass 2 alone, which have little to copy, and together they are the consistent copy of their
   databases, as the one pass was. The destination check runs after the wait for the pull lock, after pass 1,
-  after the stops and right before pass 2, on every path (with no service to stop, or no file to copy again,
-  too); the lock is held from before pass 1 to the run's end; each pass's start and duration, and how long the
-  services were stopped, go to the journal and the dated log. The run's temporary files (the checked excludes
-  and the re-copy's rules) are root-only files in `/run/home-server`, removed on every way out: success,
-  failure, refusal and signal.
+  after the stops, after the re-copy's listing when it copies again, and right before pass 2, on every path
+  (with no service to stop, or no file to copy again, too); the lock is held from before pass 1 to the run's
+  end; each pass's start and duration, and how long the services were stopped, go to the journal and the dated
+  log. The run's temporary files (the checked excludes and the re-copy's rules) are root-only files in
+  `/run/home-server`, removed on every way out: success, failure, refusal and signal, but for one case: a
+  signal in the instant between `mktemp` creating a file and the script noting it can leave that one empty
+  file, which no later run reads (each run makes files of its own, by new random names). The cleanup ignores
+  further signals (`HUP`, `INT`, `TERM`), as the restore does, so a second signal while it runs cannot stop it
+  before every service is restarted and every temporary file removed.
 
 **Why these four and not the transport.** Issue #155 weighed four changes after the first nightly run took
 2 h 34 min with the database writers stopped throughout, and a rerun with almost nothing changed was still slow:

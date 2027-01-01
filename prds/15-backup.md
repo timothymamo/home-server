@@ -94,7 +94,7 @@ that passed the checks by mistake cannot empty the share.
   container that records its calls).
 - [x] Given `backup_quiesce` with services, then pass 1 runs without `--delete`, a failure of pass 1 other than
   exit 24 ends the run before any service stops, the destination check runs again after the lock, after
-  pass 1 and after the stops, and pass 2 runs with `--delete --max-delete` (issue #155).
+  pass 1, after the stops, after the re-copy's listing when it copies again and right before pass 2, and pass 2 runs with `--delete --max-delete` (issue #155).
 - [x] Given a file pass 1 copied that is rewritten at the same size and modification time before the services
   stop, then the script copies the files changed since pass 1 started again with `--ignore-times`, by a
   recursive `rsync` restricted by filter rules and never `--files-from`, while the services are stopped, and

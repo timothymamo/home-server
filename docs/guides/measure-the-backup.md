@@ -63,6 +63,14 @@ Do this after the first nightly backup with #155 applied (or start one: `systemc
   systemctl status home-server-backup --no-pager | head -5                # inactive, the last run succeeded
   journalctl -u home-server-backup --since yesterday | grep -E 'pass [12] (started|ended)|re-copy|nothing to copy again|stopped for|copy complete|backup (finished|failed)'
   ```
+- [ ] Look for a large re-copy.
+  ```
+  # new host (ssh <admin>@<host>), as root (sudo -i)
+  journalctl -u home-server-backup --since yesterday | grep 'warning: the re-copy lists'
+  ```
+  No line: the re-copy was small. A line names how many files changed during pass 1: the services stayed
+  stopped while rsync matched that many rules, so add the count and the re-copy's duration to step 5's
+  numbers on #155.
 - [ ] Count what the new flags would still change (right after a completed backup: few lines, only files the
   running services wrote since).
   ```
@@ -77,8 +85,8 @@ The backup never deletes an excluded path from the NAS copy, so the copies from 
 restore brings them back, until you remove them. For each default line of `/etc/home-server/backup-exclude`,
 check what is there (a cache, a codec, a log or ESPHome's build folder, nothing else), then remove it. Type only
 `<backup_destination>`. Each path has two blocks: run the check, read its output, and run the `rm` block only
-once the check shows what you expect. A line you added yourself needs its own three commands, written out the
-same way.
+once the check shows what you expect. A line you added yourself needs its own check and `rm` blocks, written out
+the same way.
 
 - [ ] Check Plex's `Cache/`: its size, and cache files only.
   ```
@@ -144,6 +152,6 @@ same way.
 
 ## 5. Report the numbers
 
-- [ ] Comment on #155 with step 1's and step 3's numbers: files, the two `wc -l` counts, pass 1, the re-copy,
-  pass 2, the time the services were stopped. They decide whether a different transport (an rsync daemon or SSH on the NAS)
+- [ ] Comment on #155 with step 1's and step 3's numbers: files, the two `wc -l` counts, pass 1, the re-copy
+  (and its count, when step 3 found the large re-copy warning), pass 2, the time the services were stopped. They decide whether a different transport (an rsync daemon or SSH on the NAS)
   is worth its own PR ([why it waits](../design/ownership.md#backup)).

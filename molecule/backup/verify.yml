@@ -11,16 +11,31 @@
 #                                                       (the default control-group sends SIGTERM to rsync)
 #   /etc/systemd/system/home-server-backup.timer        OnCalendar=<backup_schedule>
 #   /etc/home-server/backup.env                         root:root, 0600, shell KEY=value lines
+#   /etc/home-server/backup-exclude                     root:root, 0600, one rsync exclude pattern per line
 #   /etc/home-server/restore-exceptions                 root:root, 0600
 #   /etc/home-server/restore-executables                root:root, 0600
 #
 # /etc/home-server/backup.env keys:
 #   BACKUP_SOURCE, BACKUP_DESTINATION, BACKUP_DESTINATION_MOUNT, BACKUP_LOG_DIR,
 #   BACKUP_LOG_RETENTION_DAYS, BACKUP_MAX_DELETE, BACKUP_RESTORE_MARKER,
-#   BACKUP_QUIESCE, BACKUP_RESTORE_TARGET, BACKUP_RESTORE_OWNER, BACKUP_RESTORE_GROUP,
+#   BACKUP_QUIESCE, BACKUP_EXCLUDE_FILE, BACKUP_RESTORE_TARGET, BACKUP_RESTORE_OWNER, BACKUP_RESTORE_GROUP,
 #   BACKUP_RESTORE_EXCEPTIONS_FILE, BACKUP_RESTORE_EXECUTABLES_FILE
 # Every key is overridable by a same-named environment variable of the script's call, and the environment wins
-# over backup.env. BACKUP_QUIESCE is a space-separated list of <stack>:<service> pairs (empty for none). Both
+# over backup.env. BACKUP_QUIESCE is a space-separated list of <stack>:<service> pairs (empty for none).
+# BACKUP_EXCLUDE_FILE names /etc/home-server/backup-exclude, one anchored rsync exclude pattern per line from
+# backup_exclude. The script validates it after taking the pull lock, copies its lines to a root-only temp file,
+# which only passes 1 and 2 read; the re-copy and the manifest use the in-memory checked list. With
+# BACKUP_QUIESCE set the copy runs in two passes: pass 1 without --delete before any service is stopped; after
+# the stops the source's regular files modified or changed since pass 1 started are listed, a list of more than
+# 5000 logs a warning naming the count, and the listed files are copied again with --ignore-times through a
+# recursive rsync restricted by include rules (never --files-from, and never following a symlink); then pass 2
+# with --delete, the restarts and the manifest; both passes use
+# --no-perms --no-owner --no-group --omit-dir-times --modify-window=1 --no-devices --no-specials and
+# --exclude-from=<copy>. The destination check runs after the wait for the pull lock, after pass 1, after the
+# stops, after the re-copy's listing when the re-copy runs, and right before pass 2 on every path; a failed check
+# ends the run and restarts the stopped services. Temporary files under /run/home-server are removed on every
+# way out, except the one empty file a signal in the instant between mktemp creating it and the script noting it
+# can leave, which no later run reads. Both
 # scripts look up rsync and docker by name on PATH, never by absolute path, so the quiesce cases can put stubs
 # first there; the role installs rsync so the scripts can run in the container. The backup script writes each
 # run's log to $BACKUP_LOG_DIR/backup-YYYYMMDD-HHMMSS.log (UTC),
@@ -49,6 +64,7 @@
     verify_backup_service: /etc/systemd/system/home-server-backup.service
     verify_backup_timer: /etc/systemd/system/home-server-backup.timer
     verify_backup_env_file: /etc/home-server/backup.env
+    verify_backup_exclude_file: /etc/home-server/backup-exclude
     verify_restore_exceptions_file: /etc/home-server/restore-exceptions
     verify_restore_executables_file: /etc/home-server/restore-executables
     verify_test_mount: /mnt/testshare
@@ -223,16 +239,17 @@
           {{ verify_backup_timer }} must set OnCalendar={{ backup_schedule }}; found
           {{ verify_backup_timer_on_calendar }}
 
-    - name: Stat backup.env, the restore-exceptions file and the restore-executables file
+    - name: Stat backup.env, backup-exclude, the restore-exceptions and restore-executables files
       ansible.builtin.stat:
         path: "{{ item }}"
       loop:
         - "{{ verify_backup_env_file }}"
         - "{{ verify_restore_exceptions_file }}"
         - "{{ verify_restore_executables_file }}"
+        - "{{ verify_backup_exclude_file }}"
       register: verify_config_stats
 
-    - name: The backup.env, restore-exceptions and restore-executables files are root-owned 0600 regular files
+    - name: The backup.env, backup-exclude, restore-exceptions and restore-executables files are root-owned 0600
       ansible.builtin.assert:
         that:
           - item.stat.exists
@@ -242,32 +259,36 @@
           - item.stat.mode == "0600"
         fail_msg: >-
           {{ item.item }} must exist as a regular file owned by root:root with mode 0600 (backup.env names this
-          host's folder on the NAS); found {{ item.stat | default({}) }}
+          host's folder on the NAS and backup-exclude lists the caches the backup skips); found
+          {{ item.stat | default({}) }}
       loop: "{{ verify_config_stats.results }}"
       loop_control:
         label: "{{ item.item }}"
 
     # Every restore case overrides these files' values in its environment, so the rendered contents are
     # asserted here, from the scenario's group_vars: every line but the comments, in order.
-    - name: Read backup.env, the restore-exceptions file and the restore-executables file
+    - name: Read backup.env, backup-exclude, the restore-exceptions and restore-executables files
       ansible.builtin.slurp:
         src: "{{ item }}"
       loop:
         - "{{ verify_backup_env_file }}"
         - "{{ verify_restore_exceptions_file }}"
         - "{{ verify_restore_executables_file }}"
+        - "{{ verify_backup_exclude_file }}"
       register: verify_config_contents
 
-    - name: The rendered backup.env, restore-exceptions and restore-executables hold the scenario's values
+    - name: The rendered backup.env, backup-exclude, restore-exceptions and restore-executables hold the values
       ansible.builtin.assert:
         that:
-          - verify_backup_env_lines == verify_backup_env_expected
+          - (verify_backup_env_lines | sort) == (verify_backup_env_expected | sort)
           - verify_restore_exceptions_lines == verify_restore_exceptions_expected
           - verify_restore_executables_lines == ['from-list.sh']
+          - verify_backup_exclude_lines == backup_exclude
         fail_msg: >-
-          backup.env must hold exactly {{ verify_backup_env_expected }}, restore-exceptions
-          {{ verify_restore_exceptions_expected }} and restore-executables ['from-list.sh'] (comments aside);
-          found {{ verify_backup_env_lines }}, {{ verify_restore_exceptions_lines }} and
+          backup.env must hold exactly {{ verify_backup_env_expected | sort }}, backup-exclude
+          {{ backup_exclude }}, restore-exceptions {{ verify_restore_exceptions_expected }} and
+          restore-executables ['from-list.sh'] (comments aside); found {{ verify_backup_env_lines | sort }},
+          {{ verify_backup_exclude_lines }}, {{ verify_restore_exceptions_lines }} and
           {{ verify_restore_executables_lines }}
       vars:
         verify_backup_env_lines: >-
@@ -279,6 +300,9 @@
         verify_restore_executables_lines: >-
           {{ (verify_config_contents.results[2].content | b64decode).splitlines()
              | reject('match', '^#') | reject('equalto', '') | list }}
+        verify_backup_exclude_lines: >-
+          {{ (verify_config_contents.results[3].content | b64decode).splitlines()
+             | reject('match', '^#') | reject('equalto', '') | list }}
         verify_backup_env_expected:
           - BACKUP_SOURCE=/var/tmp/backup-test/backup-happy/source
           - BACKUP_DESTINATION=/mnt/testshare/work/backup-happy/destination
@@ -288,6 +312,7 @@
           - BACKUP_MAX_DELETE=1000
           - BACKUP_RESTORE_MARKER=/etc/home-server/restore-pending
           - BACKUP_QUIESCE=
+          - BACKUP_EXCLUDE_FILE=/etc/home-server/backup-exclude
           - BACKUP_RESTORE_TARGET=/var/tmp/backup-test/restore-happy/target
           - BACKUP_RESTORE_OWNER=3000
           - BACKUP_RESTORE_GROUP=3001
@@ -397,6 +422,57 @@
 
     - name: The backup script logs a config key that came from the environment without its value
       ansible.builtin.include_tasks: tasks/backup_env_override_case.yml
+
+    - name: The backup script skips backup_exclude entries without deleting excluded destination files
+      ansible.builtin.include_tasks: tasks/backup_exclude_case.yml
+
+    - name: The backup script refuses each invalid BACKUP_EXCLUDE_FILE before any copy or service stop
+      ansible.builtin.include_tasks: tasks/backup_exclude_validation_case.yml
+
+    - name: The backup script reads the exclude list after the lock and uses it for the copy and the manifest
+      ansible.builtin.include_tasks: tasks/backup_exclude_after_lock_case.yml
+
+    - name: The backup script runs a first pass before stopping services and a short second pass after
+      ansible.builtin.include_tasks: tasks/backup_twopass_case.yml
+
+    - name: The backup script re-copies the files of pass 1 with --ignore-times after the services stop
+      ansible.builtin.include_tasks: tasks/backup_quiesce_recopy_case.yml
+
+    - name: The re-copy skips the excluded paths even for a file changed after pass 1
+      ansible.builtin.include_tasks: tasks/backup_recopy_exclude_case.yml
+
+    - name: The re-copy copies only its listed wildcard names and never an old decoy
+      ansible.builtin.include_tasks: tasks/backup_recopy_rule_decoy_case.yml
+
+    - name: A failed re-copy exits non-zero without pass 2 and restarts the services
+      ansible.builtin.include_tasks: tasks/backup_quiesce_recopy_fail_case.yml
+
+    - name: A folder swapped for a symlink after pass 1 never pulls an outside file into the destination
+      ansible.builtin.include_tasks: tasks/backup_quiesce_symlink_swap_case.yml
+
+    - name: A folder swapped for a symlink right before the re-copy never pulls an outside file into the destination
+      ansible.builtin.include_tasks: tasks/backup_quiesce_symlink_swap_before_recopy_case.yml
+
+    - name: A failed destination check after both stops ends the run before pass 2 and restarts the services
+      ansible.builtin.include_tasks: tasks/backup_destination_recheck_between_stops_case.yml
+
+    - name: A re-check after the stops fails an unchanged rerun before pass 2 and restarts the services
+      ansible.builtin.include_tasks: tasks/backup_destination_recheck_unchanged_case.yml
+
+    - name: A destination re-check after the re-copy's listing fails before the re-copy and restarts both services
+      ansible.builtin.include_tasks: tasks/backup_destination_recheck_after_listing_case.yml
+
+    - name: A re-copy of more than 5000 files logs a warning naming the count
+      ansible.builtin.include_tasks: tasks/backup_recopy_warn_case.yml
+
+    - name: The backup script removes its temporary files under /run/home-server on every way out
+      ansible.builtin.include_tasks: tasks/backup_temp_files_case.yml
+
+    - name: A second TERM during cleanup restarts both services and removes the temporary files
+      ansible.builtin.include_tasks: tasks/backup_signal_cleanup_case.yml
+
+    - name: A rerun against a CIFS-like destination changes no metadata and still copies a changed file
+      ansible.builtin.include_tasks: tasks/backup_cifs_rerun_case.yml
 
     # --- Restore script cases (PRD #15 acceptance criteria). ---
     - name: The restore script restores owners, setgid folders, dotfiles, symlinks and exceptions

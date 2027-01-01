@@ -1,0 +1,179 @@
+---
+# Case 24: backup_exclude names a folder and a file, anchored at the source's top. Part of the excluded paths is
+# already present in the destination and one unexcluded stale file is present too: the run must skip the excluded
+# source paths, keep the excluded destination paths (no --delete-excluded), delete the stale unexcluded file,
+# leave the executable inside the excluded folder out of .home-server-executables, and copy the rest as before.
+# The exclude list is the file BACKUP_EXCLUDE_FILE names, not the role's rendered one.
+- name: Reset the exclude workspace and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/exclude
+    - /mnt/testshare/work/exclude
+  changed_when: false
+
+- name: Create the exclude source, destination and log folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/exclude/source/keep
+    - /var/tmp/backup-test/backup/exclude/source/cache/sub
+    - /var/tmp/backup-test/backup/exclude/logs
+    - /mnt/testshare/work/exclude/keep
+    - /mnt/testshare/work/exclude/cache
+  changed_when: false
+
+- name: Create the exclude source files, an executable in the excluded folder and pre-existing destination files
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/backup/exclude/source/keep/file.txt
+      content: "keep me\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/exclude/source/keep/run.sh
+      content: "#!/bin/sh\n"
+      mode: "0755"
+    - dest: /var/tmp/backup-test/backup/exclude/source/top.txt
+      content: "top level\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/exclude/source/cache/ignored.txt
+      content: "cache file\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/exclude/source/cache/sub/deep.txt
+      content: "deep cache file\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/exclude/source/cache/run.sh
+      content: "#!/bin/sh\n"
+      mode: "0755"
+    - dest: /var/tmp/backup-test/backup/exclude/source/ignored.dat
+      content: "ignored source\n"
+      mode: "0644"
+    - dest: /mnt/testshare/work/exclude/cache/old-cache.txt
+      content: "old cache stays\n"
+      mode: "0644"
+    - dest: /mnt/testshare/work/exclude/ignored.dat
+      content: "old ignored stays\n"
+      mode: "0644"
+    - dest: /mnt/testshare/work/exclude/stale.txt
+      content: "stale unexcluded\n"
+      mode: "0644"
+  changed_when: false
+
+- name: Write the exclude patterns, one anchored pattern per line
+  ansible.builtin.copy:
+    content: |
+      /cache/
+      /ignored.dat
+    dest: /var/tmp/backup-test/backup/exclude/exclude-patterns
+    owner: root
+    group: root
+    mode: "0600"
+  changed_when: false
+
+- name: Run the backup script with the exclude list
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/exclude/source
+    BACKUP_DESTINATION: /mnt/testshare/work/exclude
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/exclude/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/exclude/marker-absent
+    BACKUP_QUIESCE: ""
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/exclude/exclude-patterns
+  register: backup_exclude_run
+  changed_when: false
+  failed_when: false
+
+- name: The backup script with an exclude list exits 0
+  ansible.builtin.assert:
+    that:
+      - backup_exclude_run.rc == 0
+    fail_msg: >-
+      the backup script must exit 0 with a valid BACKUP_EXCLUDE_FILE; rc={{ backup_exclude_run.rc }},
+      stderr={{ backup_exclude_run.stderr }}
+
+- name: Stat the excluded destination paths the run must not copy or delete and the stale unexcluded file
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /mnt/testshare/work/exclude/cache/ignored.txt
+    - /mnt/testshare/work/exclude/cache/run.sh
+    - /mnt/testshare/work/exclude/cache/sub/deep.txt
+    - /mnt/testshare/work/exclude/stale.txt
+  register: backup_exclude_absent_stats
+  changed_when: false
+
+- name: Excluded source paths are not copied and an unexcluded stale destination file is deleted
+  ansible.builtin.assert:
+    that:
+      - backup_exclude_absent_stats.results | selectattr('stat.exists') | list | length == 0
+    fail_msg: >-
+      the backup script must not copy /cache/ or /ignored.dat from the source and must delete the unexcluded
+      stale.txt at the destination; still present: {{ backup_exclude_absent_stats.results
+      | selectattr('stat.exists') | map(attribute='item') | list }}
+
+- name: Read the pre-existing excluded destination files and the copied unexcluded files
+  ansible.builtin.slurp:
+    src: "{{ item.path }}"
+  loop:
+    - path: /mnt/testshare/work/exclude/cache/old-cache.txt
+      expected: "old cache stays\n"
+    - path: /mnt/testshare/work/exclude/ignored.dat
+      expected: "old ignored stays\n"
+    - path: /mnt/testshare/work/exclude/keep/file.txt
+      expected: "keep me\n"
+    - path: /mnt/testshare/work/exclude/keep/run.sh
+      expected: "#!/bin/sh\n"
+    - path: /mnt/testshare/work/exclude/top.txt
+      expected: "top level\n"
+  register: backup_exclude_contents
+  changed_when: false
+
+- name: Excluded destination entries survive untouched and everything else is copied as before
+  ansible.builtin.assert:
+    that:
+      - (item.content | b64decode) == item.item.expected
+    fail_msg: >-
+      {{ item.item.path }} must hold {{ item.item.expected }} (the excluded files keep their old contents and the
+      unexcluded source files copy as before); found {{ item.content | b64decode }}
+  loop: "{{ backup_exclude_contents.results }}"
+  loop_control:
+    label: "{{ item.item.path }}"
+
+- name: Stat and read the executables manifest after the excluded run
+  ansible.builtin.stat:
+    path: /mnt/testshare/work/exclude/.home-server-executables
+  register: backup_exclude_manifest_stat
+  changed_when: false
+
+- name: Read the executables manifest after the excluded run
+  ansible.builtin.slurp:
+    src: /mnt/testshare/work/exclude/.home-server-executables
+  register: backup_exclude_manifest_slurp
+  changed_when: false
+  failed_when: false
+
+- name: The executables manifest omits an executable inside an excluded folder
+  ansible.builtin.assert:
+    that:
+      - backup_exclude_manifest_stat.stat.exists
+      - backup_exclude_manifest_stat.stat.isreg
+      - >-
+        ((backup_exclude_manifest_slurp.content | default('')) | b64decode).splitlines()
+        | map('regex_replace', '^(\./)?', '') | map('string') | list == ['keep/run.sh']
+    fail_msg: >-
+      .home-server-executables must list keep/run.sh and omit cache/run.sh inside the excluded /cache/ folder;
+      manifest content is {{ ((backup_exclude_manifest_slurp.content | default('')) | b64decode) | default('') }}

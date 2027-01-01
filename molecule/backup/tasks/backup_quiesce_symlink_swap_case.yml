@@ -1,0 +1,110 @@
+---
+# Case (issue #155, review finding 1, HIGH): the services stop between pass 1 and the re-copy, and a parent
+# folder of a file pass 1 copied can be swapped for a symlink to a folder outside the source. The new file
+# svc/dir/shadow is copied by pass 1; the rsync stub's after-first-call hook then moves svc/dir aside and points
+# it at an outside folder holding a same-size file with HOST-ONLY-SECRET. The run's pass 2 is made to fail so a
+# file the re-copy wrote into the destination survives the run instead of being deleted by pass 2. Whatever the
+# run's exit status, no file anywhere under the destination may hold HOST-ONLY-SECRET: the re-copy must never
+# resolve a stored name through the kernel into a file outside the source.
+- name: Reset the symlink-swap workspace and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/symlink-swap
+    - /mnt/testshare/work/symlink-swap
+  changed_when: false
+
+- name: Create the symlink-swap source, log, outside and destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/symlink-swap/source
+    - /var/tmp/backup-test/backup/symlink-swap/source/svc
+    - /var/tmp/backup-test/backup/symlink-swap/source/svc/dir
+    - /var/tmp/backup-test/backup/symlink-swap/logs
+    - /var/tmp/backup-test/backup/symlink-swap/outside
+    - /mnt/testshare/work/symlink-swap
+  changed_when: false
+
+- name: Create the bait source file, the outside file and the empty exclude file
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/backup/symlink-swap/source/svc/dir/shadow
+      content: "BAIT-PLACEHOLDER\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/symlink-swap/outside/shadow
+      content: "HOST-ONLY-SECRET\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/symlink-swap/excludes
+      content: ""
+      mode: "0600"
+  changed_when: false
+
+- name: Run the backup script with quiesce, swapping the copied folder for a symlink after pass 1
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/symlink-swap/source
+    BACKUP_DESTINATION: /mnt/testshare/work/symlink-swap
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/symlink-swap/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/symlink-swap/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a"
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/symlink-swap/excludes
+    STUB_RECORD: /var/tmp/backup-test/backup/symlink-swap/record
+    STUB_RSYNC_CALLS_FILE: /var/tmp/backup-test/backup/symlink-swap/calls
+    STUB_RSYNC_AFTER_CALL_HOOK: /opt/backup-test/swap-dir-hook.sh
+    STUB_RSYNC_AFTER_CALL: "1"
+    STUB_SWAP_DIR: /var/tmp/backup-test/backup/symlink-swap/source/svc/dir
+    STUB_SWAP_OUTSIDE: /var/tmp/backup-test/backup/symlink-swap/outside
+    STUB_SWAP_DESTINATION_COPY: /mnt/testshare/work/symlink-swap/svc/dir/shadow
+    STUB_SWAP_MARKER: /var/tmp/backup-test/backup/symlink-swap/swapped
+    STUB_RSYNC_FAIL_MATCH: "--delete"
+    STUB_RSYNC_FAIL_STATUS: "1"
+  register: backup_symlink_swap_run
+  changed_when: false
+  failed_when: false
+
+- name: Stat the symlink-swap hook marker
+  ansible.builtin.stat:
+    path: /var/tmp/backup-test/backup/symlink-swap/swapped
+  register: backup_symlink_swap_marker
+  changed_when: false
+
+- name: Search the destination for the outside file's content
+  ansible.builtin.command:
+    argv:
+      - grep
+      - -r
+      - -l
+      - -F
+      - HOST-ONLY-SECRET
+      - /mnt/testshare/work/symlink-swap
+  register: backup_symlink_swap_grep
+  changed_when: false
+  failed_when: false
+
+- name: The symlink swap happened after pass 1 and the outside content never reached the destination
+  ansible.builtin.assert:
+    that:
+      - backup_symlink_swap_marker.stat.exists
+      - backup_symlink_swap_grep.rc == 1
+    fail_msg: >-
+      a folder swapped for a symlink after pass 1 must never make the re-copy read an outside file into the
+      destination: no file under the destination may contain HOST-ONLY-SECRET (grep rc={{
+      backup_symlink_swap_grep.rc }}, matches {{ backup_symlink_swap_grep.stdout | default('') | trim }});
+      run rc={{ backup_symlink_swap_run.rc }}

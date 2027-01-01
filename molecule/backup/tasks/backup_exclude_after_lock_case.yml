@@ -1,0 +1,120 @@
+---
+# Case (issue #155, review finding 4): the exclude list is read once, after the pull lock, copied to a root-only
+# temp file, and both rsync and the executables manifest use that copy. The flock stub's hook replaces
+# BACKUP_EXCLUDE_FILE while the script waits for the lock: before the lock it excludes /cache/, after the lock it
+# excludes /other/ only. The source has executable cache/run.sh and other/run.sh and keep/x. The run must copy
+# cache/run.sh (the list after the lock), not copy other/run.sh, and the manifest must list cache/run.sh and not
+# other/run.sh (the same list as the copy).
+- name: Reset the exclude-after-lock workspace and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/exclude-after-lock
+    - /mnt/testshare/work/exclude-after-lock
+  changed_when: false
+
+- name: Create the exclude-after-lock source folders, logs and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/exclude-after-lock/source/cache
+    - /var/tmp/backup-test/backup/exclude-after-lock/source/other
+    - /var/tmp/backup-test/backup/exclude-after-lock/source/keep
+    - /var/tmp/backup-test/backup/exclude-after-lock/logs
+    - /mnt/testshare/work/exclude-after-lock
+  changed_when: false
+
+- name: Create the exclude-after-lock source files, executable scripts and exclude lists
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/backup/exclude-after-lock/source/cache/run.sh
+      content: "#!/bin/sh\n"
+      mode: "0755"
+    - dest: /var/tmp/backup-test/backup/exclude-after-lock/source/other/run.sh
+      content: "#!/bin/sh\n"
+      mode: "0755"
+    - dest: /var/tmp/backup-test/backup/exclude-after-lock/source/keep/x
+      content: "keep\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/exclude-after-lock/excludes
+      content: "/cache/\n"
+      mode: "0600"
+    - dest: /var/tmp/backup-test/backup/exclude-after-lock/excludes-after-lock
+      content: "/other/\n"
+      mode: "0600"
+  changed_when: false
+
+- name: Run the backup script while the lock hook replaces the exclude file
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/exclude-after-lock/source
+    BACKUP_DESTINATION: /mnt/testshare/work/exclude-after-lock
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/exclude-after-lock/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/exclude-after-lock/marker-absent
+    BACKUP_QUIESCE: ""
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/exclude-after-lock/excludes
+    STUB_RECORD: /var/tmp/backup-test/backup/exclude-after-lock/record
+    STUB_FLOCK_HOOK: /opt/backup-test/rewrite-exclude-hook.sh
+    STUB_REWRITE_EXCLUDE_SOURCE: /var/tmp/backup-test/backup/exclude-after-lock/excludes-after-lock
+    STUB_REWRITE_EXCLUDE_TARGET: /var/tmp/backup-test/backup/exclude-after-lock/excludes
+  register: backup_exclude_after_lock_run
+  changed_when: false
+  failed_when: false
+
+- name: Stat the copied cache script, the excluded other script and the keep file
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /mnt/testshare/work/exclude-after-lock/cache/run.sh
+    - /mnt/testshare/work/exclude-after-lock/other/run.sh
+    - /mnt/testshare/work/exclude-after-lock/keep/x
+  register: backup_exclude_after_lock_stats
+  changed_when: false
+
+- name: Read the copied cache script and the executables manifest
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop:
+    - /mnt/testshare/work/exclude-after-lock/cache/run.sh
+    - /mnt/testshare/work/exclude-after-lock/.home-server-executables
+  register: backup_exclude_after_lock_contents
+  changed_when: false
+  failed_when: false
+
+- name: The exclude list read after the lock is the one applied to both the copy and the manifest
+  ansible.builtin.assert:
+    that:
+      - backup_exclude_after_lock_run.rc == 0
+      - backup_exclude_after_lock_stats.results[0].stat.exists
+      - backup_exclude_after_lock_stats.results[0].stat.isreg
+      - not backup_exclude_after_lock_stats.results[1].stat.exists
+      - backup_exclude_after_lock_stats.results[2].stat.exists
+      - >-
+        ((backup_exclude_after_lock_contents.results[0].content | default('')) | b64decode)
+        == "#!/bin/sh\n"
+      - >-
+        ((backup_exclude_after_lock_contents.results[1].content | default('')) | b64decode).splitlines()
+        | map('regex_replace', '^(\./)?', '') | map('string') | list == ['cache/run.sh']
+    fail_msg: >-
+      the exclude list must be read once after the pull lock and used by both rsync and the executables manifest:
+      a list replaced while waiting for the lock to exclude /other/ only must copy cache/run.sh, skip
+      other/run.sh and list cache/run.sh alone in .home-server-executables; rc={{
+      backup_exclude_after_lock_run.rc }}, stderr={{ backup_exclude_after_lock_run.stderr }}, other exists={{
+      backup_exclude_after_lock_stats.results[1].stat.exists }}, manifest={{
+      ((backup_exclude_after_lock_contents.results[1].content | default('')) | b64decode) | default('') }}

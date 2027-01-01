@@ -1,0 +1,199 @@
+---
+# Case (issue #155, auditor finding): wildcard names in the re-copy's filter rules must escape their backslashes,
+# stars and brackets so each rule matches exactly its one listed file. The source holds the listed files
+# star*name, a\b*, x\[y] and [br]acket and, next to the first two, the decoys starXname and ab*. The source tree's
+# mtime is set a minute back and its ctime is made older than the re-copy's margin (a 4-second wait) before the
+# run, so find never lists the decoys. After pass 1, the rsync after-first-call hook rewrites every listed source
+# file with a same-size after line and restores its mtime from its destination copy (so the re-copy lists it by
+# its fresh ctime and needs --ignore-times), and rewrites every decoy's destination copy with a same-size altered
+# line and restores that copy's mtime from the unchanged old source decoy: pass 2's quick check leaves the altered
+# copy alone, so only a re-copy rule that wrongly matches a decoy would overwrite it with the source content. The
+# run must succeed, re-copy all four listed files, and leave both altered decoy destination copies untouched.
+- name: Reset the recopy-decoys workspace and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/recopy-decoys
+    - /mnt/testshare/work/recopy-decoys
+  changed_when: false
+
+- name: Create the recopy-decoys source, log and destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/recopy-decoys/source
+    - /var/tmp/backup-test/backup/recopy-decoys/logs
+    - /mnt/testshare/work/recopy-decoys
+  changed_when: false
+
+- name: Define the listed and decoy names of the recopy-decoys case
+  ansible.builtin.set_fact:
+    backup_recopy_decoy_names:
+      - "star*name"
+      - 'a\b*'
+      - 'x\[y]'
+      - "[br]acket"
+    backup_recopy_decoy_decoys:
+      - starXname
+      - 'ab*'
+
+- name: Create the recopy-decoys listed source files
+  ansible.builtin.copy:
+    content: "before-0123456\n"
+    dest: "/var/tmp/backup-test/backup/recopy-decoys/source/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ backup_recopy_decoy_names }}"
+  loop_control:
+    label: "{{ item }}"
+  changed_when: false
+
+- name: Create the recopy-decoys decoy source files
+  ansible.builtin.copy:
+    content: "before-0123456\n"
+    dest: "/var/tmp/backup-test/backup/recopy-decoys/source/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ backup_recopy_decoy_decoys }}"
+  loop_control:
+    label: "{{ item }}"
+  changed_when: false
+
+- name: Create the recopy-decoys empty exclude file
+  ansible.builtin.copy:
+    content: ""
+    dest: /var/tmp/backup-test/backup/recopy-decoys/excludes
+    owner: root
+    group: root
+    mode: "0600"
+  changed_when: false
+
+- name: Give the recopy-decoys source tree an old mtime so find never lists the decoys
+  ansible.builtin.command:
+    argv:
+      - find
+      - /var/tmp/backup-test/backup/recopy-decoys/source
+      - -exec
+      - touch
+      - -d
+      - 1 minute ago
+      - "{}"
+      - +
+  changed_when: false
+
+- name: Wait four seconds so the decoy source files' ctime is older than the re-copy margin
+  ansible.builtin.command:
+    argv:
+      - sleep
+      - "4"
+  changed_when: false
+
+- name: Run the backup script with quiesce, altering the decoy destination copies after pass 1
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/recopy-decoys/source
+    BACKUP_DESTINATION: /mnt/testshare/work/recopy-decoys
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/recopy-decoys/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/recopy-decoys/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a"
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/recopy-decoys/excludes
+    STUB_RECORD: /var/tmp/backup-test/backup/recopy-decoys/record
+    STUB_RSYNC_CALLS_FILE: /var/tmp/backup-test/backup/recopy-decoys/calls
+    STUB_RSYNC_AFTER_CALL_HOOK: /opt/backup-test/recopy-decoy-hook.sh
+    STUB_RSYNC_AFTER_CALL: "1"
+    STUB_DECOY_SOURCE_ROOT: /var/tmp/backup-test/backup/recopy-decoys/source
+    STUB_DECOY_DESTINATION_ROOT: /mnt/testshare/work/recopy-decoys
+    STUB_DECOY_BEFORE_LINE: before-0123456
+    STUB_DECOY_DURING_LINE: during-9876543
+    STUB_DECOY_ALTERED_LINE: altered-654321
+    STUB_DECOY_MARKER: /var/tmp/backup-test/backup/recopy-decoys/rewritten
+  register: backup_recopy_decoy_run
+  changed_when: false
+  failed_when: false
+
+- name: Read the recopy-decoys call record
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/backup/recopy-decoys/record
+  register: backup_recopy_decoy_record
+  changed_when: false
+
+- name: Stat the recopy-decoys hook marker
+  ansible.builtin.stat:
+    path: /var/tmp/backup-test/backup/recopy-decoys/rewritten
+  register: backup_recopy_decoy_marker
+  changed_when: false
+
+- name: Read each listed destination file after the recopy-decoys run
+  ansible.builtin.slurp:
+    src: "/mnt/testshare/work/recopy-decoys/{{ item }}"
+  loop: "{{ backup_recopy_decoy_names }}"
+  loop_control:
+    label: "{{ item }}"
+  register: backup_recopy_decoy_contents
+  changed_when: false
+  failed_when: false
+
+- name: Read each altered decoy destination copy after the recopy-decoys run
+  ansible.builtin.slurp:
+    src: "/mnt/testshare/work/recopy-decoys/{{ item }}"
+  loop: "{{ backup_recopy_decoy_decoys }}"
+  loop_control:
+    label: "{{ item }}"
+  register: backup_recopy_decoy_decoys_contents
+  changed_when: false
+  failed_when: false
+
+- name: The recopy-decoys run succeeds and re-copies the listed files with --ignore-times
+  ansible.builtin.assert:
+    that:
+      - backup_recopy_decoy_run.rc == 0
+      - backup_recopy_decoy_marker.stat.exists
+      - >-
+        (backup_recopy_decoy_record.content | b64decode).splitlines()
+        | select('match', '^rsync ') | select('search', '(^| )--ignore-times( |$)') | list | length == 1
+    fail_msg: >-
+      the recopy-decoys run must succeed and re-copy the changed listed files with --ignore-times while the
+      service is stopped; rc={{ backup_recopy_decoy_run.rc }}, stderr={{
+      backup_recopy_decoy_run.stderr | default('') }}, record={{
+      (backup_recopy_decoy_record.content | b64decode).splitlines() }}
+
+- name: Every listed destination file of the recopy-decoys case holds the content written after pass 1
+  ansible.builtin.assert:
+    that:
+      - item.content is defined
+      - ((item.content | default('')) | b64decode) == "during-9876543\n"
+    fail_msg: >-
+      every listed wildcard-name file of the recopy-decoys case must be copied again with --ignore-times after
+      the service stops so the destination holds the content written during pass 1; {{ item.item }} holds {{
+      ((item.content | default('')) | b64decode) | default('missing') }}
+  loop: "{{ backup_recopy_decoy_contents.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Every decoy destination copy still holds the altered content after the run
+  ansible.builtin.assert:
+    that:
+      - item.content is defined
+      - ((item.content | default('')) | b64decode) == "altered-654321\n"
+    fail_msg: >-
+      the re-copy's NUL-separated rules must escape each backslash, star, question mark and bracket so a rule
+      matches only its listed name: the unchanged old decoy source is not listed by find, and a re-copy rule
+      that wrongly matches the decoy would overwrite the altered destination copy with the source content; {{
+      item.item }} holds {{ ((item.content | default('')) | b64decode) | default('missing') }}, record={{
+      (backup_recopy_decoy_record.content | b64decode).splitlines() }}
+  loop: "{{ backup_recopy_decoy_decoys_contents.results }}"
+  loop_control:
+    label: "{{ item.item }}"

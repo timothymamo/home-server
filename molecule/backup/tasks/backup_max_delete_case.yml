@@ -1,6 +1,7 @@
 ---
-# Case 9: backup_max_delete is 2 and the destination holds five files the source lacks: the script exits
-# non-zero, logs the failure, and at least three of those five files survive.
+# Case 9: backup_max_delete is 2 and the destination holds five files the source lacks: pass 1 copies the source
+# without --delete, then pass 2 with --delete stops at the limit (rsync exit 25): the script exits non-zero, logs
+# the max-delete failure, and at least three of those five files survive.
 - name: Reset the max-delete workspace and destination
   ansible.builtin.file:
     path: "{{ item }}"
@@ -93,9 +94,10 @@
         | select('search', '/backup-[0-9]{8}-[0-9]{6}\\.log$') | list | length >= 1
       - >-
         (backup_max_delete_log_slurps.results | map(attribute='content') | map('b64decode')
-         | join('\n')) is search('(?i)(max-delete|delet|rsync error|failed)')
+         | join('\n')) is search('(?i)max-delete')
     fail_msg: >-
-      the backup script must exit non-zero when rsync would delete more than backup_max_delete files, write
-      its failure to a dated log in backup_log_dir, and leave at least three of the five foreign files;
-      rc={{ backup_max_delete_run.rc }}, survivors={{ backup_max_delete_survivors.files | length }}, logs={{
+      the backup script must exit non-zero when pass 2 rsync would delete more than backup_max_delete files, log
+      the max-delete refusal to a dated log in backup_log_dir, and leave at least three of the five foreign
+      files; rc={{ backup_max_delete_run.rc }}, survivors={{
+      backup_max_delete_survivors.files | length }}, logs={{
       backup_max_delete_log_find.files | map(attribute='path') | list }}

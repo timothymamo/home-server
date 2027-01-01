@@ -38,7 +38,7 @@
         group: root
         mode: "0755"
 
-    - name: Install the findmnt stub for the destination re-check case
+    - name: Install the findmnt stub for the destination re-check and two-pass cases
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/files/findmnt-stub.sh"
         dest: /opt/backup-test/bin/findmnt
@@ -46,10 +46,82 @@
         group: root
         mode: "0755"
 
-    - name: Install the flock stub for the destination re-check case
+    - name: Install the flock stub for the destination re-check and two-pass cases
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/files/flock-stub.sh"
         dest: /opt/backup-test/bin/flock
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the mv stub for the two-pass case
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/mv-stub.sh"
+        dest: /opt/backup-test/bin/mv
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the rsync after-first-call hook for the quiesce re-copy cases
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/rewrite-source-hook.sh"
+        dest: /opt/backup-test/rewrite-source-hook.sh
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the rsync after-first-call hook for the symlink-swap case
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/swap-dir-hook.sh"
+        dest: /opt/backup-test/swap-dir-hook.sh
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the flock hook for the exclude-after-lock case
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/rewrite-exclude-hook.sh"
+        dest: /opt/backup-test/rewrite-exclude-hook.sh
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the rsync before-match sleep hook for the signal-cleanup case
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/sleep-hook.sh"
+        dest: /opt/backup-test/sleep-hook.sh
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the driver that signals the backup script for the signal-cleanup case
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/signal-cleanup-driver.sh"
+        dest: /opt/backup-test/signal-cleanup-driver.sh
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the rsync after-first-call hook for the recopy-exclude case
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/recopy-exclude-hook.sh"
+        dest: /opt/backup-test/recopy-exclude-hook.sh
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the rsync after-first-call hook for the recopy-rule-decoy case
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/recopy-decoy-hook.sh"
+        dest: /opt/backup-test/recopy-decoy-hook.sh
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the rsync after-first-call hook for the large re-copy warning case
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/rewrite-many-hook.sh"
+        dest: /opt/backup-test/rewrite-many-hook.sh
         owner: root
         group: root
         mode: "0755"

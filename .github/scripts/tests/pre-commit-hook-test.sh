@@ -20,6 +20,9 @@ repo_root="$(cd "${test_dir}/../../.." && pwd)"
 hook_src="${repo_root}/.githooks/pre-commit"
 values_src="${repo_root}/.github/scripts/sops-encrypted-values.sh"
 work="$(mktemp -d)"
+# Remove the scratch folder however the script ends; a signal exits through the EXIT trap too.
+trap 'rm -rf -- "${work}"' EXIT
+trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 
 readonly enc='ENC[AES256_GCM,data:YWJj,iv:YWJj,tag:YWJj,type:str]'
 readonly age_recipient='age1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'

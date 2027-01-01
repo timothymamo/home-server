@@ -28,6 +28,10 @@ What a container cannot show, and how each part is covered instead:
 What is left is the maintainer's first apply of each milestone on the host, which each PRD's last acceptance
 criterion names.
 
+The script tests, `.github/scripts/tests/*-test.sh`, run through `run-script-tests.sh` (`make scripts-test`),
+each with a private `TMPDIR` that it must leave empty: a test removes its scratch folder in an `EXIT` trap, and
+the runner fails a test that leaves anything behind (issue #133).
+
 ## Which CI jobs a change needs
 
 Issue #133. CI runs `make check` as jobs: `lint` (`make check-lint`), a skip decision, and one molecule job per

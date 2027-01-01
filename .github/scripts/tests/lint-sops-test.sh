@@ -17,6 +17,9 @@ export LC_ALL=C
 test_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "${test_dir}/../../.." && pwd)"
 work="$(mktemp -d)"
+# Remove the scratch folder however the script ends; a signal exits through the EXIT trap too.
+trap 'rm -rf -- "${work}"' EXIT
+trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 
 for tool in yamllint ansible-lint; do
   if ! command -v "${tool}" >/dev/null; then

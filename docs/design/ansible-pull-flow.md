@@ -140,7 +140,12 @@ error while `sha`, `key` or the password hash is still a placeholder; an unfille
 before anything is written. Continuing from the installer's menu after such an error would leave a host
 without its key or its bootstrap script, so the maintainer reinstalls with a corrected preseed. The disk is
 named by its `/dev/disk/by-id/` path, and the same path goes in `grub-installer/bootdev`, so the boot loader
-goes on that disk and never on the USB stick.
+goes on that disk and never on the USB stick. partman-auto-lvm matches `partman-auto/disk` against real device
+names, never a symlink, so a `partman/early_command` resolves the by-id path before partman runs, refuses it
+when it is not a block device, not a whole disk (no `/sys/block` entry) or the disk `/cdrom` is mounted from,
+refuses as well when `/proc/mounts` has no `/cdrom` or `/cdrom` is mounted from a loop device (an hd-media
+boot), and otherwise sets both questions to the real device. No preseed value holds a backslash escape
+(`printf '%s\n'`): debconf expands it into a real newline and the command breaks, so the commands use `echo`.
 
 **After the first boot.** A freshly installed host has new SSH host keys that nothing yet vouches for, so the
 maintainer compares the fingerprint `ssh` shows with the one on the host's console before the first

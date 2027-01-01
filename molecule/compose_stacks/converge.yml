@@ -217,6 +217,7 @@
           - compose_stacks_env
         forbidden_values:
           - changeme-invalid-stack-value-15
+          - "../evil"
       - name: secret-files-stack-key-invalid-name
         env:
           GREETING: hello-example
@@ -231,6 +232,7 @@
           - compose_stacks_secret_files
         forbidden_values:
           - changeme-invalid-stack-secret-15
+          - "evil$(x)"
       - name: quoted-backslash
         env:
           QUOTED_VALUE: "abc\\"

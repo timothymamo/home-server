@@ -6,10 +6,15 @@
 #   - WG_ADDRESS_V4 and WG_ADDRESS_V6 are each ignored only when set, as a single host address (plain or with
 #     /32 or /128), alongside fail2ban's own loopback ignores 127.0.0.1/8 and ::1; WG_SUBNET_V4, WG_SUBNET_V6 and
 #     HOME_SUBNETS are never copied into ignoreip;
-#   - with neither address set, no WireGuard address is ignored (the ignoreip still keeps the loopback ignores);
-#   - a value with a prefix wider than a host address (192.0.2.0/24, 2001:db8::/64) or shell metacharacters is
-#     refused: the script exits non-zero with a message on stderr and writes no ignoreip (this test chooses
-#     refusal, not reducing the value to a host address).
+#   - the WireGuard addresses are ignored only in the Traefik jails (the seed's jail.d files with banaction
+#     docker-user, or a traefik- jail name): no [DEFAULT] section and no non-Traefik jail such as sshd ignores
+#     them, so a ban on sshd from the VPN still works while a WG address is never banned at Traefik;
+#   - with neither address set, no WireGuard address is ignored (the Traefik jails still keep the loopback
+#     ignores);
+#   - a value with a prefix wider than a host address (192.0.2.0/24, 192.0.2.42/0, 2001:db8::/64), an IPv4-mapped
+#     IPv6 address (::ffff:192.0.2.42), whitespace, a newline or shell metacharacters is refused: the script
+#     exits non-zero with a message on stderr, leaves no ignoreip behind (even one an earlier start wrote) and
+#     ignores no WireGuard address (this test chooses refusal, not reducing the value to a host address).
 #
 # The script takes its container paths /config and /seed and runs chown abc:abc; this test copies the script into
 # a scratch directory with those two fixed paths mapped to scratch folders and a chown stub first on PATH, so
@@ -51,6 +56,9 @@ prepare_case() {
   local name="$1" case_dir="${work}/$1"
   mkdir -p "${case_dir}/seed/jail.d" "${case_dir}/seed/filter.d" "${case_dir}/seed/action.d" \
     "${case_dir}/config/fail2ban" "${case_dir}/bin"
+  # The repository's real jails, so the test derives the Traefik jail names from the seed dir instead of
+  # hard-coding them.
+  cp "${repo_root}/stacks/proxy/fail2ban/jail.d/"* "${case_dir}/seed/jail.d/"
   printf 'fixture jail\n' > "${case_dir}/seed/jail.d/fixture.local"
   printf 'fixture filter\n' > "${case_dir}/seed/filter.d/fixture.local"
   printf 'fixture action\n' > "${case_dir}/seed/action.d/fixture.local"
@@ -99,8 +107,73 @@ ignoreip_lines() {
   grep -R -h -E '^[[:space:]]*ignoreip[[:space:]]*=' "${case_dir}/config/fail2ban" 2>/dev/null || true
 }
 
-ignoreip_tokens() {
-  local case_dir="$1" line value token
+# The Traefik jail sections the test reads from the seed's jail.d files: those whose section sets banaction =
+# docker-user, or whose section name starts with traefik-.
+seed_traefik_jails() {
+  local case_dir="$1" file
+  for file in "${case_dir}"/seed/jail.d/*; do
+    [ -f "${file}" ] || continue
+    awk '
+      function emit() {
+        if (section != "" && (section ~ /^traefik-/ || docker_user)) print section
+      }
+      /^[[:space:]]*\[[^]]+\][[:space:]]*$/ {
+        emit()
+        section = $0
+        sub(/^[[:space:]]*\[/, "", section)
+        sub(/\][[:space:]]*$/, "", section)
+        docker_user = 0
+        next
+      }
+      section != "" && $0 ~ /^[[:space:]]*banaction[[:space:]]*=[[:space:]]*docker-user([[:space:]]*#.*)?[[:space:]]*$/ {
+        docker_user = 1
+      }
+      END { emit() }
+    ' "${file}"
+  done | sort -u
+}
+
+# Every section in the written ignoreip file; @global marks ignoreip lines before the first section header.
+written_sections() {
+  local case_dir="$1"
+  local file="${case_dir}/config/fail2ban/jail.d/zz-ignoreip.local"
+  [ -f "${file}" ] || return 0
+  awk '
+    /^[[:space:]]*\[[^]]+\][[:space:]]*$/ {
+      s = $0
+      sub(/^[[:space:]]*\[/, "", s)
+      sub(/\][[:space:]]*$/, "", s)
+      in_section = 1
+      print s
+      next
+    }
+    /^[[:space:]]*ignoreip[[:space:]]*=/ && !in_section { print "@global" }
+  ' "${file}" | sort -u
+}
+
+# The uncommented ignoreip lines of one section of the written ignoreip file.
+section_ignoreip_lines() {
+  local case_dir="$1" section="$2"
+  local file="${case_dir}/config/fail2ban/jail.d/zz-ignoreip.local"
+  [ -f "${file}" ] || return 0
+  awk -v wanted="${section}" '
+    /^[[:space:]]*\[[^]]+\][[:space:]]*$/ {
+      s = $0
+      sub(/^[[:space:]]*\[/, "", s)
+      sub(/\][[:space:]]*$/, "", s)
+      current = s
+      in_section = 1
+      next
+    }
+    {
+      sec = in_section ? current : "@global"
+      if (sec == wanted && $0 ~ /^[[:space:]]*ignoreip[[:space:]]*=/) print
+    }
+  ' "${file}"
+}
+
+section_ignoreip_tokens() {
+  local case_dir="$1" section="$2" line value token
   while IFS= read -r line; do
     [ -n "${line}" ] || continue
     value="${line#*=}"
@@ -110,32 +183,44 @@ ignoreip_tokens() {
     for token in "$@"; do
       printf '%s\n' "${token}"
     done
-  done < <(ignoreip_lines "${case_dir}")
+  done < <(section_ignoreip_lines "${case_dir}" "${section}")
 }
 
-has_token() {
-  local case_dir="$1" wanted="$2" token
+section_has_token() {
+  local case_dir="$1" section="$2" wanted="$3" token
   while IFS= read -r token; do
     [ -n "${token}" ] && [ "${token}" = "${wanted}" ] && return 0
-  done < <(ignoreip_tokens "${case_dir}")
+  done < <(section_ignoreip_tokens "${case_dir}" "${section}")
   return 1
 }
 
-# A host token: the bare address or the address with its host prefix (/32 or /128), case-insensitive IPv6.
-has_host_token() {
-  local case_dir="$1" addr="$2" bits="$3" token lower
+# A host token in a section: the bare address or the address with its host prefix (/32 or /128), case-insensitive
+# IPv6.
+section_has_host_token() {
+  local case_dir="$1" section="$2" addr="$3" bits="$4" token lower
   while IFS= read -r token; do
     [ -n "${token}" ] || continue
     lower="$(printf '%s' "${token}" | tr '[:upper:]' '[:lower:]')"
     if [ "${lower}" = "${addr}" ] || [ "${lower}" = "${addr}/${bits}" ]; then
       return 0
     fi
-  done < <(ignoreip_tokens "${case_dir}")
+  done < <(section_ignoreip_tokens "${case_dir}" "${section}")
   return 1
 }
 
-# True when an ignoreip line holds the text anywhere (so a forbidden broader subnet or unset WG address is caught
-# even when it would be written with or without a prefix).
+# True when a section's ignoreip line holds the text anywhere (so a forbidden broader subnet, unset WG address or
+# WireGuard address in a non-Traefik section is caught even when it would be written with or without a prefix).
+section_holds_text() {
+  local case_dir="$1" section="$2" text="$3" lines
+  lines="$(section_ignoreip_lines "${case_dir}" "${section}")"
+  case "${lines}" in
+    *"${text}"*) return 0 ;;
+  esac
+  return 1
+}
+
+# True when an ignoreip line anywhere under config/fail2ban holds the text (so a forbidden broader subnet or unset
+# WG address is caught even when it would be written with or without a prefix).
 ignoreip_holds_text() {
   local case_dir="$1" text="$2" lines
   lines="$(ignoreip_lines "${case_dir}")"
@@ -146,29 +231,57 @@ ignoreip_holds_text() {
 }
 
 check_valid_case() {
-  local name="$1" v4="$2" v6="$3" problems='' expected token
+  local name="$1" v4="$2" v6="$3" problems='' expected token section traefik_sections
   shift 3
   local case_dir="${work}/${name}"
+  local ignore_file="${case_dir}/config/fail2ban/jail.d/zz-ignoreip.local"
   if [ "${run_rc}" -ne 0 ]; then
     problems="${problems}expected exit 0, got ${run_rc}: ${run_out} ${run_err}; "
   fi
   if [ ! -f "${case_dir}/config/fail2ban/jail.d/fixture.local" ]; then
     problems="${problems}seed files were not copied into config/fail2ban/jail.d; "
   fi
-  if [ -z "$(ignoreip_lines "${case_dir}")" ]; then
-    problems="${problems}no ignoreip line was written under config/fail2ban; "
+  if [ ! -f "${ignore_file}" ]; then
+    problems="${problems}no ignoreip file was written at jail.d/zz-ignoreip.local; "
   fi
-  for expected in 127.0.0.1/8 ::1; do
-    if ! has_token "${case_dir}" "${expected}"; then
-      problems="${problems}ignoreip lacks fail2ban's loopback ignore ${expected}; "
+  traefik_sections="$(seed_traefik_jails "${case_dir}")"
+  if [ -z "${traefik_sections}" ]; then
+    problems="${problems}no Traefik jail sections were found in the seed jail.d; "
+  fi
+  while IFS= read -r section; do
+    [ -n "${section}" ] || continue
+    if ! grep -Fxq -- "${section}" <<<"$(written_sections "${case_dir}")"; then
+      problems="${problems}the written ignoreip file lacks the Traefik jail section [${section}]; "
+      continue
     fi
-  done
-  if [ -n "${v4}" ] && ! has_host_token "${case_dir}" "${v4}" 32; then
-    problems="${problems}ignoreip lacks WG_ADDRESS_V4 ${v4} as a host address; "
-  fi
-  if [ -n "${v6}" ] && ! has_host_token "${case_dir}" "${v6}" 128; then
-    problems="${problems}ignoreip lacks WG_ADDRESS_V6 ${v6} as a host address; "
-  fi
+    for expected in 127.0.0.1/8 ::1; do
+      if ! section_has_token "${case_dir}" "${section}" "${expected}"; then
+        problems="${problems}[${section}] ignoreip lacks fail2ban's loopback ignore ${expected}; "
+      fi
+    done
+    if [ -n "${v4}" ] && ! section_has_host_token "${case_dir}" "${section}" "${v4}" 32; then
+      problems="${problems}[${section}] ignoreip lacks WG_ADDRESS_V4 ${v4} as a host address; "
+    fi
+    if [ -n "${v6}" ] && ! section_has_host_token "${case_dir}" "${section}" "${v6}" 128; then
+      problems="${problems}[${section}] ignoreip lacks WG_ADDRESS_V6 ${v6} as a host address; "
+    fi
+  done <<<"${traefik_sections}"
+  while IFS= read -r section; do
+    [ -n "${section}" ] || continue
+    case "
+${traefik_sections}
+" in
+    *"
+${section}
+"*) continue ;;
+    esac
+    if [ -n "${v4}" ] && section_holds_text "${case_dir}" "${section}" "${v4}"; then
+      problems="${problems}the non-Traefik section [${section}] ignores WG_ADDRESS_V4 ${v4}; "
+    fi
+    if [ -n "${v6}" ] && section_holds_text "${case_dir}" "${section}" "${v6}"; then
+      problems="${problems}the non-Traefik section [${section}] ignores WG_ADDRESS_V6 ${v6}; "
+    fi
+  done < <(written_sections "${case_dir}")
   for token in "$@"; do
     if ignoreip_holds_text "${case_dir}" "${token}"; then
       problems="${problems}ignoreip wrongly holds ${token}; "
@@ -192,7 +305,10 @@ expect_refused() {
     problems="${problems}expected a message on stderr, got none (stdout: ${run_out}); "
   fi
   if [ -n "$(ignoreip_lines "${case_dir}")" ]; then
-    problems="${problems}wrote an ignoreip line despite the refused value; "
+    problems="${problems}wrote or left an ignoreip line despite the refused value; "
+  fi
+  if [ -e "${case_dir}/config/fail2ban/jail.d/zz-ignoreip.local" ]; then
+    problems="${problems}left jail.d/zz-ignoreip.local behind despite the refused value; "
   fi
   if [ -e "${case_dir}/pwned" ]; then
     problems="${problems}the shell metacharacters in the value were executed; "
@@ -235,13 +351,43 @@ run_seed neither-set \
 check_valid_case neither-set "" "" \
   203.0.113.42 2001:db8::2a 203.0.113.0/24 2001:db8::/64 192.0.2.0/24
 
+# Each address given with its host prefix (/32 or /128): accepted and written as the bare host address in the
+# Traefik jails.
+run_seed host-prefixes-accepted \
+  "WG_ADDRESS_V4=192.0.2.42/32" "WG_ADDRESS_V6=2001:db8::2a/128"
+check_valid_case host-prefixes-accepted 192.0.2.42 2001:db8::2a
+
 # Wider than a host address: refused rather than reduced to 192.0.2.0/32.
 expect_refused invalid-v4-cidr \
   "WG_ADDRESS_V4=192.0.2.0/24" "WG_ADDRESS_V6=2001:db8::2a"
 
+# A zero prefix is wider than a host address too.
+expect_refused invalid-v4-zero-prefix \
+  "WG_ADDRESS_V4=192.0.2.42/0" "WG_ADDRESS_V6=2001:db8::2a"
+
+# A value holding whitespace could smuggle a second address into the ignoreip list: refused.
+expect_refused invalid-v4-space \
+  "WG_ADDRESS_V4=192.0.2.42 198.51.100.1" "WG_ADDRESS_V6=2001:db8::2a"
+
+# A value holding a newline could break the written file into a new directive: refused.
+expect_refused invalid-v4-newline \
+  $'WG_ADDRESS_V4=192.0.2.42\n198.51.100.1' "WG_ADDRESS_V6=2001:db8::2a"
+
 # Wider than a host address: refused rather than reduced to 2001:db8::/128.
 expect_refused invalid-v6-cidr \
   "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::/64"
+
+# An IPv4-mapped IPv6 address is not one of wg-easy's host addresses: refused.
+expect_refused invalid-v6-mapped-v4 \
+  "WG_ADDRESS_V4=192.0.2.42" "WG_ADDRESS_V6=::ffff:192.0.2.42"
+
+# A refused value removes the ignoreip file an earlier start left behind (fail-closed): the stale WireGuard
+# address is no longer ignored and the file is gone.
+stale_ignore_dir="${work}/refused-removes-stale-ignoreip/config/fail2ban/jail.d"
+mkdir -p "${stale_ignore_dir}"
+printf '[traefik-auth]\nignoreip = 127.0.0.1/8 ::1 203.0.113.42\n' > "${stale_ignore_dir}/zz-ignoreip.local"
+expect_refused refused-removes-stale-ignoreip \
+  "WG_ADDRESS_V4=192.0.2.42/0" "WG_ADDRESS_V6=2001:db8::2a"
 
 # Shell metacharacters are refused, never evaluated (the marker would appear if they were).
 invalid_v4_metachar_dir="${work}/invalid-v4-metachar"

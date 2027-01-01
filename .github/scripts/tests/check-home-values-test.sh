@@ -699,24 +699,35 @@ expect_failure_line secret-file-entry-undeclared-name-missing-field "${case_dir}
   "${case_dir}/secrets-plain.yml" \
   "missing: compose_stacks_secret_files.monitoring.${entry_index}.mode" "${undeclared_name}"
 
-# --- Issue #123 (PR #126 follow-up): a compose_stacks_secret_files stack key is reported by name only when it is
-#     an existing stacks/<stack>/ directory; a key with other characters (command substitution, a path, uppercase)
-#     or a valid-looking future stack that no stacks/ folder uses is reported as the fixed word <unknown stack>,
-#     and the raw key is never echoed. ---
-while IFS='|' read -r name stack forbidden; do
+# --- Issue #123 (PR #126 follow-up) and the compose_stacks role's compose_stacks_name_pattern
+#     (^[a-z0-9][a-z0-9_-]*): a compose_stacks_secret_files stack key is reported by name only when it matches the
+#     pattern and is an existing stacks/<stack>/ directory; a key with other characters (command substitution, a
+#     path, uppercase, a leading underscore) or a valid-looking future stack that no stacks/ folder uses is
+#     reported as the fixed word <unknown stack>, and the raw key is never echoed. A valid name with a digit and
+#     a hyphen whose stacks/<stack>/ folder exists is reported as is. The folder column builds a scratch root
+#     with stacks/<stack>/ for the cases that pin the pattern against an existing directory. ---
+while IFS='|' read -r name stack forbidden folder expected; do
   [ -n "${name}" ] || continue
   case_dir="${work}/${name}"
   copy_base "${case_dir}"
   add_secret_stack_missing_mode "${case_dir}/secrets-plain.yml" "${stack}" future_secret \
     "madeup-future-secret-9f3a"
-  run_normal "${name}" "${case_dir}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml"
+  if [ "${folder}" = scratch ]; then
+    make_scratch_root "${case_dir}"
+    mkdir -p "${case_dir}/stacks/${stack}"
+    run_normal "${name}" "${case_dir}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" "${case_dir}"
+  else
+    run_normal "${name}" "${case_dir}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml"
+  fi
   expect_failure_line "${name}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" \
-    "missing: compose_stacks_secret_files.<unknown stack>.0.mode" "${forbidden}"
+    "${expected}" "${forbidden}"
 done <<'CASES'
-secret-file-unknown-stack-cmd-substitution|evil$(x)|evil$(x)
-secret-file-unknown-stack-parent-path|../x|../x
-secret-file-unknown-stack-uppercase|Proxy|Proxy
-secret-file-unknown-stack-not-a-directory|future_stack|future_stack
+secret-file-unknown-stack-cmd-substitution|evil$(x)|evil$(x)||missing: compose_stacks_secret_files.<unknown stack>.0.mode
+secret-file-unknown-stack-parent-path|../x|../x||missing: compose_stacks_secret_files.<unknown stack>.0.mode
+secret-file-unknown-stack-uppercase|Proxy|Proxy||missing: compose_stacks_secret_files.<unknown stack>.0.mode
+secret-file-unknown-stack-not-a-directory|future_stack|future_stack||missing: compose_stacks_secret_files.<unknown stack>.0.mode
+secret-file-unknown-stack-leading-underscore|_leading|_leading|scratch|missing: compose_stacks_secret_files.<unknown stack>.0.mode
+secret-file-stack-name-with-hyphen-and-digit|stack-2||scratch|missing: compose_stacks_secret_files.stack-2.0.mode
 CASES
 
 # --- compose_stacks_secret_file_groups.<stack> is required when the role reads it for a stack's secret group. ---

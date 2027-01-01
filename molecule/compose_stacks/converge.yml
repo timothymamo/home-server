@@ -170,6 +170,18 @@
         env:
           GREETING: hello-example
           HOST_LAN_ADDRESSES: "192.0.2.10,2001:db8:1::10"
+      # Issue #148 (auditor L3, reviewer 6): addresses are compared canonically, so uppercase hex digits match
+      # the lowercase entry in HOME_SUBNETS and are accepted in HOST_LAN_ADDRESSES.
+      - name: wg-address-v6-uppercase-in-home-subnets
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: "192.0.2.0/24,2001:db8::2a/128"
+          WG_SUBNET_V6: "2001:db8::/64"
+          WG_ADDRESS_V6: "2001:DB8::2A"
+      - name: host-lan-addresses-uppercase-ipv6-accepted
+        env:
+          GREETING: hello-example
+          HOST_LAN_ADDRESSES: "192.0.2.10,2001:DB8:1::10"
     compose_refusal_cases:
       - name: quoted-backslash
         env:
@@ -1054,6 +1066,43 @@
           - "#148"
         forbidden_values:
           - "192.0.2.0/24"
+      # Issue #148 (auditor L3, reviewer 6): a malformed IPv6 entry is refused naming HOST_LAN_ADDRESSES.
+      - name: host-lan-addresses-malformed-ipv6-entry
+        env:
+          GREETING: hello-example
+          HOST_LAN_ADDRESSES: "192.0.2.10,2001:db8::zz"
+        expect_patterns:
+          - hello
+          - HOST_LAN_ADDRESSES
+          - "#148"
+        expected_violation: >-
+          the stack hello's HOST_LAN_ADDRESSES, a comma-separated list of the host's IPv4 and IPv6 addresses, has
+          an entry that is not an IPv4 or IPv6 address
+        forbidden_values:
+          - "192.0.2.10,2001:db8::zz"
+      # Issue #148 (reviewer 9): the type check comes first, so a YAML list is refused with the role's generic
+      # message, and a value with a line break is refused by the line-break check.
+      - name: host-lan-addresses-yaml-list
+        env:
+          GREETING: hello-example
+          HOST_LAN_ADDRESSES:
+            - 192.0.2.10
+        expect_patterns:
+          - hello
+          - HOST_LAN_ADDRESSES
+        expected_violation: "is not a string, number or boolean"
+        forbidden_values:
+          - "192.0.2.10"
+      - name: host-lan-addresses-line-break
+        env:
+          GREETING: hello-example
+          HOST_LAN_ADDRESSES: "192.0.2.10\n192.0.2.11"
+        expect_patterns:
+          - hello
+          - HOST_LAN_ADDRESSES
+        expected_violation: "is not on one line"
+        forbidden_values:
+          - "192.0.2.10\n192.0.2.11"
       # Docker hands out /24s from its default address pool (the role's compose_stacks_docker_pool,
       # 172.16.0.0/12) to every network it creates itself, so a pinned subnet inside the pool can be taken
       # while its own network is down. The pool cases use 172.20.0.0/24; the others documentation ranges.
@@ -1894,6 +1943,58 @@
         forbidden_values:
           - "203.0.113.4/24"
           - "203.0.113.42"
+      # Issue #148 (auditor L3, reviewer 6): WG_SUBNET_V6 must name its network's own address and be a valid
+      # IPv6 CIDR; each refusal names WG_SUBNET_V6.
+      - name: wg-subnet-v6-host-bits
+        env:
+          GREETING: hello-example
+          WG_SUBNET_V6: "2001:db8::4/64"
+          WG_ADDRESS_V6: "2001:db8::2a"
+        deploy: true
+        media_net_subnet: "192.0.2.0/24"
+        proxy_net_subnet: "198.51.100.0/24"
+        proxy_net_ip_range: "198.51.100.128/25"
+        networks:
+          - name: proxy-net
+            subnet: "198.51.100.0/24"
+            ip_range: "198.51.100.128/25"
+          - name: media-net
+            subnet: "192.0.2.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - hello
+          - WG_SUBNET_V6
+        expected_violation: >-
+          the stack hello's WG_SUBNET_V6 is not an IPv6 CIDR naming its network's own address
+        expected_failed_task: "Check where the pinned subnets and the fixed addresses lie"
+        forbidden_values:
+          - "2001:db8::4/64"
+          - "2001:db8::2a"
+      - name: wg-subnet-v6-malformed
+        env:
+          GREETING: hello-example
+          WG_SUBNET_V6: "2001:db8::zz/64"
+          WG_ADDRESS_V6: "2001:db8::2a"
+        deploy: true
+        media_net_subnet: "192.0.2.0/24"
+        proxy_net_subnet: "198.51.100.0/24"
+        proxy_net_ip_range: "198.51.100.128/25"
+        networks:
+          - name: proxy-net
+            subnet: "198.51.100.0/24"
+            ip_range: "198.51.100.128/25"
+          - name: media-net
+            subnet: "192.0.2.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - hello
+          - WG_SUBNET_V6
+        expected_violation: >-
+          the stack hello's WG_SUBNET_V6 is not an IPv6 CIDR naming its network's own address
+        expected_failed_task: "Check where the pinned subnets and the fixed addresses lie"
+        forbidden_values:
+          - "2001:db8::zz/64"
+          - "2001:db8::2a"
       - name: wg-address-not-an-ipv4-address
         env:
           GREETING: hello-example
@@ -1918,6 +2019,31 @@
         expected_failed_task: "Check where the pinned subnets and the fixed addresses lie"
         forbidden_values:
           - not-an-ip
+      - name: wg-address-v6-not-an-ipv6-address
+        env:
+          GREETING: hello-example
+          WG_SUBNET_V6: "2001:db8::/64"
+          WG_ADDRESS_V6: not-an-ipv6
+        deploy: true
+        media_net_subnet: "192.0.2.0/24"
+        proxy_net_subnet: "198.51.100.0/24"
+        proxy_net_ip_range: "198.51.100.128/25"
+        networks:
+          - name: proxy-net
+            subnet: "198.51.100.0/24"
+            ip_range: "198.51.100.128/25"
+          - name: media-net
+            subnet: "192.0.2.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - hello
+          - WG_ADDRESS_V6
+          - "#148"
+        expected_violation: >-
+          the stack hello's WG_ADDRESS_V6 is not an IPv6 address
+        expected_failed_task: "Check where the pinned subnets and the fixed addresses lie"
+        forbidden_values:
+          - not-an-ipv6
       - name: proxy-net-ip-range-not-a-cidr
         env:
           GREETING: hello-example

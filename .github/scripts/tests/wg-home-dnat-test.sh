@@ -10,9 +10,10 @@
 #     carrying `-m mark --mark 0x148/0x148` (never a positive `-s WG_SUBNET_V4`, `-i` or `-o wg0`; a negation
 #     `! -s WG_SUBNET_V4` is optional), SNAT to WG_ADDRESS_V4;
 #   ip6tables the same for an IPv6 LAN address, to TRAEFIK_WG_ADDRESS_V6, SNAT to WG_ADDRESS_V6;
-#   in table filter: FORWARD inserted (-I), tcp from wg0 to Traefik's wg address NOT ports 80,443
-#     (`-m multiport ! --dports 80,443`), DROP, and the same for all non-tcp (`! -p tcp`) or a `-p udp` twin,
-#     so VPN clients reach Traefik's wg address on 80 and 443 only, never metrics :8082 or any other port.
+#   in table mangle: FORWARD appended or inserted (-A or -I, either), tcp from wg0 to Traefik's wg address NOT
+#     ports 80,443 (`-m multiport ! --dports 80,443`), DROP, and the same for all non-tcp (`! -p tcp`), DROP, so
+#     VPN clients reach Traefik's wg address on 80 and 443 only, never metrics :8082 or any other port; no rule
+#     is added to the filter table's FORWARD (wg-easy's per-client firewall inserts its own jump above them there).
 # The real firewall is never touched: stub iptables and ip6tables first on PATH log their arguments and answer
 # -C from the rules already added. The script must exit non-zero with a message on stderr when a required
 # variable is missing or an address is not an address, before running any firewall command.
@@ -160,16 +161,6 @@ line_is_add() {
   return 1
 }
 
-line_is_insert() {
-  local arg
-  for arg in "${rule_args[@]}"; do
-    case "${arg}" in
-      -I|--insert) return 0 ;;
-    esac
-  done
-  return 1
-}
-
 has_arg() {
   local needle="$1" arg
   for arg in "${rule_args[@]}"; do
@@ -245,10 +236,6 @@ has_table_filter() {
 
 has_protocol_tcp() {
   has_pair -p tcp || has_pair --protocol tcp || has_arg --protocol=tcp || has_arg -p=tcp
-}
-
-has_protocol_udp() {
-  has_pair -p udp || has_pair --protocol udp || has_arg --protocol=udp || has_arg -p=udp
 }
 
 # True for `-p <wanted>` (and the long option) not preceded or followed by `!`.
@@ -355,23 +342,6 @@ has_negated_dports_80_and_443() {
           && ports_are_80_and_443 "${rule_args[$((i + 2))]:-}"; then
           return 0
         fi
-        ;;
-    esac
-  done
-  return 1
-}
-
-# True when a rule restricts traffic to particular destination ports (a non-negated dport match).
-has_positive_port_match() {
-  local i val
-  for ((i = 1; i + 1 < ${#rule_args[@]}; i++)); do
-    case "${rule_args[$i]}" in
-      --dport|--destination-port|--dports|--destination-ports|--ports)
-        val="${rule_args[$((i + 1))]:-}"
-        if [ "${val}" = "!" ] || [ "${rule_args[$((i - 1))]:-}" = "!" ]; then
-          continue
-        fi
-        return 0
         ;;
     esac
   done
@@ -554,10 +524,11 @@ matches_snat_rule() {
   return 0
 }
 
-# A mangle PREROUTING rule marking tcp from wg0 to the LAN address (or Traefik's wg address) on a port, so the
-# POSTROUTING SNAT catches only traffic that came in on wg0.
+# A mangle PREROUTING rule marking tcp from wg0 to the LAN address on a port, so the POSTROUTING SNAT catches
+# only traffic that came in on wg0. A MARK rule whose destination is Traefik's wg address never matches pre-DNAT
+# traffic, so it does not count.
 matches_mark_rule() {
-  local bin="$1" lan="$2" target_addr="$3" port="$4" family="$5" suffix
+  local bin="$1" lan="$2" port="$3" family="$4" suffix
   if [ "${family}" = 4 ]; then suffix=32; else suffix=128; fi
   [ "${rule_args[0]}" = "${bin}" ] || return 1
   line_is_add || return 1
@@ -565,24 +536,21 @@ matches_mark_rule() {
   has_chain PREROUTING || return 1
   has_pair -i wg0 || has_pair --in-interface wg0 || return 1
   protocol_is_positive tcp || return 1
-  if ! has_destination "${lan}" "${suffix}" \
-    && ! has_destination "${target_addr}" "${suffix}"; then
-    return 1
-  fi
+  has_destination "${lan}" "${suffix}" || return 1
   has_dport "${port}" || return 1
   jump_matches MARK || return 1
   mark_set_matches
 }
 
-# A filter FORWARD rule inserted from wg0 to Traefik's wg address that drops a protocol class: the tcp rule
-# drops everything but ports 80 and 443 (`-m multiport ! --dports 80,443`), and the non-tcp rule drops all
-# non-tcp (`! -p tcp`) or a `-p udp` twin.
+# A mangle FORWARD rule from wg0 to Traefik's wg address that drops a protocol class: the tcp rule drops
+# everything but ports 80 and 443 (`-m multiport ! --dports 80,443`), and the non-tcp rule drops all non-tcp
+# (`! -p tcp`). The rule may be appended or inserted.
 matches_drop_rule() {
   local kind="$1" bin="$2" target_addr="$3" family="$4" suffix
   if [ "${family}" = 4 ]; then suffix=32; else suffix=128; fi
   [ "${rule_args[0]}" = "${bin}" ] || return 1
-  line_is_insert || return 1
-  has_table_filter || return 1
+  line_is_add || return 1
+  has_table_mangle || return 1
   has_chain FORWARD || return 1
   has_pair -i wg0 || has_pair --in-interface wg0 || return 1
   has_destination "${target_addr}" "${suffix}" || return 1
@@ -594,15 +562,22 @@ matches_drop_rule() {
       has_negated_dports_80_and_443 || return 1
       ;;
     nontcp)
-      if protocol_is_negated_tcp; then
-        return 0
-      fi
-      if protocol_is_positive udp && ! has_positive_port_match; then
-        return 0
-      fi
-      return 1
+      protocol_is_negated_tcp || return 1
       ;;
   esac
+}
+
+# True when an added rule is in the filter table's FORWARD chain (no -t option means filter too).
+find_filter_forward_add() {
+  local line
+  while IFS= read -r line; do
+    [ -n "${line}" ] || continue
+    load_rule_line "${line}"
+    if line_is_add && has_table_filter && has_chain FORWARD; then
+      return 0
+    fi
+  done < "${calls_log}"
+  return 1
 }
 
 find_rule() {
@@ -623,6 +598,8 @@ find_rule() {
   return 1
 }
 
+# Counts every rule the script added, whether appended (-A) or inserted (-I): a second run that re-inserts a
+# rule adds to the count and fails.
 add_rule_count() {
   local line count=0
   while IFS= read -r line; do
@@ -690,13 +667,13 @@ fi
 missing=''
 for lan in 192.0.2.10 192.0.2.11; do
   for port in 80 443; do
-    if ! find_rule mark iptables "${lan}" 203.0.113.43 "${port}" 4; then
+    if ! find_rule mark iptables "${lan}" "${port}" 4; then
       missing="${missing} iptables mangle PREROUTING MARK 0x148/0x148 for ${lan}:${port};"
     fi
   done
 done
 for port in 80 443; do
-  if ! find_rule mark ip6tables 2001:db8:1::10 2001:db8::2b "${port}" 6; then
+  if ! find_rule mark ip6tables 2001:db8:1::10 "${port}" 6; then
     missing="${missing} ip6tables mangle PREROUTING MARK 0x148/0x148 for 2001:db8:1::10:${port};"
   fi
 done
@@ -708,16 +685,19 @@ fi
 
 missing=''
 if ! find_rule drop-tcp iptables 203.0.113.43 4; then
-  missing="${missing} iptables filter FORWARD DROP tcp other than 80,443 -> 203.0.113.43;"
+  missing="${missing} iptables mangle FORWARD DROP tcp other than 80,443 -> 203.0.113.43;"
 fi
 if ! find_rule drop-nontcp iptables 203.0.113.43 4; then
-  missing="${missing} iptables filter FORWARD DROP non-tcp -> 203.0.113.43;"
+  missing="${missing} iptables mangle FORWARD DROP non-tcp (! -p tcp) -> 203.0.113.43;"
 fi
 if ! find_rule drop-tcp ip6tables 2001:db8::2b 6; then
-  missing="${missing} ip6tables filter FORWARD DROP tcp other than 80,443 -> 2001:db8::2b;"
+  missing="${missing} ip6tables mangle FORWARD DROP tcp other than 80,443 -> 2001:db8::2b;"
 fi
 if ! find_rule drop-nontcp ip6tables 2001:db8::2b 6; then
-  missing="${missing} ip6tables filter FORWARD DROP non-tcp -> 2001:db8::2b;"
+  missing="${missing} ip6tables mangle FORWARD DROP non-tcp (! -p tcp) -> 2001:db8::2b;"
+fi
+if find_filter_forward_add; then
+  missing="${missing} a rule was added to the filter table's FORWARD;"
 fi
 if [ -z "${missing}" ]; then
   record main-forward-drop 1
@@ -755,6 +735,48 @@ elif [ "${second_adds}" -ne 0 ]; then
   record second-run-adds-nothing 0 "the second run added ${second_adds} rule(s) after the first added ${first_adds}"
 else
   record second-run-adds-nothing 1
+fi
+
+# `::` in an IPv6 value: the all-zero subnet and address are valid, and the script must handle them with a
+# message rather than aborting silently when its v6 check counts groups.
+reset_logs
+run_dnat v6-unspecified-subnet \
+  "HOST_LAN_ADDRESSES=2001:db8:1::10" \
+  "WG_SUBNET_V4=203.0.113.0/24" \
+  "WG_SUBNET_V6=::/64" \
+  "WG_ADDRESS_V4=203.0.113.42" \
+  "WG_ADDRESS_V6=::2a" \
+  "TRAEFIK_WG_ADDRESS_V4=203.0.113.43" \
+  "TRAEFIK_WG_ADDRESS_V6=::2b"
+if [ "${run_rc}" -ne 0 ]; then
+  record v6-unspecified-subnet-accepted 0 "expected exit 0, got ${run_rc}: ${run_out} ${run_err}"
+elif [ "$(add_rule_count)" -eq 0 ]; then
+  record v6-unspecified-subnet-accepted 0 "accepted but added no rules"
+elif ! find_rule dnat ip6tables 2001:db8:1::10 80 '::2b' 6; then
+  record v6-unspecified-subnet-accepted 0 "missing ip6tables DNAT 2001:db8:1::10:80 -> [::2b]:80"
+else
+  record v6-unspecified-subnet-accepted 1
+fi
+
+reset_logs
+run_dnat host-lan-unspecified-v6 \
+  "HOST_LAN_ADDRESSES=::" \
+  "WG_SUBNET_V4=203.0.113.0/24" \
+  "WG_SUBNET_V6=2001:db8::/64" \
+  "WG_ADDRESS_V4=203.0.113.42" \
+  "WG_ADDRESS_V6=2001:db8::2a" \
+  "TRAEFIK_WG_ADDRESS_V4=203.0.113.43" \
+  "TRAEFIK_WG_ADDRESS_V6=2001:db8::2b"
+if [ "${run_rc}" -eq 0 ]; then
+  if [ "$(add_rule_count)" -gt 0 ]; then
+    record host-lan-unspecified-v6 1
+  else
+    record host-lan-unspecified-v6 0 "accepted but added no rules"
+  fi
+elif [ -n "${run_err}" ]; then
+  record host-lan-unspecified-v6 1
+else
+  record host-lan-unspecified-v6 0 "refused with no message on stderr (stdout: ${run_out})"
 fi
 
 # Invalid or missing configuration exits non-zero with a message on stderr before any firewall call.
@@ -797,6 +819,22 @@ expect_invalid missing-traefik-wg-address-v6 \
 expect_invalid bad-host-lan-address \
   "HOST_LAN_ADDRESSES=192.0.2.10,not-an-address" "WG_SUBNET_V4=203.0.113.0/24" \
   "WG_SUBNET_V6=2001:db8::/64" "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a" \
+  "TRAEFIK_WG_ADDRESS_V4=203.0.113.43" "TRAEFIK_WG_ADDRESS_V6=2001:db8::2b"
+expect_invalid bad-host-lan-address-v6 \
+  "HOST_LAN_ADDRESSES=2001:db8::zzzz" "WG_SUBNET_V4=203.0.113.0/24" \
+  "WG_SUBNET_V6=2001:db8::/64" "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a" \
+  "TRAEFIK_WG_ADDRESS_V4=203.0.113.43" "TRAEFIK_WG_ADDRESS_V6=2001:db8::2b"
+expect_invalid missing-wg-subnet-v4 \
+  "HOST_LAN_ADDRESSES=192.0.2.10" "WG_SUBNET_V6=2001:db8::/64" \
+  "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a" \
+  "TRAEFIK_WG_ADDRESS_V4=203.0.113.43" "TRAEFIK_WG_ADDRESS_V6=2001:db8::2b"
+expect_invalid bad-wg-subnet-v4 \
+  "HOST_LAN_ADDRESSES=192.0.2.10" "WG_SUBNET_V4=203.0.113.0/33" \
+  "WG_SUBNET_V6=2001:db8::/64" "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a" \
+  "TRAEFIK_WG_ADDRESS_V4=203.0.113.43" "TRAEFIK_WG_ADDRESS_V6=2001:db8::2b"
+expect_invalid bad-wg-subnet-v6 \
+  "HOST_LAN_ADDRESSES=192.0.2.10" "WG_SUBNET_V4=203.0.113.0/24" \
+  "WG_SUBNET_V6=2001:db8::/129" "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a" \
   "TRAEFIK_WG_ADDRESS_V4=203.0.113.43" "TRAEFIK_WG_ADDRESS_V6=2001:db8::2b"
 expect_invalid bad-traefik-wg-address-v4 \
   "HOST_LAN_ADDRESSES=192.0.2.10" "WG_SUBNET_V4=203.0.113.0/24" "WG_SUBNET_V6=2001:db8::/64" \

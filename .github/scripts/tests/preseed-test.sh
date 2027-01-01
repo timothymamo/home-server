@@ -61,6 +61,9 @@ test_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "${test_dir}/../../.." && pwd)"
 preseed="${repo_root}/bootstrap/preseed.cfg"
 work="$(mktemp -d)"
+# Remove the scratch folder however the script ends; a signal exits through the EXIT trap too.
+trap 'rm -rf -- "${work}"' EXIT
+trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 
 passed=0
 failed=0

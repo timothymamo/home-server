@@ -89,17 +89,35 @@ if [ -n "${WG_ADDRESS_V6-}" ]; then
   ignore="${ignore} ${address}"
 fi
 
-# The Traefik jails: the sections of the seed's jail.d files that set banaction = docker-user (they ban at
-# Traefik's published ports, action.d/docker-user.local). A name that is not a plain jail name stops the script.
-jails="$(awk '
+# The Traefik jails: the sections of the seed's jail.d files that set banaction = docker-user, with or without
+# spaces around = and with or without [parameters] (they ban at Traefik's published ports,
+# action.d/docker-user.local). Only *.conf and *.local are read, the files fail2ban itself reads, and each file
+# starts with no section. Any other uncommented mention of docker-user (action = docker-user, or a line before
+# any section) stops the script rather than leaving a jail that bans through docker-user without the ignoreip.
+# A name that is not a plain jail name stops the script too.
+shopt -s nullglob
+seed_jail_files=(/seed/jail.d/*.conf /seed/jail.d/*.local)
+shopt -u nullglob
+[ "${#seed_jail_files[@]}" -gt 0 ] || fail "no jail in the seed's jail.d sets banaction = docker-user"
+found="$(awk '
+  FNR == 1 { section = "" }
   /^[[:space:]]*\[[^]]+\][[:space:]]*$/ {
     section = $0
     sub(/^[[:space:]]*\[/, "", section)
     sub(/\][[:space:]]*$/, "", section)
     next
   }
-  section != "" && /^[[:space:]]*banaction[[:space:]]*=[[:space:]]*docker-user[[:space:]]*(#.*)?$/ { print section }
-' /seed/jail.d/* | sort -u)"
+  /^[[:space:]]*[#;]/ { next }
+  section != "" && /^[[:space:]]*banaction[[:space:]]*=[[:space:]]*docker-user(\[[^]]*\])?[[:space:]]*(#.*)?$/ {
+    print "jail " section
+    next
+  }
+  /docker-user/ { print "unrecognised " FILENAME }
+' "${seed_jail_files[@]}" | sort -u)"
+unrecognised="$(printf '%s\n' "${found}" | sed -n 's/^unrecognised //p')"
+[ -z "${unrecognised}" ] \
+  || fail "$(printf '%s' "${unrecognised}" | head -n 1) mentions docker-user other than as banaction = docker-user in a jail"
+jails="$(printf '%s\n' "${found}" | sed -n 's/^jail //p')"
 [ -n "${jails}" ] || fail "no jail in the seed's jail.d sets banaction = docker-user"
 
 content='# Written by seed-config.sh on every start (issue #153): edit stacks/proxy/fail2ban/seed-config.sh instead.'

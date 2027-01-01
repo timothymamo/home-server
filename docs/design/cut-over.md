@@ -15,9 +15,10 @@ creates (step 8), keeps the backup from running at all in between: a backup duri
 
 The services are down from step 4 until step 17's full run: the window holds the reinstall, the whole appdata
 restore and the first pull of every image. The guide's `<...>` placeholders are typed as real values, never as
-shell variables, which would be empty in the host's shell. Step 10's `paths` array is the one variable, set and
-read in the same block: an array, one path per line, because the admin user's login shell is zsh, which does
-not split an unquoted `$paths` into words, and `"${paths[@]}"` gives one path per word in zsh and bash alike.
+shell variables, which would be empty in the host's shell. A variable appears only where a block sets and reads
+it itself, as in steps 3, 10 and 21. Step 3's `paths` and `have`, in the old host's zsh, and step 10's `paths`,
+in the new host's, are arrays because both users' login shell is zsh, which does not split an unquoted `$paths` into words,
+and `"${paths[@]}"` (and step 3's `"${have[@]}"`) gives one word per element in zsh and bash alike.
 
 ## Rollback
 
@@ -99,7 +100,9 @@ snapshot of step 6 holds a copy too: once the token is rotated, the old one gran
 The old backup keeps no execute bit (the share's `file_mode`) and holds no `.home-server-executables`, the list
 the new backup writes for later restores, so the first restore takes its executables from
 `backup_restore_executables` alone; the host play writes that list to `/etc/home-server/restore-executables`,
-which is why its commit must be merged before step 8.
+which is why its commit must be merged before step 8. Step 3 lists only files that start with `#!` or are ELF
+programs, in the layout's paths, outside `.git` and ESPHome's `.esphome` cache: the old tree holds thousands of
+files with an execute bit, most of them never run.
 
 ## The final backup and the snapshot
 

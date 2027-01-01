@@ -192,7 +192,8 @@ services:
       TZ: ${TZ}
       PGID: ${APPDATA_GID}
       # wg-easy's addresses on wg, which every VPN client's request reaches Traefik from: ./fail2ban/seed-config.sh
-      # writes them into fail2ban's ignoreip as host addresses, so one client never bans them all (issue #153).
+      # writes them into the Traefik jails' ignoreip as host addresses, so one client never bans them all there
+      # (issue #153); sshd still bans them.
       WG_ADDRESS_V4: ${WG_ADDRESS_V4}
       WG_ADDRESS_V6: ${WG_ADDRESS_V6}
     volumes:

@@ -227,11 +227,16 @@ So the request never reaches the host:
   loads it for some bridge settings, not for every one). Where it is, one client's failed logins or scanned
   paths (5 401s in 10 minutes, or 2 probes) ban every VPN client from every home-only name for the jail's ban
   time; where it is not, the ban stops nothing from the VPN. Either way Authelia's `regulation`
-  still locks the account.
-- **fail2ban ignores wg-easy's two addresses** (#153, the maintainer's call, which they may overturn). At
-  every start fail2ban's `seed-config.sh` writes `jail.d/zz-ignoreip.local`, a `[DEFAULT]` `ignoreip` of
-  fail2ban's own loopbacks (`127.0.0.1/8 ::1`) and `WG_ADDRESS_V4` and `WG_ADDRESS_V6`, each only when the
-  stack sets it, from fail2ban's environment. Why: a ban of that address locks out every VPN client at once,
+  still locks the account. This shared address is why the Traefik jails ignore it (next item).
+- **fail2ban's Traefik jails ignore wg-easy's two addresses** (proposed in #153; the maintainer may overturn
+  it). At every start fail2ban's `seed-config.sh` writes `jail.d/zz-ignoreip.local`: for each Traefik jail,
+  the seed's jails that set `banaction = docker-user` (`traefik-auth` and `traefik-botsearch`), an `ignoreip`
+  of fail2ban's own loopbacks (`127.0.0.1/8 ::1`) and `WG_ADDRESS_V4` and `WG_ADDRESS_V6`, each only when the
+  stack sets it, from fail2ban's environment. Never `[DEFAULT]` and never another jail: `sshd` still bans
+  those addresses, accepted because the host's SSH takes keys alone (`PasswordAuthentication no`, so failed
+  attempts guess nothing), and an `sshd` ban is a rule on the host's `INPUT` chain for the SSH port alone,
+  which the maintainer lifts from the LAN (`fail2ban-client set sshd unbanip <address>`) or waits out (1
+  hour). Why the Traefik jails: a ban of that address locks out every VPN client at once,
   the maintainer included, and only where `br_netfilter` is on, so it punishes everyone for one client and
   protects nothing elsewhere; a VPN client already holds a WireGuard key, a credential of its own, and
   Authelia's `regulation` still locks the account after failed logins, and wg-easy's own login still applies.
@@ -239,10 +244,12 @@ So the request never reaches the host:
   443 alone at Traefik, never wg-easy's UI port), Authelia's `regulation` and each service's own login. The
   seed writes host addresses only: a value with a prefix other than `/32` or `/128`, or anything but an
   address, stops the script with nothing ignored; `WG_SUBNET_V4`, `WG_SUBNET_V6`, `HOME_SUBNETS` and anything
-  wider are never ignored, so a LAN address is still banned as before. A `.local` in `jail.d` is read after
-  fail2ban-ui's `jail.local`, so the UI cannot drop the two addresses (and a global ignore list set in the UI
-  is replaced by this one); a jail's own `ignoreip` still wins for that jail. The seed touches no other
-  setting, and fail2ban-ui stays on the loopback alone.
+  wider are never ignored, so a LAN address is still banned as before. The `.local` files in `jail.d` are
+  read after fail2ban-ui's `jail.local`, and in name order, so `zz-ignoreip.local` comes after the jails' own
+  files too: the UI cannot drop the two addresses from the Traefik jails, neither by its global `ignoreip`
+  nor by a jail-level one, and an ignore list set in the UI applies to every other jail but not to these two
+  (the seed's list replaces it there). Each section sets `ignoreip` alone, so no other setting of a jail
+  changes, and fail2ban-ui stays on the loopback alone.
 - **CI checks wg-easy's entrypoint.** `stacks/proxy/compose.yaml` repeats the pinned image's `Entrypoint` and
   `Cmd` to run `home-dnat.sh` first, and a new image could change them without a word in its tag. CI's lint
   job pulls the image the file pins, for `linux/amd64` and `linux/arm64`, and

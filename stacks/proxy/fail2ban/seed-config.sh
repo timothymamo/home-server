@@ -4,16 +4,19 @@
 # configuration rather than mounting them there, so fail2ban-ui can still edit them: an edit in the UI lasts
 # until the next start, and a lasting change is made in stacks/proxy/fail2ban.
 #
-# Then writes jail.d/zz-ignoreip.local: a [DEFAULT] ignoreip of fail2ban's own loopbacks and wg-easy's two
-# addresses on the wg network, WG_ADDRESS_V4 and WG_ADDRESS_V6 from the container's environment, each only when
-# set (issue #153). Every WireGuard client's request reaches Traefik from those addresses, so a ban of one would
-# lock every VPN client out at once; a client already holds a WireGuard key, and Authelia's regulation and
-# wg-easy's own login still apply (docs/design/security-model.md). Host addresses only: a value with a prefix
-# other than /32 or /128, or anything but an address, is refused, and nothing wider (WG_SUBNET_V4/V6,
-# HOME_SUBNETS) is ever ignored. A .local in jail.d is read after fail2ban-ui's jail.local, so the UI cannot drop
-# the addresses; a jail's own ignoreip still wins for that jail. The jails are copied first and the file removed
-# before any value is checked, so a refused value stops the script with the jails in place and no ignoreip of an
-# earlier start left behind.
+# Then writes jail.d/zz-ignoreip.local: for each Traefik jail, a jail of the seed's jail.d whose section sets
+# banaction = docker-user (traefik-auth and traefik-botsearch), an ignoreip of fail2ban's own loopbacks and
+# wg-easy's two addresses on the wg network, WG_ADDRESS_V4 and WG_ADDRESS_V6 from the container's environment,
+# each only when set (issue #153). Every WireGuard client's request reaches Traefik from those addresses, so a
+# ban of one there would lock every VPN client out at once; a client already holds a WireGuard key, and
+# Authelia's regulation and wg-easy's own login still apply (docs/design/security-model.md). Never [DEFAULT]
+# and never another jail: sshd still bans those addresses. Host addresses only: a value with a prefix other
+# than /32 or /128, or anything but an address, is refused, and nothing wider (WG_SUBNET_V4/V6, HOME_SUBNETS)
+# is ever ignored. jail.d/*.local files are read after fail2ban-ui's jail.local and in name order, so zz- comes
+# after the jails' own files: the UI cannot drop the addresses from these two jails, neither by its global
+# ignoreip nor by a jail-level one, and each section sets ignoreip alone, so no other setting of the jail
+# changes. The jails are copied first and the file removed before any value is checked, so a refused value
+# stops the script with the jails in place and no ignoreip of an earlier start left behind.
 set -euo pipefail
 
 ignore_file=/config/fail2ban/jail.d/zz-ignoreip.local
@@ -86,8 +89,25 @@ if [ -n "${WG_ADDRESS_V6-}" ]; then
   ignore="${ignore} ${address}"
 fi
 
-printf '%s\n' \
-  '# Written by seed-config.sh on every start (issue #153): edit stacks/proxy/fail2ban/seed-config.sh instead.' \
-  '[DEFAULT]' \
-  "ignoreip = ${ignore}" > "${ignore_file}"
+# The Traefik jails: the sections of the seed's jail.d files that set banaction = docker-user (they ban at
+# Traefik's published ports, action.d/docker-user.local). A name that is not a plain jail name stops the script.
+jails="$(awk '
+  /^[[:space:]]*\[[^]]+\][[:space:]]*$/ {
+    section = $0
+    sub(/^[[:space:]]*\[/, "", section)
+    sub(/\][[:space:]]*$/, "", section)
+    next
+  }
+  section != "" && /^[[:space:]]*banaction[[:space:]]*=[[:space:]]*docker-user[[:space:]]*(#.*)?$/ { print section }
+' /seed/jail.d/* | sort -u)"
+[ -n "${jails}" ] || fail "no jail in the seed's jail.d sets banaction = docker-user"
+
+content='# Written by seed-config.sh on every start (issue #153): edit stacks/proxy/fail2ban/seed-config.sh instead.'
+while IFS= read -r jail; do
+  [[ "${jail}" =~ ^[A-Za-z0-9_-]+$ ]] || fail "a Traefik jail's name is not letters, digits, _ and -"
+  [ "${jail}" != DEFAULT ] || fail "banaction = docker-user is set in [DEFAULT], not in a Traefik jail"
+  content="${content}"$'\n'"[${jail}]"$'\n'"ignoreip = ${ignore}"
+done <<<"${jails}"
+
+printf '%s\n' "${content}" > "${ignore_file}"
 chown abc:abc "${ignore_file}"

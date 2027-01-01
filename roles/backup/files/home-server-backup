@@ -44,8 +44,10 @@
 # the copy is pass 2 alone. It holds the ansible-pull runs' lock from before pass 1 to its end, so no pull run
 # starts a stopped service in the middle of the copy. Its temporary files (the checked excludes, the re-copy's
 # rules) are root-only files in the lock's folder, removed on every way out: success, failure, refusal or signal
-# (but for a signal in the instant between creating one and noting it, see new_temp_file). The cleanup on the way
-# out ignores HUP, INT and TERM, so a second signal cannot cut the restarts or the removal short.
+# (but for a signal in the instant between creating one and noting it, see new_temp_file). A second HUP, INT or
+# TERM during the cleanup on the way out (the restarts and the removal) is ignored, but for one that lands in the
+# few instructions at the entry of on_exit, before its first line (see on_exit); a SIGKILL or a power loss is not
+# caught.
 #
 # Each run's messages and rsync's output go to standard error (the journal) and to
 # BACKUP_LOG_DIR/backup-YYYYMMDD-HHMMSS.log (UTC), whose logs older than BACKUP_LOG_RETENTION_DAYS days it
@@ -159,12 +161,14 @@ restart_services() {
 }
 
 on_exit() {
-  local status=$1
-  # A second signal (the unit's stop timing out, a second Ctrl-C) must not cut the restarts or the temporary
-  # files' removal short, as in home-server-restore: it is ignored before the EXIT trap is cleared, so no
-  # signal between the two lines can exit with the services still stopped.
+  # A second signal (the unit's stop timing out, a second Ctrl-C) that lands before the next line still runs its
+  # own trap (exit 129, 130 or 143) and may cut the restarts and the temporary files' removal short, as a SIGKILL
+  # would: the window is a few instructions wide and is not tested, as in home-server-restore. From the next line
+  # on, a second signal is ignored, and it is ignored before the EXIT trap is cleared, so no signal between the
+  # two lines can exit with the services still stopped.
   trap '' HUP INT TERM
   trap - EXIT
+  local status=$1
   if ! restart_services; then
     status=1
   fi

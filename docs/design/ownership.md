@@ -208,8 +208,10 @@ the copy asks for nothing more:
   `/run/home-server`, removed on every way out: success, failure, refusal and signal, but for one case: a
   signal in the instant between `mktemp` creating a file and the script noting it can leave that one empty
   file, which no later run reads (each run makes files of its own, by new random names). The cleanup ignores
-  further signals (`HUP`, `INT`, `TERM`), as the restore does, so a second signal while it runs cannot stop it
-  before every service is restarted and every temporary file removed.
+  further signals (`HUP`, `INT`, `TERM`) from its first line on, as the restore does, so a second signal while
+  it runs cannot stop it before every service is restarted and every temporary file removed; one that lands in
+  the few instructions at the cleanup's entry, before that line, can still cut it short, as a `SIGKILL` or a
+  power loss would (untested).
 
 **Why these four and not the transport.** Issue #155 weighed four changes after the first nightly run took
 2 h 34 min with the database writers stopped throughout, and a rerun with almost nothing changed was still slow:

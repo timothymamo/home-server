@@ -16,6 +16,8 @@ service back on its restored data ([PRD #16](../../prds/16-cut-over-and-decommis
   brew install yq ansible
   ansible-playbook --version | head -1   # ansible-playbook [core 2.19 or later]
   ```
+- [ ] In the Mac's terminal, run `setopt interactivecomments` (or put it in `~/.zshrc`); in the host's shell
+  over ssh (zsh, from step 8's host play on), run it too before you paste a block.
 - [ ] Type real values for `<...>`, never a shell variable.
 - [ ] Know the [rollback](#rollback) of each step.
 - [ ] Only if your ssh agent offers many keys (1Password's): ssh to the NAS with its password, as every NAS
@@ -619,7 +621,10 @@ Only once step 18's first backup has finished: until then the services it stoppe
   sudo docker exec authelia authelia config validate     # passes
   sudo grep -nE '^[[:space:]]*(access_control|regulation):' /srv/appdata/authelia/configuration.yml   # prints nothing
   sudo docker exec fail2ban fail2ban-client status       # three jails
-  sudo docker network inspect wg-net --format '{{range .Containers}}{{.Name}} {{end}}'   # only web and wg-easy
+  sudo docker exec fail2ban fail2ban-client get traefik-auth ignoreip        # 127.0.0.1/8, ::1, <WG_ADDRESS_V4>, <WG_ADDRESS_V6>
+  sudo docker exec fail2ban fail2ban-client get traefik-botsearch ignoreip   # the same
+  sudo docker exec fail2ban fail2ban-client get sshd ignoreip                # neither <WG_ADDRESS_V4> nor <WG_ADDRESS_V6>
+  sudo docker logs fail2ban 2>&1 | grep seed-config.sh   # prints nothing; else what the seed refused (no ignoreip then)
   sudo docker network inspect proxy_wg --format '{{range .Containers}}{{.Name}} {{end}}'   # only web and wg-easy
   sudo ls -A /srv/appdata/influxdb2-config               # as step 11
   sudo docker logs telegraf --since 10m                  # no write error
@@ -647,7 +652,9 @@ Only once step 18's first backup has finished: until then the services it stoppe
   IPv6 address the same with `ip6tables`, to `<TRAEFIK_WG_ADDRESS_V6>` and `<WG_ADDRESS_V6>`. The mangle table's
   FORWARD has two DROP lines to `<TRAEFIK_WG_ADDRESS_V4>` (tcp `! --dports 80,443`, and `! -p tcp`), and
   `ip6tables` the same to `<TRAEFIK_WG_ADDRESS_V6>`, whether or not wg-easy's per-client firewall is on
-  ([why](../design/security-model.md#how-a-wireguard-client-reaches-a-home-only-name)). A line missing, or
+  ([why](../design/security-model.md#how-a-wireguard-client-reaches-a-home-only-name)). The mangle table's
+  INPUT has one DROP line for wg-easy's UI from the clients (`-i wg0 -p tcp --dport 51821`), in `iptables`
+  and in `ip6tables` (#153). A line missing, or
   wg-easy restarting: `sudo docker logs wg-easy 2>&1 | grep home-dnat` says which value is wrong.
   ```
   # new host (ssh <admin>@<host>)
@@ -655,9 +662,11 @@ Only once step 18's first backup has finished: until then the services it stoppe
   sudo docker exec wg-easy iptables -t nat -S PREROUTING      # DNAT ... --to-destination <TRAEFIK_WG_ADDRESS_V4>
   sudo docker exec wg-easy iptables -t nat -S POSTROUTING     # SNAT ... -m mark --mark 0x148/0x148 ... --to-source <WG_ADDRESS_V4>; MASQUERADE -s <client range>
   sudo docker exec wg-easy iptables -t mangle -S FORWARD      # the two DROP lines to <TRAEFIK_WG_ADDRESS_V4>
+  sudo docker exec wg-easy iptables -t mangle -S INPUT        # -A INPUT -i wg0 -p tcp -m tcp --dport 51821 -j DROP
   sudo docker exec wg-easy ip6tables -t mangle -S PREROUTING  # the same for an IPv6 host address, if you set one
   sudo docker exec wg-easy ip6tables -t nat -S                # DNAT to <TRAEFIK_WG_ADDRESS_V6>, SNAT to <WG_ADDRESS_V6>
   sudo docker exec wg-easy ip6tables -t mangle -S FORWARD     # the two DROP lines to <TRAEFIK_WG_ADDRESS_V6>
+  sudo docker exec wg-easy ip6tables -t mangle -S INPUT       # the same DROP line for 51821
   sudo docker network inspect $(sudo docker network ls -q) --format '{{.Name}} {{range .IPAM.Config}}{{.Subnet}} {{end}}'
   ```
 - [ ] From a WireGuard client on mobile data (VPN on): open one home-only name (`http://grafana.<home domain>`);

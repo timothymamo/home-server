@@ -111,7 +111,7 @@ What the [Add a secret](../guides/add-a-secret.md) guide does, and why. The back
   file (it could not add even a placeholder without decrypting), and never decrypts, reads or writes a real
   value (CLAUDE.md, rule 3). The maintainer's encrypted commit may merge before the agents' PR, once that PR
   names the variable: the host accepts a value no role or stack reads yet (a `compose_stacks_env` or
-  `compose_stacks_secret_files` key for a stack no `stacks/<stack>/` folder has yet included), so the first
+  `compose_stacks_secret_files` key for a stack that has no `stacks/<stack>/` folder yet), so the first
   run after the agents' PR merges applies it (`docs/guides/add-a-secret.md`).
 - **Names.** Variables follow the role that uses them (`mounts_smb_password`), or, for a stack, go under
   `compose_stacks_env.<stack>` with the name the Compose file reads (`DUCKDNS_TOKEN`). The PR that introduces

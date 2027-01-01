@@ -235,7 +235,8 @@ So the request never reaches the host:
   stack sets it, from fail2ban's environment. Never `[DEFAULT]` and never another jail: `sshd` still bans
   those addresses, accepted because the host's SSH takes keys alone (`PasswordAuthentication no`, so failed
   attempts guess nothing), and an `sshd` ban is a rule on the host's `INPUT` chain for the SSH port alone,
-  which the maintainer lifts from the LAN (`fail2ban-client set sshd unbanip <address>`) or waits out (1
+  which the maintainer lifts from the LAN (`sudo docker exec fail2ban fail2ban-client set sshd unbanip
+  <address>`) or waits out (1
   hour). Why the Traefik jails: a ban of that address locks out every VPN client at once,
   the maintainer included, and only where `br_netfilter` is on, so it punishes everyone for one client and
   protects nothing elsewhere; a VPN client already holds a WireGuard key, a credential of its own, and
@@ -249,7 +250,13 @@ So the request never reaches the host:
   files too: the UI cannot drop the two addresses from the Traefik jails, neither by its global `ignoreip`
   nor by a jail-level one, and an ignore list set in the UI applies to every other jail but not to these two
   (the seed's list replaces it there). Each section sets `ignoreip` alone, so no other setting of a jail
-  changes, and fail2ban-ui stays on the loopback alone.
+  changes, and fail2ban-ui stays on the loopback alone. The seed finds the Traefik jails only in the
+  `*.conf` and `*.local` files of its `jail.d` (the ones fail2ban reads), in a section of its own file,
+  with `banaction = docker-user` or `banaction = docker-user[...]`; any other mention of `docker-user` there
+  (`action = docker-user`, a line before any section) is refused, so no jail bans through `docker-user`
+  without the `ignoreip`. When `seed-config.sh` refuses, fail2ban still starts, with the jails copied and no
+  `ignoreip` file: fail-closed for security, since wg-easy's addresses stay bannable at Traefik, and the
+  refusal shows only in the container's log (`sudo docker logs fail2ban`).
 - **CI checks wg-easy's entrypoint.** `stacks/proxy/compose.yaml` repeats the pinned image's `Entrypoint` and
   `Cmd` to run `home-dnat.sh` first, and a new image could change them without a word in its tag. CI's lint
   job pulls the image the file pins, for `linux/amd64` and `linux/arm64`, and

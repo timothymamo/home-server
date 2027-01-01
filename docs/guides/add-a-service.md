@@ -34,8 +34,8 @@ reviewed and merged by you, and pulled by the host. Why: [Compose stacks](../des
 
 ## 2. Review and merge the PR
 
-- [ ] Add the host values first (step 3) if you can: merged before the PR, they let the host's next run deploy
-  the service. Merged after it, every run stops at `compose_stacks`, for every stack, until they are in.
+- [ ] Add the host values first (step 3) if you can: merged before the PR, so the first run after the service
+  PR merges deploys it. Merged after it, every run stops at `compose_stacks`, for every stack, until they are in.
 - [ ] **GitHub**: review `<pr>`; once its checks pass, merge it.
 
 ## 3. Add the host values

@@ -61,8 +61,9 @@ Once per Mac.
   sops --version --disable-version-check                 # sops <sops version>, without the v
   ```
 
-- [ ] A `sops` you installed before, from the release's universal `sops-<sops version>.darwin`: check it
-  against the pin; on any other result, install it again with the two checkboxes above.
+- [ ] A `sops` you installed before: check it against the pin, and on any other result install it again with
+  the two checkboxes above. One from the release's universal `sops-<sops version>.darwin` never matches the
+  per-architecture pin: install it again with the two checkboxes above, without checking it first.
   ```
   # Mac
   pin="$(sed -n 's/^sops_sha256_darwin_<arch>="\([0-9a-f]\{64\}\)"$/\1/p' <clone>/bootstrap/bootstrap.sh)"
@@ -110,9 +111,9 @@ Once per Mac.
 
 - [ ] Check the name: a role's variable starts with the role's name (`mounts_smb_password`); a stack's sits
   under `compose_stacks_env.<stack>` (a secret file under `compose_stacks_secret_files.<stack>`), named as the
-  Compose file reads it (`DUCKDNS_TOKEN`). `<stack>` is a stack's name, lower-case letters, digits, `_` and
-  `-`, as the PR's `stacks/<stack>/` folder is named: the host refuses any other stack key, and stops every
-  run at `compose_stacks` until it is fixed.
+  Compose file reads it (`DUCKDNS_TOKEN`). `<stack>` is a stack's name, a lower-case letter or digit, then
+  lower-case letters, digits, `_` and `-`, as the PR's `stacks/<stack>/` folder is named: the host refuses any
+  other stack key, and stops every run at `compose_stacks` until it is fixed.
 - [ ] An SSH public key (`ssh_authorized_keys`): stop here; it goes in plain text in `inventories/home/`, its
   comment removed, through a PR.
 - [ ] A real value that is not a secret (the domain, the NAS's address, an e-mail address, the admin user's

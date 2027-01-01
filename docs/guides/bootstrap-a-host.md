@@ -66,7 +66,8 @@ Goal: a freshly installed host that applies this repository to itself with ansib
 ## 3. Run the bootstrap script
 
 - [ ] Optional: pin `<sha>` ([ansible-pull](ansible-pull.md#5-pin-a-commit-and-roll-back)); the line exactly as
-  below, no spaces or quotes.
+  below, no spaces or quotes. A new identity is registered only in step 4's merge commit: step 4 moves this pin
+  to that commit before its second run.
   ```
   # new host (ssh <admin>@<host>), as root (sudo -i)
   install -d -o root -g root -m 0700 /etc/home-server
@@ -132,6 +133,14 @@ Only when step 3's last line says the public key is not registered yet.
 
 - [ ] Register it: the public key in `.sops.yaml`, `sops updatekeys` every `inventories/home/*.sops.yaml`, a signed commit of
   your own, merged once its checks pass ([Add a secret](add-a-secret.md#7-add-or-replace-a-recipient)).
+
+- [ ] Pinned in step 3 only: pin the registration's merge commit, or delete `pull.env` to track `main`; the
+  first step checks out the pinned commit, whose `.sops.yaml` would lack the key.
+  ```
+  # new host (ssh <admin>@<host>), as root (sudo -i)
+  sed -i 's|^HOME_SERVER_REF=.*|HOME_SERVER_REF=<registration merge sha>|' /etc/home-server/pull.env
+  grep '^HOME_SERVER_REF=' /etc/home-server/pull.env
+  ```
 
 - [ ] Run the first step again: it keeps the identity, checks out the merged `.sops.yaml` and names the next step.
   ```

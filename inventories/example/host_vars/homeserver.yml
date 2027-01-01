@@ -19,7 +19,8 @@ pull_notify_command: '/usr/bin/mail -s "home-server: an ansible-pull run failed"
 
 # users (#6). Encrypted: users_admin_name (real data, D2) and users_admin_password_hash (a secret, the first in
 # the backend). The fixed ids below them are the plan's (A17), not real data, and not encrypted; the host sets
-# them in its main.yml. users_service_name and users_appdata_group keep the role's defaults, as on the host.
+# them in its main.yml. users_service_name comes from playbooks/group_vars/all.yml and users_appdata_group keeps
+# the role's default, as on the host.
 users_admin_name: admin
 users_admin_password_hash: '$5$homeserversalt$RW0ZqZNzUUze/aAPPDEGUXqaeNH/UqRXqyPxsHEabW4'
 users_service_uid: 2000

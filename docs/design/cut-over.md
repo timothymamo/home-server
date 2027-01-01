@@ -87,7 +87,10 @@ choice: a parser, not the line-based text matching of the lints, since the decry
 a key is. Where yq is not on the PATH (the VM, CI), `dev/yq.sh` fetches a release pinned by version and SHA-256,
 as `dev/gitleaks.sh` does, and checks the cached copy's SHA-256 again on every use. The maintainer's run, which
 hands yq the decrypted text, uses only the yq on the PATH and stops, asking for `brew install yq`, without it:
-never a binary from the workspace's cache.
+never a binary from the workspace's cache. The compose_stacks role's checks also need an `ansible-playbook` of
+ansible-core 2.19 or later on the PATH (`brew install ansible` on the Mac; the pinned install of
+`tools/requirements.txt` in the VM and CI), whose Python runs `dev/check-home-values-rules.py`; without it the
+script stops and says so.
 
 It prints key names only, never a value, and discards yq's own error messages, which can quote the input, for a
 message of its own that names the file: its output may be pasted into an issue or a log. `sops decrypt` writes

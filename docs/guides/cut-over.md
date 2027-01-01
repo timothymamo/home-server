@@ -57,7 +57,7 @@ service back on its restored data ([PRD #16](../../prds/16-cut-over-and-decommis
 | `<home domain>` | `HOME_DOMAIN`, the home-only names' suffix (printed above) |
 | `<WG_UI_HOST>`, `<TRAEFIK_PROXY_NET_ADDRESS>`, `<WG_ADDRESS_V4>`, `<WG_ADDRESS_V6>`, `<TRAEFIK_WG_ADDRESS_V4>`, `<TRAEFIK_WG_ADDRESS_V6>` | Those values of `compose_stacks_env.proxy` (printed above) |
 | `<host address>` | The host's address at home (the first of `HOST_LAN_ADDRESSES`, printed above) |
-| `<LAN>`, `<media-net subnet>` | The LAN's entry of `HOME_SUBNETS` (a CIDR), and `compose_stacks_media_net_subnet` (both printed above) |
+| `<media-net subnet>` | `compose_stacks_media_net_subnet` (printed above) |
 | `<jail>` | One of the jails `fail2ban-client status` lists |
 | `<folder>` | The media folder's name in the data share (the old host's `nas/data`) |
 | `<path>` | A path relative to `/srv/appdata`, as step 10 maps it |

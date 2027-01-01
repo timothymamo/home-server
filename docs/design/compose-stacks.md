@@ -115,14 +115,18 @@ documents to `dev/check-home-values-rules.py`, which holds no rule of its own: i
 `ansible.builtin.assert` of the role's `tasks/main.yml`, with its `when:` and `vars:`, and evaluates it with
 ansible-core's templating library against what the services play gives the role (the role's defaults,
 `playbooks/group_vars/all.yml`, the inventory, `playbooks/services.yml`'s play vars and the role's vars). No
-playbook runs and nothing reaches a host. A check added to the role runs on the Mac with no change to either
-script, so the two cannot drift apart. What needs the host stays the host's: a `getent` result stands for a
+playbook runs and nothing reaches a host. A check added as an `assert` of `tasks/main.yml` that reads only
+values runs on the Mac with no change to either script, so the two cannot drift apart; an assert in an included
+task file, or one that reads a registered result, does not run there. What needs the host stays the host's: a `getent` result stands for a
 host with Docker's group alone, and an assert that reads another task's result (a `stat`, the daemon's
 networks) is skipped. Every stack of `stacks/` counts as enabled, as the script's other checks do.
 
 A failed check prints the keys its message names (`rule: HOME_SUBNETS, compose_stacks_proxy_net_subnet
 (compose_stacks: Check each stack's variables and secret files)`), never the message's prose or a value; the
-role's messages lead with the key (`compose_stacks_secret_files.<stack>.<name>.mode`) for that reason. The
+role's messages lead with the key (`compose_stacks_secret_files.<stack>.<name>.mode`) for that reason. So the
+rule: **a `compose_stacks_*_problems` message and an assert's message name keys, never a value**, since the Mac
+script prints every token of them that looks like a key's name, and a value written there would reach its
+output. The
 checks run once the script's own found nothing, since the role reads complete values. The Mac needs
 ansible-core 2.19 or later (`brew install ansible`); the VM and CI use the install `tools/requirements.txt` pins.
 
@@ -242,6 +246,17 @@ reports a change only when a container was created or recreated, so the second m
 stopped automatically: `compose_stacks_absent` lists stacks to take down (Compose down, then its folder is
 removed), so removing one is a deliberate change; a stack in neither list is left alone, and a file removed
 from a stack's folder in the repository stays on the host until the stack is taken down.
+
+A service with `network_mode: service:<x>` joins `<x>`'s network namespace when it starts and keeps it when
+`<x>` alone is recreated or restarted: it is left with a dead namespace and no network, and Compose, which sees
+its own configuration unchanged, leaves it so. At the cut-over Transmission, beside gluetun in the media stack,
+lost its network this way (#145). So, only when the bring-up changed something, `tasks/namespace.yml` recreates
+each such dependant, alone and without its dependencies: `compose_stacks_namespace_dependants` lists every
+`{stack, host, service}` pair from the enabled stacks' source `compose.yaml`, and
+`compose_stacks_namespace_recreate` keeps those whose `<x>` the bring-up's `actions` show created, recreated,
+started or restarted, and skips a dependant the bring-up itself already recreated, as it joined the new
+namespace then. A bring-up that changed nothing recreates nothing, so the second converge stays unchanged.
+
 `compose_stacks_deploy` is off only where no Docker daemon runs (the molecule scenarios and the example
 inventory's site scenario, [testing](testing.md)): the role then writes the files alone and never loads
 `community.docker`.

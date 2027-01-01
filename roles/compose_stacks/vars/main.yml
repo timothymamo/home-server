@@ -1,7 +1,8 @@
 ---
 # The compose_stacks role's own derived values: not settings. Each problem list is a string naming the stack and
 # the key, never a value, so the checks that read them show their message without no_log: a value of
-# compose_stacks_env or compose_stacks_secret_files may be a secret.
+# compose_stacks_env or compose_stacks_secret_files may be a secret. A compose_stacks_*_problems message, like an
+# assert's message, names keys, never a value: dev/check-home-values-rules.py prints its key-like tokens.
 
 # A stack's name: a Compose project name.
 compose_stacks_name_pattern: '^[a-z0-9][a-z0-9_-]*\Z'

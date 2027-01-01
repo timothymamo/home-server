@@ -29,6 +29,10 @@
       - /opt/bootstrap-test/results/key-rerun/etc-home-server.entries
       - /opt/bootstrap-test/results/key-rerun/systemd-run.log
       - /opt/bootstrap-test/results/key-rerun/ansible-pull.log
+      - /opt/bootstrap-test/results/sops-registered/rc
+      - /opt/bootstrap-test/results/sops-registered/out
+      - /opt/bootstrap-test/results/sops-not-registered/rc
+      - /opt/bootstrap-test/results/sops-not-registered/out
       - /opt/bootstrap-test/results/key-rerun-no-comment/rc
       - /opt/bootstrap-test/results/key-rerun-no-comment/out
       - /opt/bootstrap-test/results/key-rerun-no-comment/age-key.sha256.before
@@ -463,6 +467,52 @@
           a second first-step run with an existing valid age identity must remove any leftover age.key.tmp,
           print the key's public key and the step-6 reminder (back up to 1Password, register it in
           .sops.yaml, then run --pull), never the private key, and keep the key's content as it was seeded
+
+    - name: The first step's next step for a registered public key is --pull or --pull --host-only
+      ansible.builtin.assert:
+        that:
+          - verify_bootstrap_files['/opt/bootstrap-test/results/sops-registered/rc'] | trim | int == 0
+          - >-
+            'age1examplepublickeyexample' in
+            verify_bootstrap_files['/opt/bootstrap-test/results/sops-registered/out']
+          - "'--pull' in verify_bootstrap_files['/opt/bootstrap-test/results/sops-registered/out']"
+          - >-
+            '--pull --host-only' in
+            verify_bootstrap_files['/opt/bootstrap-test/results/sops-registered/out']
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/sops-registered/out']
+            is not search('(?i)not yet in|register (?:this|the) (?:public )?key')
+        fail_msg: >-
+          issue #158: when the checked-out repository's .sops.yaml lists the host's public key, the first step
+          must print the one next step for a registered key: run --pull (or --pull --host-only at a cut-over),
+          with the commands, and not the unregistered-key step; output was
+          {{ verify_bootstrap_files['/opt/bootstrap-test/results/sops-registered/out'] }}
+
+    - name: The first step's next step for an unregistered public key is to back up and register it, not --pull
+      ansible.builtin.assert:
+        that:
+          - verify_bootstrap_files['/opt/bootstrap-test/results/sops-not-registered/rc'] | trim | int == 0
+          - >-
+            'age1examplepublickeyexample' in
+            verify_bootstrap_files['/opt/bootstrap-test/results/sops-not-registered/out']
+          - >-
+            '1Password' in
+            verify_bootstrap_files['/opt/bootstrap-test/results/sops-not-registered/out']
+          - >-
+            '.sops.yaml' in
+            verify_bootstrap_files['/opt/bootstrap-test/results/sops-not-registered/out']
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/sops-not-registered/out']
+            is search('(?i)register')
+          - "'--pull' not in verify_bootstrap_files['/opt/bootstrap-test/results/sops-not-registered/out']"
+          - >-
+            '--host-only' not in
+            verify_bootstrap_files['/opt/bootstrap-test/results/sops-not-registered/out']
+        fail_msg: >-
+          issue #158: when the checked-out repository's .sops.yaml does not list the host's public key, the first
+          step must print the one next step for an unregistered key: back up the identity and register the key
+          in .sops.yaml first, and must not print the --pull next step; output was
+          {{ verify_bootstrap_files['/opt/bootstrap-test/results/sops-not-registered/out'] }}
 
     - name: >-
         The generated age key was written by age-keygen to a temporary file under /etc/home-server

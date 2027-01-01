@@ -1,0 +1,6 @@
+---
+# The made-up .sops.yaml content the bootstrap scenario's stub git clone places inside the instance's
+# checkout at test time as .sops.yaml: the instance's public key (age1examplepublickeyexample) is registered.
+creation_rules:
+  - path_regex: ^inventories/home/.*\.sops\.yaml$
+    age: age1examplepublickeyexample

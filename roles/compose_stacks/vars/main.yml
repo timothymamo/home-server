@@ -162,9 +162,11 @@ compose_stacks_ipv4_pattern: >-
 # shared network's ip_range lies inside its subnet. Each enabled stack's TRAEFIK_PROXY_NET_ADDRESS lies inside
 # proxy-net's pinned subnet and outside its ip_range (the addresses Docker hands out to the other containers), and
 # WG_ADDRESS_V4 inside WG_SUBNET_V4; neither is its subnet's network address, first host address (Docker's
-# gateway) or broadcast address. HOME_SUBNETS against WG_SUBNET_V4/V6, the shared networks' subnets and
-# proxy-net's gateway, and TRAEFIK_WG_ADDRESS_V4/V6 against the wg subnets, are compose_stacks_variable_problems'
-# (issue #148). Each problem names the variables, never a value.
+# gateway) or broadcast address. WG_SUBNET_V6 names its network's own address and WG_ADDRESS_V6 lies inside it,
+# neither its network address nor its first host address (IPv6 has no broadcast; issue #148). HOME_SUBNETS
+# against WG_SUBNET_V4/V6, the shared networks' subnets and proxy-net's gateway, and TRAEFIK_WG_ADDRESS_V4/V6
+# against the wg subnets, are compose_stacks_variable_problems' (issue #148). Each problem names the variables,
+# never a value.
 compose_stacks_subnet_placement_problems: >-
   {%- macro compose_stacks_ipv4_number(compose_stacks_text) -%}
   {%- set compose_stacks_octets = compose_stacks_text.split('/')[0].split('.') | map('int') | list -%}
@@ -176,6 +178,26 @@ compose_stacks_subnet_placement_problems: >-
         compose_stacks_other.split('/')[1] | int] | min) -%}
   {{ 'yes' if compose_stacks_ipv4_number(compose_stacks_one) | int // compose_stacks_block
      == compose_stacks_ipv4_number(compose_stacks_other) | int // compose_stacks_block else 'no' }}
+  {%- endmacro -%}
+  {#- An IPv6 address (no prefix) as a number, or nothing when it is not one: up to eight groups of one to four
+      hex digits, at most one ::, as compose_stacks_variable_problems' compose_stacks_cidr_number reads them. -#}
+  {%- macro compose_stacks_ipv6_number(compose_stacks_text) -%}
+  {%- set compose_stacks_halves = compose_stacks_text.split('::') -%}
+  {%- set compose_stacks_head = compose_stacks_halves[0].split(':') if compose_stacks_halves[0] else [] -%}
+  {%- set compose_stacks_tail = compose_stacks_halves[1].split(':')
+        if compose_stacks_halves | length == 2 and compose_stacks_halves[1] else [] -%}
+  {%- set compose_stacks_groups = compose_stacks_head + compose_stacks_tail -%}
+  {%- if compose_stacks_text is match('^[0-9A-Fa-f:]+\Z')
+        and compose_stacks_groups | reject('match', '^[0-9A-Fa-f]{1,4}$') | list | length == 0
+        and ((compose_stacks_halves | length == 2 and compose_stacks_groups | length <= 7)
+             or (compose_stacks_halves | length == 1 and compose_stacks_groups | length == 8)) -%}
+  {%- set compose_stacks_number = namespace(value=0) -%}
+  {%- for compose_stacks_group in compose_stacks_head + ['0'] * (8 - compose_stacks_groups | length)
+        + compose_stacks_tail -%}
+  {%- set compose_stacks_number.value = compose_stacks_number.value * 65536 + compose_stacks_group | int(0, 16) -%}
+  {%- endfor -%}
+  {{ compose_stacks_number.value }}
+  {%- endif -%}
   {%- endmacro -%}
   {%- macro compose_stacks_address_problem(compose_stacks_address, compose_stacks_subnet, compose_stacks_label) -%}
   {%- if compose_stacks_address is not match(compose_stacks_ipv4_pattern) -%}
@@ -236,6 +258,33 @@ compose_stacks_subnet_placement_problems: >-
   {%- set _ = compose_stacks_reasons.append('the stack ' ~ compose_stacks_stack ~ "'s WG_ADDRESS_V4 "
         ~ compose_stacks_problem) -%}
   {%- endif -%}
+  {%- endif -%}
+  {%- endif -%}
+  {%- endif -%}
+  {%- if compose_stacks_vars.WG_SUBNET_V6 is defined -%}
+  {%- set compose_stacks_wg_subnet = compose_stacks_vars.WG_SUBNET_V6 | string -%}
+  {%- set compose_stacks_wg_network = compose_stacks_ipv6_number(compose_stacks_wg_subnet.split('/')[0]) -%}
+  {%- set compose_stacks_wg_size = 2 ** (128 - compose_stacks_wg_subnet.split('/')[-1] | int(0)) -%}
+  {%- if compose_stacks_wg_subnet is not match(compose_stacks_cidr6_pattern) or compose_stacks_wg_network == ''
+        or compose_stacks_wg_network | int % compose_stacks_wg_size != 0 -%}
+  {%- set _ = compose_stacks_reasons.append('the stack ' ~ compose_stacks_stack
+        ~ "'s WG_SUBNET_V6 is not an IPv6 CIDR naming its network's own address") -%}
+  {%- elif compose_stacks_vars.WG_ADDRESS_V6 is defined -%}
+  {%- set compose_stacks_wg_address = compose_stacks_ipv6_number(compose_stacks_vars.WG_ADDRESS_V6 | string) -%}
+  {%- set compose_stacks_problem = '' -%}
+  {%- if compose_stacks_wg_address == '' -%}
+  {%- set compose_stacks_problem = 'is not an IPv6 address' -%}
+  {%- elif compose_stacks_wg_address | int // compose_stacks_wg_size
+        != compose_stacks_wg_network | int // compose_stacks_wg_size -%}
+  {%- set compose_stacks_problem = 'is outside WG_SUBNET_V6' -%}
+  {%- elif compose_stacks_wg_address | int == compose_stacks_wg_network | int -%}
+  {%- set compose_stacks_problem = 'is the network address of WG_SUBNET_V6' -%}
+  {%- elif compose_stacks_wg_address | int == compose_stacks_wg_network | int + 1 -%}
+  {%- set compose_stacks_problem = "is the first host address of WG_SUBNET_V6, Docker's gateway" -%}
+  {%- endif -%}
+  {%- if compose_stacks_problem | length > 0 -%}
+  {%- set _ = compose_stacks_reasons.append('the stack ' ~ compose_stacks_stack ~ "'s WG_ADDRESS_V6 "
+        ~ compose_stacks_problem ~ ' (issue #148)') -%}
   {%- endif -%}
   {%- endif -%}
   {%- endif -%}
@@ -302,6 +351,23 @@ compose_stacks_variable_problems: >-
   {%- endif -%}
   {%- endif -%}
   {%- endmacro -%}
+  {#- Issue #148: HOST_LAN_ADDRESSES, the host's LAN addresses wg-easy's home-dnat.sh sends to Traefik: a
+      comma-separated list of IPv4 and IPv6 addresses, nothing but a comma between them, never a CIDR. What is
+      wrong, never the value, or nothing. -#}
+  {%- macro compose_stacks_host_lan_addresses_problem(compose_stacks_text) -%}
+  {%- set compose_stacks_reasons = [] -%}
+  {%- for compose_stacks_entry in compose_stacks_text.split(',') -%}
+  {%- if compose_stacks_entry | length == 0 or compose_stacks_entry != compose_stacks_entry | trim -%}
+  {%- set _ = compose_stacks_reasons.append('an empty entry or one with whitespace') -%}
+  {%- elif '/' in compose_stacks_entry -%}
+  {%- set _ = compose_stacks_reasons.append('a CIDR, not an address') -%}
+  {%- elif compose_stacks_entry is not match(compose_stacks_ipv4_pattern)
+        and (compose_stacks_cidr_number(compose_stacks_entry ~ '/128') | string).split('/')[0] != '6' -%}
+  {%- set _ = compose_stacks_reasons.append('an entry that is not an IPv4 or IPv6 address') -%}
+  {%- endif -%}
+  {%- endfor -%}
+  {{ compose_stacks_reasons | unique | join(', ') }}
+  {%- endmacro -%}
   {%- macro compose_stacks_home_subnets_problem(compose_stacks_text) -%}
   {%- set compose_stacks_reasons = [] -%}
   {%- for compose_stacks_entry in compose_stacks_text.split(',') -%}
@@ -349,15 +415,26 @@ compose_stacks_variable_problems: >-
   {#- Issue #148: HOME_SUBNETS holds no entry inside the stack's wg network (WG_SUBNET_V4, WG_SUBNET_V6) but
       wg-easy's own address, exactly WG_ADDRESS_V4/32 or WG_ADDRESS_V6/128, and no entry holding proxy-net's
       gateway, the first host address of its pinned subnet, which every container's traffic to a published port
-      comes from. What is wrong, never the value, or nothing. -#}
+      comes from; and it does hold WG_ADDRESS_V4/32 and WG_ADDRESS_V6/128 when the stack sets them. What is
+      wrong, never the value, or nothing. -#}
   {%- macro compose_stacks_home_subnets_wg_problem(compose_stacks_text, compose_stacks_vars) -%}
   {%- set compose_stacks_reasons = [] -%}
   {%- set compose_stacks_allowed = [] -%}
   {%- set compose_stacks_wg = [] -%}
+  {%- set compose_stacks_entry_numbers = [] -%}
+  {%- for compose_stacks_entry in compose_stacks_text.split(',') -%}
+  {%- set _ = compose_stacks_entry_numbers.append(compose_stacks_cidr_number(compose_stacks_entry) | string) -%}
+  {%- endfor -%}
   {%- for compose_stacks_key, compose_stacks_bits in [['WG_ADDRESS_V4', '32'], ['WG_ADDRESS_V6', '128']]
         if compose_stacks_vars[compose_stacks_key] is defined -%}
-  {%- set _ = compose_stacks_allowed.append(compose_stacks_cidr_number(compose_stacks_vars[compose_stacks_key]
-        ~ '/' ~ compose_stacks_bits) | string) -%}
+  {%- set compose_stacks_own = compose_stacks_cidr_number(compose_stacks_vars[compose_stacks_key]
+        ~ '/' ~ compose_stacks_bits) | string -%}
+  {%- set _ = compose_stacks_allowed.append(compose_stacks_own) -%}
+  {#- The one address every VPN client's request comes from: without it home-only refuses them all. -#}
+  {%- if compose_stacks_own.split('/') | length == 3 and compose_stacks_own not in compose_stacks_entry_numbers -%}
+  {%- set _ = compose_stacks_reasons.append('no entry ' ~ compose_stacks_key ~ '/' ~ compose_stacks_bits
+        ~ ", wg-easy's own address, which every WireGuard client's request comes from") -%}
+  {%- endif -%}
   {%- endfor -%}
   {%- for compose_stacks_key in ['WG_SUBNET_V4', 'WG_SUBNET_V6']
         if compose_stacks_vars[compose_stacks_key] is defined -%}
@@ -449,6 +526,11 @@ compose_stacks_variable_problems: >-
   {{ compose_stacks_label }} must not overlap any entry of HOME_SUBNETS (the stack {{ compose_stacks_stack }}'s);
   {{- ' ' }}
   {%- endfor -%}
+  {%- elif compose_stacks_key == 'HOST_LAN_ADDRESSES'
+        and compose_stacks_host_lan_addresses_problem(compose_stacks_value | string) | length > 0 -%}
+  the stack {{ compose_stacks_stack }}'s HOST_LAN_ADDRESSES, a comma-separated list of the host's IPv4 and IPv6
+  addresses, has {{ compose_stacks_host_lan_addresses_problem(compose_stacks_value | string) }} (issue
+  #148);{{ ' ' }}
   {%- elif compose_stacks_key in compose_stacks_env_dedicated_uid_keys
         and (compose_stacks_value is boolean or compose_stacks_value | string is not match('^[1-9][0-9]*\Z')
              or compose_stacks_value | int > compose_stacks_dedicated_id_max | int
@@ -476,7 +558,7 @@ compose_stacks_variable_problems: >-
   {%- endfor -%}
   {#- Issue #148: Traefik's fixed addresses on the wg network, TRAEFIK_WG_ADDRESS_V4 and _V6, each an address of
       its family inside WG_SUBNET_V4 or _V6, neither its network address nor its first host address (Docker's
-      gateway), and never wg-easy's own WG_ADDRESS_V4 or _V6. -#}
+      gateway) nor, for IPv4, its broadcast address, and never wg-easy's own WG_ADDRESS_V4 or _V6. -#}
   {%- for compose_stacks_family, compose_stacks_bits in [['V4', 32], ['V6', 128]]
         if compose_stacks_vars['TRAEFIK_WG_ADDRESS_' ~ compose_stacks_family] is defined -%}
   {%- set compose_stacks_key = 'TRAEFIK_WG_ADDRESS_' ~ compose_stacks_family -%}
@@ -503,6 +585,10 @@ compose_stacks_variable_problems: >-
   {%- elif compose_stacks_address[1] | int == compose_stacks_network + 1 -%}
   the stack {{ compose_stacks_stack }}'s {{ compose_stacks_key }} is the first host address of
   {{ compose_stacks_subnet_key }}, Docker's gateway (issue #148);{{ ' ' }}
+  {%- elif compose_stacks_family == 'V4'
+        and compose_stacks_address[1] | int == compose_stacks_network + compose_stacks_size - 1 -%}
+  the stack {{ compose_stacks_stack }}'s {{ compose_stacks_key }} is the broadcast address of
+  {{ compose_stacks_subnet_key }} (issue #148);{{ ' ' }}
   {%- endif -%}
   {%- endif -%}
   {%- if compose_stacks_vars[compose_stacks_own_key] is defined

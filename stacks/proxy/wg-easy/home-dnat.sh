@@ -4,17 +4,28 @@
 # LAN address; without these rules its packet leaves wg-easy for the host, which DNATs it to Traefik on proxy-net
 # and masquerades it to proxy-net's gateway, an address every container shares, and home-only refuses it.
 #
-# For each address in HOST_LAN_ADDRESSES (comma-separated, IPv4 or IPv6), in table nat:
-#   PREROUTING:  tcp from wg0 to that address on port 80 or 443 is DNATed to Traefik's own address on the wg
-#                network (TRAEFIK_WG_ADDRESS_V4 or _V6), so it never reaches the host;
-#   POSTROUTING: that traffic, from any source outside the wg network (a client), is SNATed to wg-easy's own
-#                address on it (WG_ADDRESS_V4 or _V6), the one address HOME_SUBNETS holds for the VPN.
-# The rules match by address, never by the name of wg-easy's interfaces: Docker does not keep their order.
-# wg-easy's PostUp appends its own MASQUERADE (-A) and its PostDown deletes only that rule (-D); it never flushes
-# the nat table, so these rules stay first in POSTROUTING across an interface restart. Each rule is checked (-C)
-# before it is added, so a second run adds nothing. Every value is checked before any rule: a bad value stops the
-# container with a message, never half the rules.
+# For each address in HOST_LAN_ADDRESSES (comma-separated, IPv4 or IPv6, no space), with iptables or ip6tables:
+#   mangle PREROUTING: tcp in on wg0 to that address on port 80 or 443 is marked 0x148 (the bit alone, the rest of
+#                the mark kept), before nat PREROUTING rewrites its destination;
+#   nat PREROUTING: the same traffic is DNATed to Traefik's own address on the wg network
+#                (TRAEFIK_WG_ADDRESS_V4 or _V6), so it never reaches the host;
+#   nat POSTROUTING: traffic carrying the mark, to Traefik's address on that port, is SNATed to wg-easy's own
+#                address on the wg network (WG_ADDRESS_V4 or _V6), the one address HOME_SUBNETS holds for the VPN.
+#                The mark, not a source range, says the packet came in on wg0: nothing from another interface
+#                is ever SNATed to wg-easy's address.
+# And once per family, in filter FORWARD, inserted (-I) ahead of wg-easy's own `-A FORWARD -i wg0 -j ACCEPT`:
+#   tcp in on wg0 to Traefik's wg address on any port but 80 and 443 is dropped, and so is every other protocol,
+#   so a client reaches Traefik on those two ports alone (never its metrics on :8082, or its dashboard).
+# The rules name one interface, wg0, the WireGuard interface wg-easy creates under that fixed name; never a
+# Docker interface (eth0, eth1), whose order Docker does not keep. wg-easy's PostUp appends (-A) its own
+# MASQUERADE and FORWARD ACCEPTs and its PostDown deletes only those (-D); it never flushes a table, so these
+# rules keep their place across an interface restart. Its per-client firewall (off by default) inserts a jump
+# to its own chain at the top of FORWARD, ahead of the drops: docs/design/security-model.md says to leave it off.
+# Each rule is checked (-C) before it is added, so a second run adds nothing. Every value is checked before any
+# rule: a bad value stops the container with a message, never half the rules.
 set -eu
+# No pathname expansion: HOST_LAN_ADDRESSES is split on commas unquoted, and a `*` in it must stay a `*`.
+set -f
 
 fail() {
   printf 'home-dnat.sh: %s (issue #148)\n' "$1" >&2
@@ -83,6 +94,7 @@ require() {
   esac
 }
 
+# WG_SUBNET_V4/V6 are checked though no rule names them: a value the role passed wrong is a wrong deployment.
 require WG_SUBNET_V4 cidr4
 require WG_SUBNET_V6 cidr6
 require WG_ADDRESS_V4 ipv4
@@ -101,12 +113,25 @@ for lan in ${HOST_LAN_ADDRESSES}; do
 done
 IFS="${old_ifs}"
 
-# Adds a rule to table nat unless it is there already.
+# The mark the mangle rule sets and the SNAT matches: one bit, 0x148 (the issue's number), under its own mask.
+mark=0x148/0x148
+
+# Appends a rule to a table unless it is there already.
 ensure() {
   tool="$1"
+  table="$2"
+  shift 2
+  if ! "${tool}" -t "${table}" -C "$@" 2>/dev/null; then
+    "${tool}" -t "${table}" -A "$@"
+  fi
+}
+
+# Inserts a rule at the top of table filter unless it is there already.
+ensure_first() {
+  tool="$1"
   shift
-  if ! "${tool}" -t nat -C "$@" 2>/dev/null; then
-    "${tool}" -t nat -A "$@"
+  if ! "${tool}" -t filter -C "$@" 2>/dev/null; then
+    "${tool}" -t filter -I "$@"
   fi
 }
 
@@ -117,18 +142,32 @@ for lan in ${HOST_LAN_ADDRESSES}; do
     tool=iptables
     traefik="${TRAEFIK_WG_ADDRESS_V4}"
     own="${WG_ADDRESS_V4}"
-    subnet="${WG_SUBNET_V4}"
   else
     tool=ip6tables
     traefik="${TRAEFIK_WG_ADDRESS_V6}"
     own="${WG_ADDRESS_V6}"
-    subnet="${WG_SUBNET_V6}"
   fi
   for port in 80 443; do
-    ensure "${tool}" PREROUTING -i wg0 -p tcp -d "${lan}" --dport "${port}" -j DNAT --to-destination "${traefik}"
-    ensure "${tool}" POSTROUTING -p tcp ! -s "${subnet}" -d "${traefik}" --dport "${port}" \
+    ensure "${tool}" mangle PREROUTING -i wg0 -p tcp -d "${lan}" --dport "${port}" \
+      -j MARK --set-xmark "${mark}"
+    ensure "${tool}" nat PREROUTING -i wg0 -p tcp -d "${lan}" --dport "${port}" \
+      -j DNAT --to-destination "${traefik}"
+    ensure "${tool}" nat POSTROUTING -p tcp -d "${traefik}" --dport "${port}" -m mark --mark "${mark}" \
       -j SNAT --to-source "${own}"
   done
   IFS=,
 done
 IFS="${old_ifs}"
+
+# Clients reach Traefik's wg addresses on 80 and 443 alone, whichever address they asked for.
+for family in 4 6; do
+  if [ "${family}" = 4 ]; then
+    tool=iptables
+    traefik="${TRAEFIK_WG_ADDRESS_V4}"
+  else
+    tool=ip6tables
+    traefik="${TRAEFIK_WG_ADDRESS_V6}"
+  fi
+  ensure_first "${tool}" FORWARD -i wg0 -d "${traefik}" -p tcp -m multiport ! --dports 80,443 -j DROP
+  ensure_first "${tool}" FORWARD -i wg0 -d "${traefik}" ! -p tcp -j DROP
+done

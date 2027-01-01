@@ -82,11 +82,14 @@ services:
     ports:
       - "80:80"
       - "443:443"
-    # A fixed address on proxy-net (pinned by the compose_stacks role), and proxy-net its default route: Traefik
-    # reaches the services on the host network through the host gateway, so they see this address as Traefik's
-    # (Home Assistant's http.trusted_proxies lists it alone, docs/design/security-model.md#exposure). Fixed
-    # addresses on wg too (issue #148): wg-easy DNATs its clients' requests for the host's LAN addresses to them,
-    # so a client reaches Traefik from wg-easy's own address, never through the host and a Docker gateway.
+    # A fixed address on proxy-net (pinned by the compose_stacks role), and proxy-net its IPv4 default route
+    # (gw_priority): Traefik reaches the services on the host network through the host gateway, so they see this
+    # address as Traefik's (Home Assistant's http.trusted_proxies lists it alone,
+    # docs/design/security-model.md#exposure). Fixed addresses on wg too (issue #148): wg-easy DNATs its clients'
+    # requests for the host's LAN addresses to them, so a client reaches Traefik from wg-easy's own address, never
+    # through the host and a Docker gateway. proxy-net is IPv4 alone, so wg, the one IPv6 network Traefik joins,
+    # is its IPv6 default route: the host's uplink has no global IPv6, so Traefik's outbound IPv6 fails and Go
+    # falls back to IPv4 (docs/design/security-model.md#how-a-wireguard-client-reaches-a-home-only-name).
     networks:
       docker-api: {}
       proxy-net:

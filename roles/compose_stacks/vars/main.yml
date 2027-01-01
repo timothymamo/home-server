@@ -495,7 +495,12 @@ compose_stacks_variable_problems: >-
   compose_stacks_env is not a mapping of stacks;{{ ' ' }}
   {%- else -%}
   {%- for compose_stacks_stack, compose_stacks_vars in compose_stacks_env.items() -%}
-  {%- if compose_stacks_vars is not mapping -%}
+  {#- A stack key is a stack's name (issue #123): a key for a stack no stacks/<stack>/ folder has yet is accepted,
+      so the maintainer's encrypted commit may come before the service's PR, but a key that is not a name, which
+      may be a value pasted into the wrong place or a path, is refused and never shown. -#}
+  {%- if compose_stacks_stack is not string or compose_stacks_stack is not match(compose_stacks_name_pattern) -%}
+  compose_stacks_env has a stack key that is not a stack name (lower-case letters, digits, _ and -);{{ ' ' }}
+  {%- elif compose_stacks_vars is not mapping -%}
   the stack {{ compose_stacks_stack }} has no mapping of variables;{{ ' ' }}
   {%- else -%}
   {%- for compose_stacks_key, compose_stacks_value in compose_stacks_vars.items() -%}
@@ -612,7 +617,8 @@ compose_stacks_variable_problems: >-
   {%- set compose_stacks_env_map = compose_stacks_env if compose_stacks_env is mapping else {} -%}
   {%- set compose_stacks_enabled_names = compose_stacks_enabled | map('string') | list -%}
   {%- for compose_stacks_stack in (compose_stacks_enabled_names
-        + compose_stacks_env_map.keys() | map('string') | list) | unique -%}
+        + compose_stacks_env_map.keys() | map('string') | select('match', compose_stacks_name_pattern) | list)
+        | unique -%}
   {%- set compose_stacks_vars = compose_stacks_env_map.get(compose_stacks_stack, {}) -%}
   {%- set compose_stacks_vars = compose_stacks_vars if compose_stacks_vars is mapping else {} -%}
   {%- set compose_stacks_source = compose_stacks_src ~ '/' ~ compose_stacks_stack ~ '/compose.yaml' -%}
@@ -686,7 +692,12 @@ compose_stacks_mounted_file_problems: >-
   {%- endif -%}
   {%- set compose_stacks_stack_groups = compose_stacks_mounted_file_groups
         + (compose_stacks_extra_gids | map('string') | list) -%}
-  {%- if compose_stacks_files is string or compose_stacks_files is mapping
+  {#- A stack key is a stack's name (issue #123), as in compose_stacks_env: a future stack's key is accepted, any
+      other key is refused and never shown. -#}
+  {%- if compose_stacks_stack is not string or compose_stacks_stack is not match(compose_stacks_name_pattern) -%}
+  compose_stacks_secret_files has a stack key that is not a stack name (lower-case letters, digits, _ and
+  -);{{ ' ' }}
+  {%- elif compose_stacks_files is string or compose_stacks_files is mapping
         or compose_stacks_files is not sequence -%}
   the stack {{ compose_stacks_stack }} has no list of secret files;{{ ' ' }}
   {%- else -%}

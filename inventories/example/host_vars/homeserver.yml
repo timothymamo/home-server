@@ -140,9 +140,17 @@ compose_stacks_deploy: false
 
 # The proxy stack's .env (PRD #11). The role adds PUID, PGID, APPDATA and DOCKER_GID (the host's docker group)
 # itself. Encrypted, as real data: DOMAIN (the DuckDNS domain), WG_UI_HOST and AUTHELIA_HOST (names under it),
-# ACME_EMAIL, and HOME_SUBNETS, WG_SUBNET_V4, WG_SUBNET_V6, WG_ADDRESS_V4 and WG_ADDRESS_V6 (the home network's
-# and the WireGuard addresses). The example's are documentation ranges: the home network 192.0.2.0/24 and the
-# WireGuard subnets 203.0.113.0/24 and 2001:db8::/64, never media-net's 198.51.100.0/24. Encrypted with them:
+# ACME_EMAIL, and HOME_SUBNETS, WG_SUBNET_V4, WG_SUBNET_V6, WG_ADDRESS_V4, WG_ADDRESS_V6, TRAEFIK_WG_ADDRESS_V4,
+# TRAEFIK_WG_ADDRESS_V6 and HOST_LAN_ADDRESSES (the home network's, the WireGuard and the host's addresses). The
+# example's are documentation ranges: the home network 192.0.2.0/24 (the host at 192.0.2.10) and the wg network
+# 203.0.113.0/24 and 2001:db8::/64, never media-net's 198.51.100.0/24.
+# WG_SUBNET_V4 and WG_SUBNET_V6 are the subnets of the Docker network wg, on which wg-easy (WG_ADDRESS_V4/V6) and
+# Traefik (TRAEFIK_WG_ADDRESS_V4/V6) sit: not the range wg-easy gives its clients, which is in wg-easy's own
+# database (WG_DEFAULT_ADDRESS once, then the UI), and which must lie outside every Docker network and the LAN.
+# HOST_LAN_ADDRESSES is the host's LAN addresses, comma-separated, IPv4 or IPv6, that a WireGuard client reaches
+# Traefik at: wg-easy's home-dnat.sh sends them to Traefik's wg address as coming from WG_ADDRESS_V4/V6 (issue
+# #148). HOME_SUBNETS is the LAN and wg-easy's two addresses alone, as WG_ADDRESS_V4/32 and WG_ADDRESS_V6/128,
+# never a whole wg subnet and never a Docker gateway, proxy-net's included. Encrypted with them:
 # TRAEFIK_PROXY_NET_ADDRESS, Traefik's fixed address on proxy-net, inside compose_stacks_proxy_net_subnet (the
 # address Home Assistant's http.trusted_proxies lists; outside compose_stacks_proxy_net_ip_range, so Docker never
 # hands it to another container, even while Traefik is recreated). Not encrypted: TZ (a
@@ -158,7 +166,7 @@ compose_stacks_env:
     APPDATA_GID: "{{ users_appdata_gid }}"
     DOMAIN: example.duckdns.org
     HOME_DOMAIN: home.arpa
-    HOME_SUBNETS: 192.0.2.0/24,203.0.113.0/24,2001:db8::/64
+    HOME_SUBNETS: 192.0.2.0/24,203.0.113.42/32,2001:db8::2a/128
     WG_UI_HOST: wg-easy.example.duckdns.org
     AUTHELIA_HOST: auth.example.duckdns.org
     ACME_EMAIL: admin@example.com
@@ -168,6 +176,9 @@ compose_stacks_env:
     WG_SUBNET_V6: 2001:db8::/64
     WG_ADDRESS_V4: 203.0.113.42
     WG_ADDRESS_V6: 2001:db8::2a
+    TRAEFIK_WG_ADDRESS_V4: 203.0.113.43
+    TRAEFIK_WG_ADDRESS_V6: 2001:db8::2b
+    HOST_LAN_ADDRESSES: 192.0.2.10
     AUTH_LOG: /var/log/auth.log
     HOST_MODULES_DIR: /lib/modules
     DOCKER_SOCKET: /var/run/docker.sock

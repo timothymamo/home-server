@@ -64,7 +64,8 @@ services:
       - duckdns_token
     labels:
       - traefik.enable=true
-      # home-only: the home network and the WireGuard subnets (HOME_SUBNETS), never a Docker bridge's.
+      # home-only: the home network and wg-easy's two addresses on the wg network (HOME_SUBNETS), which every
+      # WireGuard client's request comes from (./wg-easy/home-dnat.sh); never a Docker gateway or bridge range.
       - traefik.http.middlewares.home-only.ipallowlist.sourcerange=${HOME_SUBNETS}
       # The HTTP-to-HTTPS redirect of the two public names.
       - traefik.http.middlewares.redirect-to-https.redirectscheme.scheme=https
@@ -83,7 +84,9 @@ services:
       - "443:443"
     # A fixed address on proxy-net (pinned by the compose_stacks role), and proxy-net its default route: Traefik
     # reaches the services on the host network through the host gateway, so they see this address as Traefik's
-    # (Home Assistant's http.trusted_proxies lists it alone, docs/design/security-model.md#exposure).
+    # (Home Assistant's http.trusted_proxies lists it alone, docs/design/security-model.md#exposure). Fixed
+    # addresses on wg too (issue #148): wg-easy DNATs its clients' requests for the host's LAN addresses to them,
+    # so a client reaches Traefik from wg-easy's own address, never through the host and a Docker gateway.
     networks:
       docker-api: {}
       proxy-net:
@@ -92,6 +95,9 @@ services:
       media-net: {}
       monitoring-net: {}
       wg-net: {}
+      wg:
+        ipv4_address: ${TRAEFIK_WG_ADDRESS_V4}
+        ipv6_address: ${TRAEFIK_WG_ADDRESS_V6}
     # Lets Traefik reach the services on the host network (homeassistant, esphome, plex).
     extra_hosts:
       - host.docker.internal:host-gateway
@@ -232,16 +238,43 @@ services:
   # port: Traefik reaches it on wg-net, a network of their own, never proxy-net, whose other containers would
   # reach the UI without Authelia. An empty ${APPDATA}/wireguard opens the UI's setup wizard: the cut-over
   # restores the database before the first up (PRD #16).
+  # Its clients reach Traefik's home-only names (issue #148): at every start, before the image's own entrypoint,
+  # ./wg-easy/home-dnat.sh DNATs their requests for the host's LAN addresses (HOST_LAN_ADDRESSES) on ports 80
+  # and 443 to Traefik's address on wg and SNATs them to wg-easy's own, which HOME_SUBNETS holds; a bad value
+  # stops the container before any rule. The range wg-easy gives its clients is in its database (set in its UI),
+  # not WG_SUBNET_V4/V6, which are the Docker network wg's.
   wg-easy:
     image: ghcr.io/wg-easy/wg-easy:15.5.0@sha256:071f79a639e9361123a5e57733107320207b844ddbbd92dfa6962f541fe8aac8
     container_name: wg-easy
     hostname: wg-easy
+    # The image's own entrypoint and command, from the pinned image's config (docker image inspect, linux/amd64
+    # and linux/arm64: Entrypoint ["docker-entrypoint.sh"], Cmd ["/usr/bin/dumb-init", "node",
+    # "server/index.mjs"], WorkingDir /app), run after home-dnat.sh; an entrypoint here clears the image's
+    # command, so the command is set again. Keep both in step with the image when Renovate moves it.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - /bin/sh /opt/home-server/home-dnat.sh && exec docker-entrypoint.sh "$$@"
+      - home-dnat
+    command:
+      - /usr/bin/dumb-init
+      - node
+      - server/index.mjs
     environment:
       TZ: ${TZ}
       INSECURE: "true"
+      # home-dnat.sh's values.
+      HOST_LAN_ADDRESSES: ${HOST_LAN_ADDRESSES}
+      WG_SUBNET_V4: ${WG_SUBNET_V4}
+      WG_SUBNET_V6: ${WG_SUBNET_V6}
+      WG_ADDRESS_V4: ${WG_ADDRESS_V4}
+      WG_ADDRESS_V6: ${WG_ADDRESS_V6}
+      TRAEFIK_WG_ADDRESS_V4: ${TRAEFIK_WG_ADDRESS_V4}
+      TRAEFIK_WG_ADDRESS_V6: ${TRAEFIK_WG_ADDRESS_V6}
     volumes:
       - ${APPDATA}/wireguard:/etc/wireguard
       - ${HOST_MODULES_DIR}:/lib/modules:ro
+      - ./wg-easy/home-dnat.sh:/opt/home-server/home-dnat.sh:ro
     ports:
       - "${WG_PORT}:51820/udp"
     networks:
@@ -288,7 +321,9 @@ networks:
   # Named, so traefik.docker.network names it without the project's prefix.
   wg-net:
     name: wg-net
-  # The stack's own network for wg-easy, with its IPv4 and IPv6 subnets (part of HOME_SUBNETS).
+  # The stack's own network for wg-easy and Traefik, with its IPv4 and IPv6 subnets (WG_SUBNET_V4 and
+  # WG_SUBNET_V6): wg-easy at WG_ADDRESS_V4/V6, the two addresses HOME_SUBNETS holds, and Traefik at
+  # TRAEFIK_WG_ADDRESS_V4/V6. Not wg-easy's client range, which is in its database. No other container joins it.
   wg:
     enable_ipv6: true
     ipam:

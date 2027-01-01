@@ -113,18 +113,21 @@ Rules that follow:
 - **Only the public names are on Traefik's HTTPS entrypoint.** Every other router is on the HTTP entrypoint
   only, which the router does not forward, with an IP allowlist middleware (`home-only`) as a second layer:
   a request for a home-only name that arrives on 443 from the internet finds no router. The allowlist is the
-  `.env` variable `HOME_SUBNETS`: the home network and the WireGuard subnets (`WG_SUBNET_V4`,
-  `WG_SUBNET_V6`), never one of Docker's bridge subnets, which would let every container through. Traefik's
+  `.env` variable `HOME_SUBNETS`: the home network and wg-easy's two addresses on the `wg` network,
+  `WG_ADDRESS_V4/32` and `WG_ADDRESS_V6/128`, which every WireGuard client's request comes from
+  ([below](#how-a-wireguard-client-reaches-a-home-only-name)); never a whole `wg` subnet, a Docker gateway
+  (`proxy-net`'s included) or a Docker bridge range, each of which would let every container through. Traefik's
   static configuration sets it on the entrypoint (`entryPoints.web.http.middlewares=home-only@docker`), so
   every HTTP router gets it by default and none can forget it, and makes the HTTP entrypoint the default one
   (`entryPoints.web.asDefault=true`), so a router without an entrypoints label is never on HTTPS. The
   deployer (`compose_stacks`) refuses a `HOME_SUBNETS` entry that is empty, has whitespace, is not a CIDR,
   is a `/0`, or overlaps the IPv4-mapped IPv6 range (`::ffff:0:0/96`, which Traefik reads as IPv4), Docker's
-  address pool (`172.16.0.0/12`) or a shared network's subnet, before it changes anything (#78).
-  `make test` checks that every router names
+  address pool (`172.16.0.0/12`) or a shared network's subnet (#78), or that overlaps `WG_SUBNET_V4` or
+  `WG_SUBNET_V6` and is not exactly `WG_ADDRESS_V4/32` or `WG_ADDRESS_V6/128`, or that holds `proxy-net`'s
+  gateway (#148), before it changes anything. `make test` checks that every router names
   exactly one entrypoint; the static configuration lives in `${APPDATA}/traefik`, out of the stack's files, so
   the entrypoint middleware is set and verified on the maintainer's apply of #11, as is which source address
-  Traefik sees for a VPN client.
+  Traefik sees for a VPN client (the cut-over's step 19).
 - **Authelia denies by default.** Its `access_control.default_policy` is `deny`; wg-easy's public name
   (`${WG_UI_HOST}`) needs `two_factor` (TOTP or WebAuthn), `regulation` (locking an account after failed
   logins) is on, and wg-easy keeps its own password as a second layer behind Authelia.
@@ -164,7 +167,54 @@ Rules that follow:
   service is added without a review of this risk; the apply check stays the maintainer's (#78).
 - **wg-easy's UI is reached only by Traefik.** wg-easy and Traefik share a network of their own, `wg-net`,
   which no other container joins: wg-easy is not on `proxy-net`, whose other containers would otherwise reach
-  its UI without Authelia (#78).
+  its UI without Authelia (#78). Traefik also joins wg-easy's `wg` network, at fixed addresses, for the VPN's
+  clients (below); no other container joins `wg` either.
+
+### How a WireGuard client reaches a home-only name
+
+A home-only name resolves to the host's LAN address, so a WireGuard client's request for it leaves wg-easy
+for the host's published port. Without more, Docker DNATs it there to Traefik on `proxy-net` and, because it
+crosses from one bridge to another, masquerades it to `proxy-net`'s gateway: Traefik sees the address every
+container's request to a published port comes from, and `home-only` either refuses the client or, with that
+gateway in `HOME_SUBNETS`, lets every container through (#148, found at the cut-over).
+
+So the request never reaches the host:
+
+- Traefik (`web`) joins the proxy stack's `wg` network at fixed addresses, `TRAEFIK_WG_ADDRESS_V4` and
+  `TRAEFIK_WG_ADDRESS_V6`, inside `WG_SUBNET_V4` and `WG_SUBNET_V6` and never wg-easy's own; `proxy-net`
+  stays its default route.
+- At every start, before its image's own entrypoint, wg-easy runs `stacks/proxy/wg-easy/home-dnat.sh`
+  (mounted read-only). For each of the host's LAN addresses (`HOST_LAN_ADDRESSES`), it adds a rule in wg-easy's
+  own network namespace, IPv4 with `iptables` and IPv6 with `ip6tables`: TCP from `wg0` to that address on
+  ports 80 and 443 is DNATed to Traefik's `wg` address, and SNATed to wg-easy's own (`WG_ADDRESS_V4`,
+  `WG_ADDRESS_V6`). The rules match addresses, never the names of wg-easy's interfaces (Docker does not keep
+  their order), are checked before they are added, and a bad value stops the container before any rule.
+  wg-easy's own PostUp appends its MASQUERADE and its PostDown deletes only that rule; it never flushes the nat
+  table (wg-easy 15.5.0's source), so the rules stay first across an interface restart. Its MASQUERADE would
+  give the same address where it matches first. No capability is added: wg-easy's `NET_ADMIN` is D14(a)'s.
+- `HOME_SUBNETS` then names the LAN and `WG_ADDRESS_V4/32` and `WG_ADDRESS_V6/128` alone: only wg-easy's
+  clients, and wg-easy itself, reach Traefik from those addresses. The deployer refuses the rest (above).
+
+IPv6 works the same way where the host has a LAN IPv6 address for a client to reach (a ULA, since the uplink
+has no global one, [below](#the-routers-port-forwards)) and wg-easy gives its clients IPv6; with IPv4
+addresses alone in `HOST_LAN_ADDRESSES`, no IPv6 rule is added.
+
+`WG_SUBNET_V4` and `WG_SUBNET_V6` are the subnets of the Docker network `wg`, where wg-easy and Traefik sit.
+They are not the range wg-easy gives its clients, which lives in its database (`wg-easy.db`, set once by
+`WG_DEFAULT_ADDRESS` or in its UI): that range must lie outside every Docker network and the LAN, and the
+cut-over checks it. The names stay as they are: renaming them would force edits to the maintainer's encrypted
+values for a naming gain alone, so they are documented here, in the stack's Compose file and in the example
+inventory instead.
+
+Weighed and not taken:
+
+- **wg-easy on `proxy-net`** (the issue's sketch), DNATing to Traefik's `proxy-net` address: every other
+  container on `proxy-net` would reach wg-easy's UI without Authelia, which the rule above keeps out (#78).
+- **Turning masquerade off on the `wg` bridge**: Docker's masquerade there is what gives the VPN's clients
+  their way to the internet, which they would lose.
+- **A rule in the host's own firewall**: outside the stacks, in no Compose file, against ADR 0011's plain
+  Compose stacks that carry everything a service needs beside their `compose.yaml`; and Docker rewrites its
+  own chains on every restart.
 
 ### The router's port forwards
 

@@ -11,6 +11,9 @@
 #   duplicate: <key>           a top-level key set in both files;
 #   placeholder: <dotted key>  a value of either file holding changeme, example.com or a documentation address.
 #
+# The missing: lines cover the proxy stack's HOST_LAN_ADDRESSES, TRAEFIK_WG_ADDRESS_V4 and TRAEFIK_WG_ADDRESS_V6
+# (issue #148) as every key its compose.yaml reads.
+#
 # It prints key names only, never a value, on stdout or stderr: yq's own errors, which can quote the input, are
 # discarded, and the script prints its own message naming the file's role instead. It prints OK and exits 0 when
 # it finds nothing, one line per problem (sorted) and exits 1 otherwise, and exits 2 with a message on stderr

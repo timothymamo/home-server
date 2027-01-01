@@ -23,8 +23,12 @@ compose_stacks_absent: []
 # creates it, a folder directly under compose_stacks_cache_dir, and fails if it is a symlink. HOME_SUBNETS, when a
 # stack sets it, is the home-only allowlist: IPv4 and IPv6 CIDRs with only a comma between them (no space, no
 # empty entry: nothing is trimmed), none a /0 and none overlapping the IPv4-mapped IPv6 range (::ffff:0:0/96,
-# which Traefik reads as IPv4), Docker's address pool (172.16.0.0/12) or a shared network's subnet; the role
-# refuses any other value. TELEGRAF_UID and TELEGRAF_GID are a dedicated service's own uid and gid (the monitoring
+# which Traefik reads as IPv4), Docker's address pool (172.16.0.0/12) or a shared network's subnet, none holding
+# proxy-net's gateway (the first host address of compose_stacks_proxy_net_subnet), and none overlapping the
+# stack's WG_SUBNET_V4 or WG_SUBNET_V6 but exactly WG_ADDRESS_V4/32 and WG_ADDRESS_V6/128 (issue #148); the role
+# refuses any other value. TRAEFIK_WG_ADDRESS_V4 and _V6, when a stack sets them, lie inside its WG_SUBNET_V4 and
+# _V6, are neither a subnet's network address nor its first host (Docker's gateway), and differ from
+# WG_ADDRESS_V4 and _V6. TELEGRAF_UID and TELEGRAF_GID are a dedicated service's own uid and gid (the monitoring
 # stack's Telegraf): a stack that sets one sets both, and an enabled stack whose compose.yaml reads them sets
 # them; each a decimal number from 1 to 65533, the uid not PUID and held by no account of the host, the gid not
 # PGID, compose_stacks_appdata_gid or the docker group's gid and held by no group of the host (the role reads both

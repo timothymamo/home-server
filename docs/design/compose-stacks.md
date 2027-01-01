@@ -34,11 +34,20 @@ Rules that follow from splitting one Compose file into four projects:
   the subnet Docker hands out to the other containers, so none of them takes it while Traefik is recreated;
   the role refuses an address outside the subnet, inside the range, or the subnet's network, first host
   (Docker's gateway) or broadcast address, and does the same for wg-easy's `WG_ADDRESS_V4` in `WG_SUBNET_V4`.
+  Traefik also has fixed addresses on the proxy stack's `wg` network, `TRAEFIK_WG_ADDRESS_V4` and
+  `TRAEFIK_WG_ADDRESS_V6` (#148), where wg-easy sends its clients' requests for the host's LAN addresses
+  (`HOST_LAN_ADDRESSES`, [the security model](security-model.md#how-a-wireguard-client-reaches-a-home-only-name)):
+  the role refuses one outside `WG_SUBNET_V4` or `WG_SUBNET_V6`, the subnet's network or first host address, or
+  wg-easy's own `WG_ADDRESS_V4` or `WG_ADDRESS_V6`. `WG_SUBNET_V4` and `WG_SUBNET_V6` are the Docker network
+  `wg`'s subnets, not the range wg-easy gives its clients, which is in wg-easy's database (`WG_DEFAULT_ADDRESS`
+  once, then its UI).
 - **Pinned subnets stay clear of one another** (#89). `media-net`'s and `proxy-net`'s subnets and the proxy
   stack's `WG_SUBNET_V4` lie outside Docker's address pool (`compose_stacks_docker_pool`, which matches the
   docker role's `default-address-pools`, `172.16.0.0/12`: Docker could hand a pinned subnet to another network
   while its own is down), overlap none of the others, and the two shared networks' overlap no `HOME_SUBNETS`
-  entry (`WG_SUBNET_V4` is one by design). The role refuses any other placement, naming the variables only.
+  entry. `HOME_SUBNETS` holds wg-easy's `WG_ADDRESS_V4/32` and `WG_ADDRESS_V6/128` and no other entry inside
+  `WG_SUBNET_V4` or `WG_SUBNET_V6`, and none holding `proxy-net`'s gateway (#148). The role refuses any other
+  placement, naming the variables only.
 - **No `depends_on` across stacks.** Compose cannot express it. Home Assistant's dependencies on InfluxDB,
   Grafana and Transmission, and every service's dependency on Traefik, become the deployment order in
   `compose_stacks_enabled` (proxy, monitoring, media, home automation) plus the services' own retries.

@@ -10,10 +10,11 @@ service back on its restored data ([PRD #16](../../prds/16-cut-over-and-decommis
 - [ ] Have the mini-PC inventory (never committed), your clone with `sops` and your age identity
   ([Add a secret](add-a-secret.md#1-set-up-your-mac)), the router's and NAS's admin pages, the USB stick, the
   host's console.
-- [ ] Install yq on the Mac, for step 1's check.
+- [ ] Install yq and Ansible on the Mac, for step 1's check.
   ```
   # Mac
-  brew install yq
+  brew install yq ansible
+  ansible-playbook --version | head -1   # ansible-playbook [core 2.19 or later]
   ```
 - [ ] Type real values for `<...>`, never a shell variable.
 - [ ] Know the [rollback](#rollback) of each step.
@@ -221,9 +222,11 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
   ```
   # new host (ssh <admin>@<host>)
   sudo bash /root/bootstrap.sh
-  # its last line names one next step: bash /root/bootstrap.sh --pull --host-only (the identity is registered).
-  # If it says to back up and register the identity instead: stop; the identity Install Debian's step 9
-  # copied is not a recipient of .sops.yaml, so check you copied the host's own item.
+  # bootstrap.sh: next: this public key is a recipient in the checkout's .sops.yaml already, ... Run:
+  # bash /root/bootstrap.sh --pull, or at a cut-over or a reinstall that restores the services' data:
+  # bash /root/bootstrap.sh --pull --host-only
+  # If it says "this public key is not a recipient in the checkout's .sops.yaml" instead: stop; the identity
+  # Install Debian's step 9 copied is not a recipient of .sops.yaml, so check you copied the host's own item.
   sudo bash /root/bootstrap.sh --pull --host-only
   # bootstrap.sh: the first run is done: the pull timers keep the host in step from now on
   grep '^HOME_SERVER_PLAYBOOK=' /etc/home-server/pull.env    # HOME_SERVER_PLAYBOOK=playbooks/host.yml
@@ -625,8 +628,6 @@ Only once step 18's first backup has finished: until then the services it stoppe
   sudo docker exec gluetun wget -S -O /dev/null http://127.0.0.1:9091/transmission/web/ 2>&1 | grep 'HTTP/'   # HTTP/1.1 200 or 401: Transmission answers
   sudo docker logs homeassistant 2>&1 | grep -i forwarded   # no proxy address but <TRAEFIK_PROXY_NET_ADDRESS>
   ```
-  Transmission not running, or Traefik answering Bad Gateway for it, after gluetun was recreated: start it
-  again (`cd /opt/home-server/stacks/media && sudo docker compose up -d --force-recreate transmission`).
 
 - [ ] Ban a test address you control (here `192.0.2.1`), check it, unban it.
   ```

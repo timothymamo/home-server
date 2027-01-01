@@ -76,3 +76,188 @@
       {{ verify_deploy_dependants_check.network_namespace_reference }}, recreate/restart tasks
       {{ verify_deploy_dependants_check.recreate_tasks }}, change conditions
       {{ verify_deploy_dependants_check.change_conditions }}
+
+- name: Read the compose_stacks network-namespace recreate tasks from the controller
+  ansible.builtin.set_fact:
+    verify_namespace_tasks: >-
+      {{ lookup('ansible.builtin.file',
+               playbook_dir ~ '/../../roles/compose_stacks/tasks/namespace.yml') | from_yaml }}
+
+- name: Find network-namespace recreate tasks carrying both a recreate option and the change condition
+  ansible.builtin.set_fact:
+    verify_namespace_same_task: >-
+      {%- set found = [] -%}
+      {%- for task in (verify_namespace_tasks if verify_namespace_tasks is sequence else []) -%}
+      {%- if task is mapping and 'community.docker.docker_compose_v2' in task.keys() -%}
+      {%- set body = task | to_json -%}
+      {%- set body_lower = body | lower -%}
+      {%- set cleaned = body_lower | regex_replace('changed_when', '') -%}
+      {%- set has_change_condition = ('.changed' in cleaned) or ('is changed' in cleaned)
+            or ("'changed'" in cleaned) or ('"changed"' in cleaned)
+            or ('compose_stacks_brought_up' in cleaned) -%}
+      {%- set has_recreate = ('force-recreate' in body_lower) or ('force_recreate' in body_lower)
+            or ('recreate' in body_lower and 'always' in body_lower)
+            or ('restarted' in body_lower)
+            or ('restart' in body_lower
+                and ('command' in body_lower or 'docker_compose_v2' in body_lower)) -%}
+      {%- if has_recreate and has_change_condition -%}
+      {%- set _ = found.append(task.get('name', 'unnamed') | string) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found }}
+
+- name: The network-namespace recreate task carries both the recreate option and the change condition
+  ansible.builtin.assert:
+    that:
+      - verify_namespace_same_task | length > 0
+    fail_msg: >-
+      issue #145: roles/compose_stacks/tasks/namespace.yml must have one task that both recreates the
+      network-namespace dependant (recreate: always or a restart) and is conditional on the bring-up having
+      changed (compose_stacks_brought_up is changed), so a converge with nothing changed recreates nothing;
+      found {{ verify_namespace_same_task }}
+
+- name: Set the repository stacks source and media stack for the namespace-dependant checks
+  ansible.builtin.set_fact:
+    compose_stacks_src: "{{ playbook_dir }}/../../stacks"
+    compose_stacks_enabled:
+      - media
+
+- name: Load the compose_stacks role's variables for evaluating its namespace-dependant templates
+  ansible.builtin.include_vars:
+    file: "{{ playbook_dir }}/../../roles/compose_stacks/vars/main.yml"
+
+- name: Evaluate the role's network-namespace dependants against stacks/media/compose.yaml
+  ansible.builtin.set_fact:
+    verify_namespace_dependants: "{{ compose_stacks_namespace_dependants | list }}"
+
+- name: The role's namespace-dependant mapping pairs Transmission with gluetun in the media stack
+  ansible.builtin.assert:
+    that:
+      - >-
+        {'stack': 'media', 'host': 'gluetun', 'service': 'transmission'}
+        in verify_namespace_dependants
+    fail_msg: >-
+      issue #145: compose_stacks_namespace_dependants must hold {stack: media, host: gluetun,
+      service: transmission} for stacks/media/compose.yaml (transmission has network_mode: service:gluetun);
+      found {{ verify_namespace_dependants }}
+
+- name: Set a changed media bring-up that recreated gluetun
+  ansible.builtin.set_fact:
+    compose_stacks_brought_up:
+      changed: true
+      results:
+        - changed: true
+          compose_stacks_stack: media
+          containers:
+            - Name: gluetun
+              Service: gluetun
+            - Name: transmission
+              Service: transmission
+          actions:
+            - what: container
+              id: gluetun
+              status: Recreate
+
+- name: Evaluate the role's recreate list for a bring-up that recreated gluetun
+  ansible.builtin.set_fact:
+    verify_namespace_recreate_gluetun: "{{ compose_stacks_namespace_recreate | list }}"
+
+- name: The role recreates Transmission when the bring-up recreated gluetun
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_namespace_recreate_gluetun
+        == [{'stack': 'media', 'services': ['transmission']}]
+    fail_msg: >-
+      issue #145: compose_stacks_namespace_recreate must return [{stack: media, services: [transmission]}]
+      when the media bring-up recreated gluetun; found {{ verify_namespace_recreate_gluetun }}
+
+- name: Set an unchanged media bring-up with no actions
+  ansible.builtin.set_fact:
+    compose_stacks_brought_up:
+      changed: false
+      results:
+        - changed: false
+          compose_stacks_stack: media
+          containers:
+            - Name: gluetun
+              Service: gluetun
+            - Name: transmission
+              Service: transmission
+          actions: []
+
+- name: Evaluate the role's recreate list for an unchanged bring-up
+  ansible.builtin.set_fact:
+    verify_namespace_recreate_unchanged: "{{ compose_stacks_namespace_recreate | list }}"
+
+- name: The role recreates nothing when the bring-up changed nothing
+  ansible.builtin.assert:
+    that:
+      - verify_namespace_recreate_unchanged | length == 0
+    fail_msg: >-
+      issue #145: compose_stacks_namespace_recreate must be empty when the bring-up changed nothing, so a
+      converge with nothing changed recreates nothing; found {{ verify_namespace_recreate_unchanged }}
+
+- name: Set a changed media bring-up that recreated only Transmission
+  ansible.builtin.set_fact:
+    compose_stacks_brought_up:
+      changed: true
+      results:
+        - changed: true
+          compose_stacks_stack: media
+          containers:
+            - Name: gluetun
+              Service: gluetun
+            - Name: transmission
+              Service: transmission
+          actions:
+            - what: container
+              id: transmission
+              status: Recreate
+
+- name: Evaluate the role's recreate list for a bring-up that recreated only Transmission
+  ansible.builtin.set_fact:
+    verify_namespace_recreate_transmission_only: "{{ compose_stacks_namespace_recreate | list }}"
+
+- name: The role recreates nothing when the bring-up recreated only Transmission
+  ansible.builtin.assert:
+    that:
+      - verify_namespace_recreate_transmission_only | length == 0
+    fail_msg: >-
+      issue #145: compose_stacks_namespace_recreate must be empty when the bring-up's only changed container
+      was Transmission, which is not a network-namespace host; found
+      {{ verify_namespace_recreate_transmission_only }}
+
+- name: Set a changed media bring-up that recreated both gluetun and Transmission
+  ansible.builtin.set_fact:
+    compose_stacks_brought_up:
+      changed: true
+      results:
+        - changed: true
+          compose_stacks_stack: media
+          containers:
+            - Name: gluetun
+              Service: gluetun
+            - Name: transmission
+              Service: transmission
+          actions:
+            - what: container
+              id: gluetun
+              status: Recreate
+            - what: container
+              id: transmission
+              status: Recreate
+
+- name: Evaluate the role's recreate list for a bring-up that already recreated Transmission
+  ansible.builtin.set_fact:
+    verify_namespace_recreate_both: "{{ compose_stacks_namespace_recreate | list }}"
+
+- name: The role does not recreate Transmission a second time when the bring-up already recreated it
+  ansible.builtin.assert:
+    that:
+      - verify_namespace_recreate_both | length == 0
+    fail_msg: >-
+      issue #145: when the media bring-up's actions already recreated both gluetun and Transmission,
+      compose_stacks_namespace_recreate must not list Transmission again; found
+      {{ verify_namespace_recreate_both }}

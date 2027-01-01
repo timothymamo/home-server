@@ -158,10 +158,10 @@
       - restore_exclude_validation_target_stat.stat.exists
       - restore_exclude_validation_target_stat.stat.isdir
       - tree_snapshot_manifest == restore_exclude_validation_target_before
-    when: restore_exclude_validation_existing | bool
     fail_msg: >-
       the restore script must refuse the invalid exclude case {{ restore_exclude_validation_c.name }} before
       changing an existing target or its sentinel file; target snapshot before={{
       restore_exclude_validation_target_before | default({}) }}, after={{
       tree_snapshot_manifest | default({}) }}, restore stderr={{
       restore_exclude_validation_restore_run.stderr }}
+  when: restore_exclude_validation_existing | bool

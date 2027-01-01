@@ -17,20 +17,46 @@ service back on its restored data ([PRD #16](../../prds/16-cut-over-and-decommis
   ```
 - [ ] Type real values for `<...>`, never a shell variable.
 - [ ] Know the [rollback](#rollback) of each step.
+- [ ] Only if your ssh agent offers many keys (1Password's): ssh to the NAS with its password, as every NAS
+  command below does (`-o PubkeyAuthentication=no`), or give the NAS a block of its own above `Host *` in
+  `~/.ssh/config` ([Set up the maintainer's workstation](set-up-the-maintainer-workstation.md#3-set-up-ssh)).
+- [ ] Look up the values the steps use, once your step 1 values are merged: each command prints one value, never
+  the whole file. They are real values: type them into the commands, never into the repository or an issue.
+  ```
+  # Mac
+  cd <clone>
+  sops decrypt --extract '["backup_destination"]' inventories/home/host_vars/homeserver/secrets.sops.yaml; echo
+  sops decrypt --extract '["compose_stacks_env"]["proxy"]["HOME_DOMAIN"]' inventories/home/host_vars/homeserver/secrets.sops.yaml; echo
+  sops decrypt --extract '["compose_stacks_env"]["proxy"]["WG_UI_HOST"]' inventories/home/host_vars/homeserver/secrets.sops.yaml; echo
+  sops decrypt --extract '["compose_stacks_env"]["proxy"]["TRAEFIK_PROXY_NET_ADDRESS"]' inventories/home/host_vars/homeserver/secrets.sops.yaml; echo
+  sops decrypt --extract '["compose_stacks_env"]["proxy"]["WG_ADDRESS_V4"]' inventories/home/host_vars/homeserver/secrets.sops.yaml; echo
+  sops decrypt --extract '["compose_stacks_env"]["proxy"]["WG_ADDRESS_V6"]' inventories/home/host_vars/homeserver/secrets.sops.yaml; echo
+  sops decrypt --extract '["compose_stacks_env"]["proxy"]["TRAEFIK_WG_ADDRESS_V4"]' inventories/home/host_vars/homeserver/secrets.sops.yaml; echo
+  sops decrypt --extract '["compose_stacks_env"]["proxy"]["TRAEFIK_WG_ADDRESS_V6"]' inventories/home/host_vars/homeserver/secrets.sops.yaml; echo
+  sops decrypt --extract '["compose_stacks_env"]["proxy"]["HOST_LAN_ADDRESSES"]' inventories/home/host_vars/homeserver/secrets.sops.yaml; echo
+  sops decrypt --extract '["compose_stacks_env"]["proxy"]["HOME_SUBNETS"]' inventories/home/host_vars/homeserver/secrets.sops.yaml; echo
+  sops decrypt --extract '["compose_stacks_media_net_subnet"]' inventories/home/host_vars/homeserver/secrets.sops.yaml; echo
+  sops decrypt --extract '["compose_stacks_env"]["media"]["MEDIA_ROOT"]' inventories/home/host_vars/homeserver/secrets.sops.yaml; echo
+  ```
 
 | Placeholder | What to type |
 |---|---|
+| `<clone>` | Your clone of this repository on the Mac |
 | `<old user>`, `<old host>` | The old host's user (whose home holds `config/` and `docker-compose/`) and its name |
 | `<admin>`, `<host>` | The new host's admin user and name (`homeserver`) |
+| `<sha>` | The full commit SHA in the preseed's `sha=` (step 7) |
 | `<old backup folder>` | The folder the old `/etc/cron.daily/rsync-nas` copies `config/` into (its `DEST`), as the old host mounts it |
 | `<old host folder>` | This host's folder in the backup share, as the old host mounts it (the old backup folder's parent) |
 | `<host folder>` | The same folder as the new host sees it: `/mnt/nas/backup/<host folder>` |
 | `<snapshot>` | The NAS snapshot's (or copy's) folder holding the old backup folder's content (`traefik`, `authelia`, ...), as the new host sees it |
-| `<backup_destination>` | The value of `backup_destination` (step 1) |
+| `<nas>`, `<nas user>` | The NAS's name and a user of its own that reads the backup share, for ssh to the NAS |
+| `<nas snapshot>`, `<nas host folder>` | `<snapshot>` and `/mnt/nas/backup/<host folder>` as the NAS itself names them (its own path of the backup share) |
+| `<backup_destination>` | The value of `backup_destination` (step 1; printed above) |
 | `<uplink>` | The value of `packages_uplink_interface` (`ip -br link` names it) |
-| `<home domain>` | `HOME_DOMAIN`, the home-only names' suffix |
-| `<WG_UI_HOST>`, `<TRAEFIK_PROXY_NET_ADDRESS>`, `<WG_ADDRESS_V4>`, `<WG_ADDRESS_V6>`, `<TRAEFIK_WG_ADDRESS_V4>`, `<TRAEFIK_WG_ADDRESS_V6>` | Those values of `compose_stacks_env.proxy` |
-| `<host address>` | The host's address at home |
+| `<home domain>` | `HOME_DOMAIN`, the home-only names' suffix (printed above) |
+| `<WG_UI_HOST>`, `<TRAEFIK_PROXY_NET_ADDRESS>`, `<WG_ADDRESS_V4>`, `<WG_ADDRESS_V6>`, `<TRAEFIK_WG_ADDRESS_V4>`, `<TRAEFIK_WG_ADDRESS_V6>` | Those values of `compose_stacks_env.proxy` (printed above) |
+| `<host address>` | The host's address at home (the first of `HOST_LAN_ADDRESSES`, printed above) |
+| `<LAN>`, `<media-net subnet>` | The LAN's entry of `HOME_SUBNETS` (a CIDR), and `compose_stacks_media_net_subnet` (both printed above) |
 | `<jail>` | One of the jails `fail2ban-client status` lists |
 | `<folder>` | The media folder's name in the data share (the old host's `nas/data`) |
 | `<path>` | A path relative to `/srv/appdata`, as step 10 maps it |
@@ -46,7 +72,7 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
 - [ ] `main.yml`: `users_service_uid: 2000`, `users_service_gid: 2000`, `users_appdata_gid: 2001` (A17).
 - [ ] `main.yml`: `backup_restore_ownership_exceptions`, in `inventories/example/`'s shape
   ([the list](../design/ownership.md#ownership-exceptions)): `traefik`, `fail2ban-ui` (`0`, `0`, `u=rwX,go=`);
-  `fail2ban-lsio` (`911`, `2001`, `u=rwX,g=rX,o=`); `homeassistant`, `esphome/config` (`0`, `2001`,
+  `traefik-logs` (`0`, `2001`, `u=rwX,g=rX,o=`, #157); `fail2ban-lsio` (`911`, `2001`, `u=rwX,g=rX,o=`); `homeassistant`, `esphome/config` (`0`, `2001`,
   `u=rwX,g=rX,o=`); `grafana` (`472`, `2001`, `u=rwX,g=rX,o=`).
 - [ ] `main.yml`: `backup_restore_executables`, from step 3, merged before step 8.
 - [ ] Encrypted: `HA_SERIAL_DEVICE` (`compose_stacks_env.home_automation`), the Zigbee stick's
@@ -56,7 +82,7 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
   backup folder.
 - [ ] Encrypted, beside the subnet: `compose_stacks_proxy_net_ip_range`, the proxy subnet less `TRAEFIK_PROXY_NET_ADDRESS` (as
   `inventories/example/`: `198.18.0.0/25` of `198.18.0.0/24`, Traefik `198.18.0.254`).
-- [ ] `TRAEFIK_DASHBOARD: "true"` in `compose_stacks_env.proxy` (A3; step 20 turns it off).
+- [ ] `TRAEFIK_DASHBOARD: "true"` in `compose_stacks_env.proxy` (A3; step 21 turns it off).
 - [ ] Every key of `inventories/example/`'s `compose_stacks_env` and `compose_stacks_secret_files` is in your
   encrypted file.
 - [ ] `compose_stacks_media_net_subnet`, `compose_stacks_proxy_net_subnet`, `WG_SUBNET_V4`: outside
@@ -112,7 +138,7 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
   # old host (ssh <old user>@<old host>)
   ls -la ~/config/wireguard
   paths=(traefik traefik-logs authelia fail2ban-lsio fail2ban-ui wireguard influxdb2 grafana speedtest gluetun
-    transmission sabnzbd sonarr sonarr-4k radarr radarr-4k lidarr chaptarr prowlarr bazarr/config plex tautulli
+    transmission sabnzbd sonarr sonarr-4k radarr radarr-4k lidarr chaptarr prowlarr plex tautulli
     audiobookshelf notifiarr homeassistant esphome/config)                  # the list of step 10
   have=(); if cd ~/config; then for p in "${paths[@]}"; do
     if sudo test -e "$p"; then have+=("$p"); else echo "missing: $p"; fi
@@ -124,7 +150,7 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
         printf "skipped, unprintable name: %s\n" "$(printf %s "$f" | od -An -c | tr -d "\n")" >&2; continue ;; esac
       case $(head -c 4 "$f" | od -An -tx1 | tr -d " \n") in 2321*|7f454c46) printf "%s\n" "$f" ;; esac
     done' sh {} + | sort); fi                       # prints nothing on stderr
-  ex='^(traefik|fail2ban-ui|fail2ban-lsio|homeassistant|esphome/config|grafana)/'
+  ex='^(traefik|traefik-logs|fail2ban-ui|fail2ban-lsio|homeassistant|esphome/config|grafana)/'
   [ -z "$exe" ] || printf '%s\n' "$exe" | grep -Ev "$ex"   # first list: scripts and programs, relative to /srv/appdata
   [ -z "$exe" ] || printf '%s\n' "$exe" | grep -E "$ex"    # second list: below an exception (grafana/..., homeassistant/...)
   ```
@@ -176,11 +202,37 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
 
 - [ ] Check [Bootstrap a host](bootstrap-a-host.md#before-you-start)'s GitHub checkbox, and that the host will
   track `main` or a full commit SHA, never a tag.
-- [ ] Follow [Bootstrap a host](bootstrap-a-host.md), steps 1 to 3; skip its step 4; instead of its step 5:
+- [ ] Check the script: `<sha>` is on `main`, and the host's copy has its hash
+  ([Bootstrap a host](bootstrap-a-host.md#2-check-the-bootstrap-script), where `<sha>` is the preseed's).
+  ```
+  # Mac
+  cd <clone>
+  git fetch origin
+  git merge-base --is-ancestor <sha> origin/main && echo on-main   # prints on-main
+  git show <sha>:bootstrap/bootstrap.sh | shasum -a 256          # the hash
+  ```
   ```
   # new host (ssh <admin>@<host>)
+  sudo sha256sum /root/bootstrap.sh                             # the Mac's hash
+  ```
+
+- [ ] Run these commands in this order, each only after the one before ended with the line shown; any other
+  last line: stop, and read [Bootstrap a host](bootstrap-a-host.md#3-run-the-bootstrap-script), step 3.
+  ```
+  # new host (ssh <admin>@<host>)
+  sudo bash /root/bootstrap.sh
+  # its last line names one next step: bash /root/bootstrap.sh --pull --host-only (the identity is registered).
+  # If it says to back up and register the identity instead: stop; the identity Install Debian's step 9
+  # copied is not a recipient of .sops.yaml, so check you copied the host's own item.
   sudo bash /root/bootstrap.sh --pull --host-only
+  # bootstrap.sh: the first run is done: the pull timers keep the host in step from now on
   grep '^HOME_SERVER_PLAYBOOK=' /etc/home-server/pull.env    # HOME_SERVER_PLAYBOOK=playbooks/host.yml
+  ```
+  Never run `--pull --host-only` before the plain run has ended: it stops with `run the first step first`.
+
+- [ ] Check the host play's result.
+  ```
+  # new host (ssh <admin>@<host>)
   sudo test -e /etc/home-server/restore-pending && echo marker present   # prints marker present
   command -v docker || echo 'no docker'                      # no docker
   getent passwd 2000 ; getent group 2000 2001                # the service account and the appdata group
@@ -199,11 +251,12 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
 ## 10. Copy the mapped paths into `restore-source`
 
 - [ ] Copy the [appdata layout](../design/compose-stacks.md#appdata-layout)'s paths but `fail2ban-run` and
-  `influxdb2-config` from the snapshot, one line per old `config/<path>`, and check them.
+  `influxdb2-config` from the snapshot, one line per old `config/<path>`, and check them. This copy runs NAS to
+  host to NAS over SMB; to keep it on the NAS, run the same block on the NAS instead (next checkbox).
   ```
   # new host (ssh <admin>@<host>)
-  sudo ls /mnt/nas/backup/<host folder>
-  sudo mkdir /mnt/nas/backup/<host folder>/restore-source
+  sudo ls /mnt/nas/backup                        # the host folders of the backup share
+  sudo mkdir -p /mnt/nas/backup/<host folder>/restore-source
   paths=(
     traefik
     traefik-logs
@@ -224,7 +277,6 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
     lidarr
     chaptarr
     prowlarr
-    bazarr/config
     plex
     tautulli
     audiobookshelf
@@ -238,21 +290,57 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
   for p in "${paths[@]}"; do
     sudo test -d /mnt/nas/backup/<host folder>/restore-source/"$p" || echo "missing: $p"
   done                                           # prints nothing (traefik-logs may be missing)
-  sudo ls -A /mnt/nas/backup/<host folder>/restore-source /mnt/nas/backup/<host folder>/restore-source/bazarr \
-    /mnt/nas/backup/<host folder>/restore-source/esphome   # the top folders; config alone in bazarr and esphome
+  sudo mkdir -p /mnt/nas/backup/<host folder>/restore-source/traefik-logs   # its exception needs the folder
+  sudo ls -A /mnt/nas/backup/<host folder>/restore-source \
+    /mnt/nas/backup/<host folder>/restore-source/esphome   # the top folders; config alone in esphome
+  ```
+
+- [ ] Or, faster, the same copy on the NAS itself, if its shell has bash, `rsync` and `sudo`: the same `paths=(...)`
+  and the `rsync` loop, with the NAS's own paths. Then run the block above from its `test` loop on, on the host.
+  ```
+  # Mac
+  ssh -o PubkeyAuthentication=no <nas user>@<nas>
+  ```
+  ```
+  # NAS (ssh -o PubkeyAuthentication=no <nas user>@<nas>)
+  sudo mkdir -p <nas host folder>/restore-source
+  paths=( ... )                                  # the list above, one path per line
+  for p in "${paths[@]}"; do
+    sudo rsync -a --no-devices --no-specials --relative <nas snapshot>/./"$p" <nas host folder>/restore-source/
+  done
   ```
 
 ## 11. Restore with home-server-restore
 
-- [ ] Restore (never `cp`, `rsync` or `chown -R`) and check the owners; anything else: fix the exceptions or
-  the source and restore again.
+- [ ] Optional, much faster with Plex's many small files: stream `restore-source` from the NAS to the host's own
+  disk in one `tar` over ssh, then restore from that copy (the restore takes any source outside
+  `/srv/appdata`). `<nas user>` must read the whole folder on the NAS without `sudo` (a `sudo` password prompt
+  cannot share the stream). Check the disk has room first; the ssh asks for `<nas user>`'s password.
   ```
   # new host (ssh <admin>@<host>)
-  sudo /usr/local/sbin/home-server-restore /mnt/nas/backup/<host folder>/restore-source
+  sudo du -sh /mnt/nas/backup/<host folder>/restore-source ; df -h /var/tmp   # room for it
+  sudo install -d -o root -g root -m 0700 /var/tmp/restore-source
+  ssh -o PubkeyAuthentication=no <nas user>@<nas> "tar -C '<nas host folder>/restore-source' -cf - ." \
+    | sudo tar -C /var/tmp/restore-source -xf -      # no error from either tar
+  sudo find /mnt/nas/backup/<host folder>/restore-source | wc -l
+  sudo find /var/tmp/restore-source | wc -l          # the same number
+  ```
+
+- [ ] Restore (never `cp`, `rsync` or `chown -R`) from the NAS's `restore-source`, or from
+  `/var/tmp/restore-source` if you made it, and check the owners; anything else: fix the exceptions or the
+  source and restore again. Its last line says the restore is complete and the next step is the full run: keep
+  `/etc/home-server/restore-pending` in place and start no stack; you remove the marker at step 17, just before
+  the full run, which starts the stacks.
+  ```
+  # new host (ssh <admin>@<host>)
+  sudo /usr/local/sbin/home-server-restore /mnt/nas/backup/<host folder>/restore-source   # or /var/tmp/restore-source
+  # last line: ... complete: check it; the next step is the full ansible-pull run (home-server-pull-full),
+  # which starts the stacks; keep /etc/home-server/restore-pending until then (cut-over guide, step 17)
   sudo find /srv/appdata -user 1000 -o -group 1000      # prints nothing
   sudo find /srv/appdata -mindepth 1 -type d -perm -g+w # prints nothing
   sudo stat -c '%U:%G %a' /srv/appdata                  # root:appdata 750
   sudo stat -c '%u:%g %A %n' /srv/appdata/traefik /srv/appdata/fail2ban-ui        # 0:0 drwx--S---
+  sudo stat -c '%u:%g %A %n' /srv/appdata/traefik-logs                            # 0:2001 drwxr-s---
   sudo stat -c '%u:%g %A %n' /srv/appdata/fail2ban-lsio                           # 911:2001 drwxr-s---
   sudo stat -c '%u:%g %A %n' /srv/appdata/homeassistant /srv/appdata/esphome/config   # 0:2001 drwxr-s---
   sudo stat -c '%u:%g %A %n' /srv/appdata/grafana                                 # 472:2001 drwxr-s---
@@ -317,19 +405,17 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
   sudo grep -nE '^[[:space:]]*(access_control|regulation):' /srv/appdata/authelia/configuration.yml ; echo "status $?"   # only status 1
   ```
 
-## 14. Set Home Assistant's trusted proxy
+## 14. Remove Home Assistant's old proxy block
 
-- [ ] Make `http:` exactly this, one address, never a subnet (if `http:` is included from another file, edit
-  that one).
+Home Assistant now ignores the `http:` block of `configuration.yaml`: it keeps the setting in its own storage,
+set in its UI at step 19 ([why](../design/cut-over.md#before-any-stack-starts)).
+
+- [ ] Remove the `http:` block and everything under it (if `http:` is included from another file, remove it
+  there).
   ```
   # new host (ssh <admin>@<host>)
   sudoedit /srv/appdata/homeassistant/configuration.yaml
-  sudo grep -n -A4 '^http:' /srv/appdata/homeassistant/configuration.yaml
-  # shows:
-  # http:
-  #   use_x_forwarded_for: true
-  #   trusted_proxies:
-  #     - <TRAEFIK_PROXY_NET_ADDRESS>
+  sudo grep -n '^http:' /srv/appdata/homeassistant/configuration.yaml ; echo "status $?"   # only status 1
   ```
 
 ## 15. Create the new backup destination
@@ -349,6 +435,11 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
   `1000`.
 
 ## 16. Check the shared networks
+
+Before step 17's first full run Docker is not installed, so no shared network exists and there is nothing to
+check: go on to step 17. Come back here only if a full run stops naming `proxy-net` or `media-net`, or if
+Docker ran on this install before (a full run started earlier, then rolled back)
+([why](../design/cut-over.md#before-any-stack-starts)).
 
 - [ ] Only if `proxy-net` (stacks `proxy`, `monitoring`; values
   `compose_stacks_proxy_net_subnet`, `compose_stacks_proxy_net_ip_range`) or `media-net` (stacks `proxy`,
@@ -378,17 +469,21 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
   sudo sed -i 's|^HOME_SERVER_PLAYBOOK=.*|HOME_SERVER_PLAYBOOK=playbooks/site.yml|' /etc/home-server/pull.env
   grep '^HOME_SERVER_PLAYBOOK=' /etc/home-server/pull.env   # HOME_SERVER_PLAYBOOK=playbooks/site.yml
   sudo rm /etc/home-server/restore-pending
-  sudo touch /root/cut-over-full-run                         # step 19's timestamp
+  sudo touch /root/cut-over-full-run                         # step 20's timestamp
   sudo systemctl start home-server-pull-full
   sudo journalctl -u home-server-pull-full -n 100            # no failed task (the first run is long)
   sudo systemctl start home-server-pull-full
   sudo journalctl -u home-server-pull-full -n 100            # no change
   ```
+  A run that stops naming `proxy-net` or `media-net`: [step 16](#16-check-the-shared-networks), then start it
+  again.
 
-- [ ] Once steps 18 and 19 pass, remove the restore source (the snapshot stays).
+- [ ] Once steps 18 to 20 pass, remove the restore source (the snapshot stays), and its local copy if you made
+  one at step 11.
   ```
   # new host (ssh <admin>@<host>)
   sudo rm -r /mnt/nas/backup/<host folder>/restore-source
+  sudo rm -r /var/tmp/restore-source                         # only if you made it
   ```
 
 ## 18. Check the host
@@ -407,7 +502,7 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
   ```
   # new host (ssh <admin>@<host>)
   ip -6 addr show dev <uplink> scope global ; echo "status $?"   # only status 0
-  sysctl net.ipv6.conf.<uplink>.accept_ra ; echo "status $?"     # net.ipv6.conf.<uplink>.accept_ra = 0, status 0
+  sudo sysctl net.ipv6.conf.<uplink>.accept_ra ; echo "status $?"   # net.ipv6.conf.<uplink>.accept_ra = 0, status 0
   ```
 
 - [ ] Docker's networks: `media-net` and `proxy-net` on their pinned subnets, `proxy-net` its range; no two
@@ -416,26 +511,104 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
   # new host (ssh <admin>@<host>)
   sudo cat /etc/docker/daemon.json
   sudo docker network ls -q | xargs sudo docker network inspect --format '{{.Name}} {{range .IPAM.Config}}{{.Subnet}} {{.IPRange}} {{end}}'
+  # "invalid Prefix" in place of a range: that network has no IP range set, which is harmless
   ```
 
-- [ ] A backup writes into `<backup_destination>`, beside the old backup folder.
+- [ ] A backup writes into `<backup_destination>`, beside the old backup folder. The first one copies
+  everything, so it is long, and it stops every service that writes a database (`backup_quiesce`: InfluxDB,
+  Grafana, the \*arr apps, Plex, Home Assistant, ...) for its whole length: meanwhile Traefik answers 404 for
+  their names and Telegraf cannot reach InfluxDB ([why](../design/cut-over.md#after-the-first-full-run)).
+  Wait for `backup finished` before step 19. Stopping it part way is safe: `sudo systemctl stop
+  home-server-backup` restarts the services it stopped, and the 04:00 timer copies the rest.
   ```
   # new host (ssh <admin>@<host>)
   sudo systemctl start home-server-backup
-  sudo journalctl -u home-server-backup -n 30
+  sudo journalctl -u home-server-backup -f              # until "backup finished"; Ctrl-C
   sudo ls /mnt/nas/backup/<host folder>                 # both folders
   sudo ls /mnt/nas/backup/<host folder>/logs | tail -n 1
   ```
 
-## 19. Check every service
+## 19. Point the apps at each other
 
-Check each `<home domain>` name from home and over the VPN, on plain HTTP.
+The restored apps still point at each other by their old `*.home`-style names, which Traefik now refuses from
+a container with 403 ([why](../design/cut-over.md#after-the-first-full-run)). Inside the stack, an app reaches
+another at `http://<service>:<port>` on `media-net`, and Plex at the host's LAN address. Do this after step 18's
+backup has finished.
 
-- [ ] Run the host-side checks (#11, #13).
+| App | Internal address |
+|---|---|
+| Sonarr, Sonarr 4K | `http://sonarr:8989`, `http://sonarr-4k:8989` |
+| Radarr, Radarr 4K | `http://radarr:7878`, `http://radarr-4k:7878` |
+| Lidarr | `http://lidarr:8686` |
+| Chaptarr | `http://chaptarr:8789` |
+| Prowlarr | `http://prowlarr:9696` |
+| FlareSolverr | `http://flaresolverr:8191` |
+| Tautulli | `http://tautulli:8181` |
+| SABnzbd | `http://sabnzbd:8080` |
+| Transmission | `gluetun`, port `9091` (it runs in gluetun's network) |
+| Notifiarr | `http://notifiarr:5454` |
+| Plex | `http://<host address>:32400` (on the host network) |
+
+- [ ] **Prowlarr's UI** (`http://prowlarr.<home domain>`): Settings, Apps: each app's Prowlarr Server
+  `http://prowlarr:9696` and its own server from the table, then Test; Settings, Indexers: the FlareSolverr
+  proxy's host `http://flaresolverr:8191`, then Test.
+- [ ] **Each \*arr app's UI** (Sonarr, Sonarr 4K, Radarr, Radarr 4K, Lidarr, Chaptarr): Settings, Download
+  Clients: Transmission at host `gluetun`, port `9091`, with the new login (next checkbox), and SABnzbd at host
+  `sabnzbd`, port `8080`; Settings, Connect: every connection to another app (Plex, Notifiarr, ...) at its
+  address from the table; Test each.
+- [ ] **Tautulli's UI**: Settings, Plex Media Server: `<host address>`, port `32400`; Settings, Notification
+  Agents: any address of another app from the table.
+- [ ] **Notifiarr's UI**: each integration (Starr apps, Plex, SABnzbd, Transmission) at its address from the
+  table.
+- [ ] Update the logins that now come from the secrets: Transmission's (user `TRANSMISSION_USERNAME`, password
+  `transmission_password`) in each \*arr app's Transmission download client and in Notifiarr's Transmission
+  integration; Notifiarr's API key (`notifiarr_api_key`) in each \*arr app's Notifiarr connection; Notifiarr's
+  UI password (`notifiarr_ui_password`) wherever you stored the old one. Read each value where the stack reads
+  it, one at a time.
+  ```
+  # new host (ssh <admin>@<host>)
+  sudo grep '^TRANSMISSION_USERNAME=' /opt/home-server/stacks/media/.env
+  sudo cat /opt/home-server/stacks/media/secrets/transmission_password ; echo
+  sudo cat /opt/home-server/stacks/media/secrets/notifiarr_api_key ; echo
+  sudo cat /opt/home-server/stacks/media/secrets/notifiarr_ui_password ; echo
+  clear                                                      # the values off the screen
+  ```
+
+- [ ] SABnzbd's trusted hosts, in its `sabnzbd.ini` (section `[misc]`): stop it, edit, start it, then check it
+  opens at `http://sabnzbd.<home domain>` with no "hostname verification" or proxy warning, and the \*arr apps'
+  SABnzbd client Test is green.
+  - `host_whitelist`: keep what is there and add `sabnzbd.<home domain>` and `sabnzbd` (the name the \*arr apps
+    use), comma-separated.
+  - `xff_trusted_hosts`: `<media-net subnet>`, where Traefik reaches SABnzbd (its address there is not fixed).
+  - `local_ranges`: `<media-net subnet>` and each entry of `HOME_SUBNETS` (the LAN and the WireGuard addresses),
+    comma-separated.
+  ```
+  # new host (ssh <admin>@<host>)
+  cd /opt/home-server/stacks/media && sudo docker compose stop sabnzbd
+  sudoedit /srv/appdata/sabnzbd/sabnzbd.ini
+  sudo grep -nE '^(host_whitelist|xff_trusted_hosts|local_ranges) =' /srv/appdata/sabnzbd/sabnzbd.ini   # the three values
+  cd /opt/home-server/stacks/media && sudo docker compose start sabnzbd
+  ```
+- [ ] **Home Assistant's UI**, at `http://<host address>:8123` (directly, not through Traefik): Settings,
+  System, Network: turn on Use X-Forwarded-For and set the trusted proxies to exactly
+  `<TRAEFIK_PROXY_NET_ADDRESS>`, one address, never a subnet; save. Then open `http://ha.<home domain>` and
+  read the log.
+  ```
+  # new host (ssh <admin>@<host>)
+  sudo docker logs homeassistant 2>&1 | grep -i forwarded   # no proxy address but <TRAEFIK_PROXY_NET_ADDRESS>
+  ```
+
+## 20. Check every service
+
+Only once step 18's first backup has finished: until then the services it stopped are down. Check each
+`<home domain>` name from home and over the VPN, on plain HTTP.
+
+- [ ] Run the host-side checks (#11, #13, #157).
   ```
   # new host (ssh <admin>@<host>)
   sudo docker inspect web --format '{{.HostConfig.CapDrop}} {{.HostConfig.CapAdd}}'   # [ALL] [NET_BIND_SERVICE]
   sudo ls -l /srv/appdata/traefik-logs/access.log        # today, after a request
+  sudo docker logs web 2>&1 | grep -i 'access log\|permission denied'   # prints nothing
   sudo stat -c '%U %a' /srv/appdata/traefik/acme.json    # root 600
   sudo docker logs web 2>&1 | grep -i acme               # no write error, no "network is unreachable"
   sudo docker exec authelia authelia config validate     # passes
@@ -448,8 +621,12 @@ Check each `<home domain>` name from home and over the VPN, on plain HTTP.
   sudo stat -c '%U:%G %a' /opt/home-server/stacks/monitoring/secrets/grafana_influxdb_token   # root:root 440
   sudo docker exec grafana sh -c 'test -r /run/secrets/grafana_influxdb_token && echo readable'   # readable
   sudo docker logs gluetun --since 10m                   # the VPN connected, and its public IP
+  sudo docker inspect transmission --format '{{.State.Status}}'   # running
+  sudo docker exec gluetun wget -S -O /dev/null http://127.0.0.1:9091/transmission/web/ 2>&1 | grep 'HTTP/'   # HTTP/1.1 200 or 401: Transmission answers
   sudo docker logs homeassistant 2>&1 | grep -i forwarded   # no proxy address but <TRAEFIK_PROXY_NET_ADDRESS>
   ```
+  Transmission not running, or Traefik answering Bad Gateway for it, after gluetun was recreated: start it
+  again (`cd /opt/home-server/stacks/media && sudo docker compose up -d --force-recreate transmission`).
 
 - [ ] Ban a test address you control (here `192.0.2.1`), check it, unban it.
   ```
@@ -496,8 +673,8 @@ Check each `<home domain>` name from home and over the VPN, on plain HTTP.
   sudo docker exec web wget -q -O /dev/null https://acme-v02.api.letsencrypt.org/directory && echo reached   # reached
   ```
 - [ ] `authelia`: `https://<WG_UI_HOST>` asks for login and second factor.
-- [ ] `fail2ban-ui`: via `ssh -L 8095:127.0.0.1:8095 <admin>@<host>` (Mac), `http://127.0.0.1:8095` shows the
-  jails; `fail2ban.<home domain>` finds no router.
+- [ ] `fail2ban-ui`: through an SSH tunnel ([Open fail2ban-ui](open-fail2ban-ui.md)), `http://127.0.0.1:8095`
+  shows the jails; `fail2ban.<home domain>` finds no router.
 - [ ] `wg-easy`: a client connects with its existing peer (no wizard); `https://<WG_UI_HOST>` is behind Authelia.
 - [ ] `influxdb`: `http://influxdb.<home domain>` logs in, the old buckets are there.
 - [ ] `grafana`: `http://grafana.<home domain>` logs in; the InfluxDB datasource's "Save & test" is green; the
@@ -514,7 +691,6 @@ Check each `<home domain>` name from home and over the VPN, on plain HTTP.
 - [ ] `lidarr`, `chaptarr`: each opens on its name, sees its library; download clients' Test is green.
 - [ ] `prowlarr`: `http://prowlarr.<home domain>` opens; indexers' Test is green; apps sync to the \*arr services.
 - [ ] `flaresolverr`: Prowlarr's FlareSolverr proxy Test is green.
-- [ ] `bazarr`: `http://bazarr.<home domain>` sees the series and films.
 - [ ] `plex`: an app plays at home and over the VPN, and outside without it through Plex Relay, no port forwarded.
 - [ ] `tautulli`: `http://tautulli.<home domain>` shows Plex's activity.
 - [ ] `audiobookshelf`: `http://audiobookshelf.<home domain>` logs in and plays a book.
@@ -536,9 +712,9 @@ Check each `<home domain>` name from home and over the VPN, on plain HTTP.
   `https://<WG_UI_HOST>` behind Authelia); a home-only name on 443 finds no router; Home Assistant answers
   through Nabu Casa, Plex through Plex Relay.
 
-## 20. A week later: turn the Traefik dashboard off
+## 21. A week later: turn the Traefik dashboard off
 
-- [ ] Once step 19 still passes, set `TRAEFIK_DASHBOARD: "false"` in `compose_stacks_env.proxy` in a PR of your
+- [ ] Once step 20 still passes, set `TRAEFIK_DASHBOARD: "false"` in `compose_stacks_env.proxy` in a PR of your
   own; after the next run, check at home and over the VPN.
   ```
   # new host (ssh <admin>@<host>)
@@ -546,7 +722,7 @@ Check each `<home domain>` name from home and over the VPN, on plain HTTP.
   curl -s -o /dev/null -w '%{http_code}\n' http://traefik.<home domain>/dashboard/    # 404
   ```
 
-## 21. Rotate the old credentials and archive the old repository
+## 22. Rotate the old credentials and archive the old repository
 
 - [ ] In your password manager (never the repository), rotate each; new values reach the host as
   [Add a secret](add-a-secret.md) says:

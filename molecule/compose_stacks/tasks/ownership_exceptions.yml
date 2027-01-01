@@ -62,12 +62,13 @@
       {%- endif -%}
       {%- endfor -%}
       {%- endfor -%}
-      {%- set proxy_services = {} -%}
+      {%- set proxy_state = namespace(services={}) -%}
       {%- for path, content in verify_proxy_all_compose_raw.items()
             if path is search('/stacks/proxy/compose\\.yaml$') -%}
       {%- set parsed = content | from_yaml -%}
-      {%- set proxy_services = parsed.get('services', {}) if parsed is mapping else {} -%}
+      {%- set proxy_state.services = parsed.get('services', {}) if parsed is mapping else {} -%}
       {%- endfor -%}
+      {%- set proxy_services = proxy_state.services -%}
       {%- set reader_problems = [] -%}
       {%- set traefik_logs_exception = exception_map.get('traefik-logs', {}) -%}
       {%- set logs_mode = (traefik_logs_exception.get('mode', '') | default('') | string) -%}

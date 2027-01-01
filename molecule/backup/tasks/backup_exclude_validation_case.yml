@@ -1,0 +1,77 @@
+---
+# Case (issue #155, review finding 3): the script itself refuses each invalid BACKUP_EXCLUDE_FILE before any copy
+# or service stop: a file holding an include prefix (- /cache/), an exclude prefix (+ /cache/), a wildcard
+# (/cache/*), a relative path (cache/), a .. component (/cache/../etc/) or a backslash (/a\b), and
+# BACKUP_EXCLUDE_FILE set to a relative path (backup-exclude) or to -. Each run exits non-zero, calls neither rsync
+# nor docker, leaves the destination unchanged, and its stderr names the exclude file.
+- name: Reset the exclude validation workspace and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/exclude-validation
+    - /mnt/testshare/work/exclude-validation
+  changed_when: false
+
+- name: Create the exclude validation source, logs, destination, workdir and excludes folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/exclude-validation/source
+    - /var/tmp/backup-test/backup/exclude-validation/logs
+    - /var/tmp/backup-test/backup/exclude-validation/workdir
+    - /var/tmp/backup-test/backup/exclude-validation/excludes
+    - /mnt/testshare/work/exclude-validation
+  changed_when: false
+
+- name: Create the exclude validation source and destination sentinel files
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - dest: /var/tmp/backup-test/backup/exclude-validation/source/payload.txt
+      content: "new data\n"
+    - dest: /mnt/testshare/work/exclude-validation/keep.txt
+      content: "old data\n"
+  changed_when: false
+
+- name: Snapshot the destination before the invalid exclude runs
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /mnt/testshare/work/exclude-validation
+
+- name: Record the destination manifest before the invalid exclude runs
+  ansible.builtin.set_fact:
+    backup_exclude_validation_before: "{{ tree_snapshot_manifest }}"
+
+- name: Check each invalid BACKUP_EXCLUDE_FILE is refused before any copy or stop
+  ansible.builtin.include_tasks: tasks/backup_exclude_validation_one_case.yml
+  loop:
+    - name: prefix-minus
+      content: "- /cache/"
+    - name: prefix-plus
+      content: "+ /cache/"
+    - name: wildcard-star
+      content: "/cache/*"
+    - name: relative-pattern
+      content: "cache/"
+    - name: dotdot-pattern
+      content: "/cache/../etc/"
+    - name: backslash-pattern
+      content: '/a\b'
+    - name: relative-file
+      exclude_file: "backup-exclude"
+      stderr_token: "backup-exclude"
+    - name: dash-file
+      exclude_file: "-"
+      stderr_token: "the exclude file -"
+  loop_control:
+    loop_var: backup_exclude_validation_case
+    label: "{{ backup_exclude_validation_case.name }}"

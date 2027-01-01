@@ -85,6 +85,14 @@
       {{ (backup_quiesce_ok_record.content | b64decode).splitlines()
          | select('match', '^rsync ') | list }}
 
+- name: Select the quiesce run's pass 1 before the stops and pass 2 as the rsync call with --delete
+  ansible.builtin.set_fact:
+    backup_quiesce_ok_pass1_line: >-
+      {{ backup_quiesce_ok_lines[:(backup_quiesce_ok_lines.index('docker compose -p stack-a stop svc-a') | int)]
+         | select('match', '^rsync ') | first }}
+    backup_quiesce_ok_pass2_line: >-
+      {{ backup_quiesce_ok_rsync | select('search', '(^| )--delete( |$)') | first }}
+
 - name: The successful quiesce run exits 0 and records two rsync passes, both stops and both restarts
   ansible.builtin.assert:
     that:
@@ -95,7 +103,7 @@
       - >-
         backup_quiesce_ok_lines | select('equalto', 'docker compose -p stack-b stop svc-b') | list
         | length == 1
-      - backup_quiesce_ok_rsync | length == 2
+      - backup_quiesce_ok_rsync | length >= 2
       - >-
         backup_quiesce_ok_lines | select('equalto', 'docker compose -p stack-a restart svc-a') | list
         | length == 1
@@ -117,7 +125,7 @@
     fail_msg: >-
       the backup script's rsync must run with --no-devices and --no-specials so no device node, socket or
       FIFO in the source reaches the destination; rsync was {{ backup_quiesce_ok_rsync_line }}
-  loop: "{{ backup_quiesce_ok_rsync }}"
+  loop: "{{ [backup_quiesce_ok_pass1_line, backup_quiesce_ok_pass2_line] }}"
   loop_control:
     loop_var: backup_quiesce_ok_rsync_line
     label: "{{ backup_quiesce_ok_rsync_line.split()[0] }}"
@@ -126,9 +134,9 @@
   ansible.builtin.assert:
     that:
       - >-
-        backup_quiesce_ok_rsync[0].split() | select('match', '^--delete') | list | length == 0
-      - "'--delete' in backup_quiesce_ok_rsync[1].split()"
-      - "'--max-delete=1000' in backup_quiesce_ok_rsync[1].split()"
+        backup_quiesce_ok_pass1_line.split() | select('match', '^--delete') | list | length == 0
+      - "'--delete' in backup_quiesce_ok_pass2_line.split()"
+      - "'--max-delete=1000' in backup_quiesce_ok_pass2_line.split()"
     fail_msg: >-
       pass 1 must copy without --delete and pass 2 must copy with --delete and --max-delete=1000; rsync was
       {{ backup_quiesce_ok_rsync }}
@@ -137,23 +145,23 @@
   ansible.builtin.assert:
     that:
       - >-
-        backup_quiesce_ok_lines.index(backup_quiesce_ok_rsync[0])
+        backup_quiesce_ok_lines.index(backup_quiesce_ok_pass1_line)
         < backup_quiesce_ok_lines.index('docker compose -p stack-a stop svc-a')
       - >-
-        backup_quiesce_ok_lines.index(backup_quiesce_ok_rsync[0])
+        backup_quiesce_ok_lines.index(backup_quiesce_ok_pass1_line)
         < backup_quiesce_ok_lines.index('docker compose -p stack-b stop svc-b')
       - >-
         backup_quiesce_ok_lines.index('docker compose -p stack-a stop svc-a')
-        < backup_quiesce_ok_lines.index(backup_quiesce_ok_rsync[1])
+        < backup_quiesce_ok_lines.index(backup_quiesce_ok_pass2_line)
       - >-
         backup_quiesce_ok_lines.index('docker compose -p stack-b stop svc-b')
-        < backup_quiesce_ok_lines.index(backup_quiesce_ok_rsync[1])
+        < backup_quiesce_ok_lines.index(backup_quiesce_ok_pass2_line)
       - >-
         backup_quiesce_ok_lines.index('docker compose -p stack-a restart svc-a')
-        > backup_quiesce_ok_lines.index(backup_quiesce_ok_rsync[1])
+        > backup_quiesce_ok_lines.index(backup_quiesce_ok_pass2_line)
       - >-
         backup_quiesce_ok_lines.index('docker compose -p stack-b restart svc-b')
-        > backup_quiesce_ok_lines.index(backup_quiesce_ok_rsync[1])
+        > backup_quiesce_ok_lines.index(backup_quiesce_ok_pass2_line)
     fail_msg: >-
       pass 1 must run before any service is stopped, and every stop must come before pass 2 and every restart
       after it; record={{ backup_quiesce_ok_lines }}

@@ -2,7 +2,10 @@
 # The rsync stub for the backup scenario's quiesce and two-pass cases: it records its argv as one line to
 # STUB_RECORD and then runs the real rsync. STUB_RSYNC_FAIL=1 makes every call fail with status
 # STUB_RSYNC_FAIL_STATUS (default 1); STUB_RSYNC_FAIL_CALL=<n> (with STUB_RSYNC_CALLS_FILE counting the calls in
-# that file) makes only that call fail, so a case can fail the first or the second pass. The backup script must
+# that file) makes only that call fail, so a case can fail the first or the second pass. When
+# STUB_RSYNC_AFTER_CALL_HOOK names a script (with STUB_RSYNC_CALLS_FILE counting the calls) and
+# STUB_RSYNC_AFTER_CALL (default 1) is that call's number, the stub runs the real rsync, then the hook, after
+# that call's copy returned, so a case can change the source between pass 1 and pass 2. The backup script must
 # find rsync by name on PATH.
 set -eu
 
@@ -45,6 +48,21 @@ if [ -n "${STUB_RSYNC_FAIL_CALL:-}" ]; then
 fi
 if [ -n "${fail_status}" ]; then
   exit "${fail_status}"
+fi
+
+if [ -n "${STUB_RSYNC_AFTER_CALL_HOOK:-}" ]; then
+  if [ -z "${call}" ]; then
+    echo "rsync stub: STUB_RSYNC_AFTER_CALL_HOOK needs STUB_RSYNC_CALLS_FILE" >&2
+    exit 1
+  fi
+  if [ "${call}" = "${STUB_RSYNC_AFTER_CALL:-1}" ]; then
+    status=0
+    /usr/bin/rsync "$@" || status=$?
+    if [ "${status}" -eq 0 ]; then
+      "${STUB_RSYNC_AFTER_CALL_HOOK}"
+    fi
+    exit "${status}"
+  fi
 fi
 
 exec /usr/bin/rsync "$@"

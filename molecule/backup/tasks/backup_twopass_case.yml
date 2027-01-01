@@ -113,7 +113,10 @@
   ansible.builtin.assert:
     that:
       - backup_twopass_order_run.rc == 0
-      - backup_twopass_order_rsync | length == 2
+      - backup_twopass_order_rsync | length >= 2
+      - >-
+        backup_twopass_order_rsync
+        | select('search', '(^| )--delete( |$)') | list | length == 1
       - backup_twopass_order_flock | length == 1
       - backup_twopass_order_findmnt | length >= 2
       - backup_twopass_order_mv | length == 1
@@ -136,16 +139,10 @@
       manifest, never starting a service; rc={{ backup_twopass_order_run.rc }}, record={{
       backup_twopass_order_lines }}
 
-- name: Parse the two-pass rsync arguments and call positions
+- name: Parse the two-pass stop, restart and record positions
   ansible.builtin.set_fact:
-    backup_twopass_order_pass1_args: "{{ backup_twopass_order_rsync[0].split() }}"
-    backup_twopass_order_pass2_args: "{{ backup_twopass_order_rsync[1].split() }}"
     backup_twopass_order_flock_idx: >-
       {{ backup_twopass_order_lines.index(backup_twopass_order_flock[0]) | int }}
-    backup_twopass_order_pass1_idx: >-
-      {{ backup_twopass_order_lines.index(backup_twopass_order_rsync[0]) | int }}
-    backup_twopass_order_pass2_idx: >-
-      {{ backup_twopass_order_lines.index(backup_twopass_order_rsync[1]) | int }}
     backup_twopass_order_stop_a_idx: >-
       {{ backup_twopass_order_lines.index('docker compose -p stack-a stop svc-a') | int }}
     backup_twopass_order_stop_b_idx: >-
@@ -157,10 +154,29 @@
     backup_twopass_order_mv_idx: >-
       {{ backup_twopass_order_lines.index(backup_twopass_order_mv[0]) | int }}
 
-- name: Find the first stop position in the two-pass record
+- name: Find the first and last stop positions in the two-pass record
   ansible.builtin.set_fact:
     backup_twopass_order_first_stop_idx: >-
       {{ [backup_twopass_order_stop_a_idx | int, backup_twopass_order_stop_b_idx | int] | min }}
+    backup_twopass_order_last_stop_idx: >-
+      {{ [backup_twopass_order_stop_a_idx | int, backup_twopass_order_stop_b_idx | int] | max }}
+
+- name: Select pass 1 before the stops and pass 2 as the rsync call with --delete
+  ansible.builtin.set_fact:
+    backup_twopass_order_pass1_line: >-
+      {{ backup_twopass_order_lines[:(backup_twopass_order_first_stop_idx | int)]
+         | select('match', '^rsync ') | first }}
+    backup_twopass_order_pass2_line: >-
+      {{ backup_twopass_order_rsync | select('search', '(^| )--delete( |$)') | first }}
+
+- name: Parse the two-pass rsync arguments and call positions
+  ansible.builtin.set_fact:
+    backup_twopass_order_pass1_args: "{{ backup_twopass_order_pass1_line.split() }}"
+    backup_twopass_order_pass2_args: "{{ backup_twopass_order_pass2_line.split() }}"
+    backup_twopass_order_pass1_idx: >-
+      {{ backup_twopass_order_lines.index(backup_twopass_order_pass1_line) | int }}
+    backup_twopass_order_pass2_idx: >-
+      {{ backup_twopass_order_lines.index(backup_twopass_order_pass2_line) | int }}
 
 - name: Both rsync passes use the share-friendly flags, the exclude file and the pass-specific delete options
   ansible.builtin.assert:
@@ -170,13 +186,9 @@
       - >-
         (backup_twopass_required_flags | reject('in', backup_twopass_order_pass2_args) | list | length) == 0
       - >-
-        (('--exclude-from=' ~ backup_twopass_exclude_file) in backup_twopass_order_pass1_args)
-        or (('--exclude-from' in backup_twopass_order_pass1_args)
-            and (backup_twopass_exclude_file in backup_twopass_order_pass1_args))
+        (backup_twopass_order_pass1_args | select('match', '^--exclude-from(=|$)') | list | length) == 1
       - >-
-        (('--exclude-from=' ~ backup_twopass_exclude_file) in backup_twopass_order_pass2_args)
-        or (('--exclude-from' in backup_twopass_order_pass2_args)
-            and (backup_twopass_exclude_file in backup_twopass_order_pass2_args))
+        (backup_twopass_order_pass2_args | select('match', '^--exclude-from(=|$)') | list | length) == 1
       - >-
         backup_twopass_order_pass1_args | select('match', '^--delete') | list | length == 0
       - "'--delete' in backup_twopass_order_pass2_args"
@@ -186,9 +198,9 @@
             and ('1000' in backup_twopass_order_pass2_args))
     fail_msg: >-
       both rsync passes must get --no-perms --no-owner --no-group --omit-dir-times --modify-window=1
-      --no-devices --no-specials and --exclude-from {{ backup_twopass_exclude_file }}, pass 1 without --delete
-      and pass 2 with --delete and --max-delete=1000; pass 1 was {{ backup_twopass_order_pass1_args }}, pass 2
-      was {{ backup_twopass_order_pass2_args }}
+      --no-devices --no-specials and --exclude-from, pass 1 without --delete and pass 2 with --delete and
+      --max-delete=1000; pass 1 was {{ backup_twopass_order_pass1_args }}, pass 2 was {{
+      backup_twopass_order_pass2_args }}
   vars:
     backup_twopass_required_flags:
       - --no-perms
@@ -198,9 +210,8 @@
       - --modify-window=1
       - --no-devices
       - --no-specials
-    backup_twopass_exclude_file: /var/tmp/backup-test/backup/twopass/excludes
 
-- name: The call record orders the lock, checks, pass 1, stops, pass 2, restarts and the manifest rename
+- name: The call record orders the lock, checks, pass 1, stops, re-check, pass 2, restarts and the manifest rename
   ansible.builtin.assert:
     that:
       - (backup_twopass_order_flock_idx | int) < (backup_twopass_order_pass1_idx | int)
@@ -216,6 +227,10 @@
         (backup_twopass_order_lines[
           (backup_twopass_order_pass1_idx | int) + 1 : (backup_twopass_order_first_stop_idx | int)]
          | select('match', '^findmnt ') | list | length) >= 1
+      - >-
+        (backup_twopass_order_lines[
+          (backup_twopass_order_last_stop_idx | int) + 1 : (backup_twopass_order_pass2_idx | int)]
+         | select('match', '^findmnt ') | list | length) >= 1
       - (backup_twopass_order_stop_a_idx | int) < (backup_twopass_order_pass2_idx | int)
       - (backup_twopass_order_stop_b_idx | int) < (backup_twopass_order_pass2_idx | int)
       - (backup_twopass_order_pass2_idx | int) < (backup_twopass_order_restart_a_idx | int)
@@ -224,8 +239,8 @@
       - (backup_twopass_order_restart_b_idx | int) < (backup_twopass_order_mv_idx | int)
     fail_msg: >-
       the call order must be: lock, destination check, pass 1 without --delete and before any stop, destination
-      check again, every stop, pass 2 with --delete, every restart, then the manifest rename; record={{
-      backup_twopass_order_lines }}
+      check again, every stop, destination check after the last stop, pass 2 with --delete, every restart, then
+      the manifest rename; record={{ backup_twopass_order_lines }}
 
 - name: Stat and read the manifest written after the restarts in the two-pass run
   ansible.builtin.stat:
@@ -367,11 +382,21 @@
   changed_when: false
   failed_when: false
 
+- name: Select the vanished run's delete pass line and position
+  ansible.builtin.set_fact:
+    backup_twopass_vanish_pass2_line: >-
+      {{ backup_twopass_vanish_rsync | select('search', '(^| )--delete( |$)') | first }}
+
+- name: Parse the vanished run's delete pass position
+  ansible.builtin.set_fact:
+    backup_twopass_vanish_pass2_idx: >-
+      {{ backup_twopass_vanish_lines.index(backup_twopass_vanish_pass2_line) | int }}
+
 - name: Pass 1 exiting 24 is logged and the run goes on to pass 2, restarts and the manifest normally
   ansible.builtin.assert:
     that:
       - backup_twopass_vanish_run.rc == 0
-      - backup_twopass_vanish_rsync | length == 2
+      - backup_twopass_vanish_rsync | length >= 2
       - >-
         backup_twopass_vanish_lines | select('equalto', 'docker compose -p stack-a stop svc-a') | list
         | length == 1
@@ -396,15 +421,15 @@
         < backup_twopass_vanish_lines.index('docker compose -p stack-b stop svc-b')
       - >-
         backup_twopass_vanish_lines.index('docker compose -p stack-a stop svc-a')
-        < backup_twopass_vanish_lines.index(backup_twopass_vanish_rsync[1])
+        < (backup_twopass_vanish_pass2_idx | int)
       - >-
         backup_twopass_vanish_lines.index('docker compose -p stack-b stop svc-b')
-        < backup_twopass_vanish_lines.index(backup_twopass_vanish_rsync[1])
+        < (backup_twopass_vanish_pass2_idx | int)
       - >-
-        backup_twopass_vanish_lines.index(backup_twopass_vanish_rsync[1])
+        (backup_twopass_vanish_pass2_idx | int)
         < backup_twopass_vanish_lines.index('docker compose -p stack-a restart svc-a')
       - >-
-        backup_twopass_vanish_lines.index(backup_twopass_vanish_rsync[1])
+        (backup_twopass_vanish_pass2_idx | int)
         < backup_twopass_vanish_lines.index('docker compose -p stack-b restart svc-b')
       - backup_twopass_vanish_manifest_stat.stat.exists
       - >-

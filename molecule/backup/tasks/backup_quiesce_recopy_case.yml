@@ -1,0 +1,142 @@
+---
+# Case (issue #155, review finding 1): pass 1 runs while the services run, so a file it copied can be rewritten
+# in place at the same size and mtime before pass 2. A source file new since the last backup is copied by pass 1;
+# the rsync stub's after-first-call hook then rewrites the source with different content of the same byte size
+# and gives it the destination copy's exact mtime (touch -r), as a database written in place during pass 1 leaves
+# it. The run must copy those files again with --ignore-times (--files-from=<list>) while the services are
+# stopped, before they restart, so the destination holds the new content; pass 2's quick check alone would skip
+# it.
+- name: Reset the quiesce re-copy workspace and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/quiesce-recop
+    - /mnt/testshare/work/quiesce-recop
+  changed_when: false
+
+- name: Create the quiesce re-copy source, log, destination and exclude folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/quiesce-recop/source
+    - /var/tmp/backup-test/backup/quiesce-recop/logs
+    - /mnt/testshare/work/quiesce-recop
+  changed_when: false
+
+- name: Create the quiesce re-copy source file and the empty exclude file
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/backup/quiesce-recop/source/db.txt
+      content: "db-state-before\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/quiesce-recop/excludes
+      content: ""
+      mode: "0600"
+  changed_when: false
+
+- name: Run the backup script with quiesce, rewriting the copied file after pass 1
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/quiesce-recop/source
+    BACKUP_DESTINATION: /mnt/testshare/work/quiesce-recop
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/quiesce-recop/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/quiesce-recop/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a"
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/quiesce-recop/excludes
+    STUB_RECORD: /var/tmp/backup-test/backup/quiesce-recop/record
+    STUB_RSYNC_CALLS_FILE: /var/tmp/backup-test/backup/quiesce-recop/calls
+    STUB_RSYNC_AFTER_CALL_HOOK: /opt/backup-test/rewrite-source-hook.sh
+    STUB_RSYNC_AFTER_CALL: "1"
+    STUB_REWRITE_SOURCE: /var/tmp/backup-test/backup/quiesce-recop/source/db.txt
+    STUB_REWRITE_DESTINATION: /mnt/testshare/work/quiesce-recop/db.txt
+    STUB_REWRITE_LINE: db-state-during
+    STUB_REWRITE_DESTINATION_LINE: db-state-before
+    STUB_REWRITE_MARKER: /var/tmp/backup-test/backup/quiesce-recop/rewritten
+  register: backup_quiesce_recop_run
+  changed_when: false
+  failed_when: false
+
+- name: Read the quiesce re-copy call record
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/backup/quiesce-recop/record
+  register: backup_quiesce_recop_record
+  changed_when: false
+
+- name: Stat the quiesce re-copy hook marker and read the destination file
+  ansible.builtin.stat:
+    path: /var/tmp/backup-test/backup/quiesce-recop/rewritten
+  register: backup_quiesce_recop_marker
+  changed_when: false
+
+- name: Read the destination file after the quiesce re-copy run
+  ansible.builtin.slurp:
+    src: /mnt/testshare/work/quiesce-recop/db.txt
+  register: backup_quiesce_recop_destination
+  changed_when: false
+  failed_when: false
+
+- name: Split the quiesce re-copy call record and locate the stop and restart
+  ansible.builtin.set_fact:
+    backup_quiesce_recop_lines: "{{ (backup_quiesce_recop_record.content | b64decode).splitlines() }}"
+    backup_quiesce_recop_rsync: >-
+      {{ (backup_quiesce_recop_record.content | b64decode).splitlines()
+         | select('match', '^rsync ') | list }}
+    backup_quiesce_recop_stops: >-
+      {{ (backup_quiesce_recop_record.content | b64decode).splitlines()
+         | select('match', '^docker compose .* stop ') | list }}
+    backup_quiesce_recop_restarts: >-
+      {{ (backup_quiesce_recop_record.content | b64decode).splitlines()
+         | select('match', '^docker compose .* restart ') | list }}
+
+- name: Parse the stop, restart and re-copy positions in the quiesce re-copy record
+  ansible.builtin.set_fact:
+    backup_quiesce_recop_stop_idx: >-
+      {{ backup_quiesce_recop_lines.index(backup_quiesce_recop_stops[0]) | int }}
+    backup_quiesce_recop_restart_idx: >-
+      {{ backup_quiesce_recop_lines.index(backup_quiesce_recop_restarts[0]) | int }}
+  when:
+    - backup_quiesce_recop_stops | length == 1
+    - backup_quiesce_recop_restarts | length == 1
+
+- name: The quiesce re-copy re-copies the file with --ignore-times while the service is stopped
+  ansible.builtin.assert:
+    that:
+      - backup_quiesce_recop_run.rc == 0
+      - backup_quiesce_recop_marker.stat.exists
+      - >-
+        ((backup_quiesce_recop_destination.content | default('')) | b64decode) == "db-state-during\n"
+      - backup_quiesce_recop_stops | length == 1
+      - backup_quiesce_recop_restarts | length == 1
+      - (backup_quiesce_recop_stop_idx | int) < (backup_quiesce_recop_restart_idx | int)
+      - >-
+        (backup_quiesce_recop_lines[:(backup_quiesce_recop_stop_idx | int)]
+         | select('match', '^rsync ') | list | length) >= 1
+      - >-
+        (backup_quiesce_recop_lines[
+          ((backup_quiesce_recop_stop_idx | int) + 1):(backup_quiesce_recop_restart_idx | int)]
+         | select('match', '^rsync ')
+         | select('search', '(^| )--ignore-times( |$)')
+         | select('search', '(^| )--files-from(=| )')
+         | list | length) >= 1
+    fail_msg: >-
+      pass 1 copied a file while the service ran; after the service stopped, the files pass 1 transferred must be
+      copied again with --ignore-times (--files-from=<list>) before the restart, so a same-size same-mtime
+      rewrite during pass 1 does not stay torn in the destination; rc={{ backup_quiesce_recop_run.rc }},
+      destination={{ ((backup_quiesce_recop_destination.content | default('')) | b64decode) | default('') }},
+      record={{ backup_quiesce_recop_lines | default([]) }}

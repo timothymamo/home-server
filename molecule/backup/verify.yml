@@ -23,10 +23,12 @@
 # Every key is overridable by a same-named environment variable of the script's call, and the environment wins
 # over backup.env. BACKUP_QUIESCE is a space-separated list of <stack>:<service> pairs (empty for none).
 # BACKUP_EXCLUDE_FILE names /etc/home-server/backup-exclude, one anchored rsync exclude pattern per line from
-# backup_exclude. With BACKUP_QUIESCE set the copy runs in two passes: pass 1 without --delete before any service
-# is stopped, then a destination check, the stops, pass 2 with --delete, the restarts and the manifest; both
-# passes use --no-perms --no-owner --no-group --omit-dir-times --modify-window=1 --no-devices --no-specials and
-# --exclude-from=$BACKUP_EXCLUDE_FILE. Both
+# backup_exclude. The script validates it after taking the pull lock, copies its lines to a root-only temp file,
+# and both rsync passes and the manifest use that copy. With BACKUP_QUIESCE set the copy runs in two passes: pass
+# 1 without --delete before any service is stopped and records the files it transferred; after the stops a
+# destination check runs and those files are copied again with --ignore-times (--files-from=<list>), then pass 2
+# with --delete, the restarts and the manifest; both passes use --no-perms --no-owner --no-group --omit-dir-times
+# --modify-window=1 --no-devices --no-specials and --exclude-from=<copy>. Both
 # scripts look up rsync and docker by name on PATH, never by absolute path, so the quiesce cases can put stubs
 # first there; the role installs rsync so the scripts can run in the container. The backup script writes each
 # run's log to $BACKUP_LOG_DIR/backup-YYYYMMDD-HHMMSS.log (UTC),
@@ -361,8 +363,20 @@
     - name: The backup script skips backup_exclude entries without deleting excluded destination files
       ansible.builtin.include_tasks: tasks/backup_exclude_case.yml
 
+    - name: The backup script refuses each invalid BACKUP_EXCLUDE_FILE before any copy or service stop
+      ansible.builtin.include_tasks: tasks/backup_exclude_validation_case.yml
+
+    - name: The backup script reads the exclude list after the lock and uses it for the copy and the manifest
+      ansible.builtin.include_tasks: tasks/backup_exclude_after_lock_case.yml
+
     - name: The backup script runs a first pass before stopping services and a short second pass after
       ansible.builtin.include_tasks: tasks/backup_twopass_case.yml
+
+    - name: The backup script re-copies the files of pass 1 with --ignore-times after the services stop
+      ansible.builtin.include_tasks: tasks/backup_quiesce_recopy_case.yml
+
+    - name: A failed destination check after both stops ends the run before pass 2 and restarts the services
+      ansible.builtin.include_tasks: tasks/backup_destination_recheck_between_stops_case.yml
 
     - name: A rerun against a CIFS-like destination changes no metadata and still copies a changed file
       ansible.builtin.include_tasks: tasks/backup_cifs_rerun_case.yml

@@ -161,6 +161,16 @@
       ],
     },
     {
+      // lidarr's registry still holds a stray plain tag, 8.1.2135: a 2021 build of lidarr 0.8.1 (image version
+      // 0.8.1.2135-ls65), which docker versioning reads as newer than the stable 3.x the media stack pins (issue
+      // #160). Only that exact tag is refused, so a real lidarr 8 is still offered. A negated regex in
+      // allowedVersions, anchored at both ends: Renovate no longer has ignoreVersions.
+      description: 'lidarr: never offer the stray 8.1.2135 tag, an old 0.8.1 build',
+      matchDatasources: ['docker'],
+      matchPackageNames: ['lscr.io/linuxserver/lidarr'],
+      allowedVersions: '!/^8\\.1\\.2135$/',
+    },
+    {
       // stacks/proxy/compose.yaml runs ./wg-easy/home-dnat.sh before wg-easy's own entrypoint and so sets the
       // image's Entrypoint and Cmd again, copied from the pinned image's config (issue #148); the script's rules
       // rely on wg-easy's PostUp and PostDown appending and deleting theirs alone, and on wg-easy never writing

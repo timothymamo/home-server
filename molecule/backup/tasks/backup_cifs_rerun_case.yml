@@ -188,13 +188,25 @@
     backup_cifs_itemize_archive_codes: >-
       {{ backup_cifs_itemize_archive_codes | combine({
            item: backup_cifs_itemize_archive.stdout_lines
-                 | map('regex_replace', '^(.{11}).*$', '\\1')
+                 | map('regex_search', '^.{11}')
                  | select('equalto', item) | list | length
          }) }}
   loop: >-
     {{ backup_cifs_itemize_archive.stdout_lines
-       | map('regex_replace', '^(.{11}).*$', '\\1')
+       | map('regex_search', '^.{11}')
        | unique | sort | list }}
+
+- name: The old-flag itemize breakdown groups every line by its 11-character code
+  ansible.builtin.assert:
+    that:
+      - backup_cifs_itemize_archive_codes.keys() | map('length') | unique == [11]
+      - >-
+        (backup_cifs_itemize_archive_codes.values() | list | sum)
+        == (backup_cifs_itemize_archive.stdout_lines | length)
+    fail_msg: >-
+      the old-flag itemize breakdown must group every itemize line by its 11-character rsync itemize code and
+      the group counts must sum to the itemize line count; codes={{ backup_cifs_itemize_archive_codes }},
+      lines={{ backup_cifs_itemize_archive.stdout_lines | length }}
 
 - name: Record the destination ctimes before the second backup run
   ansible.builtin.command:

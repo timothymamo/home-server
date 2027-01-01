@@ -145,8 +145,10 @@ included), accepts headers with leading blanks, and counts a rule as reached whe
 prerequisite of a reached rule or a word after `$(MAKE)` or `${MAKE}` in a reached recipe, transitively. It
 fails closed: a rule whose target is a make variable (`$(TT):`) is always counted as reached, and a reached
 rule with a variable among its prerequisites or its sub-make's targets makes every rule count. The items are
-messages that name a guide, a design page or `.sops.yaml`, the pull unit's template and `bootstrap.sh`'s
-`--inventory` and the `pull` scenario's regular expression for it, words that are no path (Jinja variables
+messages and task names that name a guide, a design page, `.sops.yaml` or a `secrets.sops.yaml`, the pull unit's
+template and `bootstrap.sh`'s `--inventory` and the `pull` scenario's regular expression for it, the
+`sops_decrypt` scenario's own fixture inventory under `{{ sops_run_dir }}/inventories/home/` inside its
+instance, words that are no path (Jinja variables
 named `dev` or `docs`, the mount option `dev`), and recipes and help texts of targets the molecule jobs never
 run. Errors fail closed: a missing `Makefile` or `molecule/`, a find or grep error, an unreadable file, or a
 list in another shape (an array assigned twice or with `+=`, on one line or missing) stops it with a non-zero

@@ -55,6 +55,19 @@ allow=(
   'bootstrap/bootstrap.sh|say "next: if this public key is not yet in .sops.yaml (a new host; docs/guides/bootstrap-a-host.md," \'
   'bootstrap/bootstrap.sh|"register the public key in .sops.yaml, re-encrypt and merge; then run: bash $0 --pull." \'
   'bootstrap/bootstrap.sh|"public key in .sops.yaml first (docs/guides/bootstrap-a-host.md," \'
+  # Task names and messages that name a secrets.sops.yaml or *.sops.yaml by kind; they are printed, never read.
+  'molecule/pull/converge.yml|- name: Set the sops metadata key host_group_vars loads from a secrets.sops.yaml before the acceptance check'
+  'molecule/pull/converge.yml|- name: The pull role accepts the sops metadata key host_group_vars loads from a secrets.sops.yaml'
+  'molecule/pull/converge.yml|the pull role must skip the sops metadata key host_group_vars loads from every secrets.sops.yaml'
+  'molecule/sops_decrypt/prepare.yml|- name: Write the encrypted host_vars secrets.sops.yaml for the fixture host'
+  'molecule/sops_decrypt/verify.yml|the fixture secrets.sops.yaml must be encrypted by sops for the throwaway age identity, hold no'
+  "roles/pull/tasks/main.yml|runs after host_group_vars, which reads the *.sops.yaml files undecrypted) and that the run's"
+  # The sops_decrypt scenario's own fixture inventory, laid out like inventories/home/ under sops_run_dir inside
+  # the instance: it writes and reads those paths there, never the repository's inventories/home/.
+  'molecule/sops_decrypt/converge.yml|- "{{ sops_run_dir }}/inventories/home/hosts.yml"'
+  'molecule/sops_decrypt/prepare.yml|- { path: "{{ sops_run_dir }}/inventories/home/host_vars/homeserver", mode: "0755" }'
+  'molecule/sops_decrypt/prepare.yml|dest: "{{ sops_run_dir }}/inventories/home/hosts.yml"'
+  'molecule/sops_decrypt/prepare.yml|dest: "{{ sops_run_dir }}/inventories/home/host_vars/homeserver/main.yml"'
   # Error messages that point to the design for the reason of a check; they are printed, never read.
   'roles/compose_stacks/tasks/main.yml|passed by playbooks/services.yml (docs/design/ownership.md); compose_stacks_service_name, when set, the'
   'roles/compose_stacks/tasks/main.yml|(docs/design/compose-stacks.md#host-path-allowlist), never under a sticky world-writable folder; found'
@@ -87,7 +100,7 @@ allow=(
   'molecule/compose_stacks/tasks/monitoring_raw_compose.yml|{%- set docs = [] -%}'
   'molecule/compose_stacks/tasks/monitoring_raw_compose.yml|{{ docs }}'
   # make lint's folders and help text: the lint job runs them, the molecule jobs never do (they run make test and
-  # make test-scenarios only, whose recipes are never exempt).
+  # make test-scenarios only, whose reached rules reached_rule_lines keeps out of the allowlist).
   'mk/lang.mk|ANSIBLE_DIRS := roles playbooks collections inventories molecule'
   'mk/lang.mk|lint: ## yamllint and ansible-lint on roles/, playbooks/, collections/, inventories/ and molecule/'
   # Recipes and help texts of targets the molecule jobs never run: make parses them, and runs none of them.

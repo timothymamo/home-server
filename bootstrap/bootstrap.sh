@@ -480,15 +480,16 @@ prepare() {
 }
 
 # Succeeds when the checked-out repository's .sops.yaml lists the public key $1 (an age1 recipient, checked by
-# the caller's print function): a read-only, fixed-string, whole-key search of the file's lines that are not
-# comments. Nothing is evaluated or sourced, and nothing is written. A missing or unreadable file counts as not
-# registered.
+# the caller's print function): a read-only, fixed-string, whole-key search of the file's lines with every
+# comment cut off, whole-line or trailing (a # at a line's start or after whitespace, to the line's end; an age
+# recipient holds no #), so a key named only in a comment is not registered. Nothing is evaluated or sourced,
+# and nothing is written. A missing or unreadable file counts as not registered.
 public_key_registered() {
   local sops_file="${checkout}/.sops.yaml"
   [ -f "${sops_file}" ] && [ -r "${sops_file}" ] || return 1
   # A process substitution, not a pipe: only the search's status counts (with pipefail, grep -q stopping early
   # would fail the pipe on the reader's SIGPIPE).
-  LC_ALL=C grep -q -F -w -e "$1" < <(LC_ALL=C grep -v -E '^[[:space:]]*#' "${sops_file}" 2>/dev/null)
+  LC_ALL=C grep -q -F -w -e "$1" < <(LC_ALL=C sed -E 's/(^|[[:space:]])#.*$//' "${sops_file}" 2>/dev/null)
 }
 
 # Prints the public key of the identity this run generated, from the comment line age-keygen just wrote above

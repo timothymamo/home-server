@@ -64,9 +64,9 @@
       - compose_stacks_docker_pool is string
       - compose_stacks_docker_pool is match(compose_stacks_cidr_pattern)
     fail_msg: >-
-      compose_stacks: compose_stacks_enabled and compose_stacks_absent must be lists of stack names (lower-case
-      letters, digits, _ and -), with no stack twice or in both, and every enabled stack a folder of
-      compose_stacks_src holding compose.yaml ({{ compose_stacks_src }}); compose_stacks_dir,
+      compose_stacks: compose_stacks_enabled and compose_stacks_absent must be lists of stack names (a lower-case
+      letter or digit, then lower-case letters, digits, _ and -), with no stack twice or in both, and every
+      enabled stack a folder of compose_stacks_src holding compose.yaml ({{ compose_stacks_src }}); compose_stacks_dir,
       compose_stacks_appdata_root and compose_stacks_cache_dir absolute paths, compose_stacks_deploy a
       boolean and compose_stacks_docker_pool an IPv4 CIDR (the docker role's default-address-pools base).
       Enabled: {{ compose_stacks_enabled }}, absent: {{ compose_stacks_absent }}, without compose.yaml:

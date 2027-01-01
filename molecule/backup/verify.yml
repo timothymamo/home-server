@@ -296,6 +296,62 @@
         verify_restore_exceptions_expected:
           - traefik 0 0 u=rwX,go=
 
+    - name: Load the example inventory's ownership exceptions for the traefik-logs check
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../inventories/example/host_vars/homeserver.yml"
+        name: verify_backup_example_host
+      vars:
+        users_appdata_gid: 2001
+      no_log: true
+
+    - name: Find the example inventory's traefik-logs ownership exception
+      ansible.builtin.set_fact:
+        verify_backup_example_traefik_logs_exceptions: >-
+          {{ (verify_backup_example_host.backup_restore_ownership_exceptions | default([]))
+             | selectattr('path', 'equalto', 'traefik-logs') | list }}
+        verify_backup_example_appdata_gid: >-
+          {{ verify_backup_example_host.users_appdata_gid | default(2001) }}
+      vars:
+        users_appdata_gid: 2001
+
+    - name: The example inventory's ownership exceptions include the root-owned traefik-logs exception
+      ansible.builtin.assert:
+        that:
+          - verify_backup_example_traefik_logs_exceptions | length == 1
+          - verify_backup_example_traefik_logs_exceptions[0].owner | string == '0'
+          - >-
+            verify_backup_example_traefik_logs_exceptions[0].group | string
+            in [verify_backup_example_appdata_gid | string, '{{ users_appdata_gid }}',
+                '{{ verify_users_appdata_gid }}']
+          - verify_backup_example_traefik_logs_exceptions[0].mode == 'u=rwX,g=rX,o='
+        fail_msg: >-
+          inventories/example/host_vars/homeserver.yml's backup_restore_ownership_exceptions must hold the
+          traefik-logs exception (owner 0, group users_appdata_gid/{{ verify_backup_example_appdata_gid }},
+          mode u=rwX,g=rX,o=) because Traefik runs as root with cap_drop ALL and cannot write a restored
+          file owned by the service account (issue #157); found
+          {{ verify_backup_example_traefik_logs_exceptions }}
+      vars:
+        users_appdata_gid: 2001
+
+    - name: Read the backup role's default backup_quiesce list
+      ansible.builtin.set_fact:
+        verify_backup_default_quiesce: >-
+          {{ (lookup('ansible.builtin.file',
+                    playbook_dir ~ '/../../roles/backup/defaults/main.yml')
+              | from_yaml).backup_quiesce | default([]) }}
+
+    - name: The backup role's default backup_quiesce list does not include Bazarr
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_backup_default_quiesce
+            | selectattr('stack', 'equalto', 'media')
+            | selectattr('service', 'equalto', 'bazarr')
+            | list | length == 0
+        fail_msg: >-
+          the backup role's default backup_quiesce must not include Bazarr, which was removed (issue #160);
+          found {{ verify_backup_default_quiesce }}
+
     # --- Backup script cases (PRD #15 acceptance criteria). ---
     - name: The backup script succeeds on the happy path and writes and prunes its dated logs
       ansible.builtin.include_tasks: tasks/backup_happy_case.yml

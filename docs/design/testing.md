@@ -20,7 +20,7 @@ What a container cannot show, and how each part is covered instead:
 |---|---|
 | systemd running units and timers | The unit files' content; `systemd-analyze verify` where the image has systemd's tools |
 | Mounting CIFS shares | The unit files and the credentials file; the mount itself on the maintainer's first apply |
-| Running the Docker daemon and the containers | Packages, `daemon.json` and the drop-in; `docker compose config` on each stack, which needs no daemon. The `compose_stacks` scenarios set `compose_stacks_deploy: false`, so the role's `deploy.yml` (the shared networks, `docker_compose_v2` up and down), the only tasks that use `community.docker`, is never included: the collection is not installed for molecule, and those tasks are proved by the maintainer's apply |
+| Running the Docker daemon and the containers | Packages, `daemon.json` and the drop-in; `docker compose config` on each stack, which needs no daemon. The `compose_stacks` scenarios set `compose_stacks_deploy: false`, so the role's `deploy.yml` (the shared networks, `docker_compose_v2` up and down, and the `namespace.yml` it imports, which recreates the network-namespace dependants), the only tasks that use `community.docker`, is never included: the collection is not installed for molecule, and those tasks are proved by the maintainer's apply |
 | `ansible-pull` against GitHub | The unit's command line; ansible-pull itself only on the host |
 | Decrypting with the real key | Roles take plain variables; one scenario may test the vars plugin with a throwaway key made in the test, never committed |
 | Two pull runs at once | The lock in both units' `ExecStart=`; `flock` itself is util-linux's |
@@ -159,7 +159,9 @@ rule with a variable among its prerequisites or its sub-make's targets makes eve
 task names that name a guide, a design page, `.sops.yaml` or a `secrets.sops.yaml`, the pull unit's
 template and `bootstrap.sh`'s `--inventory` and the `pull` scenario's regular expression for it, the
 `sops_decrypt` scenario's own fixture inventory under `{{ sops_run_dir }}/inventories/home/` inside its
-instance, words that are no path (Jinja variables
+instance, the `bootstrap` scenario's made-up `.sops.yaml` that its stub clone writes into the checkout inside
+its instance and `bootstrap.sh`'s read of that checkout's `.sops.yaml` (#158), a Jinja comment naming
+`dev/check-home-values.sh`, words that are no path (Jinja variables
 named `dev` or `docs`, the mount option `dev`), and recipes and help texts of targets the molecule jobs never
 run. Errors fail closed: a missing `Makefile` or `molecule/`, a find or grep error, an unreadable file, or a
 list in another shape (an array assigned twice or with `+=`, on one line or missing) stops it with a non-zero

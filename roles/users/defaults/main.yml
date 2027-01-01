@@ -21,14 +21,17 @@ users_admin_shell: /usr/bin/zsh
 users_admin_shell_package: zsh
 
 # The services' account, the stacks' PUID and PGID: a fixed uid and gid, the same on every reinstall (A17), no
-# login shell, no sudo, not in docker, never the admin user's uid or one of its groups.
-users_service_name: svc-home
-users_service_uid: 2000
-users_service_gid: 2000
+# login shell, no sudo, not in docker, never the admin user's uid or one of its groups. users_service_name,
+# users_service_uid and users_service_gid have no default here: the services play reads them too, so they are
+# defined once in playbooks/group_vars/all.yml (svc-home, 2000, 2000; #145), and the role checks them.
+# users_service_name:
+# users_service_uid:
+# users_service_gid:
 
-# The appdata group: the admin user reads the services' data through it, never writes (A2, A17).
+# The appdata group: the admin user reads the services' data through it, never writes (A2, A17). Its gid,
+# users_appdata_gid, is in playbooks/group_vars/all.yml (2001) for the same reason.
 users_appdata_group: appdata
-users_appdata_gid: 2001
+# users_appdata_gid:
 
 # The image uids in Debian's dynamic system range, reserved by locked nologin system accounts and groups of the
 # same number, so no package takes them (docs/design/ownership.md#accounts-and-groups).

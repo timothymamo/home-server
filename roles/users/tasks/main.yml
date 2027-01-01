@@ -26,6 +26,21 @@
     quiet: true
   no_log: true
 
+# No default in the role: the services play reads them too, so playbooks/group_vars/all.yml defines them once
+# (docs/design/roles-and-playbooks.md, #145).
+- name: Check that the services' account and the appdata gid are set
+  ansible.builtin.assert:
+    that:
+      - users_service_name is defined
+      - users_service_uid is defined
+      - users_service_gid is defined
+      - users_appdata_gid is defined
+      - users_service_name is string
+    fail_msg: >-
+      users: users_service_name, users_service_uid, users_service_gid and users_appdata_gid are required
+      (playbooks/group_vars/all.yml defines them for every play; the inventory may override them)
+    quiet: true
+
 - name: Check the admin user's groups
   ansible.builtin.assert:
     that:

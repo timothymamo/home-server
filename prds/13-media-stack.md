@@ -13,7 +13,7 @@ is read from a variable named for a token; the media paths are the user's home.
 `stacks/media/compose.yaml` runs the media services as the `media` project
 ([ADR 0011](../docs/adr/0011-deploy-one-compose-project-per-stack-with-ansible.md)), Transmission still only through
 gluetun, the media paths from `.env`, and Renovate keeps the nightly prowlarr and lidarr tags moving as the old
-`renovate.json` did. Every media service is reached only at home or over WireGuard, through Traefik on plain
+`renovate.json` did (until #160 moved them to stable tags: the note at the end). Every media service is reached only at home or over WireGuard, through Traefik on plain
 HTTP without Authelia; from outside, Plex is reached through Plex Relay, with no port forwarded
 ([exposure model](../docs/design/security-model.md#exposure)).
 
@@ -21,12 +21,12 @@ HTTP without Authelia; from outside, Plex is reached through Plex Relay, with no
 
 | | In scope | Out of scope |
 |---|---|---|
-| Services | `gluetun`, `transmission`, `sabnzbd`, `sonarr`, `sonarr-4k`, `radarr`, `radarr-4k`, `lidarr`, `chaptarr`, `prowlarr`, `flaresolverr`, `bazarr`, `plex`, `tautulli`, `audiobookshelf`, `notifiarr`, at the old pinned tags, now with digests | The services' own settings (config data) |
+| Services | `gluetun`, `transmission`, `sabnzbd`, `sonarr`, `sonarr-4k`, `radarr`, `radarr-4k`, `lidarr`, `chaptarr`, `prowlarr`, `flaresolverr`, `bazarr` (removed by #160: the note at the end), `plex`, `tautulli`, `audiobookshelf`, `notifiarr`, at the old pinned tags, now with digests | The services' own settings (config data) |
 | Mounts | `${APPDATA}/<path>` per the design's [appdata layout](../docs/design/compose-stacks.md#appdata-layout) (including `bazarr/config`); media under `${MEDIA_ROOT}`; host paths only from the [allowlist](../docs/design/compose-stacks.md#host-path-allowlist): `HOST_MACHINE_ID` (notifiarr, now read-only), `PLEX_TRANSCODE_DIR` (plex, the one writable exception), `TUN_DEVICE` (gluetun's device) | Notifiarr's `/var/run/utmp` mount (dropped: it only shows logged-in users) |
 | Networks | `media-net` (external, created by `compose_stacks` with its pinned subnet in `compose_stacks_networks`) and `monitoring-net` (tautulli) | |
 | Exposure | Routers on the HTTP entrypoint only, on names under `${HOME_DOMAIN}`, with the proxy stack's `home-only` middleware; Plex's own port on the host network, reached at home and over the VPN; Plex Relay from outside | A port forward for Plex; Authelia |
 | Variables | `.env`: `TZ`, `APPDATA`, `MEDIA_ROOT`, `HOME_DOMAIN`, `PUID`, `PGID`, `HOST_MACHINE_ID`, `PLEX_TRANSCODE_DIR`, `TUN_DEVICE`, `VPN_SERVER_COUNTRIES`, `VPN_SERVER_CITIES`, `TRANSMISSION_USERNAME`, beside the `DOCKER_GID` the deployer adds to every stack. Secret files (`compose_stacks_secret_files.media`), never `.env` keys: `VPN_WIREGUARD_PRIVATE_KEY` (`wireguard_private_key`), `TRANSMISSION_PASSWORD` (`transmission_password`), `NOTIFIARR_API_KEY` (`notifiarr_api_key`) and `NOTIFIARR_UI_PASSWORD` (`notifiarr_ui_password`) | |
-| Renovate | The two `packageRules` (regex versioning for the nightly prowlarr and lidarr tags) in `.github/renovate.json5` | Other Renovate changes |
+| Renovate | The two `packageRules` (regex versioning for the nightly prowlarr and lidarr tags) in `.github/renovate.json5`, removed by #160 (the note at the end) | Other Renovate changes |
 
 ## Acceptance criteria
 
@@ -157,3 +157,11 @@ HTTP without Authelia; from outside, Plex is reached through Plex Relay, with no
     as literals, not variables.
   - The VPN's country and city, written into the old file, are real data of the maintainer's choice:
     `VPN_SERVER_COUNTRIES` and `VPN_SERVER_CITIES` in the backend, as listed above.
+- **Note (2027-01-01, #160): stable tags, and Bazarr removed.** The maintainer's decisions after the cut-over,
+  recorded here without rewriting the PRD above:
+  - `lidarr` and `prowlarr` left linuxserver's nightly tags for the newest stable plain tag of each, accepting
+    the downgrade (lidarr goes back a major version); the two Renovate rules for the `-nightly` versioning went
+    with them, and the supply-chain rule of #91 now covers chaptarr alone
+    ([compose stacks](../docs/design/compose-stacks.md)).
+  - `bazarr` was removed, as unused: its service, its `bazarr/config` appdata row and its place in
+    `backup_quiesce`.

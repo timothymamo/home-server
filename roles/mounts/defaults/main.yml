@@ -24,7 +24,10 @@
 #              password2=): the unit files are world-readable. A refusal shows an option's key, never its value.
 # A share without uid, gid, file_mode or dir_mode is refused: a CIFS mount without them shows every file as
 # root's and the services cannot write to it.
-mounts_shares: []
+# No default in the role: the services play reads the shares too (their mount points are Docker's
+# RequiresMountsFor=), so playbooks/group_vars/all.yml defines mounts_shares once, as [] (#145), and the role
+# checks it.
+# mounts_shares:
 
 # The SMB account the shares are mounted with, written to /etc/home-server/smb-credentials (root, 0600). Required
 # when mounts_shares is not empty, one line each. The username is real data and the password a secret: on the

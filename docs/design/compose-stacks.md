@@ -11,12 +11,17 @@ keeps the files deployable by `docker compose` alone, by Ansible today and by a 
 Every image is pinned by tag and digest (`image: <name>:<tag>@sha256:<digest>`), so a tag re-pushed upstream
 never reaches the host without a PR: Renovate's Compose manager finds `stacks/*/compose.yaml` and, with
 `pinDigests` (added to `.github/renovate.json5` by #11, the first stack), moves both together.
+Each image follows its stable channel, a plain version tag: `lidarr` and `prowlarr` left linuxserver's nightly
+tags for their newest stable plain tags (#160, the maintainer's choice, a downgrade accepted), so no Renovate
+rule for a `-nightly` versioning is left. A plain linuxserver tag such as fail2ban's `1.1.0` is moved to every
+rebuild of that version, so the tag alone no longer names the build: the digest does, and Renovate's digest PRs
+follow each rebuild.
 
 | Stack | Services (from the old Compose file) | Networks |
 |---|---|---|
 | `proxy` | `web` (Traefik), `authelia`, `fail2ban`, `fail2ban-ui`, `wg-easy` | `proxy-net`; Traefik also joins `media-net` and `monitoring-net`; the stack's own: `wg` (wg-easy's and Traefik's, with its subnets), `wg-net` (wg-easy's UI, only wg-easy and Traefik), `docker-api` (`internal: true`, only the socket proxy and Traefik) and `fail2ban-ui` (fail2ban-ui's alone); `fail2ban` on the host network |
 | `monitoring` | `influxdb`, `telegraf`, `grafana`, `speedtest-tracker` | `monitoring-net`, `proxy-net` (speedtest-tracker) |
-| `media` | `gluetun`, `transmission`, `sabnzbd`, `sonarr`, `sonarr-4k`, `radarr`, `radarr-4k`, `lidarr`, `chaptarr`, `prowlarr`, `flaresolverr`, `bazarr`, `plex`, `tautulli`, `audiobookshelf`, `notifiarr` | `media-net`, `monitoring-net` (tautulli) |
+| `media` | `gluetun`, `transmission`, `sabnzbd`, `sonarr`, `sonarr-4k`, `radarr`, `radarr-4k`, `lidarr`, `chaptarr`, `prowlarr`, `flaresolverr`, `plex`, `tautulli`, `audiobookshelf`, `notifiarr` | `media-net`, `monitoring-net` (tautulli) |
 | `home_automation` | `homeassistant`, `esphome` | host network |
 
 Rules that follow from splitting one Compose file into four projects:
@@ -97,6 +102,34 @@ Rules that follow from splitting one Compose file into four projects:
 stack that needs a secret gets it (the media stack never sees Authelia's settings). The list of each stack's
 variables, with which ones are secret, is in each stack's PRD.
 
+## The value checks, on the host and on the Mac
+
+The deployer checks every value before it changes anything (`roles/compose_stacks/tasks/main.yml`, with the
+problem lists of its `vars/main.yml`): the subnets and fixed addresses, `HOME_SUBNETS`, each stack's variables
+and secret files. On the host a refusal costs a failed ansible-pull run, found only after the change is merged.
+At the cut-over one did: a Docker gateway put into `HOME_SUBNETS` passed the Mac's `make check-home-values` and
+was refused at the next pull run (#157).
+
+So the Mac runs the same checks, from the same source. `dev/check-home-values.sh` hands the inventory's two
+documents to `dev/check-home-values-rules.py`, which holds no rule of its own: it reads every
+`ansible.builtin.assert` of the role's `tasks/main.yml`, with its `when:` and `vars:`, and evaluates it with
+ansible-core's templating library against what the services play gives the role (the role's defaults,
+`playbooks/group_vars/all.yml`, the inventory, `playbooks/services.yml`'s play vars and the role's vars). No
+playbook runs and nothing reaches a host. A check added as an `assert` of `tasks/main.yml` that reads only
+values runs on the Mac with no change to either script, so the two cannot drift apart; an assert in an included
+task file, or one that reads a registered result, does not run there. What needs the host stays the host's: a `getent` result stands for a
+host with Docker's group alone, and an assert that reads another task's result (a `stat`, the daemon's
+networks) is skipped. Every stack of `stacks/` counts as enabled, as the script's other checks do.
+
+A failed check prints the keys its message names (`rule: HOME_SUBNETS, compose_stacks_proxy_net_subnet
+(compose_stacks: Check each stack's variables and secret files)`), never the message's prose or a value; the
+role's messages lead with the key (`compose_stacks_secret_files.<stack>.<name>.mode`) for that reason. So the
+rule: **a `compose_stacks_*_problems` message and an assert's message name keys, never a value**, since the Mac
+script prints every token of them that looks like a key's name, and a value written there would reach its
+output. The
+checks run once the script's own found nothing, since the role reads complete values. The Mac needs
+ansible-core 2.19 or later (`brew install ansible`); the VM and CI use the install `tools/requirements.txt` pins.
+
 ## Host-path allowlist
 
 The only host paths outside `${APPDATA}` and `${MEDIA_ROOT}` a stack may mount, each as a `.env` variable the
@@ -160,7 +193,6 @@ plan now mounts so the backup holds it (a gap found with the
 | `lidarr` | `/srv/appdata/lidarr` | media: `lidarr` |
 | `chaptarr` | `/srv/appdata/chaptarr` | media: `chaptarr` |
 | `prowlarr` | `/srv/appdata/prowlarr` | media: `prowlarr` |
-| `bazarr/config` | `/srv/appdata/bazarr/config` | media: `bazarr` |
 | `plex` | `/srv/appdata/plex` | media: `plex` |
 | `tautulli` | `/srv/appdata/tautulli` | media: `tautulli` |
 | `audiobookshelf` | `/srv/appdata/audiobookshelf` | media: `audiobookshelf` (its metadata stays under `${MEDIA_ROOT}`, as today) |
@@ -214,6 +246,17 @@ reports a change only when a container was created or recreated, so the second m
 stopped automatically: `compose_stacks_absent` lists stacks to take down (Compose down, then its folder is
 removed), so removing one is a deliberate change; a stack in neither list is left alone, and a file removed
 from a stack's folder in the repository stays on the host until the stack is taken down.
+
+A service with `network_mode: service:<x>` joins `<x>`'s network namespace when it starts and keeps it when
+`<x>` alone is recreated or restarted: it is left with a dead namespace and no network, and Compose, which sees
+its own configuration unchanged, leaves it so. At the cut-over Transmission, beside gluetun in the media stack,
+lost its network this way (#145). So, only when the bring-up changed something, `tasks/namespace.yml` recreates
+each such dependant, alone and without its dependencies: `compose_stacks_namespace_dependants` lists every
+`{stack, host, service}` pair from the enabled stacks' source `compose.yaml`, and
+`compose_stacks_namespace_recreate` keeps those whose `<x>` the bring-up's `actions` show created, recreated,
+started or restarted, and skips a dependant the bring-up itself already recreated, as it joined the new
+namespace then. A bring-up that changed nothing recreates nothing, so the second converge stays unchanged.
+
 `compose_stacks_deploy` is off only where no Docker daemon runs (the molecule scenarios and the example
 inventory's site scenario, [testing](testing.md)): the role then writes the files alone and never loads
 `community.docker`.

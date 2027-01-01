@@ -3,13 +3,20 @@
 # needs (issue #121, docs/guides/cut-over.md step 1, docs/design/cut-over.md). It reads
 # inventories/home/host_vars/homeserver/main.yml and the decrypted secrets.sops.yaml together, and reports:
 #
-#   missing: <dotted key>      a value neither file sets: a role variable without a default, a compose_stacks_env
+#   missing: <dotted key>      a value neither file sets: a role variable without a default, a variable a play
+#                              reads (below), a compose_stacks_env
 #                              key or a compose_stacks_secret_files entry a stack reads, a field of a secret file
 #                              entry (content, owner, group, mode), or a cut-over value;
 #   misplaced: <dotted key>    a key of main.yml, at any depth, that is secret-named (dev/secret-name.sh), or a
 #                              top-level key of real data: it belongs in the encrypted file;
 #   duplicate: <key>           a top-level key set in both files;
-#   placeholder: <dotted key>  a value of either file holding changeme, example.com or a documentation address.
+#   placeholder: <dotted key>  a value of either file holding changeme, example.com or a documentation address;
+#   rule: <keys> (<task>)      once none of the above is found, a check of the compose_stacks role that needs no
+#                              host and would refuse the values at the next ansible-pull run, by the keys its
+#                              message names and the role's task (dev/check-home-values-rules.py, issue #157).
+#
+# A variable a play's vars: read counts as required unless the plays' vars or playbooks/group_vars/all.yml set
+# it: a role's default is not visible in another play (issue #145).
 #
 # The missing: lines cover the proxy stack's HOST_LAN_ADDRESSES, TRAEFIK_WG_ADDRESS_V4 and TRAEFIK_WG_ADDRESS_V6
 # (issue #148) as every key its compose.yaml reads.
@@ -26,9 +33,10 @@
 # yq is mikefarah's v4. The maintainer's run, which hands yq the decrypted text, uses only the one on the PATH
 # (brew install yq), never a binary from the workspace's cache; the test-only form may use dev/yq.sh's pinned
 # release (the VM and CI have no yq). The script is plain bash 3.2 with BSD tools, so it runs the same on macOS
-# and Linux.
+# and Linux. The role's checks run in the Python of the ansible-playbook on the PATH (brew install ansible on the
+# Mac; the pinned install of tools/requirements.txt in the VM and CI), ansible-core 2.19 or later.
 #
-# Usage: dev/check-home-values.sh   (make check-home-values; needs sops, yq and the age identity)
+# Usage: dev/check-home-values.sh   (make check-home-values; needs sops, yq, ansible and the age identity)
 #        dev/check-home-values.sh --main <file> --secrets-plain <file> [--root <dir>]
 #          Test-only (.github/scripts/tests/check-home-values-test.sh): reads a plain stand-in for the decrypted
 #          secrets file, never sops. --root is the repository whose roles/, playbooks/ and stacks/ say what is
@@ -221,17 +229,65 @@ role_variables() {
   ' "${root}"/roles/*/tasks/*.yml | sort -u
 }
 
-# The keys the roles' defaults and vars, and the plays' vars, set: never required of the inventory.
+# The keys the roles' defaults and vars, the plays' vars and playbooks/group_vars/all.yml set: never required of
+# the inventory (for a role's own variables).
 provided_variables() {
   local file
   for file in "${root}"/roles/*/defaults/main.yml "${root}"/roles/*/vars/main.yml; do
     [ -f "${file}" ] || continue
     "${yq}" '(. // {}) | keys | .[]' "${file}" 2>/dev/null || fail "cannot read a role's defaults or vars"
   done
+  play_vars_keys || fail "cannot read a playbook's vars"
+  group_vars_keys || fail "cannot read playbooks/group_vars/all.yml"
+}
+
+# The keys of the plays' own vars in playbooks/*.yml.
+play_vars_keys() {
+  local file
   for file in "${root}"/playbooks/*.yml; do
     [ -f "${file}" ] || continue
-    "${yq}" '.[] | (.vars // {}) | keys | .[]' "${file}" 2>/dev/null || fail "cannot read a playbook's vars"
+    "${yq}" '.[] | (.vars // {}) | keys | .[]' "${file}" 2>/dev/null || return 1
   done
+}
+
+# The keys playbooks/group_vars/all.yml sets, which every play sees (docs/design/roles-and-playbooks.md, "Values
+# more than one play reads").
+group_vars_keys() {
+  local file="${root}/playbooks/group_vars/all.yml"
+  [ -f "${file}" ] || return 0
+  "${yq}" '(. // {}) | keys | .[]' "${file}" 2>/dev/null
+}
+
+# The variables a play's vars read in their templates ({{ users_service_name }} in playbooks/services.yml): a
+# role's defaults are not visible in another play, so each is required of the inventory unless
+# playbooks/group_vars/all.yml or the play's own vars set it (issue #145). Inside each {{ }}, quoted strings,
+# filters and tests (after | or is), keyword arguments (attribute=) and attributes (.path) are dropped; what is
+# left that looks like a name is a variable, but for Jinja's own words.
+play_read_variables() {
+  local file
+  for file in "${root}"/playbooks/*.yml; do
+    [ -f "${file}" ] || continue
+    "${yq}" '.[] | (.vars // {}) | .. | select(tag == "!!str")' "${file}" 2>/dev/null || return 1
+  done | awk '
+    {
+      s = $0
+      while (match(s, /\{\{[^}]*\}\}/)) {
+        e = substr(s, RSTART + 2, RLENGTH - 4)
+        s = substr(s, RSTART + RLENGTH)
+        gsub(/'\''[^'\'']*'\''/, "", e)
+        gsub(/"[^"]*"/, "", e)
+        gsub(/\|[[:space:]]*[A-Za-z_][A-Za-z0-9_.]*/, "", e)
+        gsub(/[[:space:]]is[[:space:]]+(not[[:space:]]+)?[A-Za-z_][A-Za-z0-9_.]*/, "", e)
+        gsub(/[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=/, "", e)
+        gsub(/\.[A-Za-z_][A-Za-z0-9_]*/, "", e)
+        while (match(e, /[A-Za-z_][A-Za-z0-9_]*/)) {
+          tok = substr(e, RSTART, RLENGTH)
+          e = substr(e, RSTART + RLENGTH)
+          if (tok !~ /^(and|or|not|in|if|else|true|false|none|True|False|None)$/) print tok
+        }
+      }
+    }
+  ' | sort -u
 }
 
 # The variables a stack's compose.yaml reads, by the role's own rule: compose_stacks's "Check each stack's
@@ -255,6 +311,17 @@ while IFS= read -r name; do
   has_line "${provided}" "${name}" && continue
   is_set "${name}" || report "missing: ${name}"
 done < <(lines "${required}")
+
+# A play's reads are never covered by a role's defaults (issue #145): only by the plays' vars, the inventory or
+# playbooks/group_vars/all.yml.
+play_provided="$({ play_vars_keys && group_vars_keys; } | sort -u)" ||
+  fail "cannot read the playbooks' vars or playbooks/group_vars/all.yml"
+play_required="$(play_read_variables)" || fail "cannot read a playbook's vars"
+while IFS= read -r name; do
+  [ -n "${name}" ] || continue
+  has_line "${play_provided}" "${name}" && continue
+  is_set "${name}" || report "missing: ${name}"
+done < <(lines "${play_required}")
 
 # A secret's name in a stack, by the compose_stacks role's rule (compose_stacks_mounted_file_name_pattern in
 # roles/compose_stacks/vars/main.yml): the role refuses any other, so the stack is wrong, not the inventory.
@@ -380,6 +447,45 @@ while IFS= read -r path; do
   [ -n "${path}" ] || continue
   report "placeholder: ${path}"
 done < <(lines "${main_placeholders}" && lines "${secrets_placeholders}")
+
+# --- The compose_stacks role's own value checks ---
+
+# The role's checks that need no host, run by dev/check-home-values-rules.py from the role's own tasks with
+# ansible-core's templating library: the one source of the rules (issue #157, docs/design/compose-stacks.md).
+# They run once the checks above found nothing, as the role reads complete values: a missing value, a
+# placeholder or a key in the wrong file is reported alone, first. A failed check is a "rule:" line naming the
+# keys of the role's message and the role's task, never a value. The Python is the one ansible-playbook runs
+# with (the VM's and CI's pinned install, brew's ansible on the Mac). The two documents reach it on stdin alone,
+# each after its length in bytes (LC_ALL=C: ${#} counts bytes), never through a file or an argument. Only its
+# rule: lines count: anything else it prints (an Ansible warning) is dropped, with its stderr.
+ansible_python() {
+  local playbook line
+  playbook="$(command -v ansible-playbook 2>/dev/null)" || return 1
+  IFS= read -r line < "${playbook}" || return 1
+  case "${line}" in
+  '#!/usr/bin/env '*) line="$(command -v "${line#\#!/usr/bin/env }")" || return 1 ;;
+  '#!/'*) line="${line#\#!}" ;;
+  *) return 1 ;;
+  esac
+  case "${line}" in
+  *' '*) line="${line%% *}" ;;
+  esac
+  [ -x "${line}" ] || return 1
+  printf '%s\n' "${line}"
+}
+
+if [ -z "${problems}" ]; then
+  python="$(ansible_python)" ||
+    fail "no ansible-playbook of ansible-core 2.19 or later on the PATH (brew install ansible)"
+  rules="$(printf '%s\n%s%s\n%s' "${#main_text}" "${main_text}" "${#secrets_text}" "${secrets_text}" |
+    "${python}" -I "${script_dir}/check-home-values-rules.py" "${root}" 2>/dev/null)" ||
+    fail "the compose_stacks role's checks could not be run (ansible-core 2.19 or later?)"
+  while IFS= read -r line; do
+    case "${line}" in
+    'rule: '*) report "${line}" ;;
+    esac
+  done < <(lines "${rules}")
+fi
 
 if [ -z "${problems}" ]; then
   echo OK

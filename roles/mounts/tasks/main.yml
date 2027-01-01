@@ -12,6 +12,16 @@
 
 # Each check builds the list of what is wrong, share by share, and one assert reads it, so the refusal names the
 # share and the key in a single message (an assert in a loop would only say that an item failed).
+# mounts_shares has no default in the role: playbooks/group_vars/all.yml defines it for every play (#145).
+- name: Check that the shares are set
+  ansible.builtin.assert:
+    that:
+      - mounts_shares is defined
+    fail_msg: >-
+      mounts: mounts_shares is required, a list of shares or [] (playbooks/group_vars/all.yml defines it for
+      every play; the inventory sets the host's shares)
+    quiet: true
+
 - name: Check that every share has its required keys
   ansible.builtin.assert:
     that:

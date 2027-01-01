@@ -67,7 +67,7 @@ and where it goes. Paths on the left are the old repository's; on the right, thi
 | `.smbcredentials-example` | SMB credentials template | `roles/mounts/templates/smb-credentials.j2` |
 | `fstab-example` | Reference fstab (LVM root, swap, tmpfs, NAS) | Only the NAS lines matter: `mounts`. The rest is the installer's |
 | `.gitignore` | Ignores `.env` and service data | Not needed: no `.env` or data in this repository |
-| `renovate.json` | Weekly image updates; regex versioning for the nightly prowlarr and lidarr tags | `.github/renovate.json5` (exists): the two `packageRules` move there with the media stack |
+| `renovate.json` | Weekly image updates; regex versioning for the nightly prowlarr and lidarr tags | `.github/renovate.json5` (exists): the two `packageRules` moved there with the media stack, then went with #160, when lidarr and prowlarr moved to stable plain tags |
 | `docker-compose/.env-example` | The services' secret and per-host variables | Each stack's `.env`, rendered by `compose_stacks` from the inventory and the backend |
 | `docker-compose/docker-compose.yaml`: `web`, `authelia`, `fail2ban`, `fail2ban-ui`, `wg-easy` | Reverse proxy, auth, bans, VPN server | `stacks/proxy/compose.yaml` |
 | `docker-compose/docker-compose.yaml`: `influxdb`, `telegraf`, `grafana`, `speedtest-tracker` | Metrics | `stacks/monitoring/compose.yaml` |

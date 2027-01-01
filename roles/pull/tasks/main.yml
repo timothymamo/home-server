@@ -13,13 +13,49 @@
 # host (a password hash, a credentials file), so the run stops here, first in the play, before anything changes.
 # Only the variables' names are shown, never a value. The host's variables are read whole: inventory variables
 # (ansible_* connection variables among them), facts set by set_fact and magic variables. They are read through
-# hostvars, as Ansible renders them, so an inventory value whose template references a variable not defined in
-# the host play (another role's default, a variable only the services play sets) stops this task with an
-# undefined-variable error, hidden by no_log, rather than a ciphertext refusal: inventory templates must resolve
-# in the host play. Skipped are only the gathered facts (ansible_facts and each ansible_<fact> it injects as a
-# variable), the sops metadata key host_group_vars loads from the same file, whose mac is ciphertext by design,
-# and the two variables a rescue sets (below). A value is searched as JSON, so ciphertext nested in a list or a
-# map (mounts_shares, compose_stacks_env) is found as well.
+# hostvars, as Ansible renders them. Skipped are only the gathered facts (ansible_facts and each ansible_<fact> it
+# injects as a variable), the sops metadata key host_group_vars loads from the same file, whose mac is ciphertext
+# by design, and the two variables a rescue sets (below). A value is searched as JSON, so ciphertext nested in a
+# list or a map (mounts_shares, compose_stacks_env) is found as well.
+# ansible_failed_task and ansible_failed_result are set by a rescue, never read from a vars file: they hold a
+# failed task's definition, its own vars still templates that cannot be rendered outside that task.
+- name: List the host variables the early checks read
+  ansible.builtin.set_fact:
+    pull_host_var_names: >-
+      {{ hostvars[inventory_hostname].keys() | reject('in', pull_skipped_var_names) | list }}
+  vars:
+    pull_skipped_var_names: >-
+      {{ ['ansible_facts', 'sops', 'ansible_failed_task', 'ansible_failed_result']
+         + (ansible_facts | default({}) | list | map('regex_replace', '^', 'ansible_') | list) }}
+
+# An inventory value whose template references a variable not defined in the host play (another role's default,
+# a variable only the services play sets) cannot be rendered (#145). Reading it whole would stop the search below
+# with an undefined-variable error that no_log hides, naming neither the key nor the cause. So the names of the
+# values that do not render are collected first, with no_log since rendering reads the values (an undefined
+# value renders to none through default), and the check after it names the keys alone: inventory templates must
+# resolve in the host play.
+- name: Find the host variables whose value cannot be rendered in this play
+  ansible.builtin.set_fact:
+    pull_unrenderable_host_vars: >-
+      {%- set found = namespace(names=[]) -%}
+      {%- for name in pull_host_var_names -%}
+      {%- if (hostvars[inventory_hostname][name] | to_json | default(none)) is none -%}
+      {%- set found.names = found.names + [name] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found.names }}
+  no_log: true
+
+- name: Check that every host variable can be rendered in this play
+  ansible.builtin.assert:
+    that:
+      - pull_unrenderable_host_vars | length == 0
+    fail_msg: >-
+      pull: these host variables cannot be rendered in this play, their value a template that refers to a
+      variable the play does not define: {{ pull_unrenderable_host_vars | join(', ') }}; an inventory value may
+      refer only to variables every play that reads it defines (an inventory variable, or playbooks/group_vars)
+    quiet: true
+
 # The names are computed with no_log, since the search reads the values; the check below shows the names alone.
 - name: Find the host variables that hold undecrypted sops ciphertext
   ansible.builtin.set_fact:
@@ -29,13 +65,6 @@
          | selectattr(1, 'search', pull_sops_ciphertext_pattern)
          | map(attribute=0) | list }}
   vars:
-    # ansible_failed_task and ansible_failed_result are set by a rescue, never read from a vars file: they hold a
-    # failed task's definition, its own vars still templates that cannot be rendered outside that task.
-    pull_skipped_var_names: >-
-      {{ ['ansible_facts', 'sops', 'ansible_failed_task', 'ansible_failed_result']
-         + (ansible_facts | default({}) | list | map('regex_replace', '^', 'ansible_') | list) }}
-    pull_host_var_names: >-
-      {{ hostvars[inventory_hostname].keys() | reject('in', pull_skipped_var_names) | list }}
     # Single-quoted YAML, so the pattern reaches the regex as written. A JSON string that starts with sops's
     # ciphertext marker: a quote not escaped by a backslash, then ENC[AES256_GCM,.
     pull_sops_ciphertext_pattern: '(?<!\\)"ENC\[AES256_GCM,'

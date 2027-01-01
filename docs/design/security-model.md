@@ -128,7 +128,7 @@ Rules that follow:
   that address (#148), before it changes anything. `make test` checks that every router names
   exactly one entrypoint; the static configuration lives in `${APPDATA}/traefik`, out of the stack's files, so
   the entrypoint middleware is set and verified on the maintainer's apply of #11, as is which source address
-  Traefik sees for a VPN client (the cut-over's step 19).
+  Traefik sees for a VPN client (the cut-over's step 20).
 - **Authelia denies by default.** Its `access_control.default_policy` is `deny`; wg-easy's public name
   (`${WG_UI_HOST}`) needs `two_factor` (TOTP or WebAuthn), `regulation` (locking an account after failed
   logins) is on, and wg-easy keeps its own password as a second layer behind Authelia.
@@ -186,7 +186,7 @@ So the request never reaches the host:
   stays its IPv4 default route (`gw_priority`). `proxy-net` is IPv4 alone, so `wg`, the one IPv6 network
   Traefik joins, becomes its IPv6 default route. The host's uplink has no global IPv6
   ([below](#the-routers-port-forwards)), so an outbound IPv6 connection from Traefik (to Let's Encrypt, say)
-  fails, and Go falls back to IPv4 through `proxy-net`; the cut-over's step 19 checks that the certificate
+  fails, and Go falls back to IPv4 through `proxy-net`; the cut-over's step 20 checks that the certificate
   still renews.
 - At every start, before its image's own entrypoint, wg-easy runs `stacks/proxy/wg-easy/home-dnat.sh`
   (mounted read-only). In wg-easy's own network namespace, IPv4 with `iptables` and IPv6 with `ip6tables`, for

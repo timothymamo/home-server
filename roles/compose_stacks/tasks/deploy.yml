@@ -76,3 +76,8 @@
          or (compose_stacks_secrets_written.results | default([])
           | selectattr('compose_stacks_secret.0.key', 'equalto', compose_stacks_stack)
           | selectattr('changed') | list | length > 0) }}
+
+# The bring-up above is the one task that brings the enabled stacks up, in compose_stacks_enabled order; what it
+# leaves without a network, namespace.yml recreates (issue #145).
+- name: Recreate the services that share a recreated service's network namespace
+  ansible.builtin.import_tasks: namespace.yml

@@ -200,6 +200,55 @@
       {{ verify_all_stack_router_entrypoints.violations }} (files:
       {{ verify_proxy_all_compose_paths }})
 
+- name: Check every stack's base image tags for issue 160
+  ansible.builtin.set_fact:
+    verify_all_stack_image_tag_check: >-
+      {%- set images = {} -%}
+      {%- for path, content in verify_proxy_all_compose_raw.items() -%}
+      {%- set parsed = content | from_yaml -%}
+      {%- set services = parsed.get('services', {}) if parsed is mapping else {} -%}
+      {%- for svc_name, svc in services.items() -%}
+      {%- if svc is mapping and svc.get('image') is defined -%}
+      {%- set _ = images.update({svc_name: svc.get('image') | string}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- set nightly = [] -%}
+      {%- for name, image in images.items() -%}
+      {%- if '-nightly' in image and 'chaptarr' not in name -%}
+      {%- set _ = nightly.append(name ~ ' image ' ~ image) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set expected_fail2ban -%}
+      lscr.io/linuxserver/fail2ban:1.1.0@sha256:6a1739858eff10e3e89f8ce1348edc1b7d4b07bcbaafcc747704190fe68048b4
+      {%- endset -%}
+      {%- set bad = [] -%}
+      {%- if images.get('fail2ban', '') != expected_fail2ban | trim -%}
+      {%- set _ = bad.append('fail2ban image is ' ~ images.get('fail2ban', '<missing>')) -%}
+      {%- endif -%}
+      {%- if images.get('lidarr', '') is not match(
+            '^lscr\\.io/linuxserver/lidarr:[0-9]+\\.[0-9]+\\.[0-9]+@sha256:[0-9a-f]{64}$') -%}
+      {%- set _ = bad.append('lidarr image is not a plain x.y.z tag: ' ~ images.get('lidarr', '<missing>')) -%}
+      {%- endif -%}
+      {%- if images.get('prowlarr', '') is not match(
+            '^lscr\\.io/linuxserver/prowlarr:[0-9]+\\.[0-9]+\\.[0-9]+@sha256:[0-9a-f]{64}$') -%}
+      {%- set _ = bad.append('prowlarr image is not a plain x.y.z tag: '
+            ~ images.get('prowlarr', '<missing>')) -%}
+      {%- endif -%}
+      {{ {'nightly': nightly, 'bad': bad} }}
+
+- name: No stack image uses a -nightly tag outside chaptarr, fail2ban is 1.1.0 and lidarr and prowlarr are plain
+  ansible.builtin.assert:
+    that:
+      - verify_all_stack_image_tag_check.nightly | length == 0
+      - verify_all_stack_image_tag_check.bad | length == 0
+    fail_msg: >-
+      issue #160: no stacks/*/compose.yaml image may use a -nightly tag (except chaptarr's if it has one),
+      fail2ban must be pinned as lscr.io/linuxserver/fail2ban:1.1.0@sha256:<unchanged digest>, and lidarr and
+      prowlarr must use plain major.minor.patch tags with no -nightly suffix; nightly images
+      {{ verify_all_stack_image_tag_check.nightly }}, other problems
+      {{ verify_all_stack_image_tag_check.bad }}
+
 - name: Reset the accumulated secret-reference violations
   ansible.builtin.set_fact:
     verify_all_stack_secret_reference_accumulated: []

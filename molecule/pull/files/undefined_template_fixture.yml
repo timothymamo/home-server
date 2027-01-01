@@ -1,0 +1,6 @@
+---
+# Issue #145: a host variable whose value is a template referring to a variable the pull scenario's play does
+# not define. include_vars marks the loaded value trusted, as the host's inventory is, so hostvars renders the
+# template when the pull role reads it (a set_fact value is not trusted by ansible-core 2.19+ and stays a
+# plain string).
+pull_fixture_undefined_template_var: "{{ fixture_undefined_template_target }}"

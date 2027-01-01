@@ -808,8 +808,9 @@ compose_stacks_namespace_dependants: >-
   {{ compose_stacks_found }}
 # The dependants to recreate after the bring-up, one {stack, services} per stack: those whose host service this
 # run's bring-up created, recreated, started or restarted (the actions of compose_stacks_brought_up, each naming
-# a container, mapped to its service by the result's containers). A bring-up that changed nothing has no action,
-# so a converge that changes nothing recreates nothing.
+# a container, mapped to its service by the result's containers), less the dependants that bring-up itself
+# created or recreated, which joined the host's new namespace already. A bring-up that changed nothing has no
+# action, so a converge that changes nothing recreates nothing.
 compose_stacks_namespace_recreate: >-
   {%- set compose_stacks_found = [] -%}
   {%- for compose_stacks_result in compose_stacks_brought_up.results | default([])
@@ -823,14 +824,24 @@ compose_stacks_namespace_recreate: >-
         | selectattr('what', 'equalto', 'container')
         | selectattr('status', 'in', ['Creating', 'Recreate', 'Starting', 'Restarting'])
         | map(attribute='id') | map('string') | list -%}
+  {%- set compose_stacks_renewed = compose_stacks_result.actions | default([], true)
+        | selectattr('what', 'equalto', 'container')
+        | selectattr('status', 'in', ['Creating', 'Recreate'])
+        | map(attribute='id') | map('string') | list -%}
   {%- set compose_stacks_touched_services = [] -%}
   {%- for compose_stacks_touched_name in compose_stacks_touched -%}
   {%- set _ = compose_stacks_touched_services.append(compose_stacks_names.get(compose_stacks_touched_name,
         compose_stacks_touched_name)) -%}
   {%- endfor -%}
+  {%- set compose_stacks_renewed_services = [] -%}
+  {%- for compose_stacks_renewed_name in compose_stacks_renewed -%}
+  {%- set _ = compose_stacks_renewed_services.append(compose_stacks_names.get(compose_stacks_renewed_name,
+        compose_stacks_renewed_name)) -%}
+  {%- endfor -%}
   {%- set compose_stacks_services = compose_stacks_namespace_dependants
         | selectattr('stack', 'equalto', compose_stacks_result.compose_stacks_stack)
-        | selectattr('host', 'in', compose_stacks_touched_services) | map(attribute='service') | unique | list -%}
+        | selectattr('host', 'in', compose_stacks_touched_services)
+        | rejectattr('service', 'in', compose_stacks_renewed_services) | map(attribute='service') | unique | list -%}
   {%- if compose_stacks_services | length > 0 -%}
   {%- set _ = compose_stacks_found.append({'stack': compose_stacks_result.compose_stacks_stack,
         'services': compose_stacks_services}) -%}

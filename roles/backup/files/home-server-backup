@@ -21,8 +21,9 @@
 #   - when the path of BACKUP_EXCLUDE_FILE is not absolute, or the file holds a line that is not a literal path
 #     anchored at the source's top (read and checked once, after the wait for the pull lock: the checked lines go
 #     to a root-only file of the run, which every copy reads, and the manifest uses the same checked lines).
-# The destination check runs again after the wait for the pull lock, after the first pass, after the stops, and
-# right before the second pass on every path, whatever the re-copy did. rsync gets the resolved "$dest/", never
+# The destination check runs again after the wait for the pull lock, after the first pass, after the stops,
+# after the re-copy's listing when it copies again, and right before the second pass on every path, whatever the
+# re-copy did. rsync gets the resolved "$dest/", never
 # the variable as written, and --no-devices --no-specials; the
 # pass with --delete gets --max-delete=BACKUP_MAX_DELETE, so a destination that passed the checks by mistake
 # cannot be emptied. It keeps no owner, group, mode or folder time (--no-perms --no-owner --no-group
@@ -42,7 +43,9 @@
 # out once the first is stopped: success, a failed copy, an error or a signal (D16). With BACKUP_QUIESCE empty
 # the copy is pass 2 alone. It holds the ansible-pull runs' lock from before pass 1 to its end, so no pull run
 # starts a stopped service in the middle of the copy. Its temporary files (the checked excludes, the re-copy's
-# rules) are root-only files in the lock's folder, removed on every way out: success, failure, refusal or signal.
+# rules) are root-only files in the lock's folder, removed on every way out: success, failure, refusal or signal
+# (but for a signal in the instant between creating one and noting it, see new_temp_file). The cleanup on the way
+# out ignores HUP, INT and TERM, so a second signal cannot cut the restarts or the removal short.
 #
 # Each run's messages and rsync's output go to standard error (the journal) and to
 # BACKUP_LOG_DIR/backup-YYYYMMDD-HHMMSS.log (UTC), whose logs older than BACKUP_LOG_RETENTION_DAYS days it
@@ -58,6 +61,9 @@ readonly pull_lock_wait_seconds=7200
 # How long before pass 1 starts the re-copy looks for changed files: the clock's and the file times' whole
 # seconds, with room to spare.
 readonly recopy_margin_seconds=2
+# A re-copy of more files than this is logged as a warning: the services stay stopped while rsync matches every
+# file against that many rules, and such a night's numbers go on issue #155.
+readonly recopy_warn_count=5000
 readonly config_keys=(
   BACKUP_SOURCE BACKUP_DESTINATION BACKUP_DESTINATION_MOUNT BACKUP_LOG_DIR BACKUP_LOG_RETENTION_DAYS
   BACKUP_MAX_DELETE BACKUP_RESTORE_MARKER BACKUP_QUIESCE BACKUP_EXCLUDE_FILE BACKUP_RESTORE_TARGET BACKUP_RESTORE_OWNER
@@ -155,6 +161,9 @@ restart_services() {
 on_exit() {
   local status=$1
   trap - EXIT
+  # A second signal (the unit's stop timing out, a second Ctrl-C) must not cut the restarts or the temporary
+  # files' removal short, as in home-server-restore.
+  trap '' HUP INT TERM
   if ! restart_services; then
     status=1
   fi
@@ -217,7 +226,8 @@ run_pass() {
 
 # Creates a root-only temporary file of this run under the lock's folder and sets the variable named by $2 to its
 # path. It runs in this shell, never in a command substitution, so the file joins temp_files, which on_exit
-# removes on every way out.
+# removes on every way out. A signal in the instant between mktemp and the line that notes the file can leave
+# that one empty file: no later run reads it, each run making files of its own by new random names.
 new_temp_file() {
   local label=$1 file
   if ! file="$(mktemp -- "${pull_lock_dir}/backup.${label}.XXXXXX")"; then
@@ -530,16 +540,28 @@ if [ "${#pairs[@]}" -gt 0 ]; then
   # The re-copy, with the services stopped: every regular file whose modification or change time is after
   # recopy_since, copied again with --ignore-times. A file a service wrote in place during pass 1, at the same
   # size and within the time resolution rsync compares (whole seconds, --modify-window=1), would look unchanged
-  # to pass 2's quick check and keep a torn copy of a database; any write during pass 1 leaves the file a change
-  # time after recopy_since, which no service can set back. find -P lists them without following a symlink, and
+  # to pass 2's quick check and keep a torn copy of a database; a write during pass 1 leaves the file a change
+  # time after recopy_since, which no service can set back. That holds for a write through write() and for a
+  # write fault on a clean mapped page; a service writing again through a shared mapping (MAP_SHARED) to a page
+  # already dirty before pass 1 may keep the older times, a narrow window (the kernel writes such pages back
+  # within about 30 s). No service of today's stacks is known to write so (SQLite uses write()): add such a
+  # service's folder to the stopped window only with care. find -P lists them without following a symlink, and
   # the copy is a recursive rsync restricted by filter rules (write_recopy_rules), a NUL-separated merge file
   # (--from0): rsync's recursion with --links never enters a folder that became a symlink after pass 1, so a
-  # listed name never leads it outside the source. No stored name is read back through the kernel, and none is
+  # listed name never leads it outside the source. Such a folder's + rule matches only a folder, so the re-copy
+  # skips it (pass 2 copies the symlink); only a listed file replaced by a symlink is copied, as a symlink. The
+  # destination check runs again after the listing, which can take minutes, and a list of more than
+  # recopy_warn_count files is logged as a warning. No stored name is read back through the kernel, and none is
   # decoded. No --delete: pass 2 deletes. Exit 24, files that vanished (a temporary file a running service
   # removed), is no failure; any other failure of the re-copy ends the run, and the trap restarts the services.
   new_temp_file recopy recopy_rules
   write_recopy_rules >"${recopy_rules}"
   if [ "${recopy_count}" -gt 0 ]; then
+    if [ "${recopy_count}" -gt "${recopy_warn_count}" ]; then
+      log "warning: the re-copy lists ${recopy_count} files, more than ${recopy_warn_count}: the services stay stopped while rsync matches that many rules (report the numbers on issue #155)"
+    fi
+    # find's walk of the source can take minutes: the share may have gone meanwhile.
+    recheck_destination
     run_pass "1 re-copy of ${recopy_count} changed files" "${share_args[@]}" --ignore-times \
       --from0 --filter="merge ${recopy_rules}"
     if [ "${pass_status}" -eq 24 ]; then

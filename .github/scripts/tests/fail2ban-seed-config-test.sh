@@ -9,8 +9,22 @@
 #   - the WireGuard addresses are ignored only in the Traefik jails (the seed's jail.d files with banaction
 #     docker-user, or a traefik- jail name): no [DEFAULT] section and no non-Traefik jail such as sshd ignores
 #     them, so a ban on sshd from the VPN still works while a WG address is never banned at Traefik;
+#   - the written ignoreip file holds exactly the discovered Traefik jail sections and nothing else: no [DEFAULT],
+#     no [@global]/[INCLUDES] and no extra section, even in a case with loopbacks only;
 #   - with neither address set, no WireGuard address is ignored (the Traefik jails still keep the loopback
 #     ignores);
+#   - the seed's jail.d has no docker-user jail at all, sets banaction = docker-user in [DEFAULT], or names a
+#     docker-user jail outside [A-Za-z0-9_-]: the script refuses (non-zero exit, stderr message, no ignoreip file
+#     and no WireGuard address written);
+#   - a seed jail line with banaction = docker-user before any section header (a file sorting after sshd.local)
+#     never gives the sshd section the WireGuard addresses: the script refuses or writes without sshd;
+#   - a file fail2ban does not read (*.conf and *.local are read; README or x.txt is not) with a docker-user
+#     section is either refused or ignored, never written as a section;
+#   - discovery accepts a section whose uncommented banaction is `docker-user` or `docker-user[pars]` (whitespace
+#     around `=`: none or any; trailing # comment allowed), e.g. banaction=docker-user and
+#     banaction = docker-user[port="80,443"], and refuses any other uncommented mention of docker-user in a seed
+#     jail file (e.g. action = docker-user) rather than silently skipping it: every section that bans through
+#     docker-user gets the ignoreip, or the script refuses;
 #   - a value with a prefix wider than a host address (192.0.2.0/24, 192.0.2.42/0, 2001:db8::/64), an IPv4-mapped
 #     IPv6 address (::ffff:192.0.2.42), whitespace, a newline or shell metacharacters is refused: the script
 #     exits non-zero with a message on stderr, leaves no ignoreip behind (even one an earlier start wrote) and
@@ -73,14 +87,13 @@ STUB
   fi
 }
 
-run_seed() {
+execute_seed() {
   local name="$1"
   shift
   local case_dir="${work}/${name}"
   local out_file="${work}/${name}.out"
   local err_file="${work}/${name}.err"
   local assignment key value
-  prepare_case "${name}"
   run_rc=0
   if (
     unset WG_ADDRESS_V4 WG_ADDRESS_V6 WG_SUBNET_V4 WG_SUBNET_V6 HOME_SUBNETS CONFIG_DIR SEED_DIR
@@ -100,6 +113,13 @@ run_seed() {
   run_err="$(cat "${err_file}")"
 }
 
+run_seed() {
+  local name="$1"
+  shift
+  prepare_case "${name}"
+  execute_seed "${name}" "$@"
+}
+
 # The uncommented ignoreip lines written under the case's fail2ban config folder.
 ignoreip_lines() {
   local case_dir="$1"
@@ -107,11 +127,12 @@ ignoreip_lines() {
   grep -R -h -E '^[[:space:]]*ignoreip[[:space:]]*=' "${case_dir}/config/fail2ban" 2>/dev/null || true
 }
 
-# The Traefik jail sections the test reads from the seed's jail.d files: those whose section sets banaction =
-# docker-user, or whose section name starts with traefik-.
+# The Traefik jail sections the test reads from the seed's jail.d files fail2ban reads (*.conf and *.local):
+# those whose section sets banaction = docker-user (or docker-user[pars]), or whose section name starts with
+# traefik-.
 seed_traefik_jails() {
   local case_dir="$1" file
-  for file in "${case_dir}"/seed/jail.d/*; do
+  for file in "${case_dir}"/seed/jail.d/*.conf "${case_dir}"/seed/jail.d/*.local; do
     [ -f "${file}" ] || continue
     awk '
       function emit() {
@@ -125,7 +146,7 @@ seed_traefik_jails() {
         docker_user = 0
         next
       }
-      section != "" && $0 ~ /^[[:space:]]*banaction[[:space:]]*=[[:space:]]*docker-user([[:space:]]*#.*)?[[:space:]]*$/ {
+      section != "" && $0 ~ /^[[:space:]]*banaction[[:space:]]*=[[:space:]]*docker-user(\[[^]]*\])?[[:space:]]*(#.*)?[[:space:]]*$/ {
         docker_user = 1
       }
       END { emit() }
@@ -250,6 +271,16 @@ check_valid_case() {
   fi
   while IFS= read -r section; do
     [ -n "${section}" ] || continue
+    if ! grep -Fxq -- "${section}" <<<"${traefik_sections}"; then
+      if [ "${section}" = "@global" ]; then
+        problems="${problems}the written ignoreip file holds an ignoreip outside any section; "
+      else
+        problems="${problems}the written ignoreip file holds the unexpected section [${section}]; "
+      fi
+    fi
+  done <<<"$(written_sections "${case_dir}")"
+  while IFS= read -r section; do
+    [ -n "${section}" ] || continue
     if ! grep -Fxq -- "${section}" <<<"$(written_sections "${case_dir}")"; then
       problems="${problems}the written ignoreip file lacks the Traefik jail section [${section}]; "
       continue
@@ -294,29 +325,52 @@ ${section}
   fi
 }
 
-expect_refused() {
+assert_refused() {
   local name="$1"
   shift
-  local case_dir="${work}/${name}" problems=''
-  run_seed "${name}" "$@"
+  local case_dir="${work}/${name}" problems='' text
   if [ "${run_rc}" -eq 0 ]; then
     problems="${problems}expected a non-zero exit, got 0: ${run_out} ${run_err}; "
   elif [ -z "${run_err}" ]; then
     problems="${problems}expected a message on stderr, got none (stdout: ${run_out}); "
   fi
   if [ -n "$(ignoreip_lines "${case_dir}")" ]; then
-    problems="${problems}wrote or left an ignoreip line despite the refused value; "
+    problems="${problems}wrote or left an ignoreip line despite the refusal; "
   fi
   if [ -e "${case_dir}/config/fail2ban/jail.d/zz-ignoreip.local" ]; then
-    problems="${problems}left jail.d/zz-ignoreip.local behind despite the refused value; "
+    problems="${problems}left jail.d/zz-ignoreip.local behind despite the refusal; "
   fi
   if [ -e "${case_dir}/pwned" ]; then
     problems="${problems}the shell metacharacters in the value were executed; "
   fi
+  for text in "$@"; do
+    if grep -R -F -q -- "${text}" "${case_dir}/config/fail2ban" 2>/dev/null; then
+      problems="${problems}copied or wrote ${text} under config/fail2ban despite the refusal; "
+    fi
+  done
   if [ -z "${problems}" ]; then
     record "${name}" 1
   else
     record "${name}" 0 "${problems}"
+  fi
+}
+
+expect_refused() {
+  local name="$1"
+  shift
+  run_seed "${name}" "$@"
+  assert_refused "${name}"
+}
+
+# The script may refuse these seeds (non-zero, a stderr message and nothing written) or accept them and write the
+# expected Traefik sections exactly; both outcomes are allowed.
+check_refused_or_valid() {
+  local name="$1" v4="$2" v6="$3"
+  shift 3
+  if [ "${run_rc}" -ne 0 ]; then
+    assert_refused "${name}" "${v4}" "${v6}"
+  else
+    check_valid_case "${name}" "${v4}" "${v6}" "$@"
   fi
 }
 
@@ -356,6 +410,82 @@ check_valid_case neither-set "" "" \
 run_seed host-prefixes-accepted \
   "WG_ADDRESS_V4=192.0.2.42/32" "WG_ADDRESS_V6=2001:db8::2a/128"
 check_valid_case host-prefixes-accepted 192.0.2.42 2001:db8::2a
+
+# Discovery accepts banaction=docker-user without spaces around the equals sign: [traefik-extra] gets its
+# ignoreip section.
+prepare_case discovery-banaction-no-spaces
+printf '[traefik-extra]\nbanaction=docker-user\n' \
+  > "${work}/discovery-banaction-no-spaces/seed/jail.d/zz-extra.local"
+execute_seed discovery-banaction-no-spaces \
+  "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a"
+check_valid_case discovery-banaction-no-spaces 203.0.113.42 2001:db8::2a
+
+# Discovery accepts docker-user with action parameters: [traefik-params] gets its ignoreip section.
+prepare_case discovery-banaction-params
+printf '[traefik-params]\nbanaction = docker-user[port="80,443"]\n' \
+  > "${work}/discovery-banaction-params/seed/jail.d/zz-params.local"
+execute_seed discovery-banaction-params \
+  "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a"
+check_valid_case discovery-banaction-params 203.0.113.42 2001:db8::2a
+
+# An uncommented mention of docker-user in a form the script does not recognise (action = docker-user) is
+# refused, never silently skipped.
+prepare_case unrecognised-docker-user-form
+printf '[traefik-custom]\naction = docker-user\n' \
+  > "${work}/unrecognised-docker-user-form/seed/jail.d/zz-action.local"
+execute_seed unrecognised-docker-user-form \
+  "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a"
+assert_refused unrecognised-docker-user-form 203.0.113.42 2001:db8::2a
+
+# No docker-user jail at all in the seed (the real Traefik jail files are removed): refused, nothing written.
+no_docker_user_case="${work}/no-docker-user-jail"
+prepare_case no-docker-user-jail
+for seed_jail in "${no_docker_user_case}"/seed/jail.d/*; do
+  [ -f "${seed_jail}" ] || continue
+  if grep -Eq '^[[:space:]]*banaction[[:space:]]*=[[:space:]]*docker-user' "${seed_jail}"; then
+    rm -f -- "${seed_jail}"
+  fi
+done
+execute_seed no-docker-user-jail \
+  "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a"
+assert_refused no-docker-user-jail 203.0.113.42 2001:db8::2a
+
+# banaction = docker-user in [DEFAULT] is refused: it would apply to every jail, sshd included.
+prepare_case default-docker-user
+printf '[DEFAULT]\nbanaction = docker-user\n' \
+  > "${work}/default-docker-user/seed/jail.d/zz-default.local"
+execute_seed default-docker-user \
+  "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a"
+assert_refused default-docker-user 203.0.113.42 2001:db8::2a
+
+# A docker-user jail whose section name is outside [A-Za-z0-9_-] (a space here) is refused.
+prepare_case bad-jail-name
+printf '[bad name]\nbanaction = docker-user\n' \
+  > "${work}/bad-jail-name/seed/jail.d/zz-bad-name.local"
+execute_seed bad-jail-name \
+  "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a"
+assert_refused bad-jail-name 203.0.113.42 2001:db8::2a
+
+# A file sorting after sshd.local (t.conf) whose first line, before any section header, is
+# banaction = docker-user must never attribute the WireGuard addresses to sshd: the script refuses or writes
+# without sshd.
+prepare_case cross-file-leading-banaction
+printf 'banaction = docker-user\n' \
+  > "${work}/cross-file-leading-banaction/seed/jail.d/t.conf"
+execute_seed cross-file-leading-banaction \
+  "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a"
+check_refused_or_valid cross-file-leading-banaction 203.0.113.42 2001:db8::2a
+
+# A file fail2ban does not read (README, x.txt) holding docker-user sections is refused or ignored, never
+# discovered as a written section.
+prepare_case unread-jail-files
+printf '[traefik-readme]\nbanaction = docker-user\n' \
+  > "${work}/unread-jail-files/seed/jail.d/README"
+printf '[traefik-txt]\nbanaction = docker-user\n' \
+  > "${work}/unread-jail-files/seed/jail.d/x.txt"
+execute_seed unread-jail-files \
+  "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a"
+check_refused_or_valid unread-jail-files 203.0.113.42 2001:db8::2a
 
 # Wider than a host address: refused rather than reduced to 192.0.2.0/32.
 expect_refused invalid-v4-cidr \

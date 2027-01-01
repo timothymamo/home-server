@@ -11,12 +11,17 @@ keeps the files deployable by `docker compose` alone, by Ansible today and by a 
 Every image is pinned by tag and digest (`image: <name>:<tag>@sha256:<digest>`), so a tag re-pushed upstream
 never reaches the host without a PR: Renovate's Compose manager finds `stacks/*/compose.yaml` and, with
 `pinDigests` (added to `.github/renovate.json5` by #11, the first stack), moves both together.
+Each image follows its stable channel, a plain version tag: `lidarr` and `prowlarr` left linuxserver's nightly
+tags for their newest stable plain tags (#160, the maintainer's choice, a downgrade accepted), so no Renovate
+rule for a `-nightly` versioning is left. A plain linuxserver tag such as fail2ban's `1.1.0` is moved to every
+rebuild of that version, so the tag alone no longer names the build: the digest does, and Renovate's digest PRs
+follow each rebuild.
 
 | Stack | Services (from the old Compose file) | Networks |
 |---|---|---|
 | `proxy` | `web` (Traefik), `authelia`, `fail2ban`, `fail2ban-ui`, `wg-easy` | `proxy-net`; Traefik also joins `media-net` and `monitoring-net`; the stack's own: `wg` (wg-easy's and Traefik's, with its subnets), `wg-net` (wg-easy's UI, only wg-easy and Traefik), `docker-api` (`internal: true`, only the socket proxy and Traefik) and `fail2ban-ui` (fail2ban-ui's alone); `fail2ban` on the host network |
 | `monitoring` | `influxdb`, `telegraf`, `grafana`, `speedtest-tracker` | `monitoring-net`, `proxy-net` (speedtest-tracker) |
-| `media` | `gluetun`, `transmission`, `sabnzbd`, `sonarr`, `sonarr-4k`, `radarr`, `radarr-4k`, `lidarr`, `chaptarr`, `prowlarr`, `flaresolverr`, `bazarr`, `plex`, `tautulli`, `audiobookshelf`, `notifiarr` | `media-net`, `monitoring-net` (tautulli) |
+| `media` | `gluetun`, `transmission`, `sabnzbd`, `sonarr`, `sonarr-4k`, `radarr`, `radarr-4k`, `lidarr`, `chaptarr`, `prowlarr`, `flaresolverr`, `plex`, `tautulli`, `audiobookshelf`, `notifiarr` | `media-net`, `monitoring-net` (tautulli) |
 | `home_automation` | `homeassistant`, `esphome` | host network |
 
 Rules that follow from splitting one Compose file into four projects:
@@ -160,7 +165,6 @@ plan now mounts so the backup holds it (a gap found with the
 | `lidarr` | `/srv/appdata/lidarr` | media: `lidarr` |
 | `chaptarr` | `/srv/appdata/chaptarr` | media: `chaptarr` |
 | `prowlarr` | `/srv/appdata/prowlarr` | media: `prowlarr` |
-| `bazarr/config` | `/srv/appdata/bazarr/config` | media: `bazarr` |
 | `plex` | `/srv/appdata/plex` | media: `plex` |
 | `tautulli` | `/srv/appdata/tautulli` | media: `tautulli` |
 | `audiobookshelf` | `/srv/appdata/audiobookshelf` | media: `audiobookshelf` (its metadata stays under `${MEDIA_ROOT}`, as today) |

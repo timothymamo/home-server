@@ -59,7 +59,7 @@ each path; the two must stay equal.
 | `lidarr` | `/srv/appdata/lidarr` | |
 | `chaptarr` | `/srv/appdata/chaptarr` | |
 | `prowlarr` | `/srv/appdata/prowlarr` | |
-| `bazarr/config` | `/srv/appdata/bazarr/config` | Nested, as today |
+| `bazarr/config` | `/srv/appdata/bazarr/config` | Nested, as today; Bazarr was removed after the cut-over (2027-01-01, #160, below) |
 | `plex` | `/srv/appdata/plex` | |
 | `tautulli` | `/srv/appdata/tautulli` | |
 | `audiobookshelf` | `/srv/appdata/audiobookshelf` | |
@@ -198,3 +198,6 @@ each path; the two must stay equal.
   it. The alternative (keep the old folder, let the first backup stop at the cap, confirm the snapshot holds
   the unmapped folders, raise `backup_max_delete` for one run) is in the guide as a fallback
   ([#15](15-backup.md#decisions-and-open-questions)).
+- **Note (2027-01-01, #160): Bazarr removed.** After the cut-over the maintainer removed Bazarr, as unused: its
+  service, its `bazarr/config` appdata row and its place in the guide's lists are gone. The cut-over above
+  restored it as this PRD says; the rows here record what the cut-over did, not what runs now.

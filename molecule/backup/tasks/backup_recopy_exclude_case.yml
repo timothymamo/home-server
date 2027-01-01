@@ -1,0 +1,165 @@
+---
+# Case (issue #155, review finding 4): the re-copy skips the excluded paths too. The source has a kept file and an
+# excluded /cache/ folder; the rsync after-first-call hook rewrites the kept file after pass 1 (so the re-copy runs
+# and lists it) and creates a new file under /cache/ after pass 1. The re-copy must copy the kept file with
+# --ignore-times while the service is stopped and must never copy the excluded file to the destination; pass 2's
+# --delete without --delete-excluded would not remove an excluded file if the re-copy had copied it.
+- name: Reset the recopy-exclude workspace and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/recopy-exclude
+    - /mnt/testshare/work/recopy-exclude
+  changed_when: false
+
+- name: Create the recopy-exclude source, excluded and log folders and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/recopy-exclude/source
+    - /var/tmp/backup-test/backup/recopy-exclude/source/keep
+    - /var/tmp/backup-test/backup/recopy-exclude/source/cache
+    - /var/tmp/backup-test/backup/recopy-exclude/logs
+    - /mnt/testshare/work/recopy-exclude
+  changed_when: false
+
+- name: Create the recopy-exclude kept file and exclude list
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/backup/recopy-exclude/source/keep/changed
+      content: "before-0123456\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/recopy-exclude/excludes
+      content: "/cache/\n"
+      mode: "0600"
+  changed_when: false
+
+- name: Run the backup script with quiesce, changing the kept file and the excluded folder after pass 1
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/recopy-exclude/source
+    BACKUP_DESTINATION: /mnt/testshare/work/recopy-exclude
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/recopy-exclude/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/recopy-exclude/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a"
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/recopy-exclude/excludes
+    STUB_RECORD: /var/tmp/backup-test/backup/recopy-exclude/record
+    STUB_RSYNC_CALLS_FILE: /var/tmp/backup-test/backup/recopy-exclude/calls
+    STUB_RSYNC_AFTER_CALL_HOOK: /opt/backup-test/recopy-exclude-hook.sh
+    STUB_RSYNC_AFTER_CALL: "1"
+    STUB_RECOPY_EXCLUDE_KEEP_FILE: /var/tmp/backup-test/backup/recopy-exclude/source/keep/changed
+    STUB_RECOPY_EXCLUDE_KEEP_COPY: /mnt/testshare/work/recopy-exclude/keep/changed
+    STUB_RECOPY_EXCLUDE_BEFORE_LINE: before-0123456
+    STUB_RECOPY_EXCLUDE_CHANGED_LINE: during-9876543
+    STUB_RECOPY_EXCLUDE_CACHE_FILE: /var/tmp/backup-test/backup/recopy-exclude/source/cache/newfile
+    STUB_RECOPY_EXCLUDE_CACHE_LINE: cache-new-file
+    STUB_RECOPY_EXCLUDE_MARKER: /var/tmp/backup-test/backup/recopy-exclude/rewritten
+  register: backup_recopy_exclude_run
+  changed_when: false
+  failed_when: false
+
+- name: Read the recopy-exclude call record
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/backup/recopy-exclude/record
+  register: backup_recopy_exclude_record
+  changed_when: false
+
+- name: Stat the recopy-exclude hook marker
+  ansible.builtin.stat:
+    path: /var/tmp/backup-test/backup/recopy-exclude/rewritten
+  register: backup_recopy_exclude_marker
+  changed_when: false
+
+- name: Read the recopy-exclude kept file at the destination
+  ansible.builtin.slurp:
+    src: /mnt/testshare/work/recopy-exclude/keep/changed
+  register: backup_recopy_exclude_kept
+  changed_when: false
+  failed_when: false
+
+- name: Stat the excluded file under the destination's cache folder
+  ansible.builtin.stat:
+    path: /mnt/testshare/work/recopy-exclude/cache/newfile
+  register: backup_recopy_exclude_cache
+  changed_when: false
+
+- name: Split the recopy-exclude call record and locate the stop, re-copy, pass 2 and restart
+  ansible.builtin.set_fact:
+    backup_recopy_exclude_lines: >-
+      {{ (backup_recopy_exclude_record.content | b64decode).splitlines() }}
+    backup_recopy_exclude_rsync: >-
+      {{ (backup_recopy_exclude_record.content | b64decode).splitlines()
+         | select('match', '^rsync ') | list }}
+    backup_recopy_exclude_stop_idx: >-
+      {{ (backup_recopy_exclude_record.content | b64decode).splitlines().index(
+           'docker compose -p stack-a stop svc-a')
+         if 'docker compose -p stack-a stop svc-a' in
+            (backup_recopy_exclude_record.content | b64decode).splitlines() else -1 }}
+    backup_recopy_exclude_restart_idx: >-
+      {{ (backup_recopy_exclude_record.content | b64decode).splitlines().index(
+           'docker compose -p stack-a restart svc-a')
+         if 'docker compose -p stack-a restart svc-a' in
+            (backup_recopy_exclude_record.content | b64decode).splitlines() else -1 }}
+    backup_recopy_exclude_recopy_lines: >-
+      {{ (backup_recopy_exclude_record.content | b64decode).splitlines()
+         | select('match', '^rsync ') | select('search', '(^| )--ignore-times( |$)') | list }}
+    backup_recopy_exclude_delete_lines: >-
+      {{ (backup_recopy_exclude_record.content | b64decode).splitlines()
+         | select('match', '^rsync ') | select('search', '(^| )--delete( |$)') | list }}
+    backup_recopy_exclude_recopy_idx: >-
+      {{ (backup_recopy_exclude_record.content | b64decode).splitlines().index(
+           (backup_recopy_exclude_record.content | b64decode).splitlines()
+           | select('match', '^rsync ') | select('search', '(^| )--ignore-times( |$)') | list | first)
+         if (backup_recopy_exclude_record.content | b64decode).splitlines()
+            | select('match', '^rsync ') | select('search', '(^| )--ignore-times( |$)') | list
+            | length == 1 else -1 }}
+    backup_recopy_exclude_delete_idx: >-
+      {{ (backup_recopy_exclude_record.content | b64decode).splitlines().index(
+           (backup_recopy_exclude_record.content | b64decode).splitlines()
+           | select('match', '^rsync ') | select('search', '(^| )--delete( |$)') | list | first)
+         if (backup_recopy_exclude_record.content | b64decode).splitlines()
+            | select('match', '^rsync ') | select('search', '(^| )--delete( |$)') | list
+            | length == 1 else -1 }}
+
+- name: The recopy-exclude re-copy copies the kept file and never the excluded file
+  ansible.builtin.assert:
+    that:
+      - backup_recopy_exclude_run.rc == 0
+      - backup_recopy_exclude_marker.stat.exists
+      - backup_recopy_exclude_recopy_lines | length == 1
+      - backup_recopy_exclude_delete_lines | length == 1
+      - (backup_recopy_exclude_recopy_idx | int) >= 0
+      - (backup_recopy_exclude_delete_idx | int) >= 0
+      - >-
+        (backup_recopy_exclude_stop_idx | int)
+        < (backup_recopy_exclude_recopy_idx | int)
+      - >-
+        (backup_recopy_exclude_recopy_idx | int)
+        < (backup_recopy_exclude_delete_idx | int)
+      - >-
+        (backup_recopy_exclude_delete_idx | int)
+        < (backup_recopy_exclude_restart_idx | int)
+      - ((backup_recopy_exclude_kept.content | default('')) | b64decode) == "during-9876543\n"
+      - not backup_recopy_exclude_cache.stat.exists
+    fail_msg: >-
+      the re-copy with --ignore-times must copy the changed kept file and must leave the excluded /cache/ folder
+      and its new file out of the destination; rc={{ backup_recopy_exclude_run.rc }}, excluded file exists={{
+      backup_recopy_exclude_cache.stat.exists }}, kept file={{
+      ((backup_recopy_exclude_kept.content | default('')) | b64decode) | default('missing') }}, record={{
+      backup_recopy_exclude_lines }}

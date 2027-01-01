@@ -63,6 +63,25 @@ backup_quiesce:
   - { stack: home_automation, service: homeassistant }
   - { stack: home_automation, service: esphome }
 
+# The paths the backup leaves out (issue #155), written to /etc/home-server/backup-exclude, one per line, which
+# both rsync passes read with --exclude-from. Each entry a literal path anchored at backup_source's top: it
+# starts with /, ends with / for a folder (and its contents), holds no wildcard (* ? [ \), no line break and no
+# empty, . or .. component, so the script can leave the same paths out of .home-server-executables. Only what a
+# restore may bring back without: each entry below is rebuilt by its service. The backup never deletes an
+# excluded path from the NAS's copy (no --delete-excluded): an old copy stays there until the maintainer removes
+# it (docs/design/ownership.md#backup).
+backup_exclude:
+  # Plex's caches (thumbnails, transcoder and metadata caches): Plex fills them again as it runs.
+  - /plex/Library/Application Support/Plex Media Server/Cache/
+  # The codecs Plex downloads on first use, and downloads again.
+  - /plex/Library/Application Support/Plex Media Server/Codecs/
+  # Crash reports, of no use after a restore.
+  - /plex/Library/Application Support/Plex Media Server/Crash Reports/
+  # Plex's own logs, rotated and written again; the journal and the backup's logs are elsewhere.
+  - /plex/Library/Application Support/Plex Media Server/Logs/
+  # ESPHome's build folder (PlatformIO toolchains and compiled firmware): rebuilt on the next compile.
+  - /esphome/config/.esphome/
+
 # The restore script's target and the owner it gives what it restores: the service account's uid and the appdata
 # gid (users_service_uid, users_appdata_gid; 2000 and 2001 on the host, A17). Empty by default: the restore
 # script refuses to run until both are set in the inventory. Numbers or names.

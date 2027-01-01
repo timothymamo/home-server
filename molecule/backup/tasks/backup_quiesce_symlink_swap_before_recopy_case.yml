@@ -1,0 +1,133 @@
+---
+# Case (issue #155, auditor finding): a parent folder of a listed file can be swapped for a symlink to a folder
+# outside the source between the find that lists the changed files and the re-copy itself. The source file
+# svc2/dir/shadow is rewritten after pass 1 (so find lists it with a fresh ctime); the rsync stub's before-match
+# hook for --ignore-times then moves svc2/dir aside and points it at an outside folder holding a same-size file
+# with HOST-ONLY-SECRET, right before the re-copy runs. Pass 2 is made to fail so a file the re-copy wrote into the
+# destination survives the run. No file anywhere under the destination may hold HOST-ONLY-SECRET: the re-copy's
+# recursive rsync with --links never enters a folder that became a symlink after find.
+- name: Reset the symlink-swap-before-recopy workspace and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/symlink-swap-recopy
+    - /mnt/testshare/work/symlink-swap-recopy
+  changed_when: false
+
+- name: Create the symlink-swap-before-recopy source, outside, log and destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/symlink-swap-recopy/source
+    - /var/tmp/backup-test/backup/symlink-swap-recopy/source/svc2
+    - /var/tmp/backup-test/backup/symlink-swap-recopy/source/svc2/dir
+    - /var/tmp/backup-test/backup/symlink-swap-recopy/logs
+    - /var/tmp/backup-test/backup/symlink-swap-recopy/outside
+    - /mnt/testshare/work/symlink-swap-recopy
+  changed_when: false
+
+- name: Create the bait source file, the outside file and the empty exclude file
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/backup/symlink-swap-recopy/source/svc2/dir/shadow
+      content: "BAIT-PLACEHOLDER\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/symlink-swap-recopy/outside/shadow
+      content: "HOST-ONLY-SECRET\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/symlink-swap-recopy/excludes
+      content: ""
+      mode: "0600"
+  changed_when: false
+
+- name: Run the backup script with quiesce, swapping the folder right before the re-copy
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/symlink-swap-recopy/source
+    BACKUP_DESTINATION: /mnt/testshare/work/symlink-swap-recopy
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/symlink-swap-recopy/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/symlink-swap-recopy/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a"
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/symlink-swap-recopy/excludes
+    STUB_RECORD: /var/tmp/backup-test/backup/symlink-swap-recopy/record
+    STUB_RSYNC_CALLS_FILE: /var/tmp/backup-test/backup/symlink-swap-recopy/calls
+    STUB_RSYNC_AFTER_CALL_HOOK: /opt/backup-test/rewrite-source-hook.sh
+    STUB_RSYNC_AFTER_CALL: "1"
+    STUB_REWRITE_SOURCE_ROOT: /var/tmp/backup-test/backup/symlink-swap-recopy/source
+    STUB_REWRITE_DESTINATION_ROOT: /mnt/testshare/work/symlink-swap-recopy
+    STUB_REWRITE_BEFORE_LINE: BAIT-PLACEHOLDER
+    STUB_REWRITE_DURING_LINE: BAIT-REWRITTEN!!
+    STUB_REWRITE_MARKER: /var/tmp/backup-test/backup/symlink-swap-recopy/rewritten
+    STUB_RSYNC_BEFORE_MATCH: "--ignore-times"
+    STUB_RSYNC_BEFORE_MATCH_HOOK: /opt/backup-test/swap-dir-hook.sh
+    STUB_SWAP_DIR: /var/tmp/backup-test/backup/symlink-swap-recopy/source/svc2/dir
+    STUB_SWAP_OUTSIDE: /var/tmp/backup-test/backup/symlink-swap-recopy/outside
+    STUB_SWAP_DESTINATION_COPY: /mnt/testshare/work/symlink-swap-recopy/svc2/dir/shadow
+    STUB_SWAP_MARKER: /var/tmp/backup-test/backup/symlink-swap-recopy/swapped
+    STUB_RSYNC_FAIL_MATCH: "--delete"
+    STUB_RSYNC_FAIL_STATUS: "1"
+  register: backup_symlink_swap_recopy_run
+  changed_when: false
+  failed_when: false
+
+- name: Read the symlink-swap-before-recopy call record
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/backup/symlink-swap-recopy/record
+  register: backup_symlink_swap_recopy_record
+  changed_when: false
+
+- name: Stat the symlink-swap-before-recopy hook markers
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /var/tmp/backup-test/backup/symlink-swap-recopy/rewritten
+    - /var/tmp/backup-test/backup/symlink-swap-recopy/swapped
+  register: backup_symlink_swap_recopy_markers
+  changed_when: false
+
+- name: Search the symlink-swap-before-recopy destination for the outside file's content
+  ansible.builtin.command:
+    argv:
+      - grep
+      - -r
+      - -l
+      - -F
+      - HOST-ONLY-SECRET
+      - /mnt/testshare/work/symlink-swap-recopy
+  register: backup_symlink_swap_recopy_grep
+  changed_when: false
+  failed_when: false
+
+- name: The swap happened right before the re-copy and the outside content never reached the destination
+  ansible.builtin.assert:
+    that:
+      - backup_symlink_swap_recopy_markers.results[0].stat.exists
+      - backup_symlink_swap_recopy_markers.results[1].stat.exists
+      - >-
+        (backup_symlink_swap_recopy_record.content | b64decode).splitlines()
+        | select('match', '^rsync ') | select('search', '(^| )--ignore-times( |$)') | list | length == 1
+      - backup_symlink_swap_recopy_grep.rc == 1
+    fail_msg: >-
+      a folder swapped for a symlink after find listed its file and right before the re-copy must never make the
+      re-copy read an outside file into the destination: no file under the destination may contain
+      HOST-ONLY-SECRET (grep rc={{ backup_symlink_swap_recopy_grep.rc }}, matches={{
+      backup_symlink_swap_recopy_grep.stdout | default('') | trim }}); rewritten={{
+      backup_symlink_swap_recopy_markers.results[0].stat.exists }}, swapped={{
+      backup_symlink_swap_recopy_markers.results[1].stat.exists }}, run rc={{
+      backup_symlink_swap_recopy_run.rc }}

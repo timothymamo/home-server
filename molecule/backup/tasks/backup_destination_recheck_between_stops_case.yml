@@ -1,0 +1,117 @@
+---
+# Case (issue #155, review finding 2): the destination is checked again between the last stop and pass 2. The
+# findmnt stub succeeds for the first three calls (before the source, after the lock and after pass 1) and fails
+# from its fourth, the check after both services have been stopped: the run must exit non-zero, never run pass 2
+# (no rsync with --delete), and still restart both services.
+- name: Reset the between-stops re-check workspace and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/between-stops
+    - /mnt/testshare/work/between-stops
+  changed_when: false
+
+- name: Create the between-stops source, log and destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/between-stops/source
+    - /var/tmp/backup-test/backup/between-stops/logs
+    - /mnt/testshare/work/between-stops
+  changed_when: false
+
+- name: Create the between-stops source file and an empty stub record
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - dest: /var/tmp/backup-test/backup/between-stops/source/file.txt
+      content: "appdata\n"
+    - dest: /var/tmp/backup-test/backup/between-stops/record
+      content: ""
+  changed_when: false
+
+- name: Run the backup script with findmnt failing after both stops
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/between-stops/source
+    BACKUP_DESTINATION: /mnt/testshare/work/between-stops
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/between-stops/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/between-stops/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a stack-b:svc-b"
+    STUB_RECORD: /var/tmp/backup-test/backup/between-stops/record
+    STUB_FINDMNT_CALLS_FILE: /var/tmp/backup-test/backup/between-stops/findmnt-calls
+    STUB_FINDMNT_FAIL_FROM_CALL: "4"
+  register: backup_between_stops_run
+  changed_when: false
+  failed_when: false
+
+- name: Read the between-stops re-check call record
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/backup/between-stops/record
+  register: backup_between_stops_record
+  changed_when: false
+
+- name: Split the between-stops re-check call record by stub
+  ansible.builtin.set_fact:
+    backup_between_stops_lines: "{{ (backup_between_stops_record.content | b64decode).splitlines() }}"
+    backup_between_stops_rsync: >-
+      {{ (backup_between_stops_record.content | b64decode).splitlines()
+         | select('match', '^rsync ') | list }}
+    backup_between_stops_docker: >-
+      {{ (backup_between_stops_record.content | b64decode).splitlines()
+         | select('match', '^docker ') | list }}
+
+- name: A destination re-check failure after both stops aborts before pass 2 and restarts both services
+  ansible.builtin.assert:
+    that:
+      - backup_between_stops_run.rc != 0
+      - backup_between_stops_rsync | length >= 1
+      - >-
+        backup_between_stops_rsync
+        | select('search', '(^| )--delete( |$)') | list | length == 0
+      - >-
+        backup_between_stops_docker | select('equalto', 'docker compose -p stack-a stop svc-a') | list
+        | length == 1
+      - >-
+        backup_between_stops_docker | select('equalto', 'docker compose -p stack-b stop svc-b') | list
+        | length == 1
+      - >-
+        backup_between_stops_docker | select('equalto', 'docker compose -p stack-a restart svc-a') | list
+        | length == 1
+      - >-
+        backup_between_stops_docker | select('equalto', 'docker compose -p stack-b restart svc-b') | list
+        | length == 1
+      - >-
+        backup_between_stops_docker | select('match', '^docker compose -p [^ ]+ start ') | list
+        | length == 0
+      - >-
+        (backup_between_stops_lines.index('docker compose -p stack-a stop svc-a')
+         < backup_between_stops_lines.index('docker compose -p stack-a restart svc-a'))
+      - >-
+        (backup_between_stops_lines.index('docker compose -p stack-b stop svc-b')
+         < backup_between_stops_lines.index('docker compose -p stack-a restart svc-a'))
+      - >-
+        (backup_between_stops_lines.index('docker compose -p stack-a stop svc-a')
+         < backup_between_stops_lines.index('docker compose -p stack-b restart svc-b'))
+      - >-
+        (backup_between_stops_lines.index('docker compose -p stack-b stop svc-b')
+         < backup_between_stops_lines.index('docker compose -p stack-b restart svc-b'))
+    fail_msg: >-
+      when the destination check after both services are stopped fails, the run must exit non-zero, never run
+      pass 2 (no rsync with --delete), and restart both stopped services; rc={{
+      backup_between_stops_run.rc }}, record={{ backup_between_stops_lines }}

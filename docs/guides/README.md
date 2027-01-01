@@ -22,3 +22,5 @@ maintainer's alone: the agents never run Ansible against one.
    commits signed through 1Password's SSH agent and Verified on GitHub, and ssh's per-host keys.
 8. [Open fail2ban-ui](open-fail2ban-ui.md): a checklist: an SSH tunnel to its loopback port, the UI in the
    browser, the tunnel closed ([why](../design/security-model.md#exposure)).
+9. [Measure the backup](measure-the-backup.md): a checklist: the nightly backup's numbers before and after
+   #155, the excluded caches removed from the NAS copy once ([why](../design/ownership.md#backup)).

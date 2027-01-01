@@ -1,0 +1,89 @@
+---
+# One invalid BACKUP_EXCLUDE_FILE case: writes its file when it has a content line, runs the backup script with
+# the stubs recording on PATH and BACKUP_QUIESCE naming a service, and asserts the refusal happens before any copy
+# or stop, leaves the destination unchanged and names the exclude file on stderr.
+- name: Set the invalid exclude file path and error token for {{ backup_exclude_validation_case.name }}
+  ansible.builtin.set_fact:
+    backup_exclude_validation_file: >-
+      {{ backup_exclude_validation_case.exclude_file
+         | default('/var/tmp/backup-test/backup/exclude-validation/excludes/'
+                   ~ backup_exclude_validation_case.name) }}
+    backup_exclude_validation_token: >-
+      {{ backup_exclude_validation_case.stderr_token
+         | default('/var/tmp/backup-test/backup/exclude-validation/excludes/'
+                   ~ backup_exclude_validation_case.name) }}
+
+- name: Write the invalid exclude file for {{ backup_exclude_validation_case.name }}
+  ansible.builtin.copy:
+    content: "{{ backup_exclude_validation_case.content }}\n"
+    dest: "{{ backup_exclude_validation_file }}"
+    owner: root
+    group: root
+    mode: "0600"
+  when: backup_exclude_validation_case.content is defined
+  changed_when: false
+
+- name: Reset the stub call record for {{ backup_exclude_validation_case.name }}
+  ansible.builtin.copy:
+    content: ""
+    dest: /var/tmp/backup-test/backup/exclude-validation/record
+    owner: root
+    group: root
+    mode: "0644"
+  changed_when: false
+
+- name: Run the backup script with the invalid exclude case {{ backup_exclude_validation_case.name }}
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+    chdir: /var/tmp/backup-test/backup/exclude-validation/workdir
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/exclude-validation/source
+    BACKUP_DESTINATION: /mnt/testshare/work/exclude-validation
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/exclude-validation/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/exclude-validation/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a"
+    BACKUP_EXCLUDE_FILE: "{{ backup_exclude_validation_file }}"
+    STUB_RECORD: /var/tmp/backup-test/backup/exclude-validation/record
+  register: backup_exclude_validation_run
+  changed_when: false
+  failed_when: false
+
+- name: Read the stub call record of the invalid exclude case {{ backup_exclude_validation_case.name }}
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/backup/exclude-validation/record
+  register: backup_exclude_validation_record
+  changed_when: false
+
+- name: Snapshot the destination after the invalid exclude case {{ backup_exclude_validation_case.name }}
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  vars:
+    tree_snapshot_path: /mnt/testshare/work/exclude-validation
+
+- name: Record the destination manifest after the invalid exclude case {{ backup_exclude_validation_case.name }}
+  ansible.builtin.set_fact:
+    backup_exclude_validation_after: "{{ tree_snapshot_manifest }}"
+
+- name: The invalid exclude case is refused before any copy or stop for {{ backup_exclude_validation_case.name }}
+  ansible.builtin.assert:
+    that:
+      - backup_exclude_validation_run.rc != 0
+      - >-
+        ((backup_exclude_validation_record.content | b64decode).splitlines()
+         | select('match', '^rsync ') | list | length) == 0
+      - >-
+        ((backup_exclude_validation_record.content | b64decode).splitlines()
+         | select('match', '^docker ') | list | length) == 0
+      - backup_exclude_validation_before == backup_exclude_validation_after
+      - backup_exclude_validation_token in (backup_exclude_validation_run.stderr | default(''))
+    fail_msg: >-
+      the backup script must refuse the invalid exclude case {{ backup_exclude_validation_case.name }} before it
+      copies anything or stops any service, leaving the destination unchanged, and name the exclude file or the
+      line on stderr; rc={{ backup_exclude_validation_run.rc }}, stderr={{
+      backup_exclude_validation_run.stderr | default('') }}, record={{
+      (backup_exclude_validation_record.content | b64decode).splitlines() }}, before={{
+      backup_exclude_validation_before }}, after={{ backup_exclude_validation_after }}

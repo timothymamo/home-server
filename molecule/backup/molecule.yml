@@ -17,9 +17,11 @@
 # can be overridden by a same-named environment variable of the script's call, and the environment wins):
 #   BACKUP_SOURCE, BACKUP_DESTINATION, BACKUP_DESTINATION_MOUNT, BACKUP_LOG_DIR,
 #   BACKUP_LOG_RETENTION_DAYS, BACKUP_MAX_DELETE, BACKUP_RESTORE_MARKER,
-#   BACKUP_QUIESCE, BACKUP_RESTORE_TARGET, BACKUP_RESTORE_OWNER, BACKUP_RESTORE_GROUP,
+#   BACKUP_QUIESCE, BACKUP_EXCLUDE_FILE, BACKUP_RESTORE_TARGET, BACKUP_RESTORE_OWNER, BACKUP_RESTORE_GROUP,
 #   BACKUP_RESTORE_EXCEPTIONS_FILE, BACKUP_RESTORE_EXECUTABLES_FILE
-# BACKUP_QUIESCE is a space-separated list of <stack>:<service> pairs (empty when none).
+# BACKUP_QUIESCE is a space-separated list of <stack>:<service> pairs (empty when none). BACKUP_EXCLUDE_FILE names
+# /etc/home-server/backup-exclude (root:root, 0600), one anchored rsync exclude pattern per line, from
+# backup_exclude.
 # /etc/home-server/restore-exceptions (override with BACKUP_RESTORE_EXCEPTIONS_FILE) holds one exception per line:
 #   <path relative to the restore target> <owner> <group> <mode or "-">
 # /etc/home-server/restore-executables (override with BACKUP_RESTORE_EXECUTABLES_FILE) holds one path relative to
@@ -61,6 +63,10 @@ provisioner:
         backup_max_delete: 1000
         backup_restore_marker: /etc/home-server/restore-pending
         backup_quiesce: []
+        backup_exclude:
+          - /plex/Library/Application Support/Plex Media Server/Cache/
+          - /plex/Library/Application Support/Plex Media Server/Logs/
+          - /esphome/config/.esphome/
         backup_restore_owner: 3000
         backup_restore_group: 3001
         backup_restore_target: /var/tmp/backup-test/restore-happy/target

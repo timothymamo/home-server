@@ -1,0 +1,154 @@
+---
+# Case (issue #155, reviewer 4): the re-copy itself fails after a file changed during pass 1. Pass 1 copies the
+# file, the after-first-call hook rewrites it at the same size and destination mtime, then the service stops and
+# the re-copy (the rsync call carrying --ignore-times) fails. The run must exit non-zero, never run pass 2 (no
+# rsync call with --delete) and still restart the stopped service.
+- name: Reset the quiesce re-copy failure workspace and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/quiesce-recop-fail
+    - /mnt/testshare/work/quiesce-recop-fail
+  changed_when: false
+
+- name: Create the quiesce re-copy failure source, log and destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/quiesce-recop-fail/source
+    - /var/tmp/backup-test/backup/quiesce-recop-fail/logs
+    - /mnt/testshare/work/quiesce-recop-fail
+  changed_when: false
+
+- name: Create the quiesce re-copy failure source file and empty exclude file
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/backup/quiesce-recop-fail/source/db.txt
+      content: "before-0123456\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/quiesce-recop-fail/excludes
+      content: ""
+      mode: "0600"
+  changed_when: false
+
+- name: Give the quiesce re-copy failure source file a fresh mtime just before the run
+  ansible.builtin.command:
+    argv:
+      - find
+      - /var/tmp/backup-test/backup/quiesce-recop-fail/source
+      - -type
+      - f
+      - -exec
+      - touch
+      - "{}"
+      - +
+  changed_when: false
+
+- name: Run the backup script with quiesce and a failing re-copy
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/quiesce-recop-fail/source
+    BACKUP_DESTINATION: /mnt/testshare/work/quiesce-recop-fail
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/quiesce-recop-fail/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/quiesce-recop-fail/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a"
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/quiesce-recop-fail/excludes
+    STUB_RECORD: /var/tmp/backup-test/backup/quiesce-recop-fail/record
+    STUB_RSYNC_CALLS_FILE: /var/tmp/backup-test/backup/quiesce-recop-fail/calls
+    STUB_RSYNC_AFTER_CALL_HOOK: /opt/backup-test/rewrite-source-hook.sh
+    STUB_RSYNC_AFTER_CALL: "1"
+    STUB_REWRITE_SOURCE_ROOT: /var/tmp/backup-test/backup/quiesce-recop-fail/source
+    STUB_REWRITE_DESTINATION_ROOT: /mnt/testshare/work/quiesce-recop-fail
+    STUB_REWRITE_BEFORE_LINE: before-0123456
+    STUB_REWRITE_DURING_LINE: during-9876543
+    STUB_REWRITE_MARKER: /var/tmp/backup-test/backup/quiesce-recop-fail/rewritten
+    STUB_RSYNC_FAIL_MATCH: "--ignore-times"
+    STUB_RSYNC_FAIL_STATUS: "1"
+  register: backup_quiesce_recop_fail_run
+  changed_when: false
+  failed_when: false
+
+- name: Read the quiesce re-copy failure call record and hook marker
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/backup/quiesce-recop-fail/record
+  register: backup_quiesce_recop_fail_record
+  changed_when: false
+
+- name: Stat the quiesce re-copy failure hook marker
+  ansible.builtin.stat:
+    path: /var/tmp/backup-test/backup/quiesce-recop-fail/rewritten
+  register: backup_quiesce_recop_fail_marker
+  changed_when: false
+
+- name: Split the quiesce re-copy failure call record by role
+  ansible.builtin.set_fact:
+    backup_quiesce_recop_fail_lines: >-
+      {{ (backup_quiesce_recop_fail_record.content | b64decode).splitlines() }}
+    backup_quiesce_recop_fail_rsync: >-
+      {{ (backup_quiesce_recop_fail_record.content | b64decode).splitlines()
+         | select('match', '^rsync ') | list }}
+
+- name: Parse the quiesce re-copy failure stop, recopy and restart positions safely
+  ansible.builtin.set_fact:
+    backup_quiesce_recop_fail_recopy_lines: >-
+      {{ backup_quiesce_recop_fail_rsync
+         | select('search', '(^| )--ignore-times( |$)') | list }}
+    backup_quiesce_recop_fail_stop_idx: >-
+      {{ backup_quiesce_recop_fail_lines.index('docker compose -p stack-a stop svc-a')
+         if 'docker compose -p stack-a stop svc-a' in backup_quiesce_recop_fail_lines else -1 }}
+    backup_quiesce_recop_fail_restart_idx: >-
+      {{ backup_quiesce_recop_fail_lines.index('docker compose -p stack-a restart svc-a')
+         if 'docker compose -p stack-a restart svc-a' in backup_quiesce_recop_fail_lines else -1 }}
+    backup_quiesce_recop_fail_recopy_idx: >-
+      {{ backup_quiesce_recop_fail_lines.index(
+           backup_quiesce_recop_fail_rsync
+           | select('search', '(^| )--ignore-times( |$)') | list | first)
+         if backup_quiesce_recop_fail_rsync
+            | select('search', '(^| )--ignore-times( |$)') | list | length == 1 else -1 }}
+
+- name: A failed re-copy exits non-zero, never runs pass 2 and restarts the stopped service
+  ansible.builtin.assert:
+    that:
+      - backup_quiesce_recop_fail_run.rc != 0
+      - backup_quiesce_recop_fail_marker.stat.exists
+      - >-
+        backup_quiesce_recop_fail_lines
+        | select('equalto', 'docker compose -p stack-a stop svc-a') | list | length == 1
+      - >-
+        backup_quiesce_recop_fail_lines
+        | select('equalto', 'docker compose -p stack-a restart svc-a') | list | length == 1
+      - >-
+        backup_quiesce_recop_fail_rsync
+        | select('search', '(^| )--delete( |$)') | list | length == 0
+      - >-
+        backup_quiesce_recop_fail_rsync
+        | select('search', '(^| )--ignore-times( |$)') | list | length == 1
+      - >-
+        (backup_quiesce_recop_fail_stop_idx | int)
+        < (backup_quiesce_recop_fail_recopy_idx | int)
+      - >-
+        (backup_quiesce_recop_fail_recopy_idx | int)
+        < (backup_quiesce_recop_fail_restart_idx | int)
+      - >-
+        backup_quiesce_recop_fail_lines
+        | select('match', '^docker compose -p [^ ]+ start ') | list | length == 0
+    fail_msg: >-
+      when the re-copy with --ignore-times fails after the service stops, the backup script must exit non-zero,
+      never run pass 2 (no rsync with --delete) and restart the service after the failed call; rc={{
+      backup_quiesce_recop_fail_run.rc }}, record={{ backup_quiesce_recop_fail_lines | default([]) }}

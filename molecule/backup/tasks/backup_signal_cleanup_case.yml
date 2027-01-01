@@ -1,0 +1,145 @@
+---
+# Case (issue #155, review finding: a second signal during cleanup): a TERM while the services are stopped makes
+# the backup script run on_exit and restart both services, and a second TERM arriving during the first service's
+# restart must not cut the restarts or the temporary-file cleanup short. The rsync stub's before-match sleep hook
+# makes pass 2 pause while the driver sends the first TERM to the backup script's own pid; the docker stub's
+# restart hook marks the first restart and sleeps while the driver sends the second TERM to the same pid. The run
+# must exit non-zero, restart both services, never start one, and leave no backup.* temporary file.
+- name: Reset the signal-cleanup workspace and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/signal-cleanup
+    - /mnt/testshare/work/signal-cleanup
+  changed_when: false
+
+- name: Create the signal-cleanup source, log and destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/signal-cleanup/source
+    - /var/tmp/backup-test/backup/signal-cleanup/logs
+    - /mnt/testshare/work/signal-cleanup
+  changed_when: false
+
+- name: Create the signal-cleanup source file and empty exclude file
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/backup/signal-cleanup/source/file.txt
+      content: "appdata\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/signal-cleanup/excludes
+      content: ""
+      mode: "0600"
+  changed_when: false
+
+- name: Clean /run/home-server of backup temporary files before the signal-cleanup run
+  ansible.builtin.include_tasks: tasks/cleanup_backup_temp_files.yml
+
+- name: Run the backup script and send TERM twice, the second while the first service restarts
+  ansible.builtin.command:
+    argv:
+      - /opt/backup-test/signal-cleanup-driver.sh
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/signal-cleanup/source
+    BACKUP_DESTINATION: /mnt/testshare/work/signal-cleanup
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/signal-cleanup/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/signal-cleanup/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a stack-b:svc-b"
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/signal-cleanup/excludes
+    STUB_RECORD: /var/tmp/backup-test/backup/signal-cleanup/record
+    STUB_RSYNC_BEFORE_MATCH: "--delete"
+    STUB_RSYNC_BEFORE_MATCH_HOOK: /opt/backup-test/sleep-hook.sh
+    STUB_SLEEP_MARKER: /var/tmp/backup-test/backup/signal-cleanup/pass2-started
+    STUB_SLEEP_SECONDS: "2"
+    STUB_DOCKER_RESTART_MARKER: /var/tmp/backup-test/backup/signal-cleanup/restart-started
+    STUB_DOCKER_RESTART_SLEEP: "3"
+    STUB_SIGNAL_BACKUP_SCRIPT: /usr/local/sbin/home-server-backup
+    STUB_SIGNAL_FIRST_MARKER: /var/tmp/backup-test/backup/signal-cleanup/pass2-started
+    STUB_SIGNAL_SECOND_MARKER: /var/tmp/backup-test/backup/signal-cleanup/restart-started
+    STUB_SIGNAL_STATUS_FILE: /var/tmp/backup-test/backup/signal-cleanup/status
+    STUB_SIGNAL_PID_FILE: /var/tmp/backup-test/backup/signal-cleanup/pid
+  register: backup_signal_cleanup_driver
+  changed_when: false
+  failed_when: false
+
+- name: Read the signal-cleanup backup exit status
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/backup/signal-cleanup/status
+  register: backup_signal_cleanup_status
+  changed_when: false
+  failed_when: false
+
+- name: Read the signal-cleanup call record
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/backup/signal-cleanup/record
+  register: backup_signal_cleanup_record
+  changed_when: false
+  failed_when: false
+
+- name: Find backup temporary files left after the signal-cleanup run
+  ansible.builtin.find:
+    paths: /run/home-server
+    patterns:
+      - "backup.*"
+    recurse: false
+    file_type: any
+  register: backup_signal_cleanup_left
+  changed_when: false
+
+- name: Split the signal-cleanup call record
+  ansible.builtin.set_fact:
+    backup_signal_cleanup_lines: >-
+      {{ ((backup_signal_cleanup_record.content | default('')) | b64decode).splitlines() }}
+    backup_signal_cleanup_rsync: >-
+      {{ ((backup_signal_cleanup_record.content | default('')) | b64decode).splitlines()
+         | select('match', '^rsync ') | list }}
+    backup_signal_cleanup_backup_status: >-
+      {{ ((backup_signal_cleanup_status.content | default('')) | b64decode) | trim }}
+
+- name: A second signal during cleanup restarts both services and removes the temporary files
+  ansible.builtin.assert:
+    that:
+      - backup_signal_cleanup_driver.rc == 0
+      - backup_signal_cleanup_backup_status != "0"
+      - >-
+        backup_signal_cleanup_lines
+        | select('equalto', 'docker compose -p stack-a stop svc-a') | list | length == 1
+      - >-
+        backup_signal_cleanup_lines
+        | select('equalto', 'docker compose -p stack-b stop svc-b') | list | length == 1
+      - >-
+        backup_signal_cleanup_lines
+        | select('equalto', 'docker compose -p stack-a restart svc-a') | list | length == 1
+      - >-
+        backup_signal_cleanup_lines
+        | select('equalto', 'docker compose -p stack-b restart svc-b') | list | length == 1
+      - >-
+        backup_signal_cleanup_lines
+        | select('match', '^docker compose -p [^ ]+ start ') | list | length == 0
+      - >-
+        backup_signal_cleanup_rsync
+        | select('search', '(^| )--delete( |$)') | list | length == 1
+      - backup_signal_cleanup_left.files | length == 0
+    fail_msg: >-
+      a second TERM arriving while on_exit restarts the first restored service must not cut the restarts or the
+      temporary-file cleanup short: both services must be restarted, neither started, the run must exit
+      non-zero and no backup.* temporary file may remain under /run/home-server; rc={{
+      backup_signal_cleanup_driver.rc }}, backup exit status={{
+      backup_signal_cleanup_backup_status }}, leftover={{
+      backup_signal_cleanup_left.files | map(attribute='path') | list }}, record={{
+      backup_signal_cleanup_lines }}

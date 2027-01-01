@@ -2,7 +2,8 @@
 # Case (issue #155, review finding 1): pass 1 runs while the services run, so a file it copied can be rewritten
 # in place at the same size and mtime before pass 2. Several new source files, at the top and nested, whose names
 # cover the rsync filter syntax and the shell's quoting (a leading # or ;, a literal backslash and octal-looking
-# digits, a newline, a wildcard, brackets, a leading dash, --delete, non-ASCII bytes and a trailing space), are
+# digits, a newline, a wildcard, a backslash inside a wildcard name, brackets, a leading dash, --delete,
+# non-ASCII bytes and a trailing space), are
 # copied by pass 1; the rsync stub's after-first-call hook then rewrites each source with different content of
 # the same byte size and gives it the destination copy's exact mtime (touch -r), as a database written in place
 # during pass 1 leaves it. The run must re-copy those files with --ignore-times while the service is stopped,
@@ -42,6 +43,8 @@
       - 'a\#012b'
       - "line\nbreak.txt"
       - "star*name"
+      - 'a\b*'
+      - 'x\[y]'
       - "[br]acket"
       - 'back\slash'
       - "-leading"

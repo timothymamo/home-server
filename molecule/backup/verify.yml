@@ -24,12 +24,13 @@
 # over backup.env. BACKUP_QUIESCE is a space-separated list of <stack>:<service> pairs (empty for none).
 # BACKUP_EXCLUDE_FILE names /etc/home-server/backup-exclude, one anchored rsync exclude pattern per line from
 # backup_exclude. The script validates it after taking the pull lock, copies its lines to a root-only temp file,
-# and both rsync passes, the re-copy and the manifest use that copy. With BACKUP_QUIESCE set the copy runs in
-# two passes: pass 1 without --delete before any service is stopped; after the stops a destination check runs
-# and the source's regular files modified since pass 1 started are copied again with --ignore-times through a
-# recursive rsync restricted by include rules (never --files-from, and never following a symlink), then pass 2
-# with --delete, the restarts and the manifest; both passes use --no-perms --no-owner --no-group --omit-dir-times
-# --modify-window=1 --no-devices --no-specials and --exclude-from=<copy>. Temporary files under /run/home-server
+# which only passes 1 and 2 read; the re-copy and the manifest use the in-memory checked list. With
+# BACKUP_QUIESCE set the copy runs in two passes: pass 1 without --delete before any service is stopped; after
+# the stops a destination check runs and the source's regular files modified or changed since pass 1 started are
+# copied again with --ignore-times through a recursive rsync restricted by include rules (never --files-from,
+# and never following a symlink), then pass 2 with --delete, the restarts and the manifest; both passes use
+# --no-perms --no-owner --no-group --omit-dir-times --modify-window=1 --no-devices --no-specials and
+# --exclude-from=<copy>. Temporary files under /run/home-server
 # are removed on every way out. Both
 # scripts look up rsync and docker by name on PATH, never by absolute path, so the quiesce cases can put stubs
 # first there; the role installs rsync so the scripts can run in the container. The backup script writes each
@@ -377,11 +378,20 @@
     - name: The backup script re-copies the files of pass 1 with --ignore-times after the services stop
       ansible.builtin.include_tasks: tasks/backup_quiesce_recopy_case.yml
 
+    - name: The re-copy skips the excluded paths even for a file changed after pass 1
+      ansible.builtin.include_tasks: tasks/backup_recopy_exclude_case.yml
+
+    - name: The re-copy copies only its listed wildcard names and never a decoy created after find
+      ansible.builtin.include_tasks: tasks/backup_recopy_rule_decoy_case.yml
+
     - name: A failed re-copy exits non-zero without pass 2 and restarts the services
       ansible.builtin.include_tasks: tasks/backup_quiesce_recopy_fail_case.yml
 
     - name: A folder swapped for a symlink after pass 1 never pulls an outside file into the destination
       ansible.builtin.include_tasks: tasks/backup_quiesce_symlink_swap_case.yml
+
+    - name: A folder swapped for a symlink right before the re-copy never pulls an outside file into the destination
+      ansible.builtin.include_tasks: tasks/backup_quiesce_symlink_swap_before_recopy_case.yml
 
     - name: A failed destination check after both stops ends the run before pass 2 and restarts the services
       ansible.builtin.include_tasks: tasks/backup_destination_recheck_between_stops_case.yml
@@ -391,6 +401,9 @@
 
     - name: The backup script removes its temporary files under /run/home-server on every way out
       ansible.builtin.include_tasks: tasks/backup_temp_files_case.yml
+
+    - name: A second TERM during cleanup restarts both services and removes the temporary files
+      ansible.builtin.include_tasks: tasks/backup_signal_cleanup_case.yml
 
     - name: A rerun against a CIFS-like destination changes no metadata and still copies a changed file
       ansible.builtin.include_tasks: tasks/backup_cifs_rerun_case.yml

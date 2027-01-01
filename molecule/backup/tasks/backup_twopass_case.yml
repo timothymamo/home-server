@@ -249,7 +249,7 @@
       check again, every stop, destination check after the last stop, pass 2 with --delete, every restart, then
       the manifest rename; record={{ backup_twopass_order_lines }}
 
-- name: A destination re-check runs between the last rsync call before pass 2 and pass 2
+- name: A destination re-check runs between the last rsync call before pass 2 and pass 2 after the stops
   ansible.builtin.assert:
     that:
       - >-
@@ -257,9 +257,15 @@
           ((backup_twopass_order_last_rsync_before_pass2_idx | int) + 1):(
             backup_twopass_order_pass2_idx | int)]
          | select('match', '^findmnt ') | list | length) >= 1
+      - >-
+        (backup_twopass_order_lines[
+          ((backup_twopass_order_last_stop_idx | int) + 1):(
+            backup_twopass_order_pass2_idx | int)]
+         | select('match', '^findmnt ') | list | length) >= 2
     fail_msg: >-
-      a destination check must run after the last rsync call before pass 2 and before pass 2, on every path
-      including one where the re-copy has nothing to do; record={{ backup_twopass_order_lines }}
+      a destination check must run after the last rsync call before pass 2 and there must be a check right
+      before pass 2 after the stops, on every path including one where the re-copy has nothing to do: a check
+      after the stops alone is not the one before pass 2; record={{ backup_twopass_order_lines }}
 
 - name: Stat and read the manifest written after the restarts in the two-pass run
   ansible.builtin.stat:

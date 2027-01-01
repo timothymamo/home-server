@@ -85,3 +85,35 @@
         owner: root
         group: root
         mode: "0755"
+
+    - name: Install the rsync before-match sleep hook for the signal-cleanup case
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/sleep-hook.sh"
+        dest: /opt/backup-test/sleep-hook.sh
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the driver that signals the backup script for the signal-cleanup case
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/signal-cleanup-driver.sh"
+        dest: /opt/backup-test/signal-cleanup-driver.sh
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the rsync after-first-call hook for the recopy-exclude case
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/recopy-exclude-hook.sh"
+        dest: /opt/backup-test/recopy-exclude-hook.sh
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the rsync before-match hook for the recopy-rule-decoy case
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/create-rule-decoy-hook.sh"
+        dest: /opt/backup-test/create-rule-decoy-hook.sh
+        owner: root
+        group: root
+        mode: "0755"

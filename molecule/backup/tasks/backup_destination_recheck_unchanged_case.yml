@@ -1,10 +1,13 @@
 ---
-# Case (issue #155, review finding 4): the destination check right before pass 2 runs even when the re-copy
-# has nothing to do. The source is copied once into the destination, then the unchanged source is backed up
-# again with quiesce: pass 1 transfers nothing. The docker stub touches a flag file on the first stop and the
-# findmnt stub fails once that flag exists, so the destination check after the stops fails without assuming a
-# fixed findmnt call number. The second run must exit non-zero, never run pass 2 (no rsync with --delete) and
-# still restart both stopped services.
+# Case (issue #155, review finding 4, blocker): the destination check right before pass 2 runs on every path,
+# even when the re-copy has nothing to do. The source is copied once into the destination, then the unchanged
+# source is backed up again with quiesce. The source tree's mtime is set a minute back and its ctime is made older
+# than the re-copy's 2-second margin (a 4-second wait after the touch) before the first run, so neither run lists
+# any file for the re-copy: the second run's re-copy is skipped and its findmnt calls are 1 before the source, 2
+# after the lock, 3 after pass 1, 4 after the stops and 5 right before pass 2. The findmnt stub fails from call 5,
+# so only the check right before pass 2 fails; the old stop-flag attempt failed at call 4 instead. The second run
+# must exit non-zero, record exactly five findmnt calls, run no rsync with --ignore-times or --delete, and still
+# restart both stopped services.
 - name: Reset the unchanged recheck workspace and destination
   ansible.builtin.file:
     path: "{{ item }}"
@@ -44,6 +47,26 @@
       mode: "0600"
   changed_when: false
 
+- name: Give the unchanged recheck source tree an old mtime so the second run's re-copy list is empty
+  ansible.builtin.command:
+    argv:
+      - find
+      - /var/tmp/backup-test/backup/recheck-unchanged/source
+      - -exec
+      - touch
+      - -d
+      - 1 minute ago
+      - "{}"
+      - +
+  changed_when: false
+
+- name: Wait four seconds so the source tree's ctime is older than the second run's re-copy margin
+  ansible.builtin.command:
+    argv:
+      - sleep
+      - "4"
+  changed_when: false
+
 - name: Run the backup script once so the destination holds an unchanged copy
   ansible.builtin.command:
     argv:
@@ -64,7 +87,7 @@
   changed_when: false
   failed_when: false
 
-- name: Run the backup script again on the unchanged source with findmnt failing after the stops
+- name: Run the backup script again on the unchanged source with findmnt failing from the fifth call
   ansible.builtin.command:
     argv:
       - /usr/local/sbin/home-server-backup
@@ -80,8 +103,8 @@
     BACKUP_QUIESCE: "stack-a:svc-a stack-b:svc-b"
     BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/recheck-unchanged/excludes
     STUB_RECORD: /var/tmp/backup-test/backup/recheck-unchanged/record-second
-    STUB_DOCKER_STOP_TOUCH: /var/tmp/backup-test/backup/recheck-unchanged/stopped
-    STUB_FINDMNT_FAIL_FLAG: /var/tmp/backup-test/backup/recheck-unchanged/stopped
+    STUB_FINDMNT_CALLS_FILE: /var/tmp/backup-test/backup/recheck-unchanged/findmnt-calls-second
+    STUB_FINDMNT_FAIL_FROM_CALL: "5"
   register: backup_recheck_unchanged_second_run
   changed_when: false
   failed_when: false
@@ -90,6 +113,12 @@
   ansible.builtin.slurp:
     src: /var/tmp/backup-test/backup/recheck-unchanged/record-second
   register: backup_recheck_unchanged_record
+  changed_when: false
+
+- name: Read the second unchanged recheck findmnt call count
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/backup/recheck-unchanged/findmnt-calls-second
+  register: backup_recheck_unchanged_calls
   changed_when: false
 
 - name: Split the second unchanged recheck record
@@ -101,6 +130,7 @@
     backup_recheck_unchanged_findmnt: >-
       {{ (backup_recheck_unchanged_record.content | b64decode).splitlines()
          | select('match', '^findmnt ') | list }}
+    backup_recheck_unchanged_findmnt_calls: "{{ (backup_recheck_unchanged_calls.content | b64decode) | trim }}"
 
 - name: Parse the second unchanged recheck stop, restart and pass 1 positions safely
   ansible.builtin.set_fact:
@@ -125,11 +155,13 @@
           backup_recheck_unchanged_lines.index('docker compose -p stack-b stop svc-b')
           if 'docker compose -p stack-b stop svc-b' in backup_recheck_unchanged_lines else -1] | max }}
 
-- name: The unchanged rerun fails at the re-check after the stops before pass 2 and restarts both services
+- name: The unchanged rerun fails only at the re-check right before pass 2 and restarts both services
   ansible.builtin.assert:
     that:
       - backup_recheck_unchanged_first_run.rc == 0
       - backup_recheck_unchanged_second_run.rc != 0
+      - backup_recheck_unchanged_findmnt_calls == "5"
+      - "'simulated failure from call 5' in backup_recheck_unchanged_second_run.stderr"
       - >-
         backup_recheck_unchanged_lines
         | select('equalto', 'docker compose -p stack-a stop svc-a') | list | length == 1
@@ -145,6 +177,9 @@
       - backup_recheck_unchanged_rsync | length >= 1
       - >-
         backup_recheck_unchanged_rsync
+        | select('search', '(^| )--ignore-times( |$)') | list | length == 0
+      - >-
+        backup_recheck_unchanged_rsync
         | select('search', '(^| )--delete( |$)') | list | length == 0
       - >-
         (backup_recheck_unchanged_first_rsync_idx | int)
@@ -158,12 +193,13 @@
       - >-
         (backup_recheck_unchanged_lines[
           ((backup_recheck_unchanged_last_stop_idx | int) + 1):]
-         | select('match', '^findmnt ') | list | length) >= 1
+         | select('match', '^findmnt ') | list | length) >= 2
       - >-
         backup_recheck_unchanged_lines
         | select('match', '^docker compose -p [^ ]+ start ') | list | length == 0
     fail_msg: >-
       on an unchanged rerun, where pass 1 transfers nothing and the re-copy has nothing to do, the destination
-      check after the stops must still run and fail the run before pass 2 (no rsync with --delete) and restart
-      both stopped services; rc={{ backup_recheck_unchanged_second_run.rc }}, record={{
-      backup_recheck_unchanged_lines | default([]) }}
+      check right before pass 2 (findmnt call 5 of 5) must still run and fail the run before pass 2 (no rsync
+      with --ignore-times and no rsync with --delete) and restart both stopped services; rc={{
+      backup_recheck_unchanged_second_run.rc }}, findmnt calls={{
+      backup_recheck_unchanged_findmnt_calls }}, record={{ backup_recheck_unchanged_lines | default([]) }}

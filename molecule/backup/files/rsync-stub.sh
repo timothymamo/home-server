@@ -6,8 +6,11 @@
 # makes a call fail when any argument contains that string (e.g. --delete for pass 2 or --ignore-times for the
 # re-copy). When STUB_RSYNC_AFTER_CALL_HOOK names a script (with STUB_RSYNC_CALLS_FILE counting the calls) and
 # STUB_RSYNC_AFTER_CALL (default 1) is that call's number, the stub runs the real rsync, then the hook, after
-# that call's copy returned, so a case can change the source between pass 1 and pass 2. The backup script must
-# find rsync by name on PATH.
+# that call's copy returned, so a case can change the source between pass 1 and pass 2. When
+# STUB_RSYNC_BEFORE_MATCH_HOOK names a script and STUB_RSYNC_BEFORE_MATCH a string, the stub runs the hook before
+# the real rsync when any argument contains that string, so a case can change the source between the run's own
+# listing and the copy (e.g. swap a folder for a symlink right before the re-copy). The backup script must find
+# rsync by name on PATH.
 set -eu
 
 if [ -z "${STUB_RECORD:-}" ]; then
@@ -58,6 +61,21 @@ if [ -n "${STUB_RSYNC_FAIL_MATCH:-}" ]; then
 fi
 if [ -n "${fail_status}" ]; then
   exit "${fail_status}"
+fi
+
+if [ -n "${STUB_RSYNC_BEFORE_MATCH_HOOK:-}" ]; then
+  if [ -z "${STUB_RSYNC_BEFORE_MATCH:-}" ]; then
+    echo "rsync stub: STUB_RSYNC_BEFORE_MATCH_HOOK needs STUB_RSYNC_BEFORE_MATCH" >&2
+    exit 1
+  fi
+  for argument in "$@"; do
+    case "${argument}" in
+      *"${STUB_RSYNC_BEFORE_MATCH}"*)
+        "${STUB_RSYNC_BEFORE_MATCH_HOOK}"
+        break
+        ;;
+    esac
+  done
 fi
 
 if [ -n "${STUB_RSYNC_AFTER_CALL_HOOK:-}" ]; then

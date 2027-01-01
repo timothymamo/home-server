@@ -201,10 +201,19 @@
       {%- set bad = [] -%}
       {%- set nets = verify_proxy_raw_services.get('web', {}).get('networks', {}) -%}
       {%- set p = nets.get('proxy-net', {}) -%}
+      {%- set wg = nets.get('wg', {}) -%}
       {%- if (p.get('ipv4_address', '') | string) != '${TRAEFIK_PROXY_NET_ADDRESS}' -%}
       {%- set _ = bad.append('raw web proxy-net ipv4_address is '
             ~ (p.get('ipv4_address', '<missing>') | string)
             ~ ', not ${TRAEFIK_PROXY_NET_ADDRESS}') -%}
+      {%- endif -%}
+      {%- if (wg.get('ipv4_address', '') | string) != '${TRAEFIK_WG_ADDRESS_V4}' -%}
+      {%- set _ = bad.append('raw web wg ipv4_address is '
+            ~ (wg.get('ipv4_address', '<missing>') | string) ~ ', not ${TRAEFIK_WG_ADDRESS_V4}') -%}
+      {%- endif -%}
+      {%- if (wg.get('ipv6_address', '') | string) != '${TRAEFIK_WG_ADDRESS_V6}' -%}
+      {%- set _ = bad.append('raw web wg ipv6_address is '
+            ~ (wg.get('ipv6_address', '<missing>') | string) ~ ', not ${TRAEFIK_WG_ADDRESS_V6}') -%}
       {%- endif -%}
       {%- if p.get('gw_priority') is not defined -%}
       {%- set _ = bad.append('raw web proxy-net has no gw_priority') -%}
@@ -212,8 +221,8 @@
       {%- set _ = bad.append('raw web proxy-net gw_priority is not a number') -%}
       {%- else -%}
       {%- set priority = p.get('gw_priority') | int -%}
-      {%- if priority <= 0 -%}
-      {%- set _ = bad.append('raw web proxy-net gw_priority must be above 0') -%}
+      {%- if priority != 1 -%}
+      {%- set _ = bad.append('raw web proxy-net gw_priority is ' ~ priority ~ ', not 1') -%}
       {%- endif -%}
       {%- for n, cfg in nets.items() if n != 'proxy-net' -%}
       {%- if cfg is mapping and cfg.get('gw_priority') is not none -%}
@@ -231,10 +240,23 @@
       {%- set bad = [] -%}
       {%- set nets = verify_proxy_norm_configs.base.services.get('web', {}).get('networks', {}) -%}
       {%- set p = nets.get('proxy-net', {}) -%}
+      {%- set wg = nets.get('wg', {}) -%}
       {%- if (p.get('ipv4_address', '') | string) != verify_proxy_env_map.TRAEFIK_PROXY_NET_ADDRESS -%}
       {%- set _ = bad.append('resolved web proxy-net ipv4_address is '
             ~ (p.get('ipv4_address', '<missing>') | string) ~ ', not '
             ~ verify_proxy_env_map.TRAEFIK_PROXY_NET_ADDRESS) -%}
+      {%- endif -%}
+      {%- if (wg.get('ipv4_address', '') | string)
+            != verify_proxy_env_map.get('TRAEFIK_WG_ADDRESS_V4', '') -%}
+      {%- set _ = bad.append('resolved web wg ipv4_address is '
+            ~ (wg.get('ipv4_address', '<missing>') | string) ~ ', not '
+            ~ verify_proxy_env_map.get('TRAEFIK_WG_ADDRESS_V4', '')) -%}
+      {%- endif -%}
+      {%- if (wg.get('ipv6_address', '') | string)
+            != verify_proxy_env_map.get('TRAEFIK_WG_ADDRESS_V6', '') -%}
+      {%- set _ = bad.append('resolved web wg ipv6_address is '
+            ~ (wg.get('ipv6_address', '<missing>') | string) ~ ', not '
+            ~ verify_proxy_env_map.get('TRAEFIK_WG_ADDRESS_V6', '')) -%}
       {%- endif -%}
       {%- if p.get('gw_priority') is not defined -%}
       {%- set _ = bad.append('resolved web proxy-net has no gw_priority') -%}
@@ -242,8 +264,8 @@
       {%- set _ = bad.append('resolved web proxy-net gw_priority is not a number') -%}
       {%- else -%}
       {%- set priority = p.get('gw_priority') | int -%}
-      {%- if priority <= 0 -%}
-      {%- set _ = bad.append('resolved web proxy-net gw_priority must be above 0') -%}
+      {%- if priority != 1 -%}
+      {%- set _ = bad.append('resolved web proxy-net gw_priority is ' ~ priority ~ ', not 1') -%}
       {%- endif -%}
       {%- for n, cfg in nets.items() if n != 'proxy-net' -%}
       {%- if cfg is mapping and cfg.get('gw_priority') is not none -%}

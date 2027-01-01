@@ -2,12 +2,14 @@
 # The HOME_SUBNETS check (PRD #11 acceptance criterion on HOME_SUBNETS): every CIDR in HOME_SUBNETS must be a
 # valid CIDR and must not overlap (contain, or be contained in) Docker's default address pool
 # (172.16.0.0/12 and the default bridge's 172.17.0.0/16), the shared networks' subnets (media-net's and
-# proxy-net's pinned subnets among them) or a stack's internal network. The caller passes the reserved ranges,
-# already excluding the wg network, whose subnets are the WireGuard ones in HOME_SUBNETS by design.
+# proxy-net's pinned subnets among them), a WireGuard subnet (WG_SUBNET_V4/V6) or a stack's internal network.
+# The caller passes the reserved ranges and any entries allowed to overlap them (issue #148: wg-easy's own
+# WG_ADDRESS_V4/32 and WG_ADDRESS_V6/128 are the only HOME_SUBNETS entries allowed inside the WireGuard subnets).
 #
 # Inputs:
 #   check_home_subnets_value:    the HOME_SUBNETS value (a comma-separated string or a list of CIDRs)
 #   check_home_subnets_reserved: list of CIDR strings the entries must not overlap
+#   check_home_subnets_allowed:  optional list of entries exempt from the overlap check
 # The check is reusable without the inventory so the verify play can run it with a bad value (172.17.0.0/16)
 # and assert that it fails. Entries are neither trimmed nor dropped when empty, matching the role.
 - name: Parse the HOME_SUBNETS entries
@@ -62,8 +64,9 @@
   ansible.builtin.set_fact:
     check_home_subnets_overlaps: >-
       {%- set overlaps = [] -%}
+      {%- set allowed = (check_home_subnets_allowed | default([])) | map('string') | list -%}
       {%- set ipv4 = '^[0-9]{1,3}(\\.[0-9]{1,3}){3}/[0-9]{1,2}$' -%}
-      {%- for entry in check_home_subnets_entries -%}
+      {%- for entry in check_home_subnets_entries if entry not in allowed -%}
       {%- if entry is match(ipv4) -%}
       {%- set e_parts = entry.split('/') -%}
       {%- set e_octets = e_parts[0].split('.') | map('int') | list -%}

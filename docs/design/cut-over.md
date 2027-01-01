@@ -40,8 +40,9 @@ that neither the stack's `compose_stacks_env` nor the role itself sets (`PUID`, 
 empty; step 1 compares the keys all the same, so the run does not stop on a key at the cut-over. The role also
 refuses pinned subnets and fixed addresses outside the rules step 1 checks (outside Docker's pool
 `172.16.0.0/12`, the docker role's `default-address-pools`; no overlap; Traefik's address outside the IP range;
-no network, gateway or broadcast address), naming the variable, never the value. The WireGuard subnet is an
-entry of `HOME_SUBNETS` by design. A subnet inside `172.16.0.0/12` moves to a private range the home network
+no network, gateway or broadcast address), naming the variable, never the value. `HOME_SUBNETS` holds wg-easy's
+two addresses on the WireGuard network (`WG_ADDRESS_V4/32`, `WG_ADDRESS_V6/128`), never its whole subnet or a
+Docker gateway (#148, [the security model](security-model.md#how-a-wireguard-client-reaches-a-home-only-name)). A subnet inside `172.16.0.0/12` moves to a private range the home network
 does not use (for example a `/24` of `10.0.0.0/8` or `192.168.0.0/16` the router hands out nowhere). The inventory of the mini-PC was taken once, so step 1 compares what runs
 now with it.
 

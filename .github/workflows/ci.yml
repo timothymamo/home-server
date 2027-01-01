@@ -89,6 +89,28 @@ jobs:
           "${venv}/bin/ansible-lint" --version
           "${venv}/bin/molecule" --version
           "${venv}/bin/yamllint" --version
+      # Issue #153: wg-easy's entrypoint: and command: in stacks/proxy/compose.yaml repeat the pinned image's
+      # Entrypoint and Cmd, which a new image may change without a word in its tag. The image is the one the
+      # compose file pins, tag and digest, read from the file (never a second pin here), pulled for both the
+      # host's platforms and checked by .github/scripts/wg-easy-entrypoint.sh. In the lint job, so it runs on
+      # every event and the molecule skip list does not apply to it.
+      - name: Check wg-easy's entrypoint and command against the pinned image
+        run: |
+          set -euo pipefail
+          compose=stacks/proxy/compose.yaml
+          images="$(grep -E '^[[:space:]]+image:[[:space:]]*ghcr\.io/wg-easy/wg-easy:' "${compose}" |
+            sed -E 's/^[[:space:]]+image:[[:space:]]*//; s/[[:space:]]+$//')"
+          if [ "$(printf '%s\n' "${images}" | grep -c .)" -ne 1 ] ||
+            ! [[ "${images}" =~ ^ghcr\.io/wg-easy/wg-easy:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error file=${compose}::expected one wg-easy image pinned as <name>:<tag>@sha256:<digest>"
+            exit 1
+          fi
+          for platform in linux/amd64 linux/arm64; do
+            echo "wg-easy ${images} (${platform})"
+            docker pull --quiet --platform "${platform}" "${images}"
+            docker image inspect --format '{{json .Config}}' "${images}" > "${RUNNER_TEMP}/wg-easy-config.json"
+            .github/scripts/wg-easy-entrypoint.sh "${compose}" "${RUNNER_TEMP}/wg-easy-config.json"
+          done
       - name: make check-lint
         run: make check-lint
 

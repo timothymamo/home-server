@@ -16,7 +16,7 @@ repo_root="$(git -C "${test_dir}" rev-parse --show-toplevel)"
 work="$(mktemp -d)"
 # Remove the scratch folder however the script ends; a signal exits through the EXIT trap too. The chmod gives
 # back the permissions the unreadable-* cases take away, in case the script ends before they do.
-trap 'chmod -R u+rwX -- "${work}" 2>/dev/null; rm -rf -- "${work}"' EXIT
+trap 'chmod -R u+rwX -- "${work}" 2>/dev/null || true; rm -rf -- "${work}"' EXIT
 trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 
 passed=0

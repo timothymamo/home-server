@@ -402,6 +402,38 @@ ${last_stderr}"
   record "${name}" "${ok}" "${detail}"
 }
 
+# Like expect_failure_line, but asserts one interim line names the key and #148, never a value (issue #148).
+expect_interim() {
+  local name="$1" main_file="$2" secrets_file="$3" key="$4" forbidden="$5"
+  local ok=1 detail="" combined matching
+  combined="${last_stdout}
+${last_stderr}"
+  matching=''
+  if [ "${last_rc}" -eq 1 ]; then
+    matching="$(grep -F -- "${key}" <<<"${last_stdout}" | grep -F -- '#148' || true)"
+  fi
+  if [ "${last_rc}" -ne 1 ]; then
+    ok=0
+    detail="expected exit 1, got ${last_rc}: ${last_stdout} ${last_stderr}"
+  elif [ -z "${matching}" ]; then
+    ok=0
+    detail="expected a line naming ${key} and #148, got '${last_stdout}'"
+  elif ! grep -F -- 'interim:' <<<"${matching}" >/dev/null; then
+    ok=0
+    detail="expected the line naming ${key} and #148 to be an interim line, got '${matching}'"
+  elif grep -F -- "${forbidden}" <<<"${combined}" >/dev/null; then
+    ok=0
+    detail="stdout or stderr leaked the forbidden value"
+  elif [ "${last_changed}" -ne 0 ]; then
+    ok=0
+    detail="the run changed the scratch dir or the repository status"
+  elif ! check_no_leaks "${main_file}" "${secrets_file}" "${last_stdout}" "${last_stderr}"; then
+    ok=0
+    detail="stdout or stderr leaked a fixture value"
+  fi
+  record "${name}" "${ok}" "${detail}"
+}
+
 expect_usage() {
   local name="$1" main_file="$2" secrets_file="$3"
   local ok=1 detail=""
@@ -477,6 +509,16 @@ drop_env_key "${case_dir}/secrets-plain.yml" media VPN_SERVER_CITIES
 run_normal missing-stack-key "${case_dir}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml"
 expect_failure missing-stack-key "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" \
   "missing: compose_stacks_env.media.VPN_SERVER_CITIES"
+
+# --- Issue #148: HOME_SUBNETS holding the proxy-net gateway (the maintainer's interim entry) is reported by
+#     key only, with #148, and exits 1; neither stream may hold the gateway value. ---
+case_dir="${work}/interim-proxy-net-gateway"
+copy_base "${case_dir}"
+replace_env_scalar "${case_dir}/secrets-plain.yml" proxy HOME_SUBNETS \
+  "10.99.2.0/24,10.99.16.1/32,10.99.3.42/32,fd00:9f3a::2a/128"
+run_normal interim-proxy-net-gateway "${case_dir}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml"
+expect_interim interim-proxy-net-gateway "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" \
+  "compose_stacks_env.proxy.HOME_SUBNETS" "10.99.16.1"
 
 # --- $$NAME and a commented ${NAME} in a scratch-root stack are not references the check reports. ---
 case_dir="${work}/stack-references-skipped"
@@ -623,6 +665,9 @@ while IFS='|' read -r name stack key; do
 done <<'CASES'
 cutover-missing-ha-serial-device|home_automation|HA_SERIAL_DEVICE
 cutover-missing-media-root|media|MEDIA_ROOT
+cutover-missing-host-lan-addresses|proxy|HOST_LAN_ADDRESSES
+cutover-missing-traefik-wg-address-v4|proxy|TRAEFIK_WG_ADDRESS_V4
+cutover-missing-traefik-wg-address-v6|proxy|TRAEFIK_WG_ADDRESS_V6
 CASES
 
 # --- A secret-named key at any depth in main.yml is misplaced, reported by its dotted path. ---

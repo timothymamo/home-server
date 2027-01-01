@@ -1,30 +1,36 @@
 ---
-# The HOME_SUBNETS assertions for the proxy stack (PRD #11): the example inventory holds only the home
-# network's 192.0.2.0/24 and the WireGuard subnets 203.0.113.0/24 and 2001:db8::/64; the reusable overlap
-# check passes on that value, including with the stack internal networks read by proxy_raw_compose.yml and
-# with media-net's and proxy-net's pinned subnets reserved, and fails on a Docker default-pool sub-range and an
-# entry overlapping proxy-net's subnet (the negative cases).
+# The HOME_SUBNETS assertions for the proxy stack (PRD #11, issue #148): the example inventory holds the home
+# network's 192.0.2.0/24 and wg-easy's two fixed addresses as /32 and /128 (WG_ADDRESS_V4/32 and WG_ADDRESS_V6/128),
+# never a whole WireGuard subnet or a Docker bridge gateway; the reusable overlap check passes on that value
+# with those two fixed addresses allowed, and fails on a Docker default-pool sub-range and an entry overlapping
+# proxy-net's subnet (the negative cases).
 - name: Split the example HOME_SUBNETS into its CIDRs
   ansible.builtin.set_fact:
     verify_proxy_home_subnet_tokens: >-
       {{ (verify_proxy_home_subnets | default('') | string).split(',') }}
 
-- name: The example HOME_SUBNETS holds only the home and WireGuard subnets
+- name: The example HOME_SUBNETS holds the home subnet and wg-easy's fixed addresses only
   ansible.builtin.assert:
     that:
       - >-
         verify_proxy_home_subnet_tokens | sort
-        == ['192.0.2.0/24', '2001:db8::/64', '203.0.113.0/24']
-      - verify_proxy_env_map.WG_SUBNET_V4 in verify_proxy_home_subnet_tokens
-      - verify_proxy_env_map.WG_SUBNET_V6 in verify_proxy_home_subnet_tokens
+        == ['192.0.2.0/24', '2001:db8::2a/128', '203.0.113.42/32']
+      - (verify_proxy_env_map.WG_ADDRESS_V4 ~ '/32') in verify_proxy_home_subnet_tokens
+      - (verify_proxy_env_map.WG_ADDRESS_V6 ~ '/128') in verify_proxy_home_subnet_tokens
+      - verify_proxy_env_map.WG_SUBNET_V4 not in verify_proxy_home_subnet_tokens
+      - verify_proxy_env_map.WG_SUBNET_V6 not in verify_proxy_home_subnet_tokens
     fail_msg: >-
-      the example inventory's HOME_SUBNETS must hold only 192.0.2.0/24 (the home network) and the example
-      WireGuard subnets 203.0.113.0/24 and 2001:db8::/64; found
-      {{ verify_proxy_home_subnet_tokens | sort }}
+      the example inventory's HOME_SUBNETS must hold only 192.0.2.0/24 (the home network), wg-easy's fixed
+      WG_ADDRESS_V4/32 (203.0.113.42/32) and WG_ADDRESS_V6/128 (2001:db8::2a/128), never the whole WireGuard
+      subnets 203.0.113.0/24 or 2001:db8::/64; found {{ verify_proxy_home_subnet_tokens | sort }}
 
-- name: Collect the reserved subnets that HOME_SUBNETS must not overlap
+- name: Collect the reserved subnets that HOME_SUBNETS must not overlap and its allowed fixed addresses
   ansible.builtin.set_fact:
     verify_proxy_home_subnet_reserved: >-
-      {{ ['172.16.0.0/12', '172.17.0.0/16', verify_proxy_media_net_subnet | default('198.51.100.0/24'),
+      {{ ['172.16.0.0/12', '172.17.0.0/16',
+          verify_proxy_env_map.WG_SUBNET_V4, verify_proxy_env_map.WG_SUBNET_V6,
+          verify_proxy_media_net_subnet | default('198.51.100.0/24'),
           '198.51.100.0/24', compose_stacks_proxy_net_subnet | default('')]
          + (verify_proxy_stack_internal_subnets | default([])) }}
+    verify_proxy_home_subnet_allowed: >-
+      {{ [verify_proxy_env_map.WG_ADDRESS_V4 ~ '/32', verify_proxy_env_map.WG_ADDRESS_V6 ~ '/128'] }}

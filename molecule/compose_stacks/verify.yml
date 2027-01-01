@@ -1012,6 +1012,9 @@
       - WG_SUBNET_V6
       - WG_ADDRESS_V4
       - WG_ADDRESS_V6
+      - TRAEFIK_WG_ADDRESS_V4
+      - TRAEFIK_WG_ADDRESS_V6
+      - HOST_LAN_ADDRESSES
       - AUTH_LOG
       - HOST_MODULES_DIR
       - DOCKER_SOCKET
@@ -1061,12 +1064,14 @@
       vars:
         check_home_subnets_value: "{{ verify_proxy_home_subnets }}"
         check_home_subnets_reserved: "{{ verify_proxy_home_subnet_reserved }}"
+        check_home_subnets_allowed: "{{ verify_proxy_home_subnet_allowed }}"
 
     - name: The example HOME_SUBNETS overlaps an unrelated IPv6 reserved subnet no more than an IPv4 one
       ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/check_home_subnets.yml"
       vars:
         check_home_subnets_value: "{{ verify_proxy_home_subnets }}"
         check_home_subnets_reserved: "{{ verify_proxy_home_subnet_reserved + ['fd00:1:2::/64'] }}"
+        check_home_subnets_allowed: "{{ verify_proxy_home_subnet_allowed }}"
 
     # The negative case: add 172.17.0.0/16, inside Docker's 172.16.0.0/12 default address pool and the
     # default bridge, run the same check and assert it fails naming the offending CIDR and the reserved range.
@@ -1077,6 +1082,7 @@
           vars:
             check_home_subnets_value: "{{ verify_proxy_home_subnets }},172.17.0.0/16"
             check_home_subnets_reserved: "{{ verify_proxy_home_subnet_reserved }}"
+            check_home_subnets_allowed: "{{ verify_proxy_home_subnet_allowed }}"
 
         - name: Record that the HOME_SUBNETS check accepted the overlapping value
           ansible.builtin.set_fact:

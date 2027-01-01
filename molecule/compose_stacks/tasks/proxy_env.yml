@@ -131,7 +131,7 @@
       as 65534:<DOCKER_GID> and read the Docker socket; found DOCKER_GID
       {{ verify_proxy_env_map.DOCKER_GID | default('<missing>') }}
 
-- name: The proxy .env holds the example inventory's TZ, domain, public names and WireGuard subnets
+- name: The proxy .env holds the example inventory's TZ, domain, public names, WireGuard and wg addresses
   ansible.builtin.assert:
     that:
       - verify_proxy_env_map.TZ == verify_proxy_expected_tz
@@ -140,6 +140,11 @@
       - verify_proxy_env_map.AUTHELIA_HOST == 'auth.example.duckdns.org'
       - verify_proxy_env_map.WG_SUBNET_V4 == '203.0.113.0/24'
       - verify_proxy_env_map.WG_SUBNET_V6 == '2001:db8::/64'
+      - verify_proxy_env_map.WG_ADDRESS_V4 == '203.0.113.42'
+      - verify_proxy_env_map.WG_ADDRESS_V6 == '2001:db8::2a'
+      - verify_proxy_env_map.TRAEFIK_WG_ADDRESS_V4 == '203.0.113.43'
+      - verify_proxy_env_map.TRAEFIK_WG_ADDRESS_V6 == '2001:db8::2b'
+      - verify_proxy_env_map.HOST_LAN_ADDRESSES == '192.0.2.10'
       - verify_proxy_env_map.TRAEFIK_DASHBOARD in ['true', 'false']
       - verify_proxy_env_map.WG_PORT is match('^[0-9]+$')
       - (verify_proxy_env_map.WG_PORT | int) >= 1
@@ -148,13 +153,20 @@
       the proxy .env must hold the example inventory's values: TZ={{ verify_proxy_expected_tz }},
       DOMAIN=example.duckdns.org, WG_UI_HOST=wg-easy.example.duckdns.org,
       AUTHELIA_HOST=auth.example.duckdns.org, WG_SUBNET_V4=203.0.113.0/24,
-      WG_SUBNET_V6=2001:db8::/64, TRAEFIK_DASHBOARD true|false and a numeric WG_PORT 1-65535; found TZ={{
+      WG_SUBNET_V6=2001:db8::/64, WG_ADDRESS_V4=203.0.113.42, WG_ADDRESS_V6=2001:db8::2a,
+      TRAEFIK_WG_ADDRESS_V4=203.0.113.43, TRAEFIK_WG_ADDRESS_V6=2001:db8::2b,
+      HOST_LAN_ADDRESSES=192.0.2.10, TRAEFIK_DASHBOARD true|false and a numeric WG_PORT 1-65535; found TZ={{
       verify_proxy_env_map.TZ | default('<missing>') }}, DOMAIN={{
       verify_proxy_env_map.DOMAIN | default('<missing>') }}, WG_UI_HOST={{
       verify_proxy_env_map.WG_UI_HOST | default('<missing>') }}, AUTHELIA_HOST={{
       verify_proxy_env_map.AUTHELIA_HOST | default('<missing>') }}, WG_SUBNET_V4={{
       verify_proxy_env_map.WG_SUBNET_V4 | default('<missing>') }}, WG_SUBNET_V6={{
-      verify_proxy_env_map.WG_SUBNET_V6 | default('<missing>') }}, TRAEFIK_DASHBOARD={{
+      verify_proxy_env_map.WG_SUBNET_V6 | default('<missing>') }}, WG_ADDRESS_V4={{
+      verify_proxy_env_map.WG_ADDRESS_V4 | default('<missing>') }}, WG_ADDRESS_V6={{
+      verify_proxy_env_map.WG_ADDRESS_V6 | default('<missing>') }}, TRAEFIK_WG_ADDRESS_V4={{
+      verify_proxy_env_map.TRAEFIK_WG_ADDRESS_V4 | default('<missing>') }}, TRAEFIK_WG_ADDRESS_V6={{
+      verify_proxy_env_map.TRAEFIK_WG_ADDRESS_V6 | default('<missing>') }}, HOST_LAN_ADDRESSES={{
+      verify_proxy_env_map.HOST_LAN_ADDRESSES | default('<missing>') }}, TRAEFIK_DASHBOARD={{
       verify_proxy_env_map.TRAEFIK_DASHBOARD | default('<missing>') }}, WG_PORT={{
       verify_proxy_env_map.WG_PORT | default('<missing>') }}
 

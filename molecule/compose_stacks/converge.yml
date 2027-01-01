@@ -154,14 +154,16 @@
           GREETING: hello-example
         secret_file_groups:
           hello: [65533]
-      # WG_SUBNET_V4 is an entry of HOME_SUBNETS by design (the proxy stack's WireGuard subnet), so the
-      # pinned-subnet overlap checks must exempt it.
-      - name: wg-subnet-v4-in-home-subnets
+      # Issue #148: HOME_SUBNETS names only the LAN and wg-easy's fixed addresses (WG_ADDRESS_V4/32 and
+      # WG_ADDRESS_V6/128), never a whole WireGuard subnet or a Docker bridge gateway.
+      - name: wg-fixed-addresses-in-home-subnets
         env:
           GREETING: hello-example
-          HOME_SUBNETS: "192.0.2.0/24,203.0.113.0/24"
+          HOME_SUBNETS: "192.0.2.0/24,203.0.113.42/32,2001:db8::2a/128"
           WG_SUBNET_V4: "203.0.113.0/24"
           WG_ADDRESS_V4: "203.0.113.42"
+          WG_SUBNET_V6: "2001:db8::/64"
+          WG_ADDRESS_V6: "2001:db8::2a"
     compose_refusal_cases:
       - name: quoted-backslash
         env:
@@ -870,6 +872,54 @@
           - HOME_SUBNETS
         forbidden_values:
           - "::ffff:c000:200/120"
+      # Issue #148: HOME_SUBNETS may name wg-easy's two fixed addresses only, never a whole WireGuard subnet
+      # or the wg bridge's gateway, and never the proxy-net gateway. Each refusal names #148, never the value.
+      - name: home-subnets-whole-wg-subnet-v4
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: "192.0.2.0/24,203.0.113.0/24"
+          WG_SUBNET_V4: "203.0.113.0/24"
+          WG_ADDRESS_V4: "203.0.113.42"
+        expect_patterns:
+          - hello
+          - HOME_SUBNETS
+          - "#148"
+        forbidden_values:
+          - "203.0.113.0/24"
+      - name: home-subnets-whole-wg-subnet-v6
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: "192.0.2.0/24,2001:db8::/64"
+          WG_SUBNET_V6: "2001:db8::/64"
+          WG_ADDRESS_V6: "2001:db8::2a"
+        expect_patterns:
+          - hello
+          - HOME_SUBNETS
+          - "#148"
+        forbidden_values:
+          - "2001:db8::/64"
+      - name: home-subnets-proxy-net-gateway
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: "192.0.2.0/24,198.18.0.1/32"
+        expect_patterns:
+          - hello
+          - HOME_SUBNETS
+          - "#148"
+        forbidden_values:
+          - "198.18.0.1/32"
+      - name: home-subnets-wg-gateway
+        env:
+          GREETING: hello-example
+          HOME_SUBNETS: "192.0.2.0/24,203.0.113.1/32"
+          WG_SUBNET_V4: "203.0.113.0/24"
+          WG_ADDRESS_V4: "203.0.113.42"
+        expect_patterns:
+          - hello
+          - HOME_SUBNETS
+          - "#148"
+        forbidden_values:
+          - "203.0.113.1/32"
       # Docker hands out /24s from its default address pool (the role's compose_stacks_docker_pool,
       # 172.16.0.0/12) to every network it creates itself, so a pinned subnet inside the pool can be taken
       # while its own network is down. The pool cases use 172.20.0.0/24; the others documentation ranges.
@@ -1049,6 +1099,112 @@
         forbidden_values:
           - "198.18.0.0/24"
           - "198.18.0.128/25"
+      # Issue #148: Traefik's fixed addresses on wg must lie inside WG_SUBNET_V4/V6 and differ from wg-easy's
+      # WG_ADDRESS_V4/V6.
+      - name: traefik-wg-address-v4-outside-subnet
+        env:
+          GREETING: hello-example
+          WG_SUBNET_V4: "203.0.113.0/24"
+          WG_ADDRESS_V4: "203.0.113.42"
+          TRAEFIK_WG_ADDRESS_V4: "198.51.100.10"
+          WG_SUBNET_V6: "2001:db8::/64"
+          WG_ADDRESS_V6: "2001:db8::2a"
+          TRAEFIK_WG_ADDRESS_V6: "2001:db8::2b"
+        deploy: true
+        media_net_subnet: "192.0.2.0/24"
+        proxy_net_subnet: "198.18.0.0/24"
+        proxy_net_ip_range: "198.18.0.0/25"
+        networks:
+          - name: proxy-net
+            subnet: "198.18.0.0/24"
+            ip_range: "198.18.0.0/25"
+          - name: media-net
+            subnet: "192.0.2.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - hello
+          - TRAEFIK_WG_ADDRESS_V4
+          - WG_SUBNET_V4
+        forbidden_values:
+          - "198.51.100.10"
+      - name: traefik-wg-address-v4-equals-wg-address
+        env:
+          GREETING: hello-example
+          WG_SUBNET_V4: "203.0.113.0/24"
+          WG_ADDRESS_V4: "203.0.113.42"
+          TRAEFIK_WG_ADDRESS_V4: "203.0.113.42"
+          WG_SUBNET_V6: "2001:db8::/64"
+          WG_ADDRESS_V6: "2001:db8::2a"
+          TRAEFIK_WG_ADDRESS_V6: "2001:db8::2b"
+        deploy: true
+        media_net_subnet: "192.0.2.0/24"
+        proxy_net_subnet: "198.18.0.0/24"
+        proxy_net_ip_range: "198.18.0.0/25"
+        networks:
+          - name: proxy-net
+            subnet: "198.18.0.0/24"
+            ip_range: "198.18.0.0/25"
+          - name: media-net
+            subnet: "192.0.2.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - hello
+          - TRAEFIK_WG_ADDRESS_V4
+          - WG_ADDRESS_V4
+        forbidden_values:
+          - "203.0.113.42"
+      - name: traefik-wg-address-v6-outside-subnet
+        env:
+          GREETING: hello-example
+          WG_SUBNET_V4: "203.0.113.0/24"
+          WG_ADDRESS_V4: "203.0.113.42"
+          TRAEFIK_WG_ADDRESS_V4: "203.0.113.43"
+          WG_SUBNET_V6: "2001:db8::/64"
+          WG_ADDRESS_V6: "2001:db8::2a"
+          TRAEFIK_WG_ADDRESS_V6: "2001:db8:1::2b"
+        deploy: true
+        media_net_subnet: "192.0.2.0/24"
+        proxy_net_subnet: "198.18.0.0/24"
+        proxy_net_ip_range: "198.18.0.0/25"
+        networks:
+          - name: proxy-net
+            subnet: "198.18.0.0/24"
+            ip_range: "198.18.0.0/25"
+          - name: media-net
+            subnet: "192.0.2.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - hello
+          - TRAEFIK_WG_ADDRESS_V6
+          - WG_SUBNET_V6
+        forbidden_values:
+          - "2001:db8:1::2b"
+      - name: traefik-wg-address-v6-equals-wg-address
+        env:
+          GREETING: hello-example
+          WG_SUBNET_V4: "203.0.113.0/24"
+          WG_ADDRESS_V4: "203.0.113.42"
+          TRAEFIK_WG_ADDRESS_V4: "203.0.113.43"
+          WG_SUBNET_V6: "2001:db8::/64"
+          WG_ADDRESS_V6: "2001:db8::2a"
+          TRAEFIK_WG_ADDRESS_V6: "2001:db8::2a"
+        deploy: true
+        media_net_subnet: "192.0.2.0/24"
+        proxy_net_subnet: "198.18.0.0/24"
+        proxy_net_ip_range: "198.18.0.0/25"
+        networks:
+          - name: proxy-net
+            subnet: "198.18.0.0/24"
+            ip_range: "198.18.0.0/25"
+          - name: media-net
+            subnet: "192.0.2.0/24"
+          - name: monitoring-net
+        expect_patterns:
+          - hello
+          - TRAEFIK_WG_ADDRESS_V6
+          - WG_ADDRESS_V6
+        forbidden_values:
+          - "2001:db8::2a"
       # Traefik's fixed proxy-net address must be inside compose_stacks_proxy_net_subnet and neither its
       # network, first host (Docker's gateway) nor broadcast address.
       - name: traefik-address-outside-proxy-net

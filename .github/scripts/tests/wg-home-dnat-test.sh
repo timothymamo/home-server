@@ -1,0 +1,477 @@
+#!/usr/bin/env bash
+# Tests for stacks/proxy/wg-easy/home-dnat.sh (issue #148): WireGuard clients reach home-only Traefik names
+# by the host's LAN addresses. The script runs in wg-easy's network namespace and, for each address in
+# HOST_LAN_ADDRESSES, adds idempotently (check with -C before adding) in table nat:
+#   iptables PREROUTING, tcp from wg0 to the IPv4 LAN address on ports 80 and 443, DNAT to
+#     TRAEFIK_WG_ADDRESS_V4 on the same port; POSTROUTING, tcp to TRAEFIK_WG_ADDRESS_V4 on ports 80 and 443
+#     from wg0's clients, SNAT to WG_ADDRESS_V4;
+#   ip6tables the same for an IPv6 LAN address, to TRAEFIK_WG_ADDRESS_V6, SNAT to WG_ADDRESS_V6.
+# The real firewall is never touched: stub iptables and ip6tables first on PATH log their arguments and answer
+# -C from the rules already added. The script must exit non-zero with a message on stderr when a required
+# variable is missing or an address is not an address, before running any firewall command.
+#
+# Usage: .github/scripts/tests/wg-home-dnat-test.sh
+# Prints one line per case (PASS <name> or FAIL <name>: <why>) and exits non-zero when any case fails.
+set -euo pipefail
+export LC_ALL=C
+
+test_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(cd "${test_dir}/../../.." && pwd)"
+script="${repo_root}/stacks/proxy/wg-easy/home-dnat.sh"
+work="$(mktemp -d)"
+
+passed=0
+failed=0
+
+record() {
+  local name="$1" ok="$2" detail="${3-}"
+  detail="${detail//$'\n'/ | }"
+  if [ "${ok}" = 1 ]; then
+    printf 'PASS %s\n' "${name}"
+    passed=$((passed + 1))
+  else
+    printf 'FAIL %s%s\n' "${name}" "${detail:+: ${detail}}"
+    failed=$((failed + 1))
+  fi
+}
+
+stub_dir="${work}/bin"
+calls_log="${work}/calls.log"
+applied_log="${work}/applied.log"
+mkdir -p "${stub_dir}"
+: > "${calls_log}"
+: > "${applied_log}"
+
+write_stub() {
+  local name="$1" path="${stub_dir}/$1"
+  cat > "${path}" <<'STUB'
+#!/usr/bin/env bash
+set -u
+bin="${0##*/}"
+log="${STUB_CALLS:?}"
+applied="${STUB_APPLIED:?}"
+{
+  printf '%s' "${bin}"
+  for arg in "$@"; do printf '\t%s' "${arg}"; done
+  printf '\n'
+} >> "${log}"
+is_check=0
+is_add=0
+for arg in "$@"; do
+  case "${arg}" in
+    -C|--check) is_check=1 ;;
+    -A|--append|-I|--insert) is_add=1 ;;
+  esac
+done
+normalize() {
+  local out=() arg
+  for arg in "$@"; do
+    case "${arg}" in
+      -C|--check|-A|--append|-I|--insert) out+=("-A") ;;
+      *) out+=("${arg}") ;;
+    esac
+  done
+  {
+    printf '%s' "${bin}"
+    for arg in "${out[@]}"; do printf '\t%s' "${arg}"; done
+    printf '\n'
+  }
+}
+if [ "${is_check}" -eq 1 ]; then
+  key="$(normalize "$@")"
+  if [ -f "${applied}" ] && grep -Fxq -- "${key}" "${applied}"; then
+    exit 0
+  fi
+  exit 1
+fi
+if [ "${is_add}" -eq 1 ]; then
+  normalize "$@" >> "${applied}"
+fi
+exit 0
+STUB
+  chmod 0755 "${path}"
+}
+
+write_stub iptables
+write_stub ip6tables
+
+run_rc=0
+run_out=''
+run_err=''
+run_dnat() {
+  local name="$1"
+  shift
+  local out_file="${work}/${name}.out"
+  local err_file="${work}/${name}.err"
+  local assignment
+  run_rc=0
+  if (
+    unset HOST_LAN_ADDRESSES WG_SUBNET_V4 WG_SUBNET_V6 WG_ADDRESS_V4 WG_ADDRESS_V6 \
+      TRAEFIK_WG_ADDRESS_V4 TRAEFIK_WG_ADDRESS_V6
+    for assignment in "$@"; do
+      case "${assignment}" in
+        HOST_LAN_ADDRESSES=*) export HOST_LAN_ADDRESSES="${assignment#HOST_LAN_ADDRESSES=}" ;;
+        WG_SUBNET_V4=*) export WG_SUBNET_V4="${assignment#WG_SUBNET_V4=}" ;;
+        WG_SUBNET_V6=*) export WG_SUBNET_V6="${assignment#WG_SUBNET_V6=}" ;;
+        WG_ADDRESS_V4=*) export WG_ADDRESS_V4="${assignment#WG_ADDRESS_V4=}" ;;
+        WG_ADDRESS_V6=*) export WG_ADDRESS_V6="${assignment#WG_ADDRESS_V6=}" ;;
+        TRAEFIK_WG_ADDRESS_V4=*)
+          export TRAEFIK_WG_ADDRESS_V4="${assignment#TRAEFIK_WG_ADDRESS_V4=}"
+          ;;
+        TRAEFIK_WG_ADDRESS_V6=*)
+          export TRAEFIK_WG_ADDRESS_V6="${assignment#TRAEFIK_WG_ADDRESS_V6=}"
+          ;;
+      esac
+    done
+    export PATH="${stub_dir}:${PATH}"
+    export STUB_CALLS="${calls_log}" STUB_APPLIED="${applied_log}"
+    bash "${script}" >"${out_file}" 2>"${err_file}"
+  ); then
+    run_rc=0
+  else
+    run_rc=$?
+  fi
+  run_out="$(cat "${out_file}")"
+  run_err="$(cat "${err_file}")"
+}
+
+# The logged rule arguments (tab-separated fields) of the current line.
+rule_args=()
+load_rule_line() {
+  IFS=$'\t' read -r -a rule_args <<< "$1"
+}
+
+line_is_add() {
+  local arg
+  for arg in "${rule_args[@]}"; do
+    case "${arg}" in
+      -A|--append|-I|--insert) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+has_arg() {
+  local needle="$1" arg
+  for arg in "${rule_args[@]}"; do
+    [ "${arg}" = "${needle}" ] && return 0
+  done
+  return 1
+}
+
+has_pair() {
+  local key="$1" value="$2" i
+  for ((i = 1; i < ${#rule_args[@]}; i++)); do
+    if [ "${rule_args[$i]}" = "${key}" ] && [ $((i + 1)) -lt ${#rule_args[@]} ] \
+      && [ "${rule_args[$((i + 1))]}" = "${value}" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+pair_result=''
+pair_value() {
+  local key="$1" i
+  pair_result=''
+  for ((i = 1; i < ${#rule_args[@]}; i++)); do
+    if [ "${rule_args[$i]}" = "${key}" ] && [ $((i + 1)) -lt ${#rule_args[@]} ]; then
+      pair_result="${rule_args[$((i + 1))]}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+has_chain() {
+  local chain="$1" i
+  for ((i = 1; i + 1 < ${#rule_args[@]}; i++)); do
+    case "${rule_args[$i]}" in
+      -A|-I|--append|--insert)
+        [ "${rule_args[$((i + 1))]}" = "${chain}" ] && return 0
+        ;;
+    esac
+  done
+  return 1
+}
+
+has_table_nat() {
+  has_pair -t nat || has_pair --table nat
+}
+
+has_protocol_tcp() {
+  has_pair -p tcp || has_pair --protocol tcp || has_arg --protocol=tcp || has_arg -p=tcp
+}
+
+has_interface() {
+  local iface="$1"
+  has_pair -i "${iface}" || has_pair --in-interface "${iface}" \
+    || has_pair -o "${iface}" || has_pair --out-interface "${iface}"
+}
+
+has_source() {
+  local value="$1"
+  has_pair -s "${value}" || has_pair --source "${value}"
+}
+
+has_destination() {
+  local value="$1" suffix="$2"
+  has_pair -d "${value}" || has_pair --destination "${value}" \
+    || has_pair -d "${value}/${suffix}" || has_pair --destination "${value}/${suffix}"
+}
+
+has_dport() {
+  local wanted="$1" i val token
+  local -a tokens=()
+  for ((i = 1; i < ${#rule_args[@]}; i++)); do
+    case "${rule_args[$i]}" in
+      --dport|--destination-port)
+        val="${rule_args[$((i + 1))]:-}"
+        [ "${val}" = "${wanted}" ] && return 0
+        ;;
+      --dports|--destination-ports|--ports)
+        val="${rule_args[$((i + 1))]:-}"
+        IFS=',' read -r -a tokens <<< "${val}"
+        for token in "${tokens[@]}"; do
+          [ "${token}" = "${wanted}" ] && return 0
+        done
+        ;;
+    esac
+  done
+  return 1
+}
+
+jump_matches() {
+  has_pair -j "$1" || has_pair --jump "$1"
+}
+
+dnat_to_matches() {
+  local target_addr="$1" port="$2" value
+  if pair_value --to-destination; then
+    value="${pair_result}"
+  elif pair_value --to-dest; then
+    value="${pair_result}"
+  elif pair_value --to; then
+    value="${pair_result}"
+  else
+    return 1
+  fi
+  case "${value}" in
+    "${target_addr}" | "${target_addr}:${port}" | "[${target_addr}]:${port}" | "[${target_addr}]")
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+snat_to_matches() {
+  local target_addr="$1" value
+  if pair_value --to-source; then
+    value="${pair_result}"
+  elif pair_value --to-src; then
+    value="${pair_result}"
+  elif pair_value --to; then
+    value="${pair_result}"
+  else
+    return 1
+  fi
+  [ "${value}" = "${target_addr}" ]
+}
+
+matches_dnat_rule() {
+  local bin="$1" lan="$2" port="$3" target_addr="$4" family="$5" suffix
+  if [ "${family}" = 4 ]; then suffix=32; else suffix=128; fi
+  [ "${rule_args[0]}" = "${bin}" ] || return 1
+  line_is_add || return 1
+  has_table_nat || return 1
+  has_chain PREROUTING || return 1
+  has_pair -i wg0 || has_pair --in-interface wg0 || return 1
+  has_protocol_tcp || return 1
+  has_destination "${lan}" "${suffix}" || return 1
+  has_dport "${port}" || return 1
+  jump_matches DNAT || return 1
+  dnat_to_matches "${target_addr}" "${port}"
+}
+
+matches_snat_rule() {
+  local bin="$1" wg_subnet="$2" target_addr="$3" port="$4" snat_addr="$5" family="$6" suffix
+  if [ "${family}" = 4 ]; then suffix=32; else suffix=128; fi
+  [ "${rule_args[0]}" = "${bin}" ] || return 1
+  line_is_add || return 1
+  has_table_nat || return 1
+  has_chain POSTROUTING || return 1
+  has_protocol_tcp || return 1
+  has_destination "${target_addr}" "${suffix}" || return 1
+  has_dport "${port}" || return 1
+  jump_matches SNAT || return 1
+  snat_to_matches "${snat_addr}" || return 1
+  if has_source "${wg_subnet}" || has_pair -i wg0 || has_pair --in-interface wg0 \
+    || has_pair -o wg0 || has_pair --out-interface wg0; then
+    return 0
+  fi
+  return 1
+}
+
+find_rule() {
+  local mode="$1"
+  shift
+  local line
+  while IFS= read -r line; do
+    [ -n "${line}" ] || continue
+    load_rule_line "${line}"
+    case "${mode}" in
+      dnat) matches_dnat_rule "$@" && return 0 ;;
+      snat) matches_snat_rule "$@" && return 0 ;;
+    esac
+  done < "${calls_log}"
+  return 1
+}
+
+add_rule_count() {
+  local line count=0
+  while IFS= read -r line; do
+    [ -n "${line}" ] || continue
+    load_rule_line "${line}"
+    if line_is_add; then count=$((count + 1)); fi
+  done < "${calls_log}"
+  printf '%s\n' "${count}"
+}
+
+reset_logs() {
+  : > "${calls_log}"
+  : > "${applied_log}"
+}
+
+main_args=(
+  "HOST_LAN_ADDRESSES=192.0.2.10,192.0.2.11,2001:db8:1::10"
+  "WG_SUBNET_V4=203.0.113.0/24"
+  "WG_SUBNET_V6=2001:db8::/64"
+  "WG_ADDRESS_V4=203.0.113.42"
+  "WG_ADDRESS_V6=2001:db8::2a"
+  "TRAEFIK_WG_ADDRESS_V4=203.0.113.43"
+  "TRAEFIK_WG_ADDRESS_V6=2001:db8::2b"
+)
+
+reset_logs
+run_dnat main "${main_args[@]}"
+if [ "${run_rc}" -eq 0 ]; then
+  record main-exit-zero 1
+else
+  record main-exit-zero 0 "expected exit 0, got ${run_rc}: ${run_out} ${run_err}"
+fi
+
+missing=''
+for lan in 192.0.2.10 192.0.2.11; do
+  for port in 80 443; do
+    if ! find_rule dnat iptables "${lan}" "${port}" 203.0.113.43 4; then
+      missing="${missing} iptables PREROUTING DNAT ${lan}:${port}->203.0.113.43:${port};"
+    fi
+  done
+done
+if [ -z "${missing}" ]; then
+  record main-v4-dnat 1
+else
+  record main-v4-dnat 0 "missing rules:${missing}"
+fi
+
+missing=''
+for lan in 192.0.2.10 192.0.2.11; do
+  for port in 80 443; do
+    if ! find_rule snat iptables 203.0.113.0/24 203.0.113.43 "${port}" 203.0.113.42 4; then
+      missing="${missing} iptables POSTROUTING SNAT to 203.0.113.43:${port} from wg0 clients -> 203.0.113.42;"
+    fi
+  done
+  if find_rule dnat ip6tables "${lan}" 80 2001:db8::2b 4; then
+    missing="${missing} ip6tables DNAT rule for IPv4 address ${lan};"
+  fi
+done
+if [ -z "${missing}" ]; then
+  record main-v4-snat 1
+else
+  record main-v4-snat 0 "problems:${missing}"
+fi
+
+missing=''
+for port in 80 443; do
+  if ! find_rule dnat ip6tables 2001:db8:1::10 "${port}" 2001:db8::2b 6; then
+    missing="${missing} ip6tables PREROUTING DNAT 2001:db8:1::10:${port}->2001:db8::2b:${port};"
+  fi
+  if ! find_rule snat ip6tables 2001:db8::/64 2001:db8::2b "${port}" 2001:db8::2a 6; then
+    missing="${missing} ip6tables POSTROUTING SNAT to 2001:db8::2b:${port} from wg0 clients -> 2001:db8::2a;"
+  fi
+done
+if find_rule dnat iptables 2001:db8:1::10 80 203.0.113.43 6; then
+  missing="${missing} iptables DNAT rule for IPv6 address 2001:db8:1::10;"
+fi
+if [ -z "${missing}" ]; then
+  record main-v6-rules 1
+else
+  record main-v6-rules 0 "problems:${missing}"
+fi
+
+first_adds="$(add_rule_count)"
+: > "${calls_log}"
+run_dnat main-second "${main_args[@]}"
+second_adds="$(add_rule_count)"
+if [ "${run_rc}" -ne 0 ]; then
+  record second-run-adds-nothing 0 "expected exit 0, got ${run_rc}: ${run_out} ${run_err}"
+elif [ "${first_adds}" -eq 0 ]; then
+  record second-run-adds-nothing 0 "the first run added no rules"
+elif [ "${second_adds}" -ne 0 ]; then
+  record second-run-adds-nothing 0 "the second run added ${second_adds} rule(s) after the first added ${first_adds}"
+else
+  record second-run-adds-nothing 1
+fi
+
+# Invalid or missing configuration exits non-zero with a message on stderr before any firewall call.
+expect_invalid() {
+  local name="$1"
+  shift
+  if [ ! -f "${script}" ]; then
+    record "${name}" 0 "stacks/proxy/wg-easy/home-dnat.sh does not exist"
+    return
+  fi
+  reset_logs
+  run_dnat "${name}" "$@"
+  if [ "${run_rc}" -eq 0 ]; then
+    record "${name}" 0 "expected a non-zero exit, got 0: ${run_out} ${run_err}"
+  elif [ -z "${run_err}" ]; then
+    record "${name}" 0 "expected a message on stderr, got none (stdout: ${run_out})"
+  elif [ -s "${calls_log}" ]; then
+    record "${name}" 0 "ran a firewall command before refusing: $(head -n 1 "${calls_log}")"
+  else
+    record "${name}" 1
+  fi
+}
+
+expect_invalid missing-host-lan-addresses \
+  "WG_SUBNET_V4=203.0.113.0/24" "WG_SUBNET_V6=2001:db8::/64" \
+  "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a" \
+  "TRAEFIK_WG_ADDRESS_V4=203.0.113.43" "TRAEFIK_WG_ADDRESS_V6=2001:db8::2b"
+expect_invalid empty-host-lan-addresses \
+  "HOST_LAN_ADDRESSES=" "WG_SUBNET_V4=203.0.113.0/24" "WG_SUBNET_V6=2001:db8::/64" \
+  "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a" \
+  "TRAEFIK_WG_ADDRESS_V4=203.0.113.43" "TRAEFIK_WG_ADDRESS_V6=2001:db8::2b"
+expect_invalid missing-traefik-wg-address-v4 \
+  "HOST_LAN_ADDRESSES=192.0.2.10" "WG_SUBNET_V4=203.0.113.0/24" "WG_SUBNET_V6=2001:db8::/64" \
+  "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a" \
+  "TRAEFIK_WG_ADDRESS_V6=2001:db8::2b"
+expect_invalid missing-traefik-wg-address-v6 \
+  "HOST_LAN_ADDRESSES=192.0.2.10" "WG_SUBNET_V4=203.0.113.0/24" "WG_SUBNET_V6=2001:db8::/64" \
+  "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a" \
+  "TRAEFIK_WG_ADDRESS_V4=203.0.113.43"
+expect_invalid bad-host-lan-address \
+  "HOST_LAN_ADDRESSES=192.0.2.10,not-an-address" "WG_SUBNET_V4=203.0.113.0/24" \
+  "WG_SUBNET_V6=2001:db8::/64" "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a" \
+  "TRAEFIK_WG_ADDRESS_V4=203.0.113.43" "TRAEFIK_WG_ADDRESS_V6=2001:db8::2b"
+expect_invalid bad-traefik-wg-address-v4 \
+  "HOST_LAN_ADDRESSES=192.0.2.10" "WG_SUBNET_V4=203.0.113.0/24" "WG_SUBNET_V6=2001:db8::/64" \
+  "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a" \
+  "TRAEFIK_WG_ADDRESS_V4=999.0.0.1" "TRAEFIK_WG_ADDRESS_V6=2001:db8::2b"
+expect_invalid bad-wg-address-v6 \
+  "HOST_LAN_ADDRESSES=192.0.2.10" "WG_SUBNET_V4=203.0.113.0/24" "WG_SUBNET_V6=2001:db8::/64" \
+  "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::zzzz" \
+  "TRAEFIK_WG_ADDRESS_V4=203.0.113.43" "TRAEFIK_WG_ADDRESS_V6=2001:db8::2b"
+
+printf 'wg-home-dnat-test: %d passed, %d failed\n' "${passed}" "${failed}"
+[ "${failed}" -eq 0 ]

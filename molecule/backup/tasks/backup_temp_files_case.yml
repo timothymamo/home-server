@@ -1,0 +1,196 @@
+---
+# Case (issue #155, review finding 3): the run's own root-only temporary files under /run/home-server are
+# removed on every way out: after a successful run, after a run whose pass 2 fails and after a run refused for
+# an invalid exclude line. /run/home-server is cleaned of backup.* files before each run so an earlier case
+# cannot leak into the check.
+- name: Reset the temp-files workspace and destinations
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/temp-files
+    - /mnt/testshare/work/temp-files-ok
+    - /mnt/testshare/work/temp-files-fail
+    - /mnt/testshare/work/temp-files-invalid
+  changed_when: false
+
+- name: Create the temp-files source, log and destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/temp-files/source
+    - /var/tmp/backup-test/backup/temp-files/logs-ok
+    - /var/tmp/backup-test/backup/temp-files/logs-fail
+    - /var/tmp/backup-test/backup/temp-files/logs-invalid
+    - /mnt/testshare/work/temp-files-ok
+    - /mnt/testshare/work/temp-files-fail
+    - /mnt/testshare/work/temp-files-invalid
+  changed_when: false
+
+- name: Create the temp-files source file, valid exclude and invalid exclude files
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/backup/temp-files/source/file.txt
+      content: "appdata\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/temp-files/exclude-empty
+      content: ""
+      mode: "0600"
+    - dest: /var/tmp/backup-test/backup/temp-files/exclude-invalid
+      content: "- /cache/\n"
+      mode: "0600"
+  changed_when: false
+
+- name: Clean /run/home-server of backup temporary files before the successful run
+  ansible.builtin.include_tasks: tasks/cleanup_backup_temp_files.yml
+
+- name: Run the backup script successfully
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/temp-files/source
+    BACKUP_DESTINATION: /mnt/testshare/work/temp-files-ok
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/temp-files/logs-ok
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/temp-files/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a"
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/temp-files/exclude-empty
+    STUB_RECORD: /var/tmp/backup-test/backup/temp-files/record-ok
+  register: backup_temp_ok_run
+  changed_when: false
+  failed_when: false
+
+- name: Find backup temporary files left after the successful run
+  ansible.builtin.find:
+    paths: /run/home-server
+    patterns:
+      - "backup.*"
+    recurse: false
+    file_type: any
+  register: backup_temp_ok_left
+  changed_when: false
+
+- name: A successful run exits 0 and leaves no backup temporary file under /run/home-server
+  ansible.builtin.assert:
+    that:
+      - backup_temp_ok_run.rc == 0
+      - backup_temp_ok_left.files | length == 0
+    fail_msg: >-
+      a successful backup run must remove its temporary files under /run/home-server; rc={{
+      backup_temp_ok_run.rc }}, leftover={{ backup_temp_ok_left.files | map(attribute='path') | list }},
+      stderr={{ backup_temp_ok_run.stderr | default('') }}
+
+- name: Clean /run/home-server of backup temporary files before the failed pass 2 run
+  ansible.builtin.include_tasks: tasks/cleanup_backup_temp_files.yml
+
+- name: Run the backup script with pass 2 failing
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/temp-files/source
+    BACKUP_DESTINATION: /mnt/testshare/work/temp-files-fail
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/temp-files/logs-fail
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/temp-files/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a"
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/temp-files/exclude-empty
+    STUB_RECORD: /var/tmp/backup-test/backup/temp-files/record-fail
+    STUB_RSYNC_FAIL_MATCH: "--delete"
+    STUB_RSYNC_FAIL_STATUS: "1"
+  register: backup_temp_fail_run
+  changed_when: false
+  failed_when: false
+
+- name: Find backup temporary files left after the failed pass 2 run
+  ansible.builtin.find:
+    paths: /run/home-server
+    patterns:
+      - "backup.*"
+    recurse: false
+    file_type: any
+  register: backup_temp_fail_left
+  changed_when: false
+
+- name: Read the failed pass 2 run record
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/backup/temp-files/record-fail
+  register: backup_temp_fail_record
+  changed_when: false
+
+- name: A failed pass 2 exits non-zero, ran the delete pass and leaves no backup temporary file
+  ansible.builtin.assert:
+    that:
+      - backup_temp_fail_run.rc != 0
+      - >-
+        (backup_temp_fail_record.content | b64decode).splitlines()
+        | select('match', '^rsync ') | select('search', '(^| )--delete( |$)') | list | length == 1
+      - backup_temp_fail_left.files | length == 0
+    fail_msg: >-
+      a backup run whose pass 2 fails must exit non-zero and remove its temporary files under /run/home-server;
+      rc={{ backup_temp_fail_run.rc }}, leftover={{
+      backup_temp_fail_left.files | map(attribute='path') | list }}, stderr={{
+      backup_temp_fail_run.stderr | default('') }}
+
+- name: Clean /run/home-server of backup temporary files before the invalid exclude run
+  ansible.builtin.include_tasks: tasks/cleanup_backup_temp_files.yml
+
+- name: Run the backup script with an invalid exclude line
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/temp-files/source
+    BACKUP_DESTINATION: /mnt/testshare/work/temp-files-invalid
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/temp-files/logs-invalid
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/temp-files/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a"
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/temp-files/exclude-invalid
+    STUB_RECORD: /var/tmp/backup-test/backup/temp-files/record-invalid
+  register: backup_temp_invalid_run
+  changed_when: false
+  failed_when: false
+
+- name: Find backup temporary files left after the invalid exclude run
+  ansible.builtin.find:
+    paths: /run/home-server
+    patterns:
+      - "backup.*"
+    recurse: false
+    file_type: any
+  register: backup_temp_invalid_left
+  changed_when: false
+
+- name: A run refused for an invalid exclude line leaves no backup temporary file
+  ansible.builtin.assert:
+    that:
+      - backup_temp_invalid_run.rc != 0
+      - >-
+        /var/tmp/backup-test/backup/temp-files/exclude-invalid
+        in (backup_temp_invalid_run.stderr | default(''))
+      - backup_temp_invalid_left.files | length == 0
+    fail_msg: >-
+      a backup run refused for an invalid exclude line must exit non-zero and remove its temporary files under
+      /run/home-server; rc={{ backup_temp_invalid_run.rc }}, leftover={{
+      backup_temp_invalid_left.files | map(attribute='path') | list }}, stderr={{
+      backup_temp_invalid_run.stderr | default('') }}

@@ -178,6 +178,13 @@
     backup_twopass_order_pass2_idx: >-
       {{ backup_twopass_order_lines.index(backup_twopass_order_pass2_line) | int }}
 
+- name: Parse the last rsync call before pass 2 in the two-pass record
+  ansible.builtin.set_fact:
+    backup_twopass_order_last_rsync_before_pass2_idx: >-
+      {{ backup_twopass_order_lines.index(
+           backup_twopass_order_lines[:(backup_twopass_order_pass2_idx | int)]
+           | select('match', '^rsync ') | list | last) | int }}
+
 - name: Both rsync passes use the share-friendly flags, the exclude file and the pass-specific delete options
   ansible.builtin.assert:
     that:
@@ -241,6 +248,18 @@
       the call order must be: lock, destination check, pass 1 without --delete and before any stop, destination
       check again, every stop, destination check after the last stop, pass 2 with --delete, every restart, then
       the manifest rename; record={{ backup_twopass_order_lines }}
+
+- name: A destination re-check runs between the last rsync call before pass 2 and pass 2
+  ansible.builtin.assert:
+    that:
+      - >-
+        (backup_twopass_order_lines[
+          ((backup_twopass_order_last_rsync_before_pass2_idx | int) + 1):(
+            backup_twopass_order_pass2_idx | int)]
+         | select('match', '^findmnt ') | list | length) >= 1
+    fail_msg: >-
+      a destination check must run after the last rsync call before pass 2 and before pass 2, on every path
+      including one where the re-copy has nothing to do; record={{ backup_twopass_order_lines }}
 
 - name: Stat and read the manifest written after the restarts in the two-pass run
   ansible.builtin.stat:

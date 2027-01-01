@@ -1,11 +1,13 @@
 ---
 # Case (issue #155, review finding 1): pass 1 runs while the services run, so a file it copied can be rewritten
-# in place at the same size and mtime before pass 2. A source file new since the last backup is copied by pass 1;
-# the rsync stub's after-first-call hook then rewrites the source with different content of the same byte size
-# and gives it the destination copy's exact mtime (touch -r), as a database written in place during pass 1 leaves
-# it. The run must copy those files again with --ignore-times (--files-from=<list>) while the services are
-# stopped, before they restart, so the destination holds the new content; pass 2's quick check alone would skip
-# it.
+# in place at the same size and mtime before pass 2. Several new source files, at the top and nested, whose names
+# cover the rsync filter syntax and the shell's quoting (a leading # or ;, a literal backslash and octal-looking
+# digits, a newline, a wildcard, brackets, a leading dash, --delete, non-ASCII bytes and a trailing space), are
+# copied by pass 1; the rsync stub's after-first-call hook then rewrites each source with different content of
+# the same byte size and gives it the destination copy's exact mtime (touch -r), as a database written in place
+# during pass 1 leaves it. The run must re-copy those files with --ignore-times while the service is stopped,
+# before it restarts, without replaying any --files-from list, so the destination holds the new content for every
+# name and the run succeeds.
 - name: Reset the quiesce re-copy workspace and destination
   ansible.builtin.file:
     path: "{{ item }}"
@@ -15,7 +17,7 @@
     - /mnt/testshare/work/quiesce-recop
   changed_when: false
 
-- name: Create the quiesce re-copy source, log, destination and exclude folders
+- name: Create the quiesce re-copy source, nested, log and destination folders
   ansible.builtin.file:
     path: "{{ item }}"
     state: directory
@@ -24,27 +26,69 @@
     mode: "0755"
   loop:
     - /var/tmp/backup-test/backup/quiesce-recop/source
+    - /var/tmp/backup-test/backup/quiesce-recop/source/nested
+    - /var/tmp/backup-test/backup/quiesce-recop/source/nested/deep
     - /var/tmp/backup-test/backup/quiesce-recop/logs
     - /mnt/testshare/work/quiesce-recop
   changed_when: false
 
-- name: Create the quiesce re-copy source file and the empty exclude file
+- name: Define the special names of the quiesce re-copy source files
+  ansible.builtin.set_fact:
+    backup_quiesce_recop_names:
+      - "db.txt"
+      - "#state#"
+      - ";lock"
+      - '\#56\#56\#57x'
+      - 'a\#012b'
+      - "line\nbreak.txt"
+      - "star*name"
+      - "[br]acket"
+      - 'back\slash'
+      - "-leading"
+      - "--delete"
+      - "ünï.txt"
+      - "trail "
+
+- name: Build the top-level and nested relative paths of the quiesce re-copy source files
+  ansible.builtin.set_fact:
+    backup_quiesce_recop_paths: >-
+      {{ ['', 'nested/deep/'] | product(backup_quiesce_recop_names) | map('join', '') | list }}
+
+- name: Create the quiesce re-copy source files at the top and nested
   ansible.builtin.copy:
-    content: "{{ item.content }}"
-    dest: "{{ item.dest }}"
+    content: "before-0123456\n"
+    dest: "/var/tmp/backup-test/backup/quiesce-recop/source/{{ item }}"
     owner: root
     group: root
-    mode: "{{ item.mode }}"
-  loop:
-    - dest: /var/tmp/backup-test/backup/quiesce-recop/source/db.txt
-      content: "db-state-before\n"
-      mode: "0644"
-    - dest: /var/tmp/backup-test/backup/quiesce-recop/excludes
-      content: ""
-      mode: "0600"
+    mode: "0644"
+  loop: "{{ backup_quiesce_recop_paths }}"
+  loop_control:
+    label: "{{ item }}"
   changed_when: false
 
-- name: Run the backup script with quiesce, rewriting the copied file after pass 1
+- name: Create the quiesce re-copy empty exclude file
+  ansible.builtin.copy:
+    content: ""
+    dest: /var/tmp/backup-test/backup/quiesce-recop/excludes
+    owner: root
+    group: root
+    mode: "0600"
+  changed_when: false
+
+- name: Give the quiesce re-copy source files a fresh mtime just before the run
+  ansible.builtin.command:
+    argv:
+      - find
+      - /var/tmp/backup-test/backup/quiesce-recop/source
+      - -type
+      - f
+      - -exec
+      - touch
+      - "{}"
+      - +
+  changed_when: false
+
+- name: Run the backup script with quiesce, rewriting the copied files after pass 1
   ansible.builtin.command:
     argv:
       - /usr/local/sbin/home-server-backup
@@ -63,10 +107,10 @@
     STUB_RSYNC_CALLS_FILE: /var/tmp/backup-test/backup/quiesce-recop/calls
     STUB_RSYNC_AFTER_CALL_HOOK: /opt/backup-test/rewrite-source-hook.sh
     STUB_RSYNC_AFTER_CALL: "1"
-    STUB_REWRITE_SOURCE: /var/tmp/backup-test/backup/quiesce-recop/source/db.txt
-    STUB_REWRITE_DESTINATION: /mnt/testshare/work/quiesce-recop/db.txt
-    STUB_REWRITE_LINE: db-state-during
-    STUB_REWRITE_DESTINATION_LINE: db-state-before
+    STUB_REWRITE_SOURCE_ROOT: /var/tmp/backup-test/backup/quiesce-recop/source
+    STUB_REWRITE_DESTINATION_ROOT: /mnt/testshare/work/quiesce-recop
+    STUB_REWRITE_BEFORE_LINE: before-0123456
+    STUB_REWRITE_DURING_LINE: during-9876543
     STUB_REWRITE_MARKER: /var/tmp/backup-test/backup/quiesce-recop/rewritten
   register: backup_quiesce_recop_run
   changed_when: false
@@ -78,16 +122,19 @@
   register: backup_quiesce_recop_record
   changed_when: false
 
-- name: Stat the quiesce re-copy hook marker and read the destination file
+- name: Stat the quiesce re-copy hook marker
   ansible.builtin.stat:
     path: /var/tmp/backup-test/backup/quiesce-recop/rewritten
   register: backup_quiesce_recop_marker
   changed_when: false
 
-- name: Read the destination file after the quiesce re-copy run
+- name: Read each destination file after the quiesce re-copy run
   ansible.builtin.slurp:
-    src: /mnt/testshare/work/quiesce-recop/db.txt
-  register: backup_quiesce_recop_destination
+    src: "/mnt/testshare/work/quiesce-recop/{{ item }}"
+  loop: "{{ backup_quiesce_recop_paths }}"
+  loop_control:
+    label: "{{ item }}"
+  register: backup_quiesce_recop_contents
   changed_when: false
   failed_when: false
 
@@ -114,13 +161,11 @@
     - backup_quiesce_recop_stops | length == 1
     - backup_quiesce_recop_restarts | length == 1
 
-- name: The quiesce re-copy re-copies the file with --ignore-times while the service is stopped
+- name: The quiesce re-copy re-copies the files with --ignore-times while the service is stopped
   ansible.builtin.assert:
     that:
       - backup_quiesce_recop_run.rc == 0
       - backup_quiesce_recop_marker.stat.exists
-      - >-
-        ((backup_quiesce_recop_destination.content | default('')) | b64decode) == "db-state-during\n"
       - backup_quiesce_recop_stops | length == 1
       - backup_quiesce_recop_restarts | length == 1
       - (backup_quiesce_recop_stop_idx | int) < (backup_quiesce_recop_restart_idx | int)
@@ -132,11 +177,25 @@
           ((backup_quiesce_recop_stop_idx | int) + 1):(backup_quiesce_recop_restart_idx | int)]
          | select('match', '^rsync ')
          | select('search', '(^| )--ignore-times( |$)')
-         | select('search', '(^| )--files-from(=| )')
          | list | length) >= 1
+      - >-
+        backup_quiesce_recop_rsync
+        | select('search', '(^| )--files-from(=| )') | list | length == 0
     fail_msg: >-
-      pass 1 copied a file while the service ran; after the service stopped, the files pass 1 transferred must be
-      copied again with --ignore-times (--files-from=<list>) before the restart, so a same-size same-mtime
-      rewrite during pass 1 does not stay torn in the destination; rc={{ backup_quiesce_recop_run.rc }},
-      destination={{ ((backup_quiesce_recop_destination.content | default('')) | b64decode) | default('') }},
-      record={{ backup_quiesce_recop_lines | default([]) }}
+      pass 1 copied files while the service ran; after the service stopped, the files rewritten during pass 1
+      must be copied again with --ignore-times before the restart, without any --files-from list, so a same-size
+      same-mtime rewrite during pass 1 does not stay torn in the destination; rc={{
+      backup_quiesce_recop_run.rc }}, record={{ backup_quiesce_recop_lines | default([]) }}
+
+- name: Every destination file of the quiesce re-copy holds the content written after pass 1
+  ansible.builtin.assert:
+    that:
+      - item.content is defined
+      - ((item.content | default('')) | b64decode) == "during-9876543\n"
+    fail_msg: >-
+      every special-name file of the quiesce re-copy case, at the top and nested, must be copied again with
+      --ignore-times after the service stops so the destination holds the content written during pass 1; {{
+      item.item }} holds {{ ((item.content | default('')) | b64decode) | default('missing') }}
+  loop: "{{ backup_quiesce_recop_contents.results }}"
+  loop_control:
+    label: "{{ item.item }}"

@@ -62,10 +62,18 @@
         group: root
         mode: "0755"
 
-    - name: Install the rsync after-first-call hook for the quiesce re-copy case
+    - name: Install the rsync after-first-call hook for the quiesce re-copy cases
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/files/rewrite-source-hook.sh"
         dest: /opt/backup-test/rewrite-source-hook.sh
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the rsync after-first-call hook for the symlink-swap case
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/swap-dir-hook.sh"
+        dest: /opt/backup-test/swap-dir-hook.sh
         owner: root
         group: root
         mode: "0755"

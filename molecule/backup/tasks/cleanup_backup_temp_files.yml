@@ -1,0 +1,30 @@
+---
+# Removes every backup.* temporary file under /run/home-server before a run of the temp-files case, so a
+# leftover from an earlier case (or an earlier run in the same case) cannot hide a failure to clean up.
+- name: Ensure the backup lock folder exists before cleaning its temporary files
+  ansible.builtin.file:
+    path: /run/home-server
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  changed_when: false
+
+- name: Find leftover backup temporary files before the run
+  ansible.builtin.find:
+    paths: /run/home-server
+    patterns:
+      - "backup.*"
+    recurse: false
+    file_type: any
+  register: backup_temp_cleanup_find
+  changed_when: false
+
+- name: Remove leftover backup temporary files before the run
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ backup_temp_cleanup_find.files }}"
+  loop_control:
+    label: "{{ item.path }}"
+  changed_when: false

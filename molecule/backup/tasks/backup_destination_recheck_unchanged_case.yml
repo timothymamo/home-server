@@ -1,0 +1,169 @@
+---
+# Case (issue #155, review finding 4): the destination check right before pass 2 runs even when the re-copy
+# has nothing to do. The source is copied once into the destination, then the unchanged source is backed up
+# again with quiesce: pass 1 transfers nothing. The docker stub touches a flag file on the first stop and the
+# findmnt stub fails once that flag exists, so the destination check after the stops fails without assuming a
+# fixed findmnt call number. The second run must exit non-zero, never run pass 2 (no rsync with --delete) and
+# still restart both stopped services.
+- name: Reset the unchanged recheck workspace and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/recheck-unchanged
+    - /mnt/testshare/work/recheck-unchanged
+  changed_when: false
+
+- name: Create the unchanged recheck source, log and destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/recheck-unchanged/source
+    - /var/tmp/backup-test/backup/recheck-unchanged/logs-first
+    - /var/tmp/backup-test/backup/recheck-unchanged/logs-second
+    - /mnt/testshare/work/recheck-unchanged
+  changed_when: false
+
+- name: Create the unchanged recheck source file and empty exclude file
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/backup/recheck-unchanged/source/file.txt
+      content: "appdata\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/recheck-unchanged/excludes
+      content: ""
+      mode: "0600"
+  changed_when: false
+
+- name: Run the backup script once so the destination holds an unchanged copy
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/recheck-unchanged/source
+    BACKUP_DESTINATION: /mnt/testshare/work/recheck-unchanged
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/recheck-unchanged/logs-first
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/recheck-unchanged/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a stack-b:svc-b"
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/recheck-unchanged/excludes
+    STUB_RECORD: /var/tmp/backup-test/backup/recheck-unchanged/record-first
+  register: backup_recheck_unchanged_first_run
+  changed_when: false
+  failed_when: false
+
+- name: Run the backup script again on the unchanged source with findmnt failing after the stops
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/recheck-unchanged/source
+    BACKUP_DESTINATION: /mnt/testshare/work/recheck-unchanged
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/recheck-unchanged/logs-second
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/recheck-unchanged/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a stack-b:svc-b"
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/recheck-unchanged/excludes
+    STUB_RECORD: /var/tmp/backup-test/backup/recheck-unchanged/record-second
+    STUB_DOCKER_STOP_TOUCH: /var/tmp/backup-test/backup/recheck-unchanged/stopped
+    STUB_FINDMNT_FAIL_FLAG: /var/tmp/backup-test/backup/recheck-unchanged/stopped
+  register: backup_recheck_unchanged_second_run
+  changed_when: false
+  failed_when: false
+
+- name: Read the second unchanged recheck run record
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/backup/recheck-unchanged/record-second
+  register: backup_recheck_unchanged_record
+  changed_when: false
+
+- name: Split the second unchanged recheck record
+  ansible.builtin.set_fact:
+    backup_recheck_unchanged_lines: "{{ (backup_recheck_unchanged_record.content | b64decode).splitlines() }}"
+    backup_recheck_unchanged_rsync: >-
+      {{ (backup_recheck_unchanged_record.content | b64decode).splitlines()
+         | select('match', '^rsync ') | list }}
+    backup_recheck_unchanged_findmnt: >-
+      {{ (backup_recheck_unchanged_record.content | b64decode).splitlines()
+         | select('match', '^findmnt ') | list }}
+
+- name: Parse the second unchanged recheck stop, restart and pass 1 positions safely
+  ansible.builtin.set_fact:
+    backup_recheck_unchanged_stop_a_idx: >-
+      {{ backup_recheck_unchanged_lines.index('docker compose -p stack-a stop svc-a')
+         if 'docker compose -p stack-a stop svc-a' in backup_recheck_unchanged_lines else -1 }}
+    backup_recheck_unchanged_stop_b_idx: >-
+      {{ backup_recheck_unchanged_lines.index('docker compose -p stack-b stop svc-b')
+         if 'docker compose -p stack-b stop svc-b' in backup_recheck_unchanged_lines else -1 }}
+    backup_recheck_unchanged_restart_a_idx: >-
+      {{ backup_recheck_unchanged_lines.index('docker compose -p stack-a restart svc-a')
+         if 'docker compose -p stack-a restart svc-a' in backup_recheck_unchanged_lines else -1 }}
+    backup_recheck_unchanged_restart_b_idx: >-
+      {{ backup_recheck_unchanged_lines.index('docker compose -p stack-b restart svc-b')
+         if 'docker compose -p stack-b restart svc-b' in backup_recheck_unchanged_lines else -1 }}
+    backup_recheck_unchanged_first_rsync_idx: >-
+      {{ backup_recheck_unchanged_lines.index(backup_recheck_unchanged_rsync[0])
+         if backup_recheck_unchanged_rsync | length > 0 else -1 }}
+    backup_recheck_unchanged_last_stop_idx: >-
+      {{ [backup_recheck_unchanged_lines.index('docker compose -p stack-a stop svc-a')
+          if 'docker compose -p stack-a stop svc-a' in backup_recheck_unchanged_lines else -1,
+          backup_recheck_unchanged_lines.index('docker compose -p stack-b stop svc-b')
+          if 'docker compose -p stack-b stop svc-b' in backup_recheck_unchanged_lines else -1] | max }}
+
+- name: The unchanged rerun fails at the re-check after the stops before pass 2 and restarts both services
+  ansible.builtin.assert:
+    that:
+      - backup_recheck_unchanged_first_run.rc == 0
+      - backup_recheck_unchanged_second_run.rc != 0
+      - >-
+        backup_recheck_unchanged_lines
+        | select('equalto', 'docker compose -p stack-a stop svc-a') | list | length == 1
+      - >-
+        backup_recheck_unchanged_lines
+        | select('equalto', 'docker compose -p stack-b stop svc-b') | list | length == 1
+      - >-
+        backup_recheck_unchanged_lines
+        | select('equalto', 'docker compose -p stack-a restart svc-a') | list | length == 1
+      - >-
+        backup_recheck_unchanged_lines
+        | select('equalto', 'docker compose -p stack-b restart svc-b') | list | length == 1
+      - backup_recheck_unchanged_rsync | length >= 1
+      - >-
+        backup_recheck_unchanged_rsync
+        | select('search', '(^| )--delete( |$)') | list | length == 0
+      - >-
+        (backup_recheck_unchanged_first_rsync_idx | int)
+        < (backup_recheck_unchanged_stop_a_idx | int)
+      - >-
+        (backup_recheck_unchanged_stop_a_idx | int)
+        < (backup_recheck_unchanged_restart_a_idx | int)
+      - >-
+        (backup_recheck_unchanged_stop_b_idx | int)
+        < (backup_recheck_unchanged_restart_b_idx | int)
+      - >-
+        (backup_recheck_unchanged_lines[
+          ((backup_recheck_unchanged_last_stop_idx | int) + 1):]
+         | select('match', '^findmnt ') | list | length) >= 1
+      - >-
+        backup_recheck_unchanged_lines
+        | select('match', '^docker compose -p [^ ]+ start ') | list | length == 0
+    fail_msg: >-
+      on an unchanged rerun, where pass 1 transfers nothing and the re-copy has nothing to do, the destination
+      check after the stops must still run and fail the run before pass 2 (no rsync with --delete) and restart
+      both stopped services; rc={{ backup_recheck_unchanged_second_run.rc }}, record={{
+      backup_recheck_unchanged_lines | default([]) }}

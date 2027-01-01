@@ -11,7 +11,7 @@ the host's next ansible-pull run. Why: [secrets](../design/secrets.md#the-mainta
 - [ ] **GitHub**: your account has 2FA on, and no classic personal access token with `repo` scope sits on a
   shared machine.
 - [ ] **GitHub**: a key (SSH or GPG) is registered on your account as a signing key, and git on the Mac signs
-  with it.
+  with it ([Set up the maintainer's workstation](set-up-the-maintainer-workstation.md)).
 - [ ] On the Mac: Homebrew, `op` signed in, your clone of this repository.
 - [ ] In the Mac's terminal, run `setopt interactivecomments` (or put it in `~/.zshrc`).
 

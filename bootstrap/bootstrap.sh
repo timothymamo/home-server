@@ -452,27 +452,49 @@ prepare() {
     set_env_value HOME_SERVER_PLAYBOOK "${default_playbook}"
   fi
   say "wrote ${pull_env}; stopping before any ansible-pull run."
+  local public
   if [ "${new_identity}" -eq 1 ]; then
     say "the host's new age identity is in ${age_key}; its public key:"
-    print_new_public_key ||
+    public="$(print_new_public_key)" ||
       die "cannot find the public key in ${age_key}'s comment; it is printed above (Public key: ...)"
-    say "next (docs/guides/bootstrap-a-host.md, \"Back up and register a new age identity\"): store a copy of" \
-      "it in your 1Password, streamed over ssh, and check the copy; then register this public key in" \
-      ".sops.yaml, re-encrypt and merge; then run: bash $0 --pull"
   else
     # A rerun (a first step that stopped part way, or a reinstall with the maintainer's copy): the key is kept,
-    # and its public key and the guide's "Back up and register a new age identity" are repeated, since the
-    # first run's output may be gone.
+    # and its public key and the next step are repeated, since the first run's output may be gone.
     say "the host's age identity in ${age_key} is kept; its public key:"
-    print_public_key ||
+    public="$(print_public_key)" ||
       die "cannot derive the public key from ${age_key} (age-keygen -y): check it holds the host's age" \
         "identity (a copy restored on a reinstall may be damaged); the key is left as it is"
-    say "next: if this public key is not yet in .sops.yaml (a new host; docs/guides/bootstrap-a-host.md," \
-      "\"Back up and register a new age identity\"): store a copy of the identity in your 1Password," \
-      "streamed over ssh, and check the copy; then" \
-      "register the public key in .sops.yaml, re-encrypt and merge; then run: bash $0 --pull." \
-      "A reinstall whose key is registered already: bash $0 --pull --host-only"
   fi
+  printf '%s\n' "${public}"
+  # One next step, by whether the checkout's .sops.yaml already lists this public key (issue #158).
+  if public_key_registered "${public}"; then
+    say "next: this public key is a recipient in the checkout's .sops.yaml already, so the host can decrypt" \
+      "its values (keep the copy of the identity in your 1Password; docs/guides/bootstrap-a-host.md). Run:" \
+      "bash $0 --pull, or at a cut-over or a reinstall that restores the services' data: bash $0 --pull --host-only"
+  else
+    say "next: this public key is not a recipient in the checkout's .sops.yaml (docs/guides/bootstrap-a-host.md," \
+      "\"Back up and register a new age identity\"): store a copy of the identity in your 1Password," \
+      "streamed over ssh, and check the copy; then register the public key in .sops.yaml, re-encrypt and" \
+      "merge; then run this first step again (bash $0), which names the next step"
+  fi
+}
+
+# Succeeds when the checked-out repository's .sops.yaml lists the public key $1 (an age1 recipient, checked by
+# the caller's print function and again here): a read-only, whole-key search of the file's lines with every
+# comment cut off, whole-line or trailing (a # at a line's start or after whitespace, to the line's end; an age
+# recipient holds no #), so a key named only in a comment is not registered. The key counts only as a token of
+# its own: at a line's start or after whitespace or a comma, and at the line's end or before whitespace or a
+# comma, so a key glued to another token (by #, -, : or anything else) is not registered. Nothing is evaluated
+# or sourced, and nothing is written. A missing or unreadable file counts as not registered.
+public_key_registered() {
+  local sops_file="${checkout}/.sops.yaml"
+  # The key goes into the pattern below, so only an age recipient (letters and digits) gets that far.
+  [[ "$1" =~ ^age1[0-9a-z]+$ ]] || return 1
+  [ -f "${sops_file}" ] && [ -r "${sops_file}" ] || return 1
+  # A process substitution, not a pipe: only the search's status counts (with pipefail, grep -q stopping early
+  # would fail the pipe on the reader's SIGPIPE).
+  LC_ALL=C grep -q -E -e "(^|[[:space:],])${1}([[:space:],]|\$)" \
+    < <(LC_ALL=C sed -E 's/(^|[[:space:]])#.*$//' "${sops_file}" 2>/dev/null)
 }
 
 # Prints the public key of the identity this run generated, from the comment line age-keygen just wrote above

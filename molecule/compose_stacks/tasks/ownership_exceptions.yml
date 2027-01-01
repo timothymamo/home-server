@@ -1,0 +1,133 @@
+---
+# Issue #157: the ownership exception class rule, checked across every stack's raw compose.yaml on the
+# controller. A service that runs as root (no user:, or 0/root), drops every capability (cap_drop: [ALL]) and
+# does not add DAC_OVERRIDE back cannot write or take over an appdata file owned by the service account, so
+# every writable ${APPDATA}/... path it mounts needs a root-owned exception in the example inventory's
+# backup_restore_ownership_exceptions. fail2ban and fail2ban-ui mount traefik-logs read-only, and the exception
+# must grant them read access.
+- name: Check the root-cap_drop ALL appdata rule and the fail2ban traefik-logs reads in every stack
+  ansible.builtin.set_fact:
+    verify_ownership_exception_check: >-
+      {%- set exceptions = backup_restore_ownership_exceptions | default([]) -%}
+      {%- set exception_map = {} -%}
+      {%- for exception in exceptions if exception is mapping and exception.path is defined -%}
+      {%- set _ = exception_map.update({exception.path | string: exception}) -%}
+      {%- endfor -%}
+      {%- set root_paths = [] -%}
+      {%- set missing = [] -%}
+      {%- for path, content in verify_proxy_all_compose_raw.items() -%}
+      {%- set parsed = content | from_yaml -%}
+      {%- set services = parsed.get('services', {}) if parsed is mapping else {} -%}
+      {%- for svc_name, svc in services.items() if svc is mapping -%}
+      {%- set user = svc.get('user', none) -%}
+      {%- set user_text = ('' if user is none else user | string) | trim -%}
+      {%- set is_root = user_text in ['', '0', '0:0', 'root', 'root:root'] -%}
+      {%- set raw_drop = svc.get('cap_drop', []) -%}
+      {%- set raw_add = svc.get('cap_add', []) -%}
+      {%- set drop_list = (raw_drop if raw_drop is sequence and raw_drop is not string else [raw_drop])
+            | map('string') | map('upper') | list -%}
+      {%- set add_list = (raw_add if raw_add is sequence and raw_add is not string else [raw_add])
+            | map('string') | map('upper') | list -%}
+      {%- set drops_all = 'ALL' in drop_list -%}
+      {%- set adds_dac_override = add_list
+            | select('match', '^(CAP_)?DAC_OVERRIDE$') | list | length > 0 -%}
+      {%- if is_root and drops_all and not adds_dac_override -%}
+      {%- for vol in svc.get('volumes', []) -%}
+      {%- set source = '' -%}
+      {%- set read_only = false -%}
+      {%- if vol is mapping -%}
+      {%- set source = vol.get('source', '') | string -%}
+      {%- set read_only = vol.get('read_only', false) | bool -%}
+      {%- elif vol is string -%}
+      {%- set parts = vol.split(':') -%}
+      {%- set source = parts[0] -%}
+      {%- set read_only = parts | length > 2 and 'ro' in parts[2].split(',') -%}
+      {%- endif -%}
+      {%- if source.startswith('${APPDATA}/') and not read_only -%}
+      {%- set relative = source[11:] -%}
+      {%- set _ = root_paths.append({'stack': path | dirname | basename, 'service': svc_name,
+            'path': relative}) -%}
+      {%- set covered = namespace(value=false) -%}
+      {%- for exc_path, exception in exception_map.items() -%}
+      {%- if (relative == exc_path or relative.startswith(exc_path ~ '/'))
+            and (exception.get('owner', '') | string) in ['0', 'root'] -%}
+      {%- set covered.value = true -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- if not covered.value -%}
+      {%- set _ = missing.append(svc_name ~ ' mounts writable ${APPDATA}/' ~ relative) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- set proxy_state = namespace(services={}) -%}
+      {%- for path, content in verify_proxy_all_compose_raw.items()
+            if path is search('/stacks/proxy/compose\\.yaml$') -%}
+      {%- set parsed = content | from_yaml -%}
+      {%- set proxy_state.services = parsed.get('services', {}) if parsed is mapping else {} -%}
+      {%- endfor -%}
+      {%- set proxy_services = proxy_state.services -%}
+      {%- set reader_problems = [] -%}
+      {%- set traefik_logs_exception = exception_map.get('traefik-logs', {}) -%}
+      {%- set logs_mode = (traefik_logs_exception.get('mode', '') | default('') | string) -%}
+      {%- if traefik_logs_exception | length == 0 -%}
+      {%- set _ = reader_problems.append('no traefik-logs ownership exception') -%}
+      {%- elif (traefik_logs_exception.get('owner', '') | string) not in ['0', 'root'] -%}
+      {%- set _ = reader_problems.append('traefik-logs exception owner is not root') -%}
+      {%- endif -%}
+      {%- if not (logs_mode is search('(^|,)[ugo]*g[ugo]*=[rwX]*r')) -%}
+      {%- set _ = reader_problems.append('traefik-logs exception mode does not grant group read') -%}
+      {%- endif -%}
+      {%- for reader in ['fail2ban', 'fail2ban-ui'] -%}
+      {%- set svc = proxy_services.get(reader, {}) if proxy_services is mapping else {} -%}
+      {%- set found = namespace(value=false) -%}
+      {%- for vol in svc.get('volumes', []) -%}
+      {%- set source = '' -%}
+      {%- set read_only = false -%}
+      {%- if vol is mapping -%}
+      {%- set source = vol.get('source', '') | string -%}
+      {%- set read_only = vol.get('read_only', false) | bool -%}
+      {%- elif vol is string -%}
+      {%- set parts = vol.split(':') -%}
+      {%- set source = parts[0] -%}
+      {%- set read_only = parts | length > 2 and 'ro' in parts[2].split(',') -%}
+      {%- endif -%}
+      {%- if source == '${APPDATA}/traefik-logs' and read_only -%}
+      {%- set found.value = true -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- if not found.value -%}
+      {%- set _ = reader_problems.append(reader ~ ' does not mount ${APPDATA}/traefik-logs read-only') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set fail2ban_env = (proxy_services.get('fail2ban', {}) if proxy_services is mapping else {})
+            .get('environment', {}) -%}
+      {%- set fail2ban_pgid = (fail2ban_env.get('PGID', '') if fail2ban_env is mapping else '') | string -%}
+      {%- if fail2ban_pgid != '${APPDATA_GID}' -%}
+      {%- set _ = reader_problems.append('fail2ban PGID is not ${APPDATA_GID}') -%}
+      {%- endif -%}
+      {{ {'root_paths': root_paths, 'missing': missing, 'reader_problems': reader_problems} }}
+
+- name: Every root service with cap_drop ALL and a writable appdata mount has a root-owned exception
+  ansible.builtin.assert:
+    that:
+      - verify_ownership_exception_check.root_paths | length > 0
+      - verify_ownership_exception_check.missing | length == 0
+    fail_msg: >-
+      issue #157: every service in stacks/*/compose.yaml that runs as root (no user:, or 0/root), drops ALL
+      capabilities and does not add DAC_OVERRIDE back must have a root-owned exception in
+      inventories/example/host_vars/homeserver.yml's backup_restore_ownership_exceptions for each writable
+      ${APPDATA}/... path it mounts; root services and writable appdata paths found
+      {{ verify_ownership_exception_check.root_paths }}, missing exceptions
+      {{ verify_ownership_exception_check.missing }}
+
+- name: Fail2ban and fail2ban-ui read traefik-logs read-only with the exception's group and mode
+  ansible.builtin.assert:
+    that:
+      - verify_ownership_exception_check.reader_problems | length == 0
+    fail_msg: >-
+      issue #157: fail2ban and fail2ban-ui must mount ${APPDATA}/traefik-logs read-only, fail2ban must run with
+      PGID=${APPDATA_GID}, and the example inventory's traefik-logs exception must be root-owned with a mode
+      that grants group read; problems {{ verify_ownership_exception_check.reader_problems }}

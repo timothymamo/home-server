@@ -57,7 +57,6 @@ backup_quiesce:
   - { stack: media, service: lidarr }
   - { stack: media, service: chaptarr }
   - { stack: media, service: prowlarr }
-  - { stack: media, service: bazarr }
   - { stack: media, service: plex }
   - { stack: media, service: tautulli }
   - { stack: media, service: audiobookshelf }

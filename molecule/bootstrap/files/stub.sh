@@ -102,6 +102,9 @@ if [ "${name}" = "git" ]; then
     mkdir -p "${dest}/bootstrap"
     cp "${fixtures}/requirements-host.txt" "${dest}/bootstrap/requirements-host.txt"
     cp "${fixtures}/requirements.yml" "${dest}/requirements.yml"
+    # The checked-out repository's .sops.yaml, made up for the scenario and written inside the instance only
+    # (the registered case): bootstrap.sh reads it to choose the next step.
+    cp "${fixtures}/sops-checkout.yaml" "${dest}/.sops.yaml"
   fi
   exit 0
 fi

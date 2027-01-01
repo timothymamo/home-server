@@ -47,6 +47,50 @@ UTF8_LOCALE = {"LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
 KEY_WITH_COMMENT = (
     "# created: 2000-01-01T00:00:00Z\n# public key: age1examplepublickeyexample\nAGE-SECRET-KEY-PLACEHOLDER\n"
 )
+SOPS_REGISTERED = (
+    "creation_rules:\n"
+    "  - path_regex: ^inventories/home/.*\\.sops\\.yaml$\n"
+    "    age: age1examplepublickeyexample\n"
+)
+SOPS_NOT_REGISTERED = (
+    "creation_rules:\n"
+    "  - path_regex: ^inventories/home/.*\\.sops\\.yaml$\n"
+    "    age: age1otherrecipientexample\n"
+)
+SOPS_TRAILING_COMMENT = (
+    "creation_rules:\n"
+    "  - path_regex: ^inventories/home/.*\\.sops\\.yaml$\n"
+    "    age: age1otherrecipientexample # was age1examplepublickeyexample\n"
+)
+# A public key glued to another token is one scalar, never that recipient (issue #158): grep -w treats # and -
+# as word boundaries, so each of these must still take the not-registered next step.
+SOPS_KEY_JOINED_HASH = (
+    "creation_rules:\n"
+    "  - path_regex: ^inventories/home/.*\\.sops\\.yaml$\n"
+    "    age: age1otherrecipientexample#age1examplepublickeyexample\n"
+)
+SOPS_KEY_HYPHEN_PREFIXED = (
+    "creation_rules:\n"
+    "  - path_regex: ^inventories/home/.*\\.sops\\.yaml$\n"
+    "    age: foo-age1examplepublickeyexample\n"
+)
+# The public key as a comma-separated recipient (with and without a space) and as a YAML list item is listed.
+SOPS_COMMA = (
+    "creation_rules:\n"
+    "  - path_regex: ^inventories/home/.*\\.sops\\.yaml$\n"
+    "    age: age1otherrecipientexample,age1examplepublickeyexample\n"
+)
+SOPS_COMMA_SPACE = (
+    "creation_rules:\n"
+    "  - path_regex: ^inventories/home/.*\\.sops\\.yaml$\n"
+    "    age: age1otherrecipientexample, age1examplepublickeyexample\n"
+)
+SOPS_LIST_ITEM = (
+    "creation_rules:\n"
+    "  - path_regex: ^inventories/home/.*\\.sops\\.yaml$\n"
+    "    age:\n"
+    "      - age1examplepublickeyexample\n"
+)
 # The non-root run, as the scenario has always run it: a Python child that drops to nobody (65534) and runs the
 # script, passing its output on.
 NONROOT_CODE = """import os
@@ -354,6 +398,29 @@ def no_key():
               line(stamp_info["exists"], stamp_info["isreg"], stamp_info["uid"],
                    stamp_info["gid"], stamp_info["mode"]))
     case.snapshot(stamp, "requirements.sha256")
+
+
+def sops_yaml_case(name, sops_text):
+    """A first step whose checkout's .sops.yaml lists the instance's public key, or does not (issue #158)."""
+    case = Case(name)
+    case.remove(*HOME_DIRS, SOPS)
+    case.mkdir(CONFIG_DIR)
+    case.write(AGE_KEY, KEY_WITH_COMMENT, 0o400)
+    case.mkdir("/var/lib/home-server", 0o755)
+    checkout = "/var/lib/home-server/checkout"
+    case.mkdir(checkout, 0o700)
+    case.mkdir(checkout + "/.git", 0o700)
+    case.mkdir(checkout + "/bootstrap", 0o755)
+    for fixture, target in [("requirements.yml", checkout + "/requirements.yml"),
+                            ("requirements-host.txt", checkout + "/bootstrap/requirements-host.txt")]:
+        with open(FIXTURES_DIR + "/" + fixture, "rb") as handle:
+            case.write(target, handle.read(), 0o644)
+    case.write(checkout + "/.sops.yaml", sops_text, 0o644)
+    case.clear_logs(*ALL_LOGS)
+    rc, output = case.run()
+    case.save("rc", rc)
+    case.save("out", output)
+    case.snapshot_logs("cmd.log", "systemd-run.log", "ansible-pull.log")
 
 
 def key_rerun():
@@ -684,6 +751,14 @@ def main():
         pull()
         no_key()
         key_rerun()
+        sops_yaml_case("sops-registered", SOPS_REGISTERED)
+        sops_yaml_case("sops-registered-comma", SOPS_COMMA)
+        sops_yaml_case("sops-registered-comma-space", SOPS_COMMA_SPACE)
+        sops_yaml_case("sops-registered-list-item", SOPS_LIST_ITEM)
+        sops_yaml_case("sops-not-registered", SOPS_NOT_REGISTERED)
+        sops_yaml_case("sops-trailing-comment", SOPS_TRAILING_COMMENT)
+        sops_yaml_case("sops-key-joined-hash", SOPS_KEY_JOINED_HASH)
+        sops_yaml_case("sops-key-hyphen-prefixed", SOPS_KEY_HYPHEN_PREFIXED)
         refused_ref(
             "tag-ref",
             "HOME_SERVER_REPO=https://example.com/old/home-server.git\nHOME_SERVER_REF=v1.2.3\n",

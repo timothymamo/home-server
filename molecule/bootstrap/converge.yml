@@ -251,6 +251,14 @@
         group: root
         mode: "0755"
 
+    - name: Copy the made-up registered-recipient .sops.yaml for the stub's checkout
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/sops-checkout.yaml"
+        dest: "{{ bootstrap_fixtures_dir }}/sops-checkout.yaml"
+        owner: root
+        group: root
+        mode: "0644"
+
     - name: Copy the test stub into the container
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/files/stub.sh"

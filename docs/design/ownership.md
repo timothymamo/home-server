@@ -389,6 +389,10 @@ backup_restore_ownership_exceptions:
     owner: 0
     group: 0
     mode: u=rwX,go=
+  - path: traefik-logs     # Traefik runs as root with every capability dropped: it writes only root's files
+    owner: 0
+    group: 2001            # the appdata gid: fail2ban and fail2ban-ui read the access log
+    mode: u=rwX,g=rX,o=
   - path: fail2ban-lsio    # the image's own user (911, or the dedicated uid #11 picks), never PUID
     owner: 911
     group: 2001            # the appdata gid: #11 sets the service's PGID to it, and the image
@@ -428,6 +432,18 @@ Why these and no others:
   The cut-over checks the owner, group and mode again after the first full run (#16).
 - **Traefik's folder** holds `acme.json`, the certificates' private keys, which Traefik refuses when other
   users can read it.
+- **Traefik's log folder** (`traefik-logs`, #157). Traefik (`web`) runs as root with every capability dropped
+  but `NET_BIND_SERVICE`. Without `CAP_DAC_OVERRIDE`, root is held to a file's permission bits like any other
+  user, so it cannot write an `access.log` owned by the service account with mode `0640`: at the cut-over the
+  restore gave the folder the default owner, and Traefik logged `Unable to create access logger ...
+  permission denied`. The folder is root's, with the appdata group's read, so fail2ban and fail2ban-ui (which
+  mount it read-only) and the admin user still read the log.
+- **The general rule: a service that runs as root with `cap_drop: ALL` and writes into appdata needs a
+  root-owned exception** (owner `0`), whatever its group and mode; without `CAP_DAC_OVERRIDE` and `CAP_CHOWN`
+  it can neither write a file of the default owner nor take the file over. A test holds the rule: every such
+  service in `stacks/` has an exception for each appdata path it mounts read-write. Today only `web` is one
+(`traefik` and `traefik-logs`); the other services that drop every capability (`socket-proxy` in two stacks,
+and Telegraf, which runs as its own uid) write no appdata.
 - **An image's own fixed uid** owns its folder (Grafana's `472`), with the appdata group's read, never a
   group of the image's own. An image that runs as uid 1000 (InfluxDB) or a
   service whose `user:` says 1000 (Authelia) is not an exception: it runs as `PUID` on the new host
@@ -443,6 +459,7 @@ Where the admin user can read, and where it is kept out on purpose:
 |---|---|---|
 | `traefik` | root, root, `u=rwX,go=` | Kept out: `acme.json` holds the certificates' private keys |
 | `fail2ban-ui` | root, root, `u=rwX,go=` | Kept out: its database drives fail2ban's actions on the host |
+| `traefik-logs` | root, appdata group, `u=rwX,g=rX,o=` | Reads |
 | `fail2ban-lsio` | `911` (or #11's uid), appdata group (the service's `PGID`), `u=rwX,g=rX,o=` | Reads |
 | `homeassistant`, `esphome/config` | root, appdata group, `u=rwX,g=rX,o=` | Reads |
 | `grafana` | `472`, appdata group, `u=rwX,g=rX,o=` | Reads |

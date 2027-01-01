@@ -662,6 +662,9 @@
           ansible.builtin.assert (not no_log) must fail with a message naming the network, containing docker
           network inspect and a read-failure word when the read errors; found {{ verify_networks_check }}
 
+    - name: Check the deployer recreates network-namespace dependants when their host service changes
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/deploy_network_dependants.yml"
+
     - name: Load the example inventory's host values for the converge-log secret check
       ansible.builtin.include_vars:
         file: "{{ playbook_dir }}/../../inventories/example/host_vars/homeserver.yml"
@@ -898,7 +901,6 @@
       - lidarr
       - chaptarr
       - prowlarr
-      - bazarr/config
       - plex
       - tautulli
       - audiobookshelf
@@ -915,14 +917,12 @@
       - chaptarr
       - prowlarr
       - flaresolverr
-      - bazarr
       - plex
       - tautulli
       - audiobookshelf
       - notifiarr
     verify_media_expected_routers:
       - audiobookshelf
-      - bazarr
       - chaptarr
       - flaresolverr
       - lidarr
@@ -1052,6 +1052,9 @@
 
     - name: Check the proxy and all stacks' raw Compose files
       ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/proxy_raw_compose.yml"
+
+    - name: Check the ownership exception class rule and the fail2ban traefik-logs reads across all stacks
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/ownership_exceptions.yml"
 
     - name: Check every stack's host-path keys for literal paths
       ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/check_literal_paths.yml"

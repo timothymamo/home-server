@@ -66,7 +66,8 @@ Goal: a freshly installed host that applies this repository to itself with ansib
 ## 3. Run the bootstrap script
 
 - [ ] Optional: pin `<sha>` ([ansible-pull](ansible-pull.md#5-pin-a-commit-and-roll-back)); the line exactly as
-  below, no spaces or quotes.
+  below, no spaces or quotes. A new identity is registered only in step 4's merge commit: step 4 moves this pin
+  to that commit before its second run.
   ```
   # new host (ssh <admin>@<host>), as root (sudo -i)
   install -d -o root -g root -m 0700 /etc/home-server
@@ -94,12 +95,18 @@ Goal: a freshly installed host that applies this repository to itself with ansib
   git diff <sha> <installed sha>
   ```
 
-- [ ] Note the public key it prints (`age1...`).
+- [ ] Note the public key it prints (`age1...`). Its last line names your one next step: the script looks for
+  that key among the recipients of the checked-out `.sops.yaml`.
+  - **Registered** (a reinstall with the host's copied identity), `next: this public key is a recipient in
+    the checkout's .sops.yaml already`: it names `bash /root/bootstrap.sh --pull`, or `--pull --host-only` at
+    a cut-over or a reinstall that restores the services' data. Skip step 4; go to step 5.
+  - **Not registered** (a new host, or an identity it generated), `next: this public key is not a recipient in
+    the checkout's .sops.yaml`: it says to back up the identity and register it first, then to run this first
+    step again, which then names the registered step. Step 4, then step 5.
 
 ## 4. Back up and register a new age identity
 
-Only with an identity `bootstrap.sh` generated (or kept on a rerun); a copied one that is already a recipient:
-step 5.
+Only when step 3's last line says the public key is not registered yet.
 
 - [ ] Stream it through the host's memory into 1Password, never to the terminal, a clipboard or a file; on any
   failure, `rm -f /dev/shm/age.key` (or reboot) and redo this checkbox.
@@ -127,6 +134,22 @@ step 5.
 - [ ] Register it: the public key in `.sops.yaml`, `sops updatekeys` every `inventories/home/*.sops.yaml`, a signed commit of
   your own, merged once its checks pass ([Add a secret](add-a-secret.md#7-add-or-replace-a-recipient)).
 
+- [ ] Pinned in step 3 only: pin the registration's merge commit, or delete `pull.env` to track `main`; the
+  first step checks out the pinned commit, whose `.sops.yaml` would lack the key.
+  ```
+  # new host (ssh <admin>@<host>), as root (sudo -i)
+  sed -i 's|^HOME_SERVER_REF=.*|HOME_SERVER_REF=<registration merge sha>|' /etc/home-server/pull.env
+  grep '^HOME_SERVER_REF=' /etc/home-server/pull.env
+  ```
+
+- [ ] Run the first step again: it keeps the identity, checks out the merged `.sops.yaml` and names the next step.
+  ```
+  # new host (ssh <admin>@<host>), as root (sudo -i)
+  bash /root/bootstrap.sh
+  # last line: bootstrap.sh: next: this public key is a recipient in the checkout's .sops.yaml already, ...
+  # Run: bash /root/bootstrap.sh --pull, or ...
+  ```
+
 ## 5. Run the first ansible-pull
 
 - [ ] Optional: pin the commit to run, checked as in step 3 (a new identity: step 4's merge commit or later).
@@ -136,11 +159,13 @@ step 5.
   grep '^HOME_SERVER_REF=' /etc/home-server/pull.env
   ```
 
-- [ ] Run it; check its first line, `this run checks out HOME_SERVER_REF=...`, then its output.
+- [ ] Run the command step 3's last line named, only after step 3's run has ended (else it stops with `run the
+  first step first`); check its first line, `this run checks out HOME_SERVER_REF=...`, then its output.
   ```
   # new host (ssh <admin>@<host>), as root (sudo -i)
   bash /root/bootstrap.sh --pull               # a new host
-  bash /root/bootstrap.sh --pull --host-only   # a reinstall: the host play only
+  bash /root/bootstrap.sh --pull --host-only   # a reinstall or the cut-over: the host play only
+  # last line: bootstrap.sh: the first run is done: the pull timers keep the host in step from now on
   ```
 
 ## 6. Restore the appdata

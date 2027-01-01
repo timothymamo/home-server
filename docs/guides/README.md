@@ -18,5 +18,9 @@ maintainer's alone: the agents never run Ansible against one.
 6. [Cut over from the old setup](cut-over.md): a checklist, once: the old host's last backup, the reinstall,
    the restore of the services' data and the checks that each service came back
    ([#16](../../prds/16-cut-over-and-decommission.md); why it runs so: [the cut-over](../design/cut-over.md)).
-7. [Measure the backup](measure-the-backup.md): a checklist: the nightly backup's numbers before and after
+7. [Set up the maintainer's workstation](set-up-the-maintainer-workstation.md): a checklist, once per Mac:
+   commits signed through 1Password's SSH agent and Verified on GitHub, and ssh's per-host keys.
+8. [Open fail2ban-ui](open-fail2ban-ui.md): a checklist: an SSH tunnel to its loopback port, the UI in the
+   browser, the tunnel closed ([why](../design/security-model.md#exposure)).
+9. [Measure the backup](measure-the-backup.md): a checklist: the nightly backup's numbers before and after
    #155, the excluded caches removed from the NAS copy once ([why](../design/ownership.md#backup)).

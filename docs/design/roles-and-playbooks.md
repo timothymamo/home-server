@@ -84,6 +84,32 @@ Playbooks are thin (the `ansible-implement` skill): they name hosts and roles an
   ansible.builtin.import_playbook: services.yml
 ```
 
+### Values more than one play reads
+
+A role's defaults are visible only in the play that runs the role. `site.yml` runs two plays, so a value the
+services play passes on from a role of the host play (the `users` role's service account, the `mounts` role's
+shares) is undefined there wherever the inventory leaves it to that role's default. The cut-over found this
+on the host (#145): `services.yml` read `users_service_name`, which the home inventory left to the `users`
+role's default, and the first full run stopped.
+
+The rule:
+
+- **No play reads another role's default.** A play's `vars:` may pass a value on to a role only if that value
+  is defined where every play sees it.
+- **A value more than one play uses is defined once, in `playbooks/group_vars/all.yml`.** Ansible loads that
+  file for every play of `site.yml` (and of `host.yml` and `services.yml` alone), below the inventory's
+  `host_vars` in precedence, so the inventory still overrides each value. The role that owns the value reads
+  the same name and keeps no second default for it (it checks the value is set), so the two can never differ.
+  Today the file holds the `users` role's `users_service_name`, `users_service_uid`, `users_service_gid` and
+  `users_appdata_gid`, which `services.yml` passes to `compose_stacks`, and the `mounts` role's `mounts_shares`
+  (`[]`), whose mount points it passes to `docker` as `docker_requires_mounts`. A role's own scenario sets the
+  values it needs itself, as the `users`, `ssh` and `mounts` scenarios do.
+- **`dev/check-home-values.sh` counts a variable a play reads as required** unless the plays' vars or
+  `playbooks/group_vars/all.yml` define it: subtracting the role defaults is right for a role's own variables,
+  never for a play's, so the check fails on the Mac wherever the services play would fail on the host.
+- The `site` scenario applies `site.yml` with an inventory that sets only what the home inventory must set,
+  so a play that reads a role's default fails in the test.
+
 There are two inventories, and neither holds real data:
 
 - `inventories/example/` holds documentation values, used by the docs and by the molecule scenarios that

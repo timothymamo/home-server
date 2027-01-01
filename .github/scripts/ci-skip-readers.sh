@@ -51,11 +51,26 @@ allow=(
   # The scenario's regular expression for that ExecStart, searched in the rendered unit's text: it reads no file.
   'molecule/pull/verify.yml|- item is search("(?m)^ExecStart=.*(--inventory|-i)\s+['\''\"]?inventories/home/hosts\.yml['\''\"]?")'
   # bootstrap.sh's messages to the maintainer name a guide and .sops.yaml; they are printed, never read.
-  'bootstrap/bootstrap.sh|say "next (docs/guides/bootstrap-a-host.md, \"Back up and register a new age identity\"): store a copy of" \'
-  'bootstrap/bootstrap.sh|".sops.yaml, re-encrypt and merge; then run: bash $0 --pull"'
-  'bootstrap/bootstrap.sh|say "next: if this public key is not yet in .sops.yaml (a new host; docs/guides/bootstrap-a-host.md," \'
-  'bootstrap/bootstrap.sh|"register the public key in .sops.yaml, re-encrypt and merge; then run: bash $0 --pull." \'
+  'bootstrap/bootstrap.sh|say "next: this public key is a recipient in the checkout'\''s .sops.yaml already, so the host can decrypt" \'
+  'bootstrap/bootstrap.sh|"its values (keep the copy of the identity in your 1Password; docs/guides/bootstrap-a-host.md). Run:" \'
+  'bootstrap/bootstrap.sh|say "next: this public key is not a recipient in the checkout'\''s .sops.yaml (docs/guides/bootstrap-a-host.md," \'
+  'bootstrap/bootstrap.sh|"streamed over ssh, and check the copy; then register the public key in .sops.yaml, re-encrypt and" \'
   'bootstrap/bootstrap.sh|"public key in .sops.yaml first (docs/guides/bootstrap-a-host.md," \'
+  # bootstrap.sh's first step reads the .sops.yaml of the checkout it cloned (issue #158). In molecule that
+  # checkout is the stub git clone's, inside the instance, and its .sops.yaml is the scenario's made-up
+  # molecule/bootstrap/files/sops-checkout.yaml (or run_cases.py's unregistered text), never the repository's.
+  'bootstrap/bootstrap.sh|local sops_file="${checkout}/.sops.yaml"'
+  'molecule/bootstrap/files/stub.sh|cp "${fixtures}/sops-checkout.yaml" "${dest}/.sops.yaml"'
+  "molecule/bootstrap/converge.yml|- name: Copy the made-up registered-recipient .sops.yaml for the stub's checkout"
+  'molecule/bootstrap/files/sops-checkout.yaml|- path_regex: ^inventories/home/.*\.sops\.yaml$'
+  'molecule/bootstrap/files/run_cases.py|"  - path_regex: ^inventories/home/.*\\.sops\\.yaml$\n"'
+  'molecule/bootstrap/files/run_cases.py|"""A first step whose checkout'\''s .sops.yaml lists the instance'\''s public key, or does not (issue #158)."""'
+  # The bootstrap scenario's failure messages for that step name .sops.yaml; they are printed, never read.
+  "molecule/bootstrap/verify.yml|issue #158: when the checked-out repository's .sops.yaml lists the host's public key ({{ item }}),"
+  "molecule/bootstrap/verify.yml|issue #158: when the checked-out repository's .sops.yaml does not list the host's public key"
+  'molecule/bootstrap/verify.yml|and register the key in .sops.yaml first, and must not print the --pull next step; output was'
+  # A Jinja comment in the role's error text that points to the check of the home values; it reads nothing.
+  "roles/compose_stacks/vars/main.yml|dev/check-home-values.sh shows it: by the entry's 0-based index in its list when its name is not a valid"
   # Task names and messages that name a secrets.sops.yaml or *.sops.yaml by kind; they are printed, never read.
   'molecule/pull/converge.yml|- name: Set the sops metadata key host_group_vars loads from a secrets.sops.yaml before the acceptance check'
   'molecule/pull/converge.yml|- name: The pull role accepts the sops metadata key host_group_vars loads from a secrets.sops.yaml'

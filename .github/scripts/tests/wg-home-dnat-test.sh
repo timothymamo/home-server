@@ -4,7 +4,9 @@
 # HOST_LAN_ADDRESSES, adds idempotently (check with -C before adding) in table nat:
 #   iptables PREROUTING, tcp from wg0 to the IPv4 LAN address on ports 80 and 443, DNAT to
 #     TRAEFIK_WG_ADDRESS_V4 on the same port; POSTROUTING, tcp to TRAEFIK_WG_ADDRESS_V4 on ports 80 and 443
-#     from wg0's clients, SNAT to WG_ADDRESS_V4;
+#     matching the clients' DNATed traffic (not the wg network's own: `! -s WG_SUBNET_V4` or
+#     `-m conntrack --ctstate DNAT`, never a positive `-s WG_SUBNET_V4`, `-i` or `-o wg0`), SNAT to
+#     WG_ADDRESS_V4;
 #   ip6tables the same for an IPv6 LAN address, to TRAEFIK_WG_ADDRESS_V6, SNAT to WG_ADDRESS_V6.
 # The real firewall is never touched: stub iptables and ip6tables first on PATH log their arguments and answer
 # -C from the rules already added. The script must exit non-zero with a message on stderr when a required
@@ -203,15 +205,78 @@ has_protocol_tcp() {
   has_pair -p tcp || has_pair --protocol tcp || has_arg --protocol=tcp || has_arg -p=tcp
 }
 
-has_interface() {
-  local iface="$1"
-  has_pair -i "${iface}" || has_pair --in-interface "${iface}" \
-    || has_pair -o "${iface}" || has_pair --out-interface "${iface}"
+# True for a source match that is not negated: `-s <value>` without a `!` before the option or the value.
+has_positive_source() {
+  local value="$1" i
+  for ((i = 1; i + 1 < ${#rule_args[@]}; i++)); do
+    case "${rule_args[$i]}" in
+      -s|--source)
+        if [ "${rule_args[$((i + 1))]}" = "${value}" ] \
+          && [ "${rule_args[$((i - 1))]:-}" != "!" ] \
+          && [ "${rule_args[$((i + 2))]:-}" != "!" ]; then
+          return 0
+        fi
+        ;;
+    esac
+  done
+  return 1
 }
 
-has_source() {
-  local value="$1"
-  has_pair -s "${value}" || has_pair --source "${value}"
+# True for a negated source match: `! -s <value>` or `-s ! <value>` (and the long option).
+has_negated_source() {
+  local value="$1" i
+  for ((i = 1; i + 2 < ${#rule_args[@]}; i++)); do
+    case "${rule_args[$i]}" in
+      -s|--source)
+        if [ "${rule_args[$((i + 1))]}" = "${value}" ] \
+          && [ "${rule_args[$((i - 1))]:-}" = "!" ]; then
+          return 0
+        fi
+        if [ "${rule_args[$((i + 1))]}" = "!" ] \
+          && [ "${rule_args[$((i + 2))]:-}" = "${value}" ]; then
+          return 0
+        fi
+        ;;
+    esac
+  done
+  return 1
+}
+
+# True for `-m conntrack --ctstate DNAT` (DNAT anywhere in the comma-separated state list).
+has_conntrack_dnat() {
+  local have_match=0 i state token
+  local -a states=()
+  for ((i = 1; i < ${#rule_args[@]}; i++)); do
+    case "${rule_args[$i]}" in
+      -m|--match)
+        if [ "${rule_args[$((i + 1))]:-}" = "conntrack" ]; then have_match=1; fi
+        ;;
+    esac
+  done
+  [ "${have_match}" -eq 1 ] || return 1
+  for ((i = 1; i + 1 < ${#rule_args[@]}; i++)); do
+    case "${rule_args[$i]}" in
+      --ctstate|--state)
+        state="${rule_args[$((i + 1))]}"
+        IFS=',' read -r -a states <<< "${state}"
+        for token in "${states[@]}"; do
+          [ "${token}" = DNAT ] && return 0
+        done
+        ;;
+    esac
+  done
+  return 1
+}
+
+has_any_in_interface() {
+  local arg
+  for arg in "${rule_args[@]}"; do
+    case "${arg}" in
+      -i|--in-interface) return 0 ;;
+      -i=*|--in-interface=*) return 0 ;;
+    esac
+  done
+  return 1
 }
 
 has_destination() {
@@ -305,8 +370,13 @@ matches_snat_rule() {
   has_dport "${port}" || return 1
   jump_matches SNAT || return 1
   snat_to_matches "${snat_addr}" || return 1
-  if has_source "${wg_subnet}" || has_pair -i wg0 || has_pair --in-interface wg0 \
+  # A POSTROUTING rule matches the clients' DNATed traffic, not the wg network's own traffic: a positive
+  # -s <WG_SUBNET> never matches a client, -i is invalid in POSTROUTING and -o wg0 names the wrong interface.
+  if has_positive_source "${wg_subnet}" || has_any_in_interface \
     || has_pair -o wg0 || has_pair --out-interface wg0; then
+    return 1
+  fi
+  if has_negated_source "${wg_subnet}" || has_conntrack_dnat; then
     return 0
   fi
   return 1

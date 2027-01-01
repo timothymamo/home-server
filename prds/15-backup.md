@@ -49,7 +49,8 @@ exits non-zero, deleting and copying nothing, at the first that fails:
 
 The script runs the same check again, and refuses when the destination no longer passes it or now resolves
 elsewhere (issue #58): after the wait of up to two hours for the ansible-pull lock (Decisions), and, with
-`backup_quiesce`, after pass 1 and after the stops (issue #155); and right before pass 2, the `rsync` with
+`backup_quiesce`, after pass 1, after the stops and, when the re-copy runs, after its listing (issue #155);
+and right before pass 2, the `rsync` with
 `--delete`, on every path, whether or not services were stopped and files copied again.
 
 As a second layer, `rsync` runs with `--max-delete` set to `backup_max_delete` (default `1000`, the host's

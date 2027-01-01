@@ -160,10 +160,11 @@ restart_services() {
 
 on_exit() {
   local status=$1
-  trap - EXIT
   # A second signal (the unit's stop timing out, a second Ctrl-C) must not cut the restarts or the temporary
-  # files' removal short, as in home-server-restore.
+  # files' removal short, as in home-server-restore: it is ignored before the EXIT trap is cleared, so no
+  # signal between the two lines can exit with the services still stopped.
   trap '' HUP INT TERM
+  trap - EXIT
   if ! restart_services; then
     status=1
   fi

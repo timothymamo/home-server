@@ -186,7 +186,7 @@
     that:
       - backup_temp_invalid_run.rc != 0
       - >-
-        /var/tmp/backup-test/backup/temp-files/exclude-invalid
+        '/var/tmp/backup-test/backup/temp-files/exclude-invalid'
         in (backup_temp_invalid_run.stderr | default(''))
       - backup_temp_invalid_left.files | length == 0
     fail_msg: >-

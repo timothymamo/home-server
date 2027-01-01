@@ -156,5 +156,6 @@ stack from `stacks/<stack>/` with its rendered `.env`, reporting a change only w
   pinned subnet is `198.51.100.0/24` and `proxy-net`'s `198.18.0.0/24`, both outside the home network's
   `192.0.2.0/24` and the example WireGuard subnet's `203.0.113.0/24`, so the example values pass #11's check
   that no `HOME_SUBNETS` CIDR overlaps a shared network or a stack's internal network (the check skips the `wg`
-  network, whose subnets are the WireGuard ones in `HOME_SUBNETS` by design); the real subnets are the
-  maintainer's.
+  network, inside which `HOME_SUBNETS` holds wg-easy's `WG_ADDRESS_V4/32` and `WG_ADDRESS_V6/128` alone;
+  superseded by #148, which replaced "whose subnets are the WireGuard ones in `HOME_SUBNETS` by design"); the
+  real subnets are the maintainer's.

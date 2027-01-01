@@ -147,10 +147,11 @@ compose_stacks_deploy: false
 # WG_SUBNET_V4 and WG_SUBNET_V6 are the subnets of the Docker network wg, on which wg-easy (WG_ADDRESS_V4/V6) and
 # Traefik (TRAEFIK_WG_ADDRESS_V4/V6) sit: not the range wg-easy gives its clients, which is in wg-easy's own
 # database (WG_DEFAULT_ADDRESS once, then the UI), and which must lie outside every Docker network and the LAN.
-# HOST_LAN_ADDRESSES is the host's LAN addresses, comma-separated, IPv4 or IPv6, that a WireGuard client reaches
-# Traefik at: wg-easy's home-dnat.sh sends them to Traefik's wg address as coming from WG_ADDRESS_V4/V6 (issue
-# #148). HOME_SUBNETS is the LAN and wg-easy's two addresses alone, as WG_ADDRESS_V4/32 and WG_ADDRESS_V6/128,
-# never a whole wg subnet and never a Docker gateway, proxy-net's included. Encrypted with them:
+# HOST_LAN_ADDRESSES is the host's LAN addresses, comma-separated with no space, IPv4 or IPv6, never a CIDR, that
+# a WireGuard client reaches Traefik at: wg-easy's home-dnat.sh sends them to Traefik's wg address as coming from
+# WG_ADDRESS_V4/V6 (issue #148). HOME_SUBNETS is the LAN and wg-easy's two addresses alone, as WG_ADDRESS_V4/32
+# and WG_ADDRESS_V6/128 (both, whenever they are set), never a whole wg subnet and never a Docker gateway,
+# proxy-net's included. Encrypted with them:
 # TRAEFIK_PROXY_NET_ADDRESS, Traefik's fixed address on proxy-net, inside compose_stacks_proxy_net_subnet (the
 # address Home Assistant's http.trusted_proxies lists; outside compose_stacks_proxy_net_ip_range, so Docker never
 # hands it to another container, even while Traefik is recreated). Not encrypted: TZ (a

@@ -14,7 +14,7 @@ never reaches the host without a PR: Renovate's Compose manager finds `stacks/*/
 
 | Stack | Services (from the old Compose file) | Networks |
 |---|---|---|
-| `proxy` | `web` (Traefik), `authelia`, `fail2ban`, `fail2ban-ui`, `wg-easy` | `proxy-net`; Traefik also joins `media-net` and `monitoring-net`; the stack's own: `wg` (wg-easy's, with its subnets), `wg-net` (wg-easy's UI, only wg-easy and Traefik), `docker-api` (`internal: true`, only the socket proxy and Traefik) and `fail2ban-ui` (fail2ban-ui's alone); `fail2ban` on the host network |
+| `proxy` | `web` (Traefik), `authelia`, `fail2ban`, `fail2ban-ui`, `wg-easy` | `proxy-net`; Traefik also joins `media-net` and `monitoring-net`; the stack's own: `wg` (wg-easy's and Traefik's, with its subnets), `wg-net` (wg-easy's UI, only wg-easy and Traefik), `docker-api` (`internal: true`, only the socket proxy and Traefik) and `fail2ban-ui` (fail2ban-ui's alone); `fail2ban` on the host network |
 | `monitoring` | `influxdb`, `telegraf`, `grafana`, `speedtest-tracker` | `monitoring-net`, `proxy-net` (speedtest-tracker) |
 | `media` | `gluetun`, `transmission`, `sabnzbd`, `sonarr`, `sonarr-4k`, `radarr`, `radarr-4k`, `lidarr`, `chaptarr`, `prowlarr`, `flaresolverr`, `bazarr`, `plex`, `tautulli`, `audiobookshelf`, `notifiarr` | `media-net`, `monitoring-net` (tautulli) |
 | `home_automation` | `homeassistant`, `esphome` | host network |
@@ -27,18 +27,22 @@ Rules that follow from splitting one Compose file into four projects:
   declares the ones it joins as `external: true`. No stack owns a network another stack uses, so taking a
   stack down never breaks another.
 - **Traefik's address is fixed** (#81). The proxy stack gives Traefik `TRAEFIK_PROXY_NET_ADDRESS` on
-  `proxy-net` and the highest `gw_priority` of its networks, so its default route is always `proxy-net`.
+  `proxy-net` and the highest `gw_priority` of its networks, so its IPv4 default route is always `proxy-net`.
+  `proxy-net` is IPv4 alone, so Traefik's IPv6 default route is the one IPv6 network it joins, `wg` (#148):
+  the host's uplink has no global IPv6, so Traefik's outbound IPv6 fails and Go falls back to IPv4.
   Traefik reaches the host-network services (Home Assistant, ESPHome, Plex) through the host gateway, and
   they see that address as Traefik's: it is the one address Home Assistant's `http.trusted_proxies` lists.
   The address lies outside `proxy-net`'s `ip_range` (`compose_stacks_proxy_net_ip_range`, #91), the part of
   the subnet Docker hands out to the other containers, so none of them takes it while Traefik is recreated;
   the role refuses an address outside the subnet, inside the range, or the subnet's network, first host
-  (Docker's gateway) or broadcast address, and does the same for wg-easy's `WG_ADDRESS_V4` in `WG_SUBNET_V4`.
+  (Docker's gateway) or broadcast address, and does the same for wg-easy's `WG_ADDRESS_V4` in `WG_SUBNET_V4`
+  and, but for the broadcast address IPv6 has not, its `WG_ADDRESS_V6` in `WG_SUBNET_V6` (#148).
   Traefik also has fixed addresses on the proxy stack's `wg` network, `TRAEFIK_WG_ADDRESS_V4` and
   `TRAEFIK_WG_ADDRESS_V6` (#148), where wg-easy sends its clients' requests for the host's LAN addresses
   (`HOST_LAN_ADDRESSES`, [the security model](security-model.md#how-a-wireguard-client-reaches-a-home-only-name)):
-  the role refuses one outside `WG_SUBNET_V4` or `WG_SUBNET_V6`, the subnet's network or first host address, or
-  wg-easy's own `WG_ADDRESS_V4` or `WG_ADDRESS_V6`. `WG_SUBNET_V4` and `WG_SUBNET_V6` are the Docker network
+  the role refuses one outside `WG_SUBNET_V4` or `WG_SUBNET_V6`, the subnet's network, first host or (IPv4)
+  broadcast address, or wg-easy's own `WG_ADDRESS_V4` or `WG_ADDRESS_V6`, and a `HOST_LAN_ADDRESSES` that is
+  not a comma-separated list of IPv4 and IPv6 addresses (an empty entry, whitespace or a CIDR). `WG_SUBNET_V4` and `WG_SUBNET_V6` are the Docker network
   `wg`'s subnets, not the range wg-easy gives its clients, which is in wg-easy's database (`WG_DEFAULT_ADDRESS`
   once, then its UI).
 - **Pinned subnets stay clear of one another** (#89). `media-net`'s and `proxy-net`'s subnets and the proxy
@@ -46,7 +50,8 @@ Rules that follow from splitting one Compose file into four projects:
   docker role's `default-address-pools`, `172.16.0.0/12`: Docker could hand a pinned subnet to another network
   while its own is down), overlap none of the others, and the two shared networks' overlap no `HOME_SUBNETS`
   entry. `HOME_SUBNETS` holds wg-easy's `WG_ADDRESS_V4/32` and `WG_ADDRESS_V6/128` and no other entry inside
-  `WG_SUBNET_V4` or `WG_SUBNET_V6`, and none holding `proxy-net`'s gateway (#148). The role refuses any other
+  `WG_SUBNET_V4` or `WG_SUBNET_V6`, and none holding `proxy-net`'s gateway; it must hold each of the two the
+  stack sets (#148). The role refuses any other
   placement, naming the variables only.
 - **No `depends_on` across stacks.** Compose cannot express it. Home Assistant's dependencies on InfluxDB,
   Grafana and Transmission, and every service's dependency on Traefik, become the deployment order in

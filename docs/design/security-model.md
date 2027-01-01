@@ -124,7 +124,8 @@ Rules that follow:
   is a `/0`, or overlaps the IPv4-mapped IPv6 range (`::ffff:0:0/96`, which Traefik reads as IPv4), Docker's
   address pool (`172.16.0.0/12`) or a shared network's subnet (#78), or that overlaps `WG_SUBNET_V4` or
   `WG_SUBNET_V6` and is not exactly `WG_ADDRESS_V4/32` or `WG_ADDRESS_V6/128`, or that holds `proxy-net`'s
-  gateway (#148), before it changes anything. `make test` checks that every router names
+  gateway, and a `HOME_SUBNETS` that lacks `WG_ADDRESS_V4/32` or `WG_ADDRESS_V6/128` while the stack sets
+  that address (#148), before it changes anything. `make test` checks that every router names
   exactly one entrypoint; the static configuration lives in `${APPDATA}/traefik`, out of the stack's files, so
   the entrypoint middleware is set and verified on the maintainer's apply of #11, as is which source address
   Traefik sees for a VPN client (the cut-over's step 19).
@@ -182,18 +183,46 @@ So the request never reaches the host:
 
 - Traefik (`web`) joins the proxy stack's `wg` network at fixed addresses, `TRAEFIK_WG_ADDRESS_V4` and
   `TRAEFIK_WG_ADDRESS_V6`, inside `WG_SUBNET_V4` and `WG_SUBNET_V6` and never wg-easy's own; `proxy-net`
-  stays its default route.
+  stays its IPv4 default route (`gw_priority`). `proxy-net` is IPv4 alone, so `wg`, the one IPv6 network
+  Traefik joins, becomes its IPv6 default route. The host's uplink has no global IPv6
+  ([below](#the-routers-port-forwards)), so an outbound IPv6 connection from Traefik (to Let's Encrypt, say)
+  fails, and Go falls back to IPv4 through `proxy-net`; the cut-over's step 19 checks that the certificate
+  still renews.
 - At every start, before its image's own entrypoint, wg-easy runs `stacks/proxy/wg-easy/home-dnat.sh`
-  (mounted read-only). For each of the host's LAN addresses (`HOST_LAN_ADDRESSES`), it adds a rule in wg-easy's
-  own network namespace, IPv4 with `iptables` and IPv6 with `ip6tables`: TCP from `wg0` to that address on
-  ports 80 and 443 is DNATed to Traefik's `wg` address, and SNATed to wg-easy's own (`WG_ADDRESS_V4`,
-  `WG_ADDRESS_V6`). The rules match addresses, never the names of wg-easy's interfaces (Docker does not keep
-  their order), are checked before they are added, and a bad value stops the container before any rule.
-  wg-easy's own PostUp appends its MASQUERADE and its PostDown deletes only that rule; it never flushes the nat
-  table (wg-easy 15.5.0's source), so the rules stay first across an interface restart. Its MASQUERADE would
-  give the same address where it matches first. No capability is added: wg-easy's `NET_ADMIN` is D14(a)'s.
-- `HOME_SUBNETS` then names the LAN and `WG_ADDRESS_V4/32` and `WG_ADDRESS_V6/128` alone: only wg-easy's
-  clients, and wg-easy itself, reach Traefik from those addresses. The deployer refuses the rest (above).
+  (mounted read-only). In wg-easy's own network namespace, IPv4 with `iptables` and IPv6 with `ip6tables`, for
+  each of the host's LAN addresses (`HOST_LAN_ADDRESSES`) and each of ports 80 and 443: TCP in on `wg0` to that
+  address is marked (bit `0x148`, table `mangle`) and DNATed to Traefik's `wg` address, and TCP to Traefik's
+  address carrying the mark is SNATed to wg-easy's own (`WG_ADDRESS_V4`, `WG_ADDRESS_V6`). The mark, not a
+  source range, says the packet came in on `wg0`: nothing from another interface is ever SNATed to wg-easy's
+  address. And once per family, inserted at the top of `FORWARD`: TCP in on `wg0` to Traefik's `wg` address on
+  any port but 80 and 443 is dropped, and so is every other protocol, so a client reaches Traefik on those two
+  ports alone (never its metrics on `:8082`). The rules name one interface, `wg0`, the WireGuard interface
+  wg-easy creates under that fixed name, and never Docker's `eth0` or `eth1`, whose order Docker does not
+  keep; they are checked before they are added, and a bad value stops the container before any rule.
+  wg-easy's own PostUp appends its MASQUERADE and its `FORWARD` accepts and its PostDown deletes only those;
+  neither flushes a table (wg-easy 15.5.0's default hooks), so the rules keep their place across an interface
+  restart, the drops ahead of wg-easy's `-A FORWARD -i wg0 -j ACCEPT`. Its MASQUERADE would give the same
+  address where it matches first. No capability is added: wg-easy's `NET_ADMIN` is D14(a)'s.
+- **wg-easy's per-client firewall stays off.** When it is turned on (its UI, Admin, Interface; off by default,
+  `firewall_enabled`), wg-easy 15.5.0 inserts a jump to its own chain at the top of `FORWARD`
+  (`-I FORWARD 1 -i wg0 -j WG_CLIENTS`, `src/server/utils/firewall.ts`), ahead of the drops above, and that
+  chain accepts whatever each client's allowed destinations hold, Traefik's other ports included. The cut-over
+  checks that it is off; turning it on needs the drops moved first.
+- `HOME_SUBNETS` then names the LAN and `WG_ADDRESS_V4/32` and `WG_ADDRESS_V6/128` alone, and holds both
+  whenever they are set: only wg-easy's clients, and wg-easy itself, reach Traefik from those addresses. The
+  deployer refuses the rest (above).
+- **Every VPN client shares one address at Traefik.** Traefik, its access log and `home-only` see
+  `WG_ADDRESS_V4` (or `_V6`) for every WireGuard client, never the client's own address: the log cannot tell
+  two clients apart, and neither can fail2ban, which reads it. A Traefik jail that bans `WG_ADDRESS_V4` puts
+  its rule in the host's `DOCKER-USER` chain (`FORWARD`), matched by source and original port 80 or 443; the
+  request from wg-easy to Traefik crosses the `wg` bridge from one container to another, which passes the
+  host's `FORWARD` only where `br_netfilter` is loaded with `net.bridge.bridge-nf-call-iptables=1` (Docker
+  loads it for some bridge settings, not for every one). Where it is, one client's failed logins or scanned
+  paths (5 401s in 10 minutes, or 2 probes) ban every VPN client from every home-only name for the jail's ban
+  time; where it is not, the ban stops nothing from the VPN. Either way Authelia's `regulation`
+  still locks the account. No `ignoreip` is set for wg-easy's address yet: fail2ban's jails come from
+  `stacks/proxy/fail2ban/`, copied as they are by `seed-config.sh`, which reads no `.env` value, so an
+  `ignoreip` needs the seed to write one from the environment (a follow-up).
 
 IPv6 works the same way where the host has a LAN IPv6 address for a client to reach (a ULA, since the uplink
 has no global one, [below](#the-routers-port-forwards)) and wg-easy gives its clients IPv6; with IPv4

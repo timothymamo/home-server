@@ -2,6 +2,63 @@
 # Plain values for the host (not secrets, D2). Secrets and real data are in secrets.sops.yaml.
 ssh_authorized_keys:
   - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAIUVrLYuMImaXmOkU3picEHpph3dfIg2YQQOiPvFMaF
+users_service_uid: 2000
+users_service_name: svc-home
+users_service_gid: 2000
+users_appdata_gid: 2001
+backup_restore_ownership_exceptions:
+  - path: traefik
+    owner: 0
+    group: 0
+    mode: u=rwX,go=
+  - path: fail2ban-ui
+    owner: 0
+    group: 0
+    mode: u=rwX,go=
+  - path: traefik-logs
+    owner: 0
+    group: "{{ users_appdata_gid }}"
+    mode: u=rwX,g=rX,o=
+  - path: fail2ban-lsio
+    owner: 911
+    group: "{{ users_appdata_gid }}"
+    mode: u=rwX,g=rX,o=
+  - path: homeassistant
+    owner: 0
+    group: "{{ users_appdata_gid }}"
+    mode: u=rwX,g=rX,o=
+  - path: esphome/config
+    owner: 0
+    group: "{{ users_appdata_gid }}"
+    mode: u=rwX,g=rX,o=
+  - path: grafana
+    owner: 472
+    group: "{{ users_appdata_gid }}"
+    mode: u=rwX,g=rX,o=
+backup_restore_executables:
+  - grafana/plugins/cloudwatch/gpx_grafana_cloudwatch_datasource_linux_amd64
+  - grafana/plugins/elasticsearch/gpx_grafana_elasticsearch_datasource_linux_amd64
+  - grafana/plugins/grafana-azure-monitor-datasource/gpx_grafana-azure-monitor-datasource_linux_amd64
+  - grafana/plugins/grafana-postgresql-datasource/gpx_grafana_postgresql_datasource_linux_amd64
+  - grafana/plugins/grafana-pyroscope-datasource/gpx_grafana-pyroscope-datasource_linux_amd64
+  - grafana/plugins/influxdb/gpx_grafana_influxdb_datasource_linux_amd64
+  - grafana/plugins/jaeger/gpx_grafana-jaeger-datasource_linux_amd64
+  - grafana/plugins/loki/gpx_grafana-loki-datasource_linux_amd64
+  - grafana/plugins/mssql/gpx_grafana-mssql-datasource_linux_amd64
+  - grafana/plugins/mysql/gpx_grafana-mysql-datasource_linux_amd64
+  - grafana/plugins/opentsdb/gpx_grafana-opentsdb-datasource_linux_amd64
+  - grafana/plugins/prometheus/gpx_grafana-prometheus-datasource_linux_amd64
+  - grafana/plugins/stackdriver/gpx_grafana_cloudmonitoring_datasource_linux_amd64
+  - grafana/plugins/tempo/gpx_grafana-tempo-datasource_linux_amd64
+  - grafana/plugins/zipkin/gpx_grafana-zipkin-datasource_linux_amd64
+  - homeassistant/shell_commands/check_vpn.sh
+  - homeassistant/shell_commands/create_fwd_email.sh
+  # yamllint disable-line rule:line-length
+  - plex/Library/Application Support/Plex Media Server/Codecs/EasyAudioEncoder-527-linux-x86_64/EasyAudioEncoder/EasyAudioEncoder
+  # yamllint disable-line rule:line-length
+  - plex/Library/Application Support/Plex Media Server/Codecs/EasyAudioEncoder-6a4213e165f8ac3d108a346e-linux-x86_64/EasyAudioEncoder/EasyAudioEncoder
+  - transmission/blocklist-update.sh
 # Backup's restore (#15): the service account and the appdata group (docs/design/ownership.md).
 backup_restore_owner: "{{ users_service_uid }}"
 backup_restore_group: "{{ users_appdata_gid }}"
+compose_stacks_enabled: [proxy, monitoring, media, home_automation]

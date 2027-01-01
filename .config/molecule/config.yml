@@ -2,9 +2,15 @@
 # Molecule's base configuration, merged under every scenario's molecule.yml (molecule finds it here, in the
 # repository). No prerun: by default molecule first runs ansible-galaxy on requirements.yml, which would fetch
 # the host's collections (community.sops, #8) from the network on every make test and install them into
-# ansible.cfg's collections_path, the host's /opt/home-server/collections. No scenario needs them: the roles use
-# ansible.builtin alone, and no scenario decrypts (the site scenario runs with the example inventory's plain
-# made-up values and no backend). So make test fetches nothing but the pinned image (CLAUDE.md, Commands).
+# ansible.cfg's collections_path, the host's /opt/home-server/collections. The roles use ansible.builtin alone,
+# and the site scenario runs with the example inventory's plain made-up values and no backend. One scenario
+# decrypts: sops_decrypt (#138), in its prepare.yml, fetches and installs inside its own instance Debian packages
+# (age, ansible-core, git, curl, ca-certificates), the sops release bootstrap.sh pins by SHA-256 and every
+# collection requirements.yml pins by commit SHA (community.sops and community.docker: ansible-galaxy installs
+# the whole file), and decrypts a fixture encrypted there to a throwaway age identity. Those
+# fetches go into that instance alone; nothing of them is installed on the VM. So the prerun stays off, and
+# make test installs nothing on the VM; it fetches the pinned image and, for sops_decrypt, what that instance
+# installs.
 prerun: false
 
 # Ansible pipelining for every scenario's runs (#64): a module is sent on the standard input of one

@@ -12,6 +12,9 @@ export LC_ALL=C GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 test_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 script="${test_dir}/../sops-encrypted-values.sh"
 work="$(mktemp -d)"
+# Remove the scratch folder however the script ends; a signal exits through the EXIT trap too.
+trap 'rm -rf -- "${work}"' EXIT
+trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 
 readonly enc='ENC[AES256_GCM,data:YWJj,iv:YWJj,tag:YWJj,type:str]'
 readonly enc_comment='ENC[AES256_GCM,data:YWJj,iv:YWJj,tag:YWJj,type:comment]'

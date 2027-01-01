@@ -157,6 +157,7 @@ done <<<"${commit_lines}"
 # Every git read runs in this shell and its failure ends the check: a read that failed in a subshell would leave
 # an empty list, and an empty list passes. The diffs go through a file, since a shell variable drops NUL.
 diff_file="$(mktemp)"
+trap 'rm -f -- "${diff_file}"' EXIT
 
 # Sets changed_paths to the encrypted files the commit changes against any of its parents (against nothing for a
 # root commit), each once.

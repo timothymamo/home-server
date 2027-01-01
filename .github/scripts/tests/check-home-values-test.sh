@@ -116,6 +116,53 @@ replace_top_scalar() {
   mv "${file}.tmp" "${file}"
 }
 
+# Replaces a top-level key's block with a block sequence of the given space-separated items.
+set_top_list_items() {
+  local file="$1" key="$2" items="$3"
+  awk -v key="${key}" -v items="${items}" '
+    skip && /^[^[:space:]]/ { skip = 0 }
+    !skip && $0 ~ ("^" key ":") {
+      print key ":"
+      n = split(items, item, " ")
+      for (i = 1; i <= n; i++) print "  - " item[i]
+      skip = 1
+      next
+    }
+    !skip { print }
+  ' "${file}" > "${file}.tmp"
+  mv "${file}.tmp" "${file}"
+}
+
+# Adds a secret-file entry under compose_stacks_secret_files.<stack> as root:root with the given content and mode.
+add_secret_entry() {
+  local file="$1" stack="$2" secret="$3" content="$4" mode="$5"
+  awk -v stack="${stack}" -v secret="${secret}" -v content="${content}" -v mode="${mode}" '
+    function entry() {
+      print "    - name: " secret
+      print "      content: " content
+      print "      owner: root"
+      print "      group: root"
+      print "      mode: \"" mode "\""
+    }
+    /^compose_stacks_secret_files:[[:space:]]*$/ { in_files = 1; print; next }
+    in_files && /^  [^[:space:]]/ {
+      if (in_stack && !inserted) { entry(); inserted = 1 }
+      in_stack = ($0 ~ ("^  " stack ":[[:space:]]*$"))
+      print; next
+    }
+    in_files && /^[^[:space:]]/ {
+      if (in_stack && !inserted) { entry(); inserted = 1 }
+      in_files = 0; in_stack = 0
+    }
+    { print }
+    END {
+      if (in_stack && !inserted) { entry(); inserted = 1 }
+      if (!inserted) exit 1
+    }
+  ' "${file}" > "${file}.tmp"
+  mv "${file}.tmp" "${file}"
+}
+
 # Removes one scalar from compose_stacks_env.<stack> in secrets-plain.yml.
 drop_env_key() {
   local file="$1" stack="$2" key="$3"
@@ -434,25 +481,30 @@ ${last_stderr}"
   record "${name}" "${ok}" "${detail}"
 }
 
-# A rule violation: a non-zero exit, the output naming every key given (substring), without leaking any
-# fixture value, and no change to the scratch dir or repository.
+# A rule violation: a non-zero exit, a line anchored on 'rule: ' that names every key given, without leaking
+# any fixture value, and no change to the scratch dir or repository.
 expect_rule_failure() {
   local name="$1" main_file="$2" secrets_file="$3"
   shift 3
-  local ok=1 detail="" combined key
+  local ok=1 detail="" combined key key_re rule_lines
   combined="${last_stdout}
 ${last_stderr}"
+  rule_lines="$(printf '%s\n' "${combined}" | grep -E '^rule: ' || true)"
   if [ "${last_rc}" -eq 0 ]; then
     ok=0
     detail="expected a non-zero exit, got 0: ${combined}"
   elif [ "${last_changed}" -ne 0 ]; then
     ok=0
     detail="the run changed the scratch dir or the repository status"
+  elif [ -z "${rule_lines}" ]; then
+    ok=0
+    detail="expected a line starting 'rule: ', got '${combined}'"
   else
     for key in "$@"; do
-      if ! printf '%s\n' "${combined}" | grep -F -- "${key}" >/dev/null; then
+      key_re="${key//./\\.}"
+      if ! grep -Eq "^rule: .*${key_re}(, | \\(|\\.|\\$)" <<<"${rule_lines}"; then
         ok=0
-        detail="expected output to name ${key}, got '${combined}'"
+        detail="expected a rule: line naming ${key}, got '${combined}'"
         break
       fi
     done
@@ -787,8 +839,8 @@ cat > "${case_dir}/playbooks/fixture_shared.yml" <<'YAML'
 YAML
 run_normal cross-role-default-required "${case_dir}" "${case_dir}/main.yml" \
   "${case_dir}/secrets-plain.yml" "${case_dir}"
-expect_rule_failure cross-role-default-required "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" \
-  fixture_shared_value
+expect_failure cross-role-default-required "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" \
+  "missing: fixture_shared_value"
 
 case_dir="${work}/cross-role-group-vars-provided"
 copy_base "${case_dir}"
@@ -820,6 +872,25 @@ run_normal cross-role-group-vars-provided "${case_dir}" "${case_dir}/main.yml" \
   "${case_dir}/secrets-plain.yml" "${case_dir}"
 expect_success cross-role-group-vars-provided "${case_dir}/main.yml" \
   "${case_dir}/secrets-plain.yml" "OK"
+
+# --- Issue #157: the compose_stacks role's check of compose_stacks_enabled runs on the inventory's own list,
+#     not only on every folder under stacks/: an unknown or duplicated stack fails with a rule: line naming
+#     compose_stacks_enabled, never the stack names. ---
+case_dir="${work}/rule-compose-stacks-enabled-unknown"
+copy_base "${case_dir}"
+set_top_list_items "${case_dir}/main.yml" compose_stacks_enabled "proxy hom_automation"
+run_normal rule-compose-stacks-enabled-unknown "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-compose-stacks-enabled-unknown "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" compose_stacks_enabled
+
+case_dir="${work}/rule-compose-stacks-enabled-duplicate"
+copy_base "${case_dir}"
+set_top_list_items "${case_dir}/main.yml" compose_stacks_enabled "proxy proxy"
+run_normal rule-compose-stacks-enabled-duplicate "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-compose-stacks-enabled-duplicate "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" compose_stacks_enabled
 
 # --- Issue #157 §2: check-home-values runs the compose_stacks role's static value-and-secret-file checks
 #     that need no host (values only), fails non-zero naming the keys and never a value. ---
@@ -941,6 +1012,18 @@ run_normal rule-secret-file-mode "${case_dir}" "${case_dir}/main.yml" \
   "${case_dir}/secrets-plain.yml"
 expect_rule_failure rule-secret-file-mode "${case_dir}/main.yml" \
   "${case_dir}/secrets-plain.yml" compose_stacks_secret_files.monitoring.influxdb_password mode
+
+# --- Issue #157 (auditor, low): a value with an underscore is never printed as a key. The rule failure sits on
+#     a secret file entry whose valid name and content both hold the made-up secret value; the message names the
+#     entry, and check_no_leaks refuses that value in either stream. ---
+case_dir="${work}/rule-secret-file-underscore-value"
+copy_base "${case_dir}"
+add_secret_entry "${case_dir}/secrets-plain.yml" monitoring fixture_secret_value_9f3a \
+  fixture_secret_value_9f3a "0644"
+run_normal rule-secret-file-underscore-value "${case_dir}" "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
+expect_rule_failure rule-secret-file-underscore-value "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml"
 
 case_dir="${work}/rule-secret-file-owner"
 copy_base "${case_dir}"

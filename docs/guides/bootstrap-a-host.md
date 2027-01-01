@@ -94,12 +94,16 @@ Goal: a freshly installed host that applies this repository to itself with ansib
   git diff <sha> <installed sha>
   ```
 
-- [ ] Note the public key it prints (`age1...`).
+- [ ] Note the public key it prints (`age1...`). Its last line names your one next step: the script looks for
+  that key among the recipients of the checked-out `.sops.yaml`.
+  - **Registered** (a reinstall with the host's copied identity): it names `bash /root/bootstrap.sh --pull`,
+    or `--pull --host-only` for a reinstall or the cut-over. Skip step 4; go to step 5.
+  - **Not registered** (a new host, or an identity it generated): it says to back up the identity and
+    register it first. Step 4, then step 5.
 
 ## 4. Back up and register a new age identity
 
-Only with an identity `bootstrap.sh` generated (or kept on a rerun); a copied one that is already a recipient:
-step 5.
+Only when step 3's last line says the public key is not registered yet.
 
 - [ ] Stream it through the host's memory into 1Password, never to the terminal, a clipboard or a file; on any
   failure, `rm -f /dev/shm/age.key` (or reboot) and redo this checkbox.
@@ -136,11 +140,13 @@ step 5.
   grep '^HOME_SERVER_REF=' /etc/home-server/pull.env
   ```
 
-- [ ] Run it; check its first line, `this run checks out HOME_SERVER_REF=...`, then its output.
+- [ ] Run the command step 3's last line named, only after step 3's run has ended (else it stops with `run the
+  first step first`); check its first line, `this run checks out HOME_SERVER_REF=...`, then its output.
   ```
   # new host (ssh <admin>@<host>), as root (sudo -i)
   bash /root/bootstrap.sh --pull               # a new host
-  bash /root/bootstrap.sh --pull --host-only   # a reinstall: the host play only
+  bash /root/bootstrap.sh --pull --host-only   # a reinstall or the cut-over: the host play only
+  # last line: bootstrap.sh: the first run is done: the pull timers keep the host in step from now on
   ```
 
 ## 6. Restore the appdata

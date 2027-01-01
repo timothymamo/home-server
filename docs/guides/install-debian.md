@@ -96,10 +96,34 @@ Goal: Debian 13 (trixie) on the host from the preseed, with SSH and `/root/boots
 
 - [ ] `passwd/username`: `<admin>`.
 - [ ] `passwd/user-password-crypted`: the same yescrypt hash as `users_admin_password_hash` in the secrets (a
-  hash, never a password); to make a new one, and then put it in the secrets too:
+  hash, never a password). The first ansible-pull run sets the admin password from the secrets, so a hash that
+  differs from the preseed's breaks `sudo` right after bootstrap. To make a new one:
   ```
   # Mac
   docker run --rm -it debian:trixie sh -c 'apt-get update -qq && apt-get install -qq -y whois >/dev/null && mkpasswd -m yescrypt'
+  ```
+
+- [ ] Prove the hash matches the password: paste the hash, then type the password; neither is shown. It prints
+  the hash's length, `73` for yescrypt (else the paste was cut), and `match`; anything else: make the hash again.
+  ```
+  # Mac
+  docker run --rm -it debian:trixie perl -e 'system("stty", "-echo"); print STDERR "hash: "; chomp(my $h = <STDIN>); print STDERR "\npassword: "; chomp(my $p = <STDIN>); system("stty", "echo"); print STDERR "\n"; print length($h), " ", (crypt($p, $h) eq $h ? "match" : "no match"), "\n"'
+  # 73 match
+  ```
+
+- [ ] Put the same hash in the secrets **before** you build the image, in this order: set
+  `users_admin_password_hash` in `inventories/home/host_vars/homeserver/secrets.sops.yaml` in a PR of your own
+  ([Add a secret](add-a-secret.md)); merge it; only then go on to step 4.
+- [ ] Put the hash in the preseed's `passwd/user-password-crypted` line, then check it equals the merged
+  secret's without printing either: it prints only `same` or `different`.
+  ```
+  # Mac
+  cd <clone>
+  git switch main && git pull --ff-only
+  a=$(awk '$2 == "passwd/user-password-crypted" {print $4}' ~/home-server-install/preseed.cfg | shasum -a 256)
+  b=$(printf '%s\n' "$(sops decrypt --extract '["users_admin_password_hash"]' inventories/home/host_vars/homeserver/secrets.sops.yaml)" | shasum -a 256)
+  [ "$a" = "$b" ] && echo same || echo different   # same
+  unset a b
   ```
 
 - [ ] `netcfg/get_hostname`, `netcfg/hostname`, `netcfg/get_domain`: the host name and domain.

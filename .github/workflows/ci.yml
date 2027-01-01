@@ -100,6 +100,10 @@ jobs:
         run: |
           set -euo pipefail
           compose=stacks/proxy/compose.yaml
+          if ! [ -r "${compose}" ]; then
+            echo "::error file=${compose}::${compose} is missing or unreadable"
+            exit 1
+          fi
           images="$({ grep -E '^[[:space:]]+image:[[:space:]]*ghcr\.io/wg-easy/wg-easy:' "${compose}" || true; } |
             sed -E 's/^[[:space:]]+image:[[:space:]]*//; s/[[:space:]]+$//')"
           if [ -z "${images}" ] || [ "$(printf '%s\n' "${images}" | grep -c .)" -ne 1 ] ||

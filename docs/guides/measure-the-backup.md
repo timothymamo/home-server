@@ -81,8 +81,8 @@ Do this after the first nightly backup with #155 applied (or start one: `systemc
 
 ## 4. Remove the excluded caches from the NAS copy
 
-The backup never deletes an excluded path from the NAS copy, so the copies from before #155 stay, and a
-restore brings them back, until you remove them. For each default line of `/etc/home-server/backup-exclude`,
+The backup never deletes an excluded path from the NAS copy, so the copies from before #155 stay there, taking
+space, until you remove them (a restore leaves them out). For each default line of `/etc/home-server/backup-exclude`,
 check what is there (a cache, a codec, a log or ESPHome's build folder, nothing else), then remove it. Type only
 `<backup_destination>`. Each path has two blocks: run the check, read its output, and run the `rm` block only
 once the check shows what you expect. A line you added yourself needs its own check and `rm` blocks, written out

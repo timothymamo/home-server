@@ -21,10 +21,19 @@
 # with a log line that writes the name with %q). The shape: not absolute, no empty, . or .. component. Neither that
 # manifest nor a stale temporary file of it (.home-server-executables*) is copied into the target.
 #
+# The paths the backup leaves out (BACKUP_EXCLUDE_FILE, /etc/home-server/backup-exclude, backup_exclude; issue
+# #164) are left out of the copy too, so an old copy of them on the NAS is not brought back. The file is read
+# once and checked with home-server-backup's rule and messages (is_exclude_path: a literal path anchored at the
+# source's top) before the target is created or changed; BACKUP_EXCLUDE_FILE unset or empty (a backup.env from
+# before the key) leaves nothing out, with one warning line. An excluded path an earlier restore left in the target
+# stays (no --delete), and is closed, owned and moded like any other entry; an executables entry under an
+# excluded path is skipped with a log line.
+#
 # The steps, in order:
 #   1. Refuse unless BACKUP_RESTORE_MARKER exists: no stack and no backup runs during a restore.
-#   Then, before anything is copied, check every exception: its path relative, without . or .. or an empty
-#   component; its owner and group a number or a name; its mode one or more comma-separated clauses, each
+#   Then, before anything is copied, check BACKUP_EXCLUDE_FILE (above) and every exception: its path relative,
+#   without . or .. or an empty component, and not at or under an excluded path; its owner and group a number or
+#   a name; its mode one or more comma-separated clauses, each
 #   matching ^[ugo]+=[rwX]*$, none whose who-part holds o granting w (so no octal, a, +, -, s or t).
 #   Refuse a source or target that is /, or either inside the other. Refuse a hard link (a non-folder whose
 #   inode has another name) or a device node, FIFO or socket already in the target, before anything is changed
@@ -36,7 +45,8 @@
 #      holds, never descending into a folder whose chown fails (refused if one cannot be), so every folder is
 #      root:root and closed before the copy and nobody else can add or swap an entry while rsync runs. Then
 #      rsync --archive --chown=0:0 --chmod=Dgo-w,Do=,Fug-s,Fa-x,Fgo-w,Fo= --numeric-ids --no-devices
-#      --no-specials --exclude='/.home-server-executables*' from the source into the target: every entry it
+#      --no-specials --exclude='/.home-server-executables*' --exclude-from=<a root-only copy of the checked
+#      excludes> from the source into the target: every entry it
 #      creates or updates root:root, no file with a setuid, setgid or execute bit, no group write or other access
 #      on anything, and no device node, socket or FIFO. Then reset the target itself to root:BACKUP_RESTORE_GROUP,
 #      0750, and run the stale-entry pass again over what the copy left (no --delete). The same exception check
@@ -59,8 +69,8 @@
 #      have swapped a component of its path. Never chown -R, which follows a symlink given on the command line.
 #   4. Every folder 2750; every file 0640 (u+rw,g+r, no execute bit, no group write, no other access). A restored
 #      file's execute bits come only from the two executables lists: u+x,g+x on each entry of them
-#      that is a regular file in the target reached through no symlink; any other entry (missing, a folder, a
-#      symlink or behind one) is skipped with a log line naming it with %q.
+#      that is a regular file in the target reached through no symlink and not under an excluded path; any other
+#      entry (excluded, missing, a folder, a symlink or behind one) is skipped with a log line naming it with %q.
 #   5. The exceptions' modes in their order: find -P ... chmod on folders and files alike, after stripping every
 #      execute bit from the files below the path, so an exception's mode is the whole mode (its X makes folders
 #      searchable, never a file executable). Never chmod -R, which follows a symlink given on the command line.
@@ -143,6 +153,38 @@ valid_mode() {
   done
 }
 
+# A line of BACKUP_EXCLUDE_FILE, the role's backup_exclude rule: a literal path anchored at the source's top,
+# /-separated non-empty components with no wildcard (* ? [), backslash or carriage return, none of them . or ..,
+# and an optional trailing / for a folder. rsync reads such a line as that one path, and so do is_excluded and
+# the exceptions' check below.
+# The same function body as home-server-backup's is_exclude_path: the two scripts share no file, so keep them
+# byte-identical (molecule/backup's restore_exclude_validation case runs both on the same files).
+is_exclude_path() {
+  local pattern=$'^(/[^/*?[\\\r]+)+/?$'
+  [[ "$1" =~ ${pattern} ]] || return 1
+  case "${1%/}/" in
+    */./* | */../*) return 1 ;;
+  esac
+}
+
+# True when the source-relative name is under an excluded path: the path itself (unless the entry ends with /,
+# which rsync matches only to a folder) or anything below it.
+# The same function body as home-server-backup's is_excluded; keep them byte-identical.
+is_excluded() {
+  local name=$1 entry path
+  for entry in "${excluded[@]+"${excluded[@]}"}"; do
+    path="${entry#/}"
+    path="${path%/}"
+    if [ "${name}" = "${path}" ] && [ "${entry%/}" = "${entry}" ]; then
+      return 0
+    fi
+    case "${name}" in
+      "${path}"/*) return 0 ;;
+    esac
+  done
+  return 1
+}
+
 valid_path() {
   local path=$1 component
   local -a components
@@ -196,6 +238,50 @@ if [[ ! "${BACKUP_RESTORE_OWNER}" =~ ${id_pattern} ]] || [[ ! "${BACKUP_RESTORE_
   die "BACKUP_RESTORE_OWNER and BACKUP_RESTORE_GROUP must each be a number or a name"
 fi
 
+# The excluded paths (issue #164), the backup's own list: read once and checked here, before the target is created
+# or changed, with the same rule and the same messages as home-server-backup (keep this block as the backup's).
+# Each line is a literal path (is_exclude_path), never expanded: it is only compared as a string, and rsync gets
+# the checked lines from a root-only copy (step 2), never the file itself. Unset or empty (a backup.env from before
+# the key existed) means nothing is left out, with a warning.
+excluded=()
+BACKUP_EXCLUDE_FILE="${BACKUP_EXCLUDE_FILE:-}"
+if [ -n "${BACKUP_EXCLUDE_FILE}" ]; then
+  case "${BACKUP_EXCLUDE_FILE}" in
+    /*) ;;
+    *) die "the exclude file ${BACKUP_EXCLUDE_FILE} is not an absolute path" ;;
+  esac
+  if [ ! -f "${BACKUP_EXCLUDE_FILE}" ] || [ ! -r "${BACKUP_EXCLUDE_FILE}" ]; then
+    die "the exclude file ${BACKUP_EXCLUDE_FILE} is not a readable file"
+  fi
+  while IFS= read -r line || [ -n "${line}" ]; do
+    case "${line}" in
+      '' | '#'*) continue ;;
+    esac
+    if ! is_exclude_path "${line}"; then
+      die "${BACKUP_EXCLUDE_FILE} holds $(printf '%q' "${line}"), not a literal path anchored at the source's top (/plex/Cache/)"
+    fi
+    excluded+=("${line}")
+  done <"${BACKUP_EXCLUDE_FILE}"
+else
+  log "warning: no exclude file: BACKUP_EXCLUDE_FILE is not set or empty"
+fi
+
+# The excluded path an exception's path is, or is below, printed; nothing when none. An exception there would
+# change entries the restore never copies, so it is refused (whether the exclude ends with / or not).
+exception_excluded_by() {
+  local path=$1 entry prefix
+  for entry in "${excluded[@]+"${excluded[@]}"}"; do
+    prefix="${entry#/}"
+    prefix="${prefix%/}"
+    case "${path}" in
+      "${prefix}" | "${prefix}"/*)
+        printf '%s\n' "${entry}"
+        return 0
+        ;;
+    esac
+  done
+}
+
 # The exceptions, all checked before anything is copied.
 if [ ! -f "${BACKUP_RESTORE_EXCEPTIONS_FILE}" ]; then
   die "the exceptions file ${BACKUP_RESTORE_EXCEPTIONS_FILE} does not exist"
@@ -220,6 +306,10 @@ while IFS= read -r line || [ -n "${line}" ]; do
   fi
   if [ "${fields[3]}" != "-" ] && ! valid_mode "${fields[3]}"; then
     die "${BACKUP_RESTORE_EXCEPTIONS_FILE}:${line_number}: the mode ${fields[3]} is refused: use comma-separated clauses like u=rwX,g=rX,o= (each [ugo]+=[rwX]*, no o write, no octal, a, +, -, s or t)"
+  fi
+  excluded_by="$(exception_excluded_by "${fields[0]}")"
+  if [ -n "${excluded_by}" ]; then
+    die "${BACKUP_RESTORE_EXCEPTIONS_FILE}:${line_number}: the exception path ${fields[0]} is at or under the excluded path ${excluded_by}, which the restore never copies: remove one of them"
   fi
   exception_paths+=("${fields[0]}")
   exception_owners+=("${fields[1]}")
@@ -322,6 +412,15 @@ lock_target() {
 # or TERM during this cleanup is ignored; a SIGKILL or a power loss cuts it short, and the restore must then be
 # run again before the marker is removed.
 changes_started=""
+# The checked excludes' copy rsync reads (step 2), removed right after the copy and by on_exit on every way out.
+exclude_copy=""
+remove_exclude_copy() {
+  if [ -n "${exclude_copy}" ]; then
+    # The name comes from mktemp, never from the source or the exclude file.
+    rm -f -- "${exclude_copy:?}"
+    exclude_copy=""
+  fi
+}
 on_exit() {
   # A second signal that lands before the next line still runs its own trap (exit 129, 130 or 143) and may cut
   # this cleanup short, as a SIGKILL would: the window is a few instructions wide and is not tested (issue #58,
@@ -329,6 +428,7 @@ on_exit() {
   trap '' HUP INT TERM
   trap - EXIT
   local status=$1
+  remove_exclude_copy || status=1
   if [ "${status}" -ne 0 ] && [ -n "${changes_started}" ]; then
     # "The copy" is all of step 2, the stale-entry pass before rsync included: the wording is the one the log has
     # always had.
@@ -453,8 +553,19 @@ log "copying ${src}/ into ${target}/"
 # setuid or setgid file and no folder others can write ever exists in the target, even if the copy stops half
 # way; the target itself gets the source top's mode stripped the same way, until lock_target closes it.
 # A restored file's execute bits come only from the two executables lists (step 4).
+# The excluded paths (issue #164) are left out of the copy: rsync reads the checked lines from a root-only copy of
+# this run under /run (made here, once on_exit removes it on every way out), never BACKUP_EXCLUDE_FILE itself.
+# Without --delete-excluded (and with no --delete) rsync removes nothing: an excluded path an earlier restore left
+# in the target stays, and the steps below close, own and mode it like any other entry.
+exclude_args=()
+if [ "${#excluded[@]}" -gt 0 ]; then
+  exclude_copy="$(mktemp -p /run home-server-restore-exclude.XXXXXX)"
+  printf '%s\n' "${excluded[@]}" >"${exclude_copy}"
+  exclude_args=(--exclude-from="${exclude_copy}")
+fi
 rsync --archive --chown=0:0 --chmod=Dgo-w,Do=,Fug-s,Fa-x,Fgo-w,Fo= --numeric-ids --no-devices --no-specials \
-  --exclude="/${executables_manifest}*" -- "${src}/" "${target}/"
+  --exclude="/${executables_manifest}*" ${exclude_args[@]+"${exclude_args[@]}"} -- "${src}/" "${target}/"
+remove_exclude_copy
 lock_target
 close_stale_entries
 
@@ -488,6 +599,11 @@ make_executable() {
   local path=$1 walked="${target}" component shown
   local -a components
   shown="$(printf '%q' "${path}")"
+  # An excluded path is never copied, and one an earlier restore left in the target is not made executable.
+  if is_excluded "${path}"; then
+    log "executable ${shown}: skipped, it is under an excluded path"
+    return 0
+  fi
   IFS=/ read -r -a components <<<"${path}"
   for component in "${components[@]}"; do
     walked="${walked}/${component}"

@@ -339,6 +339,8 @@ plain ones in `inventories/home/host_vars/homeserver/main.yml`, encrypted ones i
   sudo /usr/local/sbin/home-server-restore /mnt/nas/backup/<host folder>/restore-source   # or /var/tmp/restore-source
   # last line: ... complete: check it; the next step is the full ansible-pull run (home-server-pull-full),
   # which starts the stacks; keep /etc/home-server/restore-pending until then (cut-over guide, step 17)
+  # no line "warning: no exclude file" above; the excluded caches are left out:
+  sudo grep '^/' /etc/home-server/backup-exclude | while IFS= read -r p; do sudo test -e "/srv/appdata${p%/}" && echo "restored: $p"; done   # prints nothing
   sudo find /srv/appdata -user 1000 -o -group 1000      # prints nothing
   sudo find /srv/appdata -mindepth 1 -type d -perm -g+w # prints nothing
   sudo stat -c '%U:%G %a' /srv/appdata                  # root:appdata 750

@@ -10,6 +10,8 @@
          | default('/var/tmp/backup-test/restore/exclude-validation/excludes/'
                    ~ restore_exclude_validation_c.name) }}
     restore_exclude_validation_token: "{{ restore_exclude_validation_c.stderr_token }}"
+    restore_exclude_validation_existing: >-
+      {{ restore_exclude_validation_c.existing_target | default(false) | bool }}
 
 - name: Write the invalid restore exclude file for {{ restore_exclude_validation_c.name }}
   ansible.builtin.copy:
@@ -21,10 +23,41 @@
   when: restore_exclude_validation_c.content is defined
   changed_when: false
 
-- name: Remove the restore exclude validation target before the invalid case {{ restore_exclude_validation_c.name }}
+- name: Prepare the existing restore exclude validation target for {{ restore_exclude_validation_c.name }}
+  when: restore_exclude_validation_existing | bool
+  block:
+    - name: Create the existing restore exclude validation target for {{ restore_exclude_validation_c.name }}
+      ansible.builtin.file:
+        path: /var/tmp/backup-test/restore/exclude-validation/target
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      changed_when: false
+
+    - name: Create a sentinel file in the existing restore exclude validation target
+      ansible.builtin.copy:
+        content: "sentinel\n"
+        dest: /var/tmp/backup-test/restore/exclude-validation/target/sentinel.txt
+        owner: root
+        group: root
+        mode: "0644"
+      changed_when: false
+
+    - name: Snapshot the existing restore exclude validation target before the invalid case
+      ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+      vars:
+        tree_snapshot_path: /var/tmp/backup-test/restore/exclude-validation/target
+
+    - name: Record the existing restore exclude validation target snapshot before the invalid case
+      ansible.builtin.set_fact:
+        restore_exclude_validation_target_before: "{{ tree_snapshot_manifest }}"
+
+- name: Remove the restore exclude validation target before the missing-target case
   ansible.builtin.file:
     path: /var/tmp/backup-test/restore/exclude-validation/target
     state: absent
+  when: not (restore_exclude_validation_existing | bool)
   changed_when: false
 
 - name: Run the backup script with the invalid restore exclude case {{ restore_exclude_validation_c.name }}
@@ -89,17 +122,46 @@
       - restore_exclude_validation_token in restore_exclude_validation_restore_run.stderr
       - restore_exclude_validation_file in restore_exclude_validation_backup_run.stderr
       - restore_exclude_validation_file in restore_exclude_validation_restore_run.stderr
-      - not restore_exclude_validation_target_stat.stat.exists
       - (restore_exclude_validation_marker_slurp.content | b64decode) == "changeme\n"
       - restore_exclude_validation_before == tree_snapshot_manifest
     fail_msg: >-
       the restore script must refuse the invalid exclude case {{ restore_exclude_validation_c.name }} with the
-      same message text the backup script gives for the same file, before creating a missing target or copying
-      anything, leaving the target missing, the marker unchanged and the backup destination unchanged; backup
-      rc={{ restore_exclude_validation_backup_run.rc }}, backup stderr={{
+      same message text the backup script gives for the same file, before creating or changing the target or
+      copying anything, leaving the marker unchanged and the backup destination unchanged; backup rc={{
+      restore_exclude_validation_backup_run.rc }}, backup stderr={{
       restore_exclude_validation_backup_run.stderr }}, restore rc={{
       restore_exclude_validation_restore_run.rc }}, restore stderr={{
       restore_exclude_validation_restore_run.stderr }}, target exists={{
       restore_exclude_validation_target_stat.stat.exists }}, marker={{
       (restore_exclude_validation_marker_slurp.content | default('')) | b64decode }}, backup destination
       before={{ restore_exclude_validation_before }}, after={{ tree_snapshot_manifest }}
+
+- name: The missing-target invalid exclude case leaves the target missing
+  ansible.builtin.assert:
+    that:
+      - not restore_exclude_validation_target_stat.stat.exists
+    when: not (restore_exclude_validation_existing | bool)
+    fail_msg: >-
+      the restore script must refuse the invalid exclude case {{ restore_exclude_validation_c.name }} before
+      creating a missing target; target exists={{ restore_exclude_validation_target_stat.stat.exists }},
+      restore stderr={{ restore_exclude_validation_restore_run.stderr }}
+
+- name: Snapshot the existing restore exclude validation target after the invalid case
+  ansible.builtin.include_tasks: tasks/tree_snapshot.yml
+  when: restore_exclude_validation_existing | bool
+  vars:
+    tree_snapshot_path: /var/tmp/backup-test/restore/exclude-validation/target
+
+- name: The existing-target invalid exclude case leaves the target and its sentinel unchanged
+  ansible.builtin.assert:
+    that:
+      - restore_exclude_validation_target_stat.stat.exists
+      - restore_exclude_validation_target_stat.stat.isdir
+      - tree_snapshot_manifest == restore_exclude_validation_target_before
+    when: restore_exclude_validation_existing | bool
+    fail_msg: >-
+      the restore script must refuse the invalid exclude case {{ restore_exclude_validation_c.name }} before
+      changing an existing target or its sentinel file; target snapshot before={{
+      restore_exclude_validation_target_before | default({}) }}, after={{
+      tree_snapshot_manifest | default({}) }}, restore stderr={{
+      restore_exclude_validation_restore_run.stderr }}

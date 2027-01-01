@@ -55,8 +55,11 @@
 #
 # The restore honours BACKUP_EXCLUDE_FILE the same way the backup does: it refuses an invalid file with the
 # same message before creating or changing the target, leaves the excluded paths out of the copy (a literal,
-# anchored match), refuses an ownership exception at or under an excluded path before anything is copied, and
-# succeeds with one warning line when BACKUP_EXCLUDE_FILE is unset or empty.
+# anchored match) through a root-only temporary copy of the checked lines under /run removed on every way out,
+# refuses an ownership exception at or under an excluded path before anything is copied, and succeeds with one
+# warning line when BACKUP_EXCLUDE_FILE is unset or empty. The copy has no --delete and no --delete-excluded:
+# an excluded entry an earlier restore left in the target stays, closed, owned and moded like any other entry,
+# and an executables entry under an excluded path is skipped with a log line.
 #
 # The scenario runs the scripts for real inside the container: every case file below sets up fresh scratch
 # folders, runs the script with environment overrides, and asserts on the observable result.
@@ -485,6 +488,9 @@
 
     - name: The restore script leaves the excluded paths out and applies a parent ownership exception
       ansible.builtin.include_tasks: tasks/restore_exclude_case.yml
+
+    - name: The restore script keeps stale excluded entries in the target and skips them from the executables
+      ansible.builtin.include_tasks: tasks/restore_exclude_stale_target_case.yml
 
     - name: The restore script refuses an ownership exception at or under an excluded path before copying
       ansible.builtin.include_tasks: tasks/restore_exclude_exception_case.yml

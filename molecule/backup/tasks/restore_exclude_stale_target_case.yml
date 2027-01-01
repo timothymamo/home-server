@@ -1,0 +1,185 @@
+---
+# Case (issue #164): an excluded path an earlier restore left in the target stays (the copy has no --delete and
+# no --delete-excluded). The target already holds plex/Cache/run.sh (0755, owned 3000:3001) and
+# plex/Logs/stale.log, the source's .home-server-executables lists plex/Cache/run.sh and the plex exception
+# gives entries under it 4000:4001. The restore must exit 0, keep both stale entries without the source's
+# excluded run.sh overwriting the stale one, strip its execute bit (both 0640), give both the plex exception's
+# 4000:4001 and log that the excluded executable is skipped.
+- name: Reset the restore exclude stale-target workspace
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/restore/exclude-stale
+    state: absent
+  changed_when: false
+
+- name: Create the restore exclude stale-target source, target and log folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /var/tmp/backup-test/restore/exclude-stale/source/plex/Cache, owner: 3000,
+        group: 3001, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/exclude-stale/source/plex/Logs, owner: 3000,
+        group: 3001, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/exclude-stale/source/plex/keep, owner: 3000,
+        group: 3001, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/exclude-stale/target, owner: 0, group: 0, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/exclude-stale/target/plex, owner: 0, group: 0,
+        mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/exclude-stale/target/plex/Cache, owner: 3000,
+        group: 3001, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/exclude-stale/target/plex/Logs, owner: 3000,
+        group: 3001, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/exclude-stale/logs, owner: 0, group: 0, mode: "0755" }
+  changed_when: false
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Create the restore exclude stale-target source files, stale target files, lists and marker
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/restore/exclude-stale/source/plex/Cache/run.sh
+      content: "#!/bin/sh\n"
+      owner: root
+      group: root
+      mode: "0755"
+    - dest: /var/tmp/backup-test/restore/exclude-stale/source/plex/keep/keep.txt
+      content: "keep\n"
+      owner: root
+      group: root
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/exclude-stale/target/plex/Cache/run.sh
+      content: "stale executable\n"
+      owner: 3000
+      group: 3001
+      mode: "0755"
+    - dest: /var/tmp/backup-test/restore/exclude-stale/target/plex/Logs/stale.log
+      content: "stale log\n"
+      owner: 3000
+      group: 3001
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/exclude-stale/source/.home-server-executables
+      content: |
+        plex/Cache/run.sh
+      owner: root
+      group: root
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/exclude-stale/exceptions
+      content: |
+        plex 4000 4001 -
+      owner: root
+      group: root
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/exclude-stale/executables
+      content: "# none\n"
+      owner: root
+      group: root
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/exclude-stale/exclude-file
+      content: |
+        /plex/Cache/
+        /plex/Logs/
+      owner: root
+      group: root
+      mode: "0600"
+    - dest: /var/tmp/backup-test/restore/exclude-stale/restore-pending
+      content: "changeme\n"
+      owner: root
+      group: root
+      mode: "0644"
+  changed_when: false
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Run the restore script over a target that already holds excluded entries
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - /var/tmp/backup-test/restore/exclude-stale/source
+  environment:
+    BACKUP_RESTORE_TARGET: /var/tmp/backup-test/restore/exclude-stale/target
+    BACKUP_RESTORE_OWNER: "3000"
+    BACKUP_RESTORE_GROUP: "3001"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/restore/exclude-stale/restore-pending
+    BACKUP_RESTORE_EXCEPTIONS_FILE: /var/tmp/backup-test/restore/exclude-stale/exceptions
+    BACKUP_RESTORE_EXECUTABLES_FILE: /var/tmp/backup-test/restore/exclude-stale/executables
+    BACKUP_LOG_DIR: /var/tmp/backup-test/restore/exclude-stale/logs
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/restore/exclude-stale/exclude-file
+  register: restore_exclude_stale_run
+  changed_when: false
+  failed_when: false
+
+- name: Stat the stale excluded entries and the keep entry after the restore
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /var/tmp/backup-test/restore/exclude-stale/target/plex/Cache/run.sh
+    - /var/tmp/backup-test/restore/exclude-stale/target/plex/Logs/stale.log
+    - /var/tmp/backup-test/restore/exclude-stale/target/plex/keep/keep.txt
+  register: restore_exclude_stale_stats
+  changed_when: false
+  loop_control:
+    label: "{{ item }}"
+
+- name: Read the stale excluded executable after the restore
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/restore/exclude-stale/target/plex/Cache/run.sh
+  register: restore_exclude_stale_run_slurp
+  changed_when: false
+
+- name: The restore keeps the stale excluded entries, closes them and gives them the plex exception owner
+  ansible.builtin.assert:
+    that:
+      - restore_exclude_stale_run.rc == 0
+      - restore_exclude_stale_stats.results[0].stat.exists
+      - restore_exclude_stale_stats.results[0].stat.isreg
+      - restore_exclude_stale_stats.results[0].stat.uid == 4000
+      - restore_exclude_stale_stats.results[0].stat.gid == 4001
+      - restore_exclude_stale_stats.results[0].stat.mode == "0640"
+      - restore_exclude_stale_stats.results[1].stat.exists
+      - restore_exclude_stale_stats.results[1].stat.isreg
+      - restore_exclude_stale_stats.results[1].stat.uid == 4000
+      - restore_exclude_stale_stats.results[1].stat.gid == 4001
+      - restore_exclude_stale_stats.results[1].stat.mode == "0640"
+      - restore_exclude_stale_stats.results[2].stat.exists
+      - restore_exclude_stale_stats.results[2].stat.isreg
+      - >-
+        (restore_exclude_stale_run_slurp.content | b64decode) == "stale executable\n"
+      - >-
+        'home-server-restore: executable plex/Cache/run.sh: skipped, it is under an excluded path'
+        in restore_exclude_stale_run.stderr
+    fail_msg: >-
+      the restore script must keep an excluded entry an earlier restore left in the target (no --delete and no
+      --delete-excluded), not overwrite it from the source, strip its execute bit (0640), give it the plex
+      exception's 4000:4001 and log that the excluded executable is skipped; rc={{
+      restore_exclude_stale_run.rc }}, stderr={{ restore_exclude_stale_run.stderr }}, stats={{
+      restore_exclude_stale_stats.results | map(attribute='stat') | list }}, run.sh content={{
+      (restore_exclude_stale_run_slurp.content | default('')) | b64decode }}
+
+- name: Find any restore exclude copy left under /run after the stale-target restore
+  ansible.builtin.command:
+    argv:
+      - find
+      - /run
+      - -maxdepth
+      - "1"
+      - -name
+      - home-server-restore-exclude.*
+      - -print
+  register: restore_exclude_stale_leftover
+  changed_when: false
+
+- name: The restore removes its exclude copy from /run in the stale-target case
+  ansible.builtin.assert:
+    that:
+      - restore_exclude_stale_leftover.stdout_lines | length == 0
+    fail_msg: >-
+      the restore script must remove its temporary copy of the checked excludes under /run; leftover entries={{
+      restore_exclude_stale_leftover.stdout_lines }}

@@ -1,8 +1,10 @@
 ---
 # Case (issue #164): the restore refuses each invalid BACKUP_EXCLUDE_FILE with the same message text the backup
-# gives for the same file, before creating a missing target or copying anything: a relative BACKUP_EXCLUDE_FILE
-# path, a missing file, a line with a glob (*, ? and [), a line with a .. component, and a line not anchored at
-# /. Each case runs both scripts against the same file and asserts the same message substring in both stderrs.
+# gives for the same file, before creating a missing target or changing an existing one, or copying anything: a
+# relative BACKUP_EXCLUDE_FILE path, a missing file, a line with a glob (*, ? and [), a line with a . or ..
+# component, a line with a carriage return and a line not anchored at /. Each case runs both scripts against the
+# same file and asserts the same message substring in both stderrs; one case runs against a target that already
+# exists with a sentinel file and asserts its snapshot is unchanged.
 - name: Reset the restore exclude validation workspace and backup destination
   ansible.builtin.file:
     path: "{{ item }}"
@@ -83,9 +85,19 @@
     - name: dotdot-pattern
       content: "/plex/../etc/"
       stderr_token: "holds /plex/../etc/, not a literal path anchored at the source's top"
+    - name: dot-pattern
+      content: "/plex/./Cache/"
+      stderr_token: "holds /plex/./Cache/, not a literal path anchored at the source's top"
     - name: relative-pattern
       content: "plex/Cache/"
       stderr_token: "holds plex/Cache/, not a literal path anchored at the source's top"
+    - name: cr-pattern
+      content: "/plex/Cache/\r"
+      stderr_token: "holds $'/plex/Cache/\\r', not a literal path anchored at the source's top"
+    - name: existing-target
+      content: "/plex/*"
+      stderr_token: "holds /plex/\\*, not a literal path anchored at the source's top"
+      existing_target: true
   loop_control:
     loop_var: restore_exclude_validation_c
     label: "{{ restore_exclude_validation_c.name }}"

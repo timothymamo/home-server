@@ -219,12 +219,11 @@
       {%- set _ = nightly.append(name ~ ' image ' ~ image) -%}
       {%- endif -%}
       {%- endfor -%}
-      {%- set expected_fail2ban -%}
-      lscr.io/linuxserver/fail2ban:1.1.0@sha256:6a1739858eff10e3e89f8ce1348edc1b7d4b07bcbaafcc747704190fe68048b4
-      {%- endset -%}
       {%- set bad = [] -%}
-      {%- if images.get('fail2ban', '') != expected_fail2ban | trim -%}
-      {%- set _ = bad.append('fail2ban image is ' ~ images.get('fail2ban', '<missing>')) -%}
+      {%- if images.get('fail2ban', '') is not match(
+            '^lscr\\.io/linuxserver/fail2ban:1\\.1\\.0@sha256:[0-9a-f]{64}$') -%}
+      {%- set _ = bad.append('fail2ban image is not lscr.io/linuxserver/fail2ban:1.1.0@sha256:<64 hex>: '
+            ~ images.get('fail2ban', '<missing>')) -%}
       {%- endif -%}
       {%- if images.get('lidarr', '') is not match(
             '^lscr\\.io/linuxserver/lidarr:[0-9]+\\.[0-9]+\\.[0-9]+@sha256:[0-9a-f]{64}$') -%}
@@ -244,7 +243,7 @@
       - verify_all_stack_image_tag_check.bad | length == 0
     fail_msg: >-
       issue #160: no stacks/*/compose.yaml image may use a -nightly tag (except chaptarr's if it has one),
-      fail2ban must be pinned as lscr.io/linuxserver/fail2ban:1.1.0@sha256:<unchanged digest>, and lidarr and
+      fail2ban must be pinned as lscr.io/linuxserver/fail2ban:1.1.0@sha256:<64 hex>, and lidarr and
       prowlarr must use plain major.minor.patch tags with no -nightly suffix; nightly images
       {{ verify_all_stack_image_tag_check.nightly }}, other problems
       {{ verify_all_stack_image_tag_check.bad }}

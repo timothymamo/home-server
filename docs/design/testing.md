@@ -123,33 +123,53 @@ It scans the molecule jobs' inputs (the scope of the search above, but `bootstra
 is not a comment names a listed path:
 
 - A path is named at a path's start: the start of the line, a character that cannot be part of a path, `./`,
-  `../`, `}/` (`{{ repo_root }}/dev/`), `)/` (`$(CURDIR)/dev/`) or `$NAME/` (`$MOLECULE_PROJECT_DIRECTORY/dev/`).
-  `roles/dev/` is not `dev/`, and `/dev/null` after a blank or a quote is not either.
+  `../`, `}/` (`{{ repo_root }}/dev/`), `)/` (`$(CURDIR)/dev/`), `]/` (`${arr[0]}/dev/`) or `$NAME/`
+  (`$MOLECULE_PROJECT_DIRECTORY/dev/`), each of the last four also with a closing quote before the slash
+  (`"$ROOT"/dev/`, `"$(git rev-parse --show-toplevel)"/.gitignore`). `roles/dev/` is not `dev/`, and
+  `/dev/null` after a blank or a quote (`"/dev/null"`) is not either.
 - A folder entry counts with or without its slash, followed by a character that cannot be part of a name
   (`dev/x`, `dev/` and the word `dev`; not `devnull`). A file entry counts when nothing of a name follows it
   (`.gitignore`; not `roles/x/.gitignore`).
 - A proper parent of a listed path counts on its own (`inventories/home`, `inventories`), unless it is itself
   a scanned input (`bootstrap`).
-- So does a `*.sops.yaml` name at the root or under `inventories/home/`; a role's `x.sops.yaml` does not.
+- So does a `*.sops.yaml` name at the root, and any path under `inventories/home/` whatever its name
+  (`inventories/home/group_vars`): molecule reads nothing there. A role's `x.sops.yaml` does not count.
 - A symlink is followed hop by hop to its end, and fails when a hop or the end is a listed path, under one or
-  a parent of one, or when the chain loops.
+  under `inventories/home/`, a parent of one, or when the chain loops.
 
 An allowlist in the script exempts lines that read nothing: each item a file and one whole line of it, compared
-trimmed, with its reason, never a substring of a line. A line in the recipe of `make test` or
-`make test-scenarios` (in `Makefile` or `mk/*.mk`), which the molecule jobs run, is never exempt. The items are
+trimmed, with its reason, never a substring of a line. A line of a make rule that the guard sees `make test`
+or `make test-scenarios` reach, header or recipe, is not exempt. It tracks these forms only: it reads
+`Makefile` and `mk/*.mk` together, joins lines continued with `\` (an untabbed continuation of a recipe line
+included), accepts headers with leading blanks, and counts a rule as reached when one of its targets is `test`, `test-scenarios`, a
+prerequisite of a reached rule or a word after `$(MAKE)` or `${MAKE}` in a reached recipe, transitively. It
+fails closed: a rule whose target is a make variable (`$(TT):`) is always counted as reached, and a reached
+rule with a variable among its prerequisites or its sub-make's targets makes every rule count. The items are
 messages that name a guide, a design page or `.sops.yaml`, the pull unit's template and `bootstrap.sh`'s
-`--inventory`, words that are no path (Jinja variables named `dev` or `docs`, the mount option `dev`), and
-recipes and help texts of targets the molecule jobs never run. Errors fail closed: a missing `Makefile` or
-`molecule/`, a find or grep error, an unreadable file, or a list in another shape (an array assigned twice or
-with `+=`, on one line or missing) stops it with a non-zero exit. Its test,
-`.github/scripts/tests/ci-skip-readers-test.sh`, runs it on the repository itself in `scripts-test`, in the
-`lint` job, which always runs.
+`--inventory` and the `pull` scenario's regular expression for it, words that are no path (Jinja variables
+named `dev` or `docs`, the mount option `dev`), and recipes and help texts of targets the molecule jobs never
+run. Errors fail closed: a missing `Makefile` or `molecule/`, a find or grep error, an unreadable file, or a
+list in another shape (an array assigned twice or with `+=`, on one line or missing) stops it with a non-zero
+exit. Its test, `.github/scripts/tests/ci-skip-readers-test.sh`, runs it on the repository itself in
+`scripts-test`, in the `lint` job, which always runs.
 
-The guard reads text, so it has limits. A path assembled from pieces, such as a variable that holds
-`inventories/home` and a `/hosts.yml` added elsewhere, or a path written as a regular expression
-(`hosts\.yml`), names nothing it can see: that is the residual risk, and review has to catch it. A comment line
-is never checked. The next push to `main` still runs every scenario, so a read the guard misses fails there,
-after the merge, not in the pull request. These paths qualify, from the table:
+The guard reads text, so it has limits, and review has to catch what falls outside them:
+
+- A path split inside a component (`'dev' ~ '/x.sh'` is caught, `'d' ~ 'ev/x.sh'` is not), or built from text
+  outside the scanned inputs (a Jinja `{{ root ~ '/dev/x.sh' }}` whose `root` comes from an extra variable or
+  the environment), names nothing it can see.
+- A makefile included from anywhere but `Makefile` and `mk/*.mk` is not tracked, so its rules' recipes are
+  exempt like any other line.
+- A rule hard-coded in `ci-skip-decision.sh`'s `skippable()`, outside the four lists, is invisible to the
+  guard: only review and `ci-skip-decision-test.sh` catch it.
+- A new top-level input of the molecule jobs outside the guard's fixed `inputs` list is not scanned until it
+  joins that list.
+- A comment line is never checked.
+
+Bare-word matching of folders has a cost: a word such as `dev` or `docs` in a line that is not a comment fails
+the guard, even when it names no path. The fix is a whole-line allowlist item with its reason, and only for a
+line that reads nothing. The next push to `main` still runs every scenario, so a read the guard misses fails
+there, after the merge, not in the pull request. These paths qualify, from the table:
 
 | Entry | Kind | Why it qualifies |
 |---|---|---|

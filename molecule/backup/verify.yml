@@ -300,6 +300,8 @@
       ansible.builtin.include_vars:
         file: "{{ playbook_dir }}/../../inventories/example/host_vars/homeserver.yml"
         name: verify_backup_example_host
+      vars:
+        users_appdata_gid: 2001
       no_log: true
 
     - name: Find the example inventory's traefik-logs ownership exception
@@ -328,6 +330,8 @@
           mode u=rwX,g=rX,o=) because Traefik runs as root with cap_drop ALL and cannot write a restored
           file owned by the service account (issue #157); found
           {{ verify_backup_example_traefik_logs_exceptions }}
+      vars:
+        users_appdata_gid: 2001
 
     - name: Read the backup role's default backup_quiesce list
       ansible.builtin.set_fact:

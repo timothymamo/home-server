@@ -265,14 +265,16 @@ compose_stacks_subnet_placement_problems: >-
   {%- set compose_stacks_wg_subnet = compose_stacks_vars.WG_SUBNET_V6 | string -%}
   {%- set compose_stacks_wg_network = compose_stacks_ipv6_number(compose_stacks_wg_subnet.split('/')[0]) -%}
   {%- set compose_stacks_wg_size = 2 ** (128 - compose_stacks_wg_subnet.split('/')[-1] | int(0)) -%}
-  {%- if compose_stacks_wg_subnet is not match(compose_stacks_cidr6_pattern) or compose_stacks_wg_network == ''
+  {%- if compose_stacks_wg_subnet is not match(compose_stacks_cidr6_pattern) or compose_stacks_wg_network is none
+        or compose_stacks_wg_network | string == ''
         or compose_stacks_wg_network | int % compose_stacks_wg_size != 0 -%}
   {%- set _ = compose_stacks_reasons.append('the stack ' ~ compose_stacks_stack
         ~ "'s WG_SUBNET_V6 is not an IPv6 CIDR naming its network's own address") -%}
   {%- elif compose_stacks_vars.WG_ADDRESS_V6 is defined -%}
   {%- set compose_stacks_wg_address = compose_stacks_ipv6_number(compose_stacks_vars.WG_ADDRESS_V6 | string) -%}
   {%- set compose_stacks_problem = '' -%}
-  {%- if compose_stacks_wg_address == '' -%}
+  {#- An empty macro result can come back as none, not '': test both. -#}
+  {%- if compose_stacks_wg_address is none or compose_stacks_wg_address | string == '' -%}
   {%- set compose_stacks_problem = 'is not an IPv6 address' -%}
   {%- elif compose_stacks_wg_address | int // compose_stacks_wg_size
         != compose_stacks_wg_network | int // compose_stacks_wg_size -%}

@@ -499,7 +499,8 @@ compose_stacks_variable_problems: >-
       so the maintainer's encrypted commit may come before the service's PR, but a key that is not a name, which
       may be a value pasted into the wrong place or a path, is refused and never shown. -#}
   {%- if compose_stacks_stack is not string or compose_stacks_stack is not match(compose_stacks_name_pattern) -%}
-  compose_stacks_env has a stack key that is not a stack name (lower-case letters, digits, _ and -);{{ ' ' }}
+  compose_stacks_env has a stack key that is not a stack name (a lower-case letter or digit, then lower-case
+  letters, digits, _ and -);{{ ' ' }}
   {%- elif compose_stacks_vars is not mapping -%}
   the stack {{ compose_stacks_stack }} has no mapping of variables;{{ ' ' }}
   {%- else -%}
@@ -695,8 +696,8 @@ compose_stacks_mounted_file_problems: >-
   {#- A stack key is a stack's name (issue #123), as in compose_stacks_env: a future stack's key is accepted, any
       other key is refused and never shown. -#}
   {%- if compose_stacks_stack is not string or compose_stacks_stack is not match(compose_stacks_name_pattern) -%}
-  compose_stacks_secret_files has a stack key that is not a stack name (lower-case letters, digits, _ and
-  -);{{ ' ' }}
+  compose_stacks_secret_files has a stack key that is not a stack name (a lower-case letter or digit, then
+  lower-case letters, digits, _ and -);{{ ' ' }}
   {%- elif compose_stacks_files is string or compose_stacks_files is mapping
         or compose_stacks_files is not sequence -%}
   the stack {{ compose_stacks_stack }} has no list of secret files;{{ ' ' }}

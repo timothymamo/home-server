@@ -372,8 +372,9 @@ done
 # which / never fits), so the membership test runs in bash alone and no inventory value reaches a command line.
 # The stack key is emitted only when it matches stack_key_re, and / otherwise; it is then printed only when it is
 # a stacks/<stack>/ folder, and as the fixed word <unknown stack> otherwise (issue #123): a future stack's key, or
-# a key pasted with a value, is never echoed.
-readonly stack_key_re='^[a-z_]+$'
+# a key pasted with a value, is never echoed. stack_key_re is the role's compose_stacks_name_pattern
+# (roles/compose_stacks/vars/main.yml) in Go's regexp, which yq's test uses: $ without the m flag ends the text.
+readonly stack_key_re='^[a-z0-9][a-z0-9_-]*$'
 for field in content owner group mode; do
   expr="(.compose_stacks_secret_files // {}) | select(tag == \"!!map\") | to_entries | .[]
     | ((.key | select(tag == \"!!str\" and test(\"${stack_key_re}\"))) // \"/\") as \$s

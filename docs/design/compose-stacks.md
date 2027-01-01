@@ -312,9 +312,10 @@ above:
   by the role. A new service's host values go into the same file, best before its PR is merged (issue #123):
   the role accepts a key of `compose_stacks_env` or `compose_stacks_secret_files` that no Compose file reads
   yet, under an existing stack or under a stack key no `stacks/<stack>/` folder has yet, as long as that key is
-  a stack's name (lower-case letters, digits, `_` and `-`; any other key is refused, and never shown, since it
-  may be a value pasted into the wrong place). Values merged after the PR leave a window in which the role
-  refuses the stack, before it changes anything, and so every run stops at `compose_stacks` for all stacks.
+  a stack's name (a lower-case letter or digit, then lower-case letters, digits, `_` and `-`; any other key
+  is refused, and never shown, since it may be a value pasted into the wrong place). Values merged after the
+  PR leave a window in which the role refuses the stack, before it changes anything, and so every run stops
+  at `compose_stacks` for all stacks.
 
 ## Later: GitOps for Compose
 

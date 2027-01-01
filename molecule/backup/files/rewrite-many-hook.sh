@@ -3,7 +3,8 @@
 # 5001-file source tree to the destination, it rewrites every regular file under STUB_MANY_SOURCE_ROOT with
 # STUB_MANY_DURING_LINE (the same byte size as the before line, so rsync's size quick check cannot notice) and
 # gives it its destination copy's exact mtime (touch -r), as a database written in place during pass 1 would
-# leave it. It refuses to run unless each destination copy exists, proving the tree reached the destination, and
+# leave it. STUB_MANY_LIMIT, when set, rewrites only that many regular files, so a case can pin the warning
+# boundary. It refuses to run unless each destination copy exists, proving the tree reached the destination, and
 # touches STUB_MANY_MARKER when set. The rsync stub runs it after the call named by STUB_RSYNC_AFTER_CALL returned.
 set -eu
 
@@ -11,13 +12,19 @@ source_root="${STUB_MANY_SOURCE_ROOT:?}"
 destination_root="${STUB_MANY_DESTINATION_ROOT:?}"
 before_line="${STUB_MANY_BEFORE_LINE:?}"
 during_line="${STUB_MANY_DURING_LINE:?}"
+limit="${STUB_MANY_LIMIT:-}"
 
-if [ "${#before_line}" -ne "${#during_line}" ]; then
+before_size="$(printf '%s\n' "${before_line}" | wc -c | tr -d '[:space:]')"
+during_size="$(printf '%s\n' "${during_line}" | wc -c | tr -d '[:space:]')"
+if [ "${before_size}" -ne "${during_size}" ]; then
   echo "rewrite-many hook: the during line must have the before line's byte size" >&2
   exit 1
 fi
 count=0
 while IFS= read -r -d '' relative; do
+  if [ -n "${limit}" ] && [ "${count}" -ge "${limit}" ]; then
+    continue
+  fi
   file="${source_root}/${relative}"
   target="${destination_root}/${relative}"
   if [ ! -f "${target}" ] || [ -L "${target}" ]; then

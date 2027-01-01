@@ -112,6 +112,8 @@
     that:
       - backup_recheck_listing_run.rc != 0
       - "'simulated failure from call 5' in (backup_recheck_listing_run.stderr | default(''))"
+      - "'no file changed since pass 1 started: nothing to copy again' not in
+         (backup_recheck_listing_run.stderr | default(''))"
       - backup_recheck_listing_marker.stat.exists
       - backup_recheck_listing_calls_count == "5"
       - backup_recheck_listing_findmnt | length == 5
@@ -138,9 +140,10 @@
         backup_recheck_listing_docker | select('match', '^docker compose -p [^ ]+ start ') | list
         | length == 0
     fail_msg: >-
-      when the re-copy runs, a destination that leaves the mount during its listing must be caught by the check
-      right after the listing (findmnt call 5), before the re-copy and pass 2: the run must exit non-zero, record
-      exactly five findmnt calls, run no rsync with --ignore-times and none with --delete, and restart both
-      stopped services; rc={{ backup_recheck_listing_run.rc }}, findmnt calls={{
+      when the re-copy runs, the listing must find the rewritten source file (no "no file changed since pass 1
+      started: nothing to copy again" message), so a destination that leaves the mount during its listing is
+      caught by the check right after the listing (findmnt call 5), before the re-copy and pass 2: the run must
+      exit non-zero, record exactly five findmnt calls, run no rsync with --ignore-times and none with --delete,
+      and restart both stopped services; rc={{ backup_recheck_listing_run.rc }}, findmnt calls={{
       backup_recheck_listing_calls_count }}, stderr={{ backup_recheck_listing_run.stderr | default('') }},
       record={{ backup_recheck_listing_lines | default([]) }}

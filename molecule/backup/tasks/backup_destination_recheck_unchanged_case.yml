@@ -2,12 +2,13 @@
 # Case (issue #155, review finding 4, blocker): the destination check right before pass 2 runs on every path,
 # even when the re-copy has nothing to do. The source is copied once into the destination, then the unchanged
 # source is backed up again with quiesce. The source tree's mtime is set a minute back and its ctime is made older
-# than the re-copy's 2-second margin (a 4-second wait after the touch) before the first run, so neither run lists
-# any file for the re-copy: the second run's re-copy is skipped and its findmnt calls are 1 before the source, 2
-# after the lock, 3 after pass 1, 4 after the stops and 5 right before pass 2. The findmnt stub fails from call 5,
-# so only the check right before pass 2 fails; the old stop-flag attempt failed at call 4 instead. The second run
+# than the re-copy's 2-second margin (a 4-second wait after the touch) before the first run, so no run lists any
+# file for the re-copy: the re-copy is skipped and the findmnt calls are 1 before the source, 2 after the lock, 3
+# after pass 1, 4 after the stops and 5 right before pass 2. The second run's findmnt stub fails from call 5, so
+# only the check right before pass 2 fails; the old stop-flag attempt failed at call 4 instead. The second run
 # must exit non-zero, record exactly five findmnt calls, run no rsync with --ignore-times or --delete, and still
-# restart both stopped services.
+# restart both stopped services. A third run with the stub failing only from call 6 must succeed and record
+# exactly five findmnt calls too: a check moved outside the re-copy branch would make it six and fail the run.
 - name: Reset the unchanged recheck workspace and destination
   ansible.builtin.file:
     path: "{{ item }}"
@@ -28,6 +29,7 @@
     - /var/tmp/backup-test/backup/recheck-unchanged/source
     - /var/tmp/backup-test/backup/recheck-unchanged/logs-first
     - /var/tmp/backup-test/backup/recheck-unchanged/logs-second
+    - /var/tmp/backup-test/backup/recheck-unchanged/logs-third
     - /mnt/testshare/work/recheck-unchanged
   changed_when: false
 
@@ -120,6 +122,47 @@
     src: /var/tmp/backup-test/backup/recheck-unchanged/findmnt-calls-second
   register: backup_recheck_unchanged_calls
   changed_when: false
+
+- name: Run the backup script a third time on the unchanged source with findmnt failing only from the sixth call
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/recheck-unchanged/source
+    BACKUP_DESTINATION: /mnt/testshare/work/recheck-unchanged
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/recheck-unchanged/logs-third
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/recheck-unchanged/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a stack-b:svc-b"
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/recheck-unchanged/excludes
+    STUB_RECORD: /var/tmp/backup-test/backup/recheck-unchanged/record-third
+    STUB_FINDMNT_CALLS_FILE: /var/tmp/backup-test/backup/recheck-unchanged/findmnt-calls-third
+    STUB_FINDMNT_FAIL_FROM_CALL: "6"
+  register: backup_recheck_unchanged_third_run
+  changed_when: false
+  failed_when: false
+
+- name: Read the third unchanged recheck findmnt call count
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/backup/recheck-unchanged/findmnt-calls-third
+  register: backup_recheck_unchanged_third_calls
+  changed_when: false
+
+- name: A successful unchanged rerun records exactly five findmnt calls, none after the skipped re-copy
+  ansible.builtin.assert:
+    that:
+      - backup_recheck_unchanged_third_run.rc == 0
+      - ((backup_recheck_unchanged_third_calls.content | b64decode) | trim) == "5"
+      - "'simulated failure from call 6' not in (backup_recheck_unchanged_third_run.stderr | default(''))"
+    fail_msg: >-
+      an unchanged rerun whose re-copy has nothing to do must run the destination check right before pass 2 as
+      findmnt call 5 and record no sixth call: a check after the re-copy's listing moved outside the re-copy
+      branch would make call 6 and fail this run; rc={{ backup_recheck_unchanged_third_run.rc }}, findmnt
+      calls={{ (backup_recheck_unchanged_third_calls.content | b64decode) | trim }}, stderr={{
+      backup_recheck_unchanged_third_run.stderr | default('') }}
 
 - name: Split the second unchanged recheck record
   ansible.builtin.set_fact:

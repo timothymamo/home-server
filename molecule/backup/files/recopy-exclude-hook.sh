@@ -1,7 +1,8 @@
 #!/bin/sh
 # The rsync after-first-call hook for the recopy-exclude case: after pass 1 copied the keep file, it checks the
 # destination copy holds STUB_RECOPY_EXCLUDE_BEFORE_LINE, writes STUB_RECOPY_EXCLUDE_CHANGED_LINE to the source
-# file so the re-copy has a changed regular file to copy, and creates the new file
+# file and gives it the destination copy's exact mtime (touch -r, so pass 2's quick check cannot mask a missing
+# re-copy) so the re-copy has a changed regular file to copy, and creates the new file
 # STUB_RECOPY_EXCLUDE_CACHE_FILE under the excluded folder after pass 1. It touches
 # STUB_RECOPY_EXCLUDE_MARKER when set. The backup script must find rsync by name on PATH.
 set -eu
@@ -22,6 +23,7 @@ if ! printf '%s\n' "${before_line}" | cmp -s -- - "${keep_copy}"; then
   exit 1
 fi
 printf '%s\n' "${changed_line}" > "${keep_file}"
+touch -r "${keep_copy}" "${keep_file}"
 printf '%s\n' "${cache_line}" > "${cache_file}"
 if [ -n "${STUB_RECOPY_EXCLUDE_MARKER:-}" ]; then
   : > "${STUB_RECOPY_EXCLUDE_MARKER}"

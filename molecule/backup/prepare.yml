@@ -117,3 +117,11 @@
         owner: root
         group: root
         mode: "0755"
+
+    - name: Install the rsync after-first-call hook for the large re-copy warning case
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/rewrite-many-hook.sh"
+        dest: /opt/backup-test/rewrite-many-hook.sh
+        owner: root
+        group: root
+        mode: "0755"

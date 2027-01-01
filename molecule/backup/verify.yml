@@ -26,12 +26,16 @@
 # backup_exclude. The script validates it after taking the pull lock, copies its lines to a root-only temp file,
 # which only passes 1 and 2 read; the re-copy and the manifest use the in-memory checked list. With
 # BACKUP_QUIESCE set the copy runs in two passes: pass 1 without --delete before any service is stopped; after
-# the stops a destination check runs and the source's regular files modified or changed since pass 1 started are
-# copied again with --ignore-times through a recursive rsync restricted by include rules (never --files-from,
-# and never following a symlink), then pass 2 with --delete, the restarts and the manifest; both passes use
+# the stops the source's regular files modified or changed since pass 1 started are listed, a list of more than
+# 5000 logs a warning naming the count, and the listed files are copied again with --ignore-times through a
+# recursive rsync restricted by include rules (never --files-from, and never following a symlink); then pass 2
+# with --delete, the restarts and the manifest; both passes use
 # --no-perms --no-owner --no-group --omit-dir-times --modify-window=1 --no-devices --no-specials and
-# --exclude-from=<copy>. Temporary files under /run/home-server
-# are removed on every way out. Both
+# --exclude-from=<copy>. The destination check runs after the wait for the pull lock, after pass 1, after the
+# stops, after the re-copy's listing when the re-copy runs, and right before pass 2 on every path; a failed check
+# ends the run and restarts the stopped services. Temporary files under /run/home-server are removed on every
+# way out, except the one empty file a signal in the instant between mktemp creating it and the script noting it
+# can leave, which no later run reads. Both
 # scripts look up rsync and docker by name on PATH, never by absolute path, so the quiesce cases can put stubs
 # first there; the role installs rsync so the scripts can run in the container. The backup script writes each
 # run's log to $BACKUP_LOG_DIR/backup-YYYYMMDD-HHMMSS.log (UTC),
@@ -398,6 +402,12 @@
 
     - name: A re-check after the stops fails an unchanged rerun before pass 2 and restarts the services
       ansible.builtin.include_tasks: tasks/backup_destination_recheck_unchanged_case.yml
+
+    - name: A destination re-check after the re-copy's listing fails before the re-copy and restarts both services
+      ansible.builtin.include_tasks: tasks/backup_destination_recheck_after_listing_case.yml
+
+    - name: A re-copy of more than 5000 files logs a warning naming the count
+      ansible.builtin.include_tasks: tasks/backup_recopy_warn_case.yml
 
     - name: The backup script removes its temporary files under /run/home-server on every way out
       ansible.builtin.include_tasks: tasks/backup_temp_files_case.yml

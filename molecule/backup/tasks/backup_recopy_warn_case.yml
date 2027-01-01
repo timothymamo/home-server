@@ -1,0 +1,152 @@
+---
+# Case (issue #155, review finding 3, round 4): a re-copy listing more than recopy_warn_count (5000) files logs
+# a warning naming the count. The source is 5001 same-size files on the second tmpfs (cheap to create in one
+# shell task), aged a minute back and left four seconds so the first quiesced run's re-copy list is empty and
+# that run only populates the destination. A second quiesced run rewrites all 5001 source files after pass 1
+# through the rsync after-first-call hook, each at the same byte size and with its destination copy's mtime
+# (touch -r), so its re-copy lists exactly 5001 files. It must succeed and its stderr must hold the warning
+# prefix the measure guide greps, "warning: the re-copy lists 5001 files", while the first run's stderr holds no
+# warning.
+- name: Reset the recopy-warn workspace, source and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/recopy-warn
+    - /mnt/testshare/other/recopy-warn-source
+    - /mnt/testshare/work/recopy-warn
+  changed_when: false
+
+- name: Create the recopy-warn log folders, destination and source folder
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/recopy-warn/logs-first
+    - /var/tmp/backup-test/backup/recopy-warn/logs-second
+    - /mnt/testshare/other/recopy-warn-source
+    - /mnt/testshare/work/recopy-warn
+  changed_when: false
+
+- name: Create the recopy-warn empty exclude file
+  ansible.builtin.copy:
+    content: ""
+    dest: /var/tmp/backup-test/backup/recopy-warn/excludes
+    owner: root
+    group: root
+    mode: "0600"
+  changed_when: false
+
+- name: Create 5001 small before-line files on the second tmpfs in one shell task
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      index=0
+      while [ "${index}" -lt 5001 ]; do
+        printf 'before-0123456\n' > "/mnt/testshare/other/recopy-warn-source/file-${index}"
+        index=$((index + 1))
+      done
+    creates: /mnt/testshare/other/recopy-warn-source/file-5000
+  changed_when: false
+
+- name: Give the recopy-warn source tree an old mtime so the first run's re-copy list is empty
+  ansible.builtin.command:
+    argv:
+      - find
+      - /mnt/testshare/other/recopy-warn-source
+      - -exec
+      - touch
+      - -d
+      - 1 minute ago
+      - "{}"
+      - +
+  changed_when: false
+
+- name: Wait four seconds so the source files' ctime is older than the re-copy margin
+  ansible.builtin.command:
+    argv:
+      - sleep
+      - "4"
+  changed_when: false
+
+- name: Run the backup script once with quiesce to populate the destination without a re-copy
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /mnt/testshare/other/recopy-warn-source
+    BACKUP_DESTINATION: /mnt/testshare/work/recopy-warn
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/recopy-warn/logs-first
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/recopy-warn/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a"
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/recopy-warn/excludes
+    STUB_RECORD: /var/tmp/backup-test/backup/recopy-warn/record-first
+  register: backup_recopy_warn_first_run
+  changed_when: false
+  failed_when: false
+
+- name: Run the backup script with quiesce, rewriting all 5001 files after pass 1
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /mnt/testshare/other/recopy-warn-source
+    BACKUP_DESTINATION: /mnt/testshare/work/recopy-warn
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/recopy-warn/logs-second
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/recopy-warn/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a"
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/recopy-warn/excludes
+    STUB_RECORD: /var/tmp/backup-test/backup/recopy-warn/record-second
+    STUB_RSYNC_CALLS_FILE: /var/tmp/backup-test/backup/recopy-warn/calls-second
+    STUB_RSYNC_AFTER_CALL_HOOK: /opt/backup-test/rewrite-many-hook.sh
+    STUB_RSYNC_AFTER_CALL: "1"
+    STUB_MANY_SOURCE_ROOT: /mnt/testshare/other/recopy-warn-source
+    STUB_MANY_DESTINATION_ROOT: /mnt/testshare/work/recopy-warn
+    STUB_MANY_BEFORE_LINE: before-0123456
+    STUB_MANY_DURING_LINE: during-9876543
+    STUB_MANY_MARKER: /var/tmp/backup-test/backup/recopy-warn/rewritten
+  register: backup_recopy_warn_second_run
+  changed_when: false
+  failed_when: false
+
+- name: Stat the recopy-warn hook marker
+  ansible.builtin.stat:
+    path: /var/tmp/backup-test/backup/recopy-warn/rewritten
+  register: backup_recopy_warn_marker
+  changed_when: false
+
+- name: Read one destination file after the large re-copy
+  ansible.builtin.slurp:
+    src: /mnt/testshare/work/recopy-warn/file-0
+  register: backup_recopy_warn_file
+  changed_when: false
+  failed_when: false
+
+- name: A re-copy of 5001 files logs the large re-copy warning and succeeds, and a smaller re-copy does not
+  ansible.builtin.assert:
+    that:
+      - backup_recopy_warn_first_run.rc == 0
+      - "'warning: the re-copy lists' not in (backup_recopy_warn_first_run.stderr | default(''))"
+      - backup_recopy_warn_second_run.rc == 0
+      - backup_recopy_warn_marker.stat.exists
+      - "'warning: the re-copy lists 5001 files' in (backup_recopy_warn_second_run.stderr | default(''))"
+      - ((backup_recopy_warn_file.content | default('')) | b64decode) == "during-9876543\n"
+    fail_msg: >-
+      a re-copy listing more than 5000 files must log a warning naming the count, "warning: the re-copy lists
+      5001 files", on stderr and still succeed (the measure guide greps that prefix), while a run whose re-copy
+      lists no file must log no such warning; first rc={{ backup_recopy_warn_first_run.rc }}, first stderr={{
+      backup_recopy_warn_first_run.stderr | default('') }}, second rc={{ backup_recopy_warn_second_run.rc }},
+      second stderr={{ backup_recopy_warn_second_run.stderr | default('') }}, marker exists={{
+      backup_recopy_warn_marker.stat.exists }}, file-0={{
+      ((backup_recopy_warn_file.content | default('')) | b64decode) | default('missing') }}

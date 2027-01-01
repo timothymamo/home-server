@@ -190,6 +190,14 @@
       same-mtime rewrite during pass 1 does not stay torn in the destination; rc={{
       backup_quiesce_recop_run.rc }}, record={{ backup_quiesce_recop_lines | default([]) }}
 
+- name: A re-copy of at most the warning count logs no large re-copy warning
+  ansible.builtin.assert:
+    that:
+      - "'warning: the re-copy lists' not in (backup_quiesce_recop_run.stderr | default(''))"
+    fail_msg: >-
+      the re-copy of fewer than recopy_warn_count (5000) changed files must log no warning about a large
+      re-copy; stderr={{ backup_quiesce_recop_run.stderr | default('') }}
+
 - name: Every destination file of the quiesce re-copy holds the content written after pass 1
   ansible.builtin.assert:
     that:

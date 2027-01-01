@@ -56,8 +56,11 @@ stopped the old setup: the services would stay down while the maintainer adds it
 (`dev/check-home-values.sh`, issue #121) runs on the Mac at the end of step 1, while the old setup still runs,
 and reads `main.yml` and `secrets.sops.yaml` together. It reports:
 
-- a value neither file sets: each role variable a role's tasks test with `is defined` that has no default and no
-  play variable (the ids `playbooks/services.yml` passes to `compose_stacks` are not the inventory's); each
+- a value neither file sets: each role variable a role's tasks test with `is defined` that has no default, no
+  play variable and no value in `playbooks/group_vars/all.yml` (the ids `playbooks/services.yml` passes to
+  `compose_stacks` are not the inventory's); each variable a play's `vars:` read, unless the plays' vars or
+  `playbooks/group_vars/all.yml` set it, never covered by a role's default, which another play cannot see
+  (#145, [roles and playbooks](roles-and-playbooks.md#values-more-than-one-play-reads)); each
   `compose_stacks_env.<stack>.<KEY>` a stack's `compose.yaml` reads, by the same scan as the `compose_stacks`
   role's own check on the host (the two stay in step); each secret file a stack's `secrets:` lists; and the
   cut-over's own values from step 1, which a role default would let pass (the ids, `backup_destination`, the
@@ -68,7 +71,12 @@ and reads `main.yml` and `secrets.sops.yaml` together. It reports:
   (the two share `dev/secret-name.sh`), or a top-level key of real data `inventories/example/` marks "Encrypted";
 - a key set in both files;
 - a placeholder left in a value: `changeme` (in any case), `example.com` or a documentation address
-  (`192.0.2.`, `198.51.100.`, `203.0.113.`).
+  (`192.0.2.`, `198.51.100.`, `203.0.113.`);
+- once none of the above is found, every check the `compose_stacks` role makes on the values without the host
+  (`HOME_SUBNETS` against the shared networks, Docker's pool and the wg subnet, the fixed addresses inside their
+  subnets and outside the IP range, the secret files' owner, group, mode and content, and the rest), as `rule:`
+  lines naming the keys: the role's own checks, run on the Mac ([compose stacks](compose-stacks.md#the-value-checks-on-the-host-and-on-the-mac),
+  #157).
 
 `inventories/example/` is not the list of what is required: it sets test-only values and values that repeat a
 default, so the check derives what is required from the roles and stacks themselves, with short hand lists for

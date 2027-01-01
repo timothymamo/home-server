@@ -102,6 +102,30 @@ Rules that follow from splitting one Compose file into four projects:
 stack that needs a secret gets it (the media stack never sees Authelia's settings). The list of each stack's
 variables, with which ones are secret, is in each stack's PRD.
 
+## The value checks, on the host and on the Mac
+
+The deployer checks every value before it changes anything (`roles/compose_stacks/tasks/main.yml`, with the
+problem lists of its `vars/main.yml`): the subnets and fixed addresses, `HOME_SUBNETS`, each stack's variables
+and secret files. On the host a refusal costs a failed ansible-pull run, found only after the change is merged.
+At the cut-over one did: a Docker gateway put into `HOME_SUBNETS` passed the Mac's `make check-home-values` and
+was refused at the next pull run (#157).
+
+So the Mac runs the same checks, from the same source. `dev/check-home-values.sh` hands the inventory's two
+documents to `dev/check-home-values-rules.py`, which holds no rule of its own: it reads every
+`ansible.builtin.assert` of the role's `tasks/main.yml`, with its `when:` and `vars:`, and evaluates it with
+ansible-core's templating library against what the services play gives the role (the role's defaults,
+`playbooks/group_vars/all.yml`, the inventory, `playbooks/services.yml`'s play vars and the role's vars). No
+playbook runs and nothing reaches a host. A check added to the role runs on the Mac with no change to either
+script, so the two cannot drift apart. What needs the host stays the host's: a `getent` result stands for a
+host with Docker's group alone, and an assert that reads another task's result (a `stat`, the daemon's
+networks) is skipped. Every stack of `stacks/` counts as enabled, as the script's other checks do.
+
+A failed check prints the keys its message names (`rule: HOME_SUBNETS, compose_stacks_proxy_net_subnet
+(compose_stacks: Check each stack's variables and secret files)`), never the message's prose or a value; the
+role's messages lead with the key (`compose_stacks_secret_files.<stack>.<name>.mode`) for that reason. The
+checks run once the script's own found nothing, since the role reads complete values. The Mac needs
+ansible-core 2.19 or later (`brew install ansible`); the VM and CI use the install `tools/requirements.txt` pins.
+
 ## Host-path allowlist
 
 The only host paths outside `${APPDATA}` and `${MEDIA_ROOT}` a stack may mount, each as a `.env` variable the

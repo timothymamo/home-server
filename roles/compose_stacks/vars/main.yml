@@ -667,9 +667,9 @@ compose_stacks_mounted_file_problems: >-
              + ([compose_stacks_docker_gid | int] if compose_stacks_docker_gid | length > 0 else [])
              + compose_stacks_host_gids) | list
            | length > 0 -%}
-  the stack {{ compose_stacks_stack }}'s compose_stacks_secret_file_groups is not a list of gids from 1 to
-  {{ compose_stacks_dedicated_id_max }} other than 0, the appdata group's, the docker group's and every gid a group
-  of the host holds;{{ ' ' }}
+  compose_stacks_secret_file_groups.{{ compose_stacks_stack }} (the stack {{ compose_stacks_stack }}'s) is not a
+  list of gids from 1 to {{ compose_stacks_dedicated_id_max }} other than 0, the appdata group's, the docker group's
+  and every gid a group of the host holds;{{ ' ' }}
   {%- endif -%}
   {%- endfor -%}
   {%- endif -%}
@@ -693,10 +693,16 @@ compose_stacks_mounted_file_problems: >-
   {%- if compose_stacks_file is not mapping -%}
   the stack {{ compose_stacks_stack }} has a secret file that is not a mapping;{{ ' ' }}
   {%- else -%}
-  {%- set compose_stacks_label = compose_stacks_file.name | default('file ' ~ loop.index) -%}
+  {#- Each problem names the entry by its key, compose_stacks_secret_files.<stack>.<name>.<field>, as
+      dev/check-home-values.sh shows it: by the entry's 0-based index in its list when its name is not a valid
+      one (it may be a value pasted into the wrong field). -#}
+  {%- set compose_stacks_label = 'compose_stacks_secret_files.' ~ compose_stacks_stack ~ '.'
+        ~ (compose_stacks_file.name if compose_stacks_file.name is defined and compose_stacks_file.name is string
+           and compose_stacks_file.name is match(compose_stacks_mounted_file_name_pattern) else loop.index0) -%}
   {%- for compose_stacks_key in ['name', 'content', 'owner', 'group', 'mode']
         if compose_stacks_file[compose_stacks_key] is not defined or compose_stacks_file[compose_stacks_key] is none -%}
-  the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} has no {{ compose_stacks_key }};{{ ' ' }}
+  {{ compose_stacks_label }}.{{ compose_stacks_key }} is missing (the stack {{ compose_stacks_stack }}'s
+  secret file);{{ ' ' }}
   {%- endfor -%}
   {%- if compose_stacks_file.name is defined and (compose_stacks_file.name is not string
         or compose_stacks_file.name is not match(compose_stacks_mounted_file_name_pattern)
@@ -704,24 +710,22 @@ compose_stacks_mounted_file_problems: >-
   the stack {{ compose_stacks_stack }} has a secret file with an invalid name;{{ ' ' }}
   {%- endif -%}
   {%- if compose_stacks_file.content is defined and compose_stacks_file.content is not string -%}
-  the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} has content that is not a string;{{ ' ' }}
+  {{ compose_stacks_label }}.content is not a string;{{ ' ' }}
   {%- elif compose_stacks_file.content is defined and compose_stacks_file.content is string
         and compose_stacks_file.content | trim | length == 0 -%}
-  the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} has empty or whitespace-only
-  content;{{ ' ' }}
+  {{ compose_stacks_label }}.content is empty or whitespace-only;{{ ' ' }}
   {%- endif -%}
   {%- if compose_stacks_file.owner is defined and compose_stacks_file.owner | string not in ['root', '0'] -%}
-  the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} needs the owner root;{{ ' ' }}
+  {{ compose_stacks_label }}.owner must be root;{{ ' ' }}
   {%- endif -%}
   {%- if compose_stacks_file.group is defined
         and compose_stacks_file.group | string not in compose_stacks_stack_groups -%}
-  the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} needs the group root, the service
-  account's group or one of the stack's compose_stacks_secret_file_groups;{{ ' ' }}
+  {{ compose_stacks_label }}.group must be root, the service account's group or one of
+  compose_stacks_secret_file_groups.{{ compose_stacks_stack }};{{ ' ' }}
   {%- endif -%}
   {%- if compose_stacks_file.mode is defined and (compose_stacks_file.mode is not string
         or compose_stacks_file.mode is not match(compose_stacks_mounted_file_mode_pattern)) -%}
-  the stack {{ compose_stacks_stack }}'s secret {{ compose_stacks_label }} needs a quoted mode of "0400", "0440",
-  "0600" or "0640";{{ ' ' }}
+  {{ compose_stacks_label }}.mode must be a quoted "0400", "0440", "0600" or "0640";{{ ' ' }}
   {%- endif -%}
   {%- endif -%}
   {%- endfor -%}
@@ -779,3 +783,56 @@ compose_stacks_transcode_dirs: >-
   {{ compose_stacks_env | dict2items | selectattr('key', 'in', compose_stacks_enabled)
      | map(attribute='value') | selectattr('PLEX_TRANSCODE_DIR', 'defined')
      | map(attribute='PLEX_TRANSCODE_DIR') | map('string') | unique | list }}
+
+# Network-namespace dependants (issue #145): a service with network_mode: service:<host> (Transmission beside
+# gluetun in the media stack) joins its host service's network namespace when it starts, and keeps that namespace
+# when Compose recreates or restarts the host alone: it is left without a network, and Compose, which sees its
+# own configuration unchanged, does not recreate it. compose_stacks_namespace_dependants lists, from each enabled
+# stack's source compose.yaml (read on the controller), every such pair as {stack, host, service}.
+compose_stacks_namespace_dependants: >-
+  {%- set compose_stacks_found = [] -%}
+  {%- for compose_stacks_stack in compose_stacks_enabled | map('string') -%}
+  {%- set compose_stacks_source = compose_stacks_src ~ '/' ~ compose_stacks_stack ~ '/compose.yaml' -%}
+  {%- if compose_stacks_source is file -%}
+  {%- set compose_stacks_services = (lookup('ansible.builtin.file', compose_stacks_source) | from_yaml).services
+        | default({}, true) -%}
+  {%- for compose_stacks_name, compose_stacks_service in compose_stacks_services.items()
+        if compose_stacks_service is mapping
+        and compose_stacks_service.network_mode | default('') | string is match('^service:.') -%}
+  {%- set _ = compose_stacks_found.append({'stack': compose_stacks_stack,
+        'host': (compose_stacks_service.network_mode | string)[8:], 'service': compose_stacks_name}) -%}
+  {%- endfor -%}
+  {%- endif -%}
+  {%- endfor -%}
+  {{ compose_stacks_found }}
+# The dependants to recreate after the bring-up, one {stack, services} per stack: those whose host service this
+# run's bring-up created, recreated, started or restarted (the actions of compose_stacks_brought_up, each naming
+# a container, mapped to its service by the result's containers). A bring-up that changed nothing has no action,
+# so a converge that changes nothing recreates nothing.
+compose_stacks_namespace_recreate: >-
+  {%- set compose_stacks_found = [] -%}
+  {%- for compose_stacks_result in compose_stacks_brought_up.results | default([])
+        if compose_stacks_result is changed -%}
+  {%- set compose_stacks_names = {} -%}
+  {%- for compose_stacks_container in compose_stacks_result.containers | default([], true) -%}
+  {%- set _ = compose_stacks_names.update({compose_stacks_container.Name | default(''):
+        compose_stacks_container.Service | default('')}) -%}
+  {%- endfor -%}
+  {%- set compose_stacks_touched = compose_stacks_result.actions | default([], true)
+        | selectattr('what', 'equalto', 'container')
+        | selectattr('status', 'in', ['Creating', 'Recreate', 'Starting', 'Restarting'])
+        | map(attribute='id') | map('string') | list -%}
+  {%- set compose_stacks_touched_services = [] -%}
+  {%- for compose_stacks_touched_name in compose_stacks_touched -%}
+  {%- set _ = compose_stacks_touched_services.append(compose_stacks_names.get(compose_stacks_touched_name,
+        compose_stacks_touched_name)) -%}
+  {%- endfor -%}
+  {%- set compose_stacks_services = compose_stacks_namespace_dependants
+        | selectattr('stack', 'equalto', compose_stacks_result.compose_stacks_stack)
+        | selectattr('host', 'in', compose_stacks_touched_services) | map(attribute='service') | unique | list -%}
+  {%- if compose_stacks_services | length > 0 -%}
+  {%- set _ = compose_stacks_found.append({'stack': compose_stacks_result.compose_stacks_stack,
+        'services': compose_stacks_services}) -%}
+  {%- endif -%}
+  {%- endfor -%}
+  {{ compose_stacks_found }}

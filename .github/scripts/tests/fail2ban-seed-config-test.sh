@@ -18,6 +18,14 @@
 #     and no WireGuard address written);
 #   - a seed jail line with banaction = docker-user before any section header (a file sorting after sshd.local)
 #     never gives the sshd section the WireGuard addresses: the script refuses or writes without sshd;
+#   - section headers in the seed's jail.d are read the way fail2ban's configparser reads them, refusing
+#     anything else: an indented [sshd] line after an option line inside a Traefik section, a [sshd] # note
+#     header and a malformed [a]b] header each followed by banaction = docker-user are refused (non-zero exit,
+#     stderr message, no zz-ignoreip.local, no WireGuard address written and never an ignoreip for sshd);
+#   - when a section sets banaction more than once, fail2ban's effective value is the last one: a section
+#     setting banaction = docker-user and later banaction = iptables-multiport must not get an ignoreip section
+#     (refusal or simply no section), while the reverse order (iptables-multiport then docker-user) gets its
+#     section or is refused;
 #   - a file fail2ban does not read (*.conf and *.local are read; README or x.txt is not) with a docker-user
 #     section is either refused or ignored, never written as a section;
 #   - discovery accepts a section whose uncommented banaction is `docker-user` or `docker-user[pars]` (whitespace
@@ -146,8 +154,8 @@ seed_traefik_jails() {
         docker_user = 0
         next
       }
-      section != "" && $0 ~ /^[[:space:]]*banaction[[:space:]]*=[[:space:]]*docker-user(\[[^]]*\])?[[:space:]]*(#.*)?[[:space:]]*$/ {
-        docker_user = 1
+      section != "" && /^[[:space:]]*banaction[[:space:]]*=/ {
+        docker_user = ($0 ~ /^[[:space:]]*banaction[[:space:]]*=[[:space:]]*docker-user(\[[^]]*\])?[[:space:]]*(#.*)?[[:space:]]*$/)
       }
       END { emit() }
     ' "${file}"
@@ -486,6 +494,49 @@ printf '[traefik-txt]\nbanaction = docker-user\n' \
 execute_seed unread-jail-files \
   "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a"
 check_refused_or_valid unread-jail-files 203.0.113.42 2001:db8::2a
+
+# Fail2ban's configparser reads section headers differently from an awk pattern that allows indentation or
+# trailing text: each of these crafted seeds is refused rather than attributing docker-user to the wrong
+# section or letting an sshd ignoreip appear.
+prepare_case malformed-indented-sshd-header
+printf '[traefik-indented]\nsomething = value\n [sshd]\nbanaction = docker-user\n' \
+  > "${work}/malformed-indented-sshd-header/seed/jail.d/zz-indented.local"
+execute_seed malformed-indented-sshd-header \
+  "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a"
+assert_refused malformed-indented-sshd-header 203.0.113.42 2001:db8::2a
+
+prepare_case malformed-sshd-header-trailing-note
+printf '[traefik-header-note]\nbanaction = docker-user\n[sshd] # note\nbanaction = docker-user\n' \
+  > "${work}/malformed-sshd-header-trailing-note/seed/jail.d/zz-trailing-note.local"
+execute_seed malformed-sshd-header-trailing-note \
+  "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a"
+assert_refused malformed-sshd-header-trailing-note 203.0.113.42 2001:db8::2a
+
+prepare_case malformed-bracket-header
+printf '[traefik-bracket]\nbanaction = docker-user\n[a]b]\nbanaction = docker-user\n' \
+  > "${work}/malformed-bracket-header/seed/jail.d/zz-bracket.local"
+execute_seed malformed-bracket-header \
+  "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a"
+assert_refused malformed-bracket-header 203.0.113.42 2001:db8::2a
+
+# A section that sets banaction twice has fail2ban's last value effective: docker-user then iptables-multiport
+# must not get an ignoreip section (the script may refuse instead), never be written with the WireGuard
+# addresses.
+prepare_case banaction-docker-then-iptables
+printf '[order-iptables-last]\nbanaction = docker-user\nbanaction = iptables-multiport\n' \
+  > "${work}/banaction-docker-then-iptables/seed/jail.d/zz-order-iptables.local"
+execute_seed banaction-docker-then-iptables \
+  "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a"
+check_refused_or_valid banaction-docker-then-iptables 203.0.113.42 2001:db8::2a
+
+# The reverse order, iptables-multiport then docker-user: the effective docker-user section gets its ignoreip
+# section (the script may refuse instead).
+prepare_case banaction-iptables-then-docker
+printf '[order-docker-last]\nbanaction = iptables-multiport\nbanaction = docker-user\n' \
+  > "${work}/banaction-iptables-then-docker/seed/jail.d/zz-order-docker.local"
+execute_seed banaction-iptables-then-docker \
+  "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a"
+check_refused_or_valid banaction-iptables-then-docker 203.0.113.42 2001:db8::2a
 
 # Wider than a host address: refused rather than reduced to 192.0.2.0/32.
 expect_refused invalid-v4-cidr \

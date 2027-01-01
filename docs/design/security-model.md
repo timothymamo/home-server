@@ -195,8 +195,9 @@ So the request never reaches the host:
   and TCP to Traefik's address carrying the mark is SNATed to wg-easy's own (`WG_ADDRESS_V4`, `WG_ADDRESS_V6`).
   The mark, not a source range, says the packet came in on `wg0`: nothing from another interface is ever
   SNATed to wg-easy's address. And once per family, in `mangle`'s `FORWARD`: TCP in on `wg0` to Traefik's `wg`
-  address on any port but 80 and 443 is dropped, and so is every other protocol, so a client reaches Traefik
-  on those two ports alone (never its metrics on `:8082`). `mangle`'s `FORWARD` runs before `filter`'s and sees
+  address on any port but 80 and 443 is dropped, and so is every other protocol, so at Traefik's `wg` address
+  a client reaches Traefik on those two ports alone (never its metrics on `:8082`); Traefik's `wg-net` address
+  is not covered (the known gaps below). `mangle`'s `FORWARD` runs before `filter`'s and sees
   the destination after DNAT. The rules name one interface, `wg0`, the WireGuard interface wg-easy creates
   under that fixed name, and never Docker's `eth0` or `eth1`, whose order Docker does not keep; they are
   checked before they are added, and a bad value stops the container before any rule. wg-easy's own PostUp
@@ -224,6 +225,15 @@ So the request never reaches the host:
   still locks the account. No `ignoreip` is set for wg-easy's address yet: fail2ban's jails come from
   `stacks/proxy/fail2ban/`, copied as they are by `seed-config.sh`, which reads no `.env` value, so an
   `ignoreip` needs the seed to write one from the environment (a follow-up).
+- **Known gap: Traefik's `wg-net` address.** Traefik also sits on `wg-net`, at an address Docker assigns and
+  the `mangle` `FORWARD` drops do not name. A VPN client that sends to that address on any port, `:8082` (the
+  metrics) included, is forwarded by wg-easy's own `-A FORWARD -i wg0 -j ACCEPT`; Traefik answers only if
+  wg-easy's MASQUERADE device happens to be its `wg-net` interface, which depends on Docker's interface order.
+  Only VPN clients have this path. The follow-up: drop `wg-net` now that Traefik shares `wg` with wg-easy, or
+  pin `wg-net`'s subnet and drop `wg0` traffic to it.
+- **Known gap: wg-easy's UI from the VPN.** A VPN client reaches wg-easy's UI on `:51821` at wg-easy itself,
+  without Authelia; wg-easy's own login still applies. It predates #148; the follow-up drops `wg0` traffic to
+  wg-easy's own addresses on that port.
 
 IPv6 works the same way where the host has a LAN IPv6 address for a client to reach (a ULA, since the uplink
 has no global one, [below](#the-routers-port-forwards)) and wg-easy gives its clients IPv6; with IPv4

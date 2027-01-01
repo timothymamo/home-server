@@ -15,7 +15,9 @@
 #                is ever SNATed to wg-easy's address.
 # And once per family, in mangle FORWARD:
 #   tcp in on wg0 to Traefik's wg address on any port but 80 and 443 is dropped, and so is every other protocol,
-#   so a client reaches Traefik on those two ports alone (never its metrics on :8082, or its dashboard).
+#   so at that address a client reaches Traefik on those two ports alone (never its metrics on :8082, or its
+#   dashboard). Traefik's other address reachable from wg-easy, on wg-net, is Docker-assigned and not named
+#   here: a known gap (docs/design/security-model.md).
 #   mangle FORWARD runs before filter FORWARD and sees the destination after DNAT, and wg-easy never writes to it:
 #   its FORWARD ACCEPTs and its per-client firewall's jump (inserted at the top of filter FORWARD) come too late.
 # The rules name one interface, wg0, the WireGuard interface wg-easy creates under that fixed name; never a

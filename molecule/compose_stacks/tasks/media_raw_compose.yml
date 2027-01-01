@@ -199,7 +199,7 @@
       {%- endif -%}
       {{ out }}
 
-- name: The media raw compose.yaml defines exactly the sixteen services and pins every image
+- name: The media raw compose.yaml defines exactly the fifteen services and pins every image
   ansible.builtin.assert:
     that:
       - verify_media_services.keys() | list | sort == verify_media_expected_services | sort
@@ -221,6 +221,38 @@
       {%- endif -%}
       {%- endfor -%}
       {{ bad }}
+
+- name: The media raw compose.yaml no longer has Bazarr or its appdata mount or Traefik route (issue 160)
+  ansible.builtin.assert:
+    that:
+      - "'bazarr' not in verify_media_services"
+      - verify_media_raw_bazarr_mounts | length == 0
+      - verify_media_raw_bazarr_routers | length == 0
+    fail_msg: >-
+      issue #160 removes Bazarr from the media stack: stacks/media/compose.yaml must have no bazarr service,
+      no ${APPDATA}/bazarr/config mount and no bazarr Traefik route; found mounts
+      {{ verify_media_raw_bazarr_mounts }}, routers {{ verify_media_raw_bazarr_routers }}
+  vars:
+    verify_media_raw_bazarr_mounts: >-
+      {%- set found = [] -%}
+      {%- for name, svc in verify_media_services.items() -%}
+      {%- for vol in svc.volumes -%}
+      {%- if vol.source is search('(^|/)bazarr(/|$)') -%}
+      {%- set _ = found.append(name ~ ' ' ~ vol.source) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ found }}
+    verify_media_raw_bazarr_routers: >-
+      {%- set found = [] -%}
+      {%- for name, svc in verify_media_services.items() -%}
+      {%- for key, value in svc.labels.items() -%}
+      {%- if 'bazarr' in (key | lower) or 'bazarr' in (value | lower) -%}
+      {%- set _ = found.append(name ~ ' ' ~ key) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ found | unique }}
 
 - name: The media raw compose.yaml publishes no port and makes no service privileged
   ansible.builtin.assert:
@@ -339,8 +371,9 @@
     fail_msg: >-
       every volume source in stacks/media/compose.yaml must start with ${APPDATA}/ or ${MEDIA_ROOT}, except
       exactly ${HOST_MACHINE_ID} read-only on notifiarr and ${PLEX_TRANSCODE_DIR} on plex; every
-      ${APPDATA}/<path> must be a media row of the appdata layout (including bazarr/config) and no
-      /var/run/utmp mount may remain (PRD #13); problems {{ verify_media_raw_volume_violations }}, appdata
+      ${APPDATA}/<path> must be a media row of the appdata layout and no /var/run/utmp mount may remain
+      (PRD #13; Bazarr and its appdata row were removed in issue #160); problems
+      {{ verify_media_raw_volume_violations }}, appdata
       paths {{ verify_media_raw_appdata_paths }}, HOST_MACHINE_ID mounts
       {{ verify_media_raw_host_machine_mounts }}, PLEX_TRANSCODE_DIR mounts
       {{ verify_media_raw_transcode_mounts }}

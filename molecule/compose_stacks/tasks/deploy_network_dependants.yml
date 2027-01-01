@@ -1,0 +1,78 @@
+---
+# Issue #145: when the deployer recreates a service, a service that shares its network namespace
+# (network_mode: service:<name>, like Transmission beside gluetun in the media stack) keeps the old namespace
+# and stops. The molecule container has no Docker daemon (ADR 0013), so this pins the deployer's task structure
+# on the controller: the role must know the network-namespace dependants from the Compose files, deploy.yml
+# must recreate or restart them after the bring-up, and that task must be conditional on a change so a converge
+# with nothing changed recreates nothing.
+- name: Read the compose_stacks role's variable files for the network-namespace dependant check
+  ansible.builtin.set_fact:
+    verify_dependants_role_vars_text: >-
+      {{ lookup('ansible.builtin.file', playbook_dir ~ '/../../roles/compose_stacks/vars/main.yml')
+         ~ lookup('ansible.builtin.file', playbook_dir ~ '/../../roles/compose_stacks/defaults/main.yml') }}
+
+- name: Check the role for network-namespace dependant recreation after a shared network service changes
+  ansible.builtin.set_fact:
+    verify_deploy_dependants_check: >-
+      {%- set tasks = verify_compose_role_tasks | default([]) -%}
+      {%- set task_texts = [] -%}
+      {%- for task in tasks if task is mapping -%}
+      {%- set _ = task_texts.append(task | to_json) -%}
+      {%- endfor -%}
+      {%- set all_tasks_text = task_texts | join('\n') -%}
+      {%- set bring_up = [] -%}
+      {%- set recreate_tasks = [] -%}
+      {%- set change_conditions = [] -%}
+      {%- for task in tasks if task is mapping -%}
+      {%- set body = task | to_json -%}
+      {%- set body_lower = body | lower -%}
+      {%- set compose = task.get('community.docker.docker_compose_v2', {}) -%}
+      {%- set state = (compose.get('state', '') | string) if compose is mapping else '' -%}
+      {%- set is_bring_up = 'community.docker.docker_compose_v2' in task.keys()
+            and state == 'present'
+            and (('compose_stacks_files_changed' in body_lower)
+                 or ('compose_stacks_enabled' in body_lower and 'auto' in body_lower)) -%}
+      {%- set task_name = (task.get('name', '') | default('') | string) -%}
+      {%- set cleaned = body_lower | regex_replace('changed_when', '') -%}
+      {%- set has_change_condition = ('.changed' in cleaned) or ('is changed' in cleaned)
+            or ("'changed'" in cleaned) or ('"changed"' in cleaned)
+            or ('compose_stacks_brought_up' in cleaned) -%}
+      {%- if is_bring_up -%}
+      {%- set _ = bring_up.append(task_name) -%}
+      {%- else -%}
+      {%- if has_change_condition -%}
+      {%- set _ = change_conditions.append(task_name) -%}
+      {%- endif -%}
+      {%- set has_recreate = ('force-recreate' in body_lower) or ('force_recreate' in body_lower)
+            or ('recreate' in body_lower and 'always' in body_lower)
+            or ('restarted' in body_lower)
+            or ('restart' in body_lower
+                and ('command' in body_lower or 'docker_compose_v2' in body_lower)) -%}
+      {%- if has_recreate -%}
+      {%- set _ = recreate_tasks.append(task_name) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set role_text = all_tasks_text ~ verify_dependants_role_vars_text -%}
+      {%- set network_namespace_reference = ('network_mode' in role_text)
+            or (('gluetun' in role_text) and ('transmission' in role_text)) -%}
+      {{ {'bring_up_count': bring_up | length,
+          'network_namespace_reference': network_namespace_reference,
+          'recreate_tasks': recreate_tasks,
+          'change_conditions': change_conditions} }}
+
+- name: The deployer recreates or restarts network-namespace dependants when their host service changes
+  ansible.builtin.assert:
+    that:
+      - verify_deploy_dependants_check.bring_up_count | int >= 1
+      - verify_deploy_dependants_check.network_namespace_reference | bool
+      - verify_deploy_dependants_check.recreate_tasks | length > 0
+      - verify_deploy_dependants_check.change_conditions | length > 0
+    fail_msg: >-
+      issue #145: roles/compose_stacks/tasks/deploy.yml must recreate or restart the services that share a
+      recreated service's network namespace (network_mode: service:gluetun, Transmission in the media stack),
+      conditional on the service having changed so a converge with nothing changed recreates nothing; found
+      bring-up tasks {{ verify_deploy_dependants_check.bring_up_count }}, network namespace reference
+      {{ verify_deploy_dependants_check.network_namespace_reference }}, recreate/restart tasks
+      {{ verify_deploy_dependants_check.recreate_tasks }}, change conditions
+      {{ verify_deploy_dependants_check.change_conditions }}

@@ -326,9 +326,15 @@ run_script test-in-mk-reaches-makefile "${root}"
 expect_fail test-in-mk-reaches-makefile "Makefile" "dev/"
 
 new_root define-block-ok
-put Makefile $'define X\ntest: ; @dev/host-wheels.sh\nendef\n\nother:\n\t@dev/host-wheels.sh\n'
+put Makefile $'define X\ntest: ; @echo from-define\nendef\n\nother:\n\t@dev/host-wheels.sh\n'
 run_script define-block-ok "${root}"
 expect_ok define-block-ok
+
+# A define body is still scanned as text: a listed path inside it is a finding.
+new_root define-block-body-checked
+put Makefile $'define X\ntest: ; @dev/host-wheels.sh\nendef\n'
+run_script define-block-body-checked "${root}"
+expect_fail define-block-body-checked "Makefile" "dev/"
 
 new_root conditional-keeps-rule
 put Makefile $'test:\nifeq ($(A),1)\n\t@dev/host-wheels.sh\nendif\n'

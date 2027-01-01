@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 # Tests for stacks/proxy/wg-easy/home-dnat.sh (issue #148): WireGuard clients reach home-only Traefik names
 # by the host's LAN addresses. The script runs in wg-easy's network namespace and, for each address in
-# HOST_LAN_ADDRESSES, adds idempotently (check with -C before adding) in table nat:
-#   iptables PREROUTING, tcp from wg0 to the IPv4 LAN address on ports 80 and 443, DNAT to
+# HOST_LAN_ADDRESSES, adds idempotently (check with -C before adding):
+#   in table mangle: PREROUTING, tcp from wg0 to the LAN address (or to Traefik's wg address) on ports 80 and
+#     443, MARK --set-xmark 0x148/0x148 (or --set-mark with the mask), so the SNAT below catches only traffic
+#     that came in on wg0;
+#   in table nat: PREROUTING, tcp from wg0 to the IPv4 LAN address on ports 80 and 443, DNAT to
 #     TRAEFIK_WG_ADDRESS_V4 on the same port; POSTROUTING, tcp to TRAEFIK_WG_ADDRESS_V4 on ports 80 and 443
-#     matching the clients' DNATed traffic (not the wg network's own: `! -s WG_SUBNET_V4` or
-#     `-m conntrack --ctstate DNAT`, never a positive `-s WG_SUBNET_V4`, `-i` or `-o wg0`), SNAT to
-#     WG_ADDRESS_V4;
-#   ip6tables the same for an IPv6 LAN address, to TRAEFIK_WG_ADDRESS_V6, SNAT to WG_ADDRESS_V6.
+#     carrying `-m mark --mark 0x148/0x148` (never a positive `-s WG_SUBNET_V4`, `-i` or `-o wg0`; a negation
+#     `! -s WG_SUBNET_V4` is optional), SNAT to WG_ADDRESS_V4;
+#   ip6tables the same for an IPv6 LAN address, to TRAEFIK_WG_ADDRESS_V6, SNAT to WG_ADDRESS_V6;
+#   in table filter: FORWARD inserted (-I), tcp from wg0 to Traefik's wg address NOT ports 80,443
+#     (`-m multiport ! --dports 80,443`), DROP, and the same for all non-tcp (`! -p tcp`) or a `-p udp` twin,
+#     so VPN clients reach Traefik's wg address on 80 and 443 only, never metrics :8082 or any other port.
 # The real firewall is never touched: stub iptables and ip6tables first on PATH log their arguments and answer
 # -C from the rules already added. The script must exit non-zero with a message on stderr when a required
 # variable is missing or an address is not an address, before running any firewall command.
@@ -100,6 +105,7 @@ write_stub ip6tables
 run_rc=0
 run_out=''
 run_err=''
+run_cwd="${work}"
 run_dnat() {
   local name="$1"
   shift
@@ -127,6 +133,7 @@ run_dnat() {
     done
     export PATH="${stub_dir}:${PATH}"
     export STUB_CALLS="${calls_log}" STUB_APPLIED="${applied_log}"
+    cd "${run_cwd}"
     bash "${script}" >"${out_file}" 2>"${err_file}"
   ); then
     run_rc=0
@@ -148,6 +155,16 @@ line_is_add() {
   for arg in "${rule_args[@]}"; do
     case "${arg}" in
       -A|--append|-I|--insert) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+line_is_insert() {
+  local arg
+  for arg in "${rule_args[@]}"; do
+    case "${arg}" in
+      -I|--insert) return 0 ;;
     esac
   done
   return 1
@@ -201,8 +218,164 @@ has_table_nat() {
   has_pair -t nat || has_pair --table nat
 }
 
+has_table_mangle() {
+  has_pair -t mangle || has_pair --table mangle
+}
+
+has_table_option() {
+  local arg
+  for arg in "${rule_args[@]}"; do
+    case "${arg}" in
+      -t|--table|-t=*|--table=*) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# The filter table is iptables' default: a rule with no -t option is in it too.
+has_table_filter() {
+  if has_pair -t filter || has_pair --table filter; then
+    return 0
+  fi
+  if has_table_option; then
+    return 1
+  fi
+  return 0
+}
+
 has_protocol_tcp() {
   has_pair -p tcp || has_pair --protocol tcp || has_arg --protocol=tcp || has_arg -p=tcp
+}
+
+has_protocol_udp() {
+  has_pair -p udp || has_pair --protocol udp || has_arg --protocol=udp || has_arg -p=udp
+}
+
+# True for `-p <wanted>` (and the long option) not preceded or followed by `!`.
+protocol_is_positive() {
+  local wanted="$1" i
+  for ((i = 1; i + 1 < ${#rule_args[@]}; i++)); do
+    case "${rule_args[$i]}" in
+      -p|--protocol)
+        if [ "${rule_args[$((i + 1))]:-}" = "${wanted}" ] \
+          && [ "${rule_args[$((i - 1))]:-}" != "!" ] \
+          && [ "${rule_args[$((i + 2))]:-}" != "!" ]; then
+          return 0
+        fi
+        ;;
+    esac
+  done
+  return 1
+}
+
+# True for `! -p tcp` or `-p ! tcp` (and the long option).
+protocol_is_negated_tcp() {
+  local i
+  for ((i = 1; i + 1 < ${#rule_args[@]}; i++)); do
+    case "${rule_args[$i]}" in
+      -p|--protocol)
+        if [ "${rule_args[$((i + 1))]:-}" = "tcp" ] \
+          && [ "${rule_args[$((i - 1))]:-}" = "!" ]; then
+          return 0
+        fi
+        if [ "${rule_args[$((i + 1))]:-}" = "!" ] \
+          && [ "${rule_args[$((i + 2))]:-}" = "tcp" ]; then
+          return 0
+        fi
+        ;;
+    esac
+  done
+  return 1
+}
+
+# True when the rule loads the named match module: `-m <module>` or `--match <module>`.
+has_match_module() {
+  local wanted="$1" i
+  for ((i = 1; i < ${#rule_args[@]}; i++)); do
+    case "${rule_args[$i]}" in
+      -m|--match)
+        [ "${rule_args[$((i + 1))]:-}" = "${wanted}" ] && return 0
+        ;;
+      -m=*|--match=*)
+        [ "${rule_args[$i]#*=}" = "${wanted}" ] && return 0
+        ;;
+    esac
+  done
+  return 1
+}
+
+# True for `-m mark --mark 0x148/0x148`, the mark the mangle PREROUTING rule sets.
+has_mark_148() {
+  has_match_module mark || return 1
+  has_pair --mark 0x148/0x148 || has_arg --mark=0x148/0x148
+}
+
+# True for `--set-xmark 0x148/0x148` or `--set-mark 0x148/0x148` (the masked form of either).
+mark_set_matches() {
+  local key arg
+  for key in --set-xmark --set-mark; do
+    if pair_value "${key}" && [ "${pair_result}" = '0x148/0x148' ]; then
+      return 0
+    fi
+  done
+  for arg in "${rule_args[@]}"; do
+    case "${arg}" in
+      --set-xmark=0x148/0x148|--set-mark=0x148/0x148) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+ports_are_80_and_443() {
+  local value="$1" token has80=0 has443=0
+  local -a tokens=()
+  IFS=',' read -r -a tokens <<< "${value}"
+  [ "${#tokens[@]}" -eq 2 ] || return 1
+  for token in "${tokens[@]}"; do
+    case "${token}" in
+      80) has80=1 ;;
+      443) has443=1 ;;
+      *) return 1 ;;
+    esac
+  done
+  [ "${has80}" -eq 1 ] && [ "${has443}" -eq 1 ]
+}
+
+# True for the negated multiport destination-port match `! --dports 80,443` (either position of the `!`).
+has_negated_dports_80_and_443() {
+  local i
+  for ((i = 1; i + 1 < ${#rule_args[@]}; i++)); do
+    case "${rule_args[$i]}" in
+      --dports|--destination-ports)
+        if ports_are_80_and_443 "${rule_args[$((i + 1))]:-}" \
+          && [ "${rule_args[$((i - 1))]:-}" = "!" ]; then
+          return 0
+        fi
+        if [ "${rule_args[$((i + 1))]:-}" = "!" ] \
+          && ports_are_80_and_443 "${rule_args[$((i + 2))]:-}"; then
+          return 0
+        fi
+        ;;
+    esac
+  done
+  return 1
+}
+
+# True when a rule restricts traffic to particular destination ports (a non-negated dport match).
+has_positive_port_match() {
+  local i val
+  for ((i = 1; i + 1 < ${#rule_args[@]}; i++)); do
+    case "${rule_args[$i]}" in
+      --dport|--destination-port|--dports|--destination-ports|--ports)
+        val="${rule_args[$((i + 1))]:-}"
+        if [ "${val}" = "!" ] || [ "${rule_args[$((i - 1))]:-}" = "!" ]; then
+          continue
+        fi
+        return 0
+        ;;
+    esac
+  done
+  return 1
 }
 
 # True for a source match that is not negated: `-s <value>` without a `!` before the option or the value.
@@ -370,16 +543,66 @@ matches_snat_rule() {
   has_dport "${port}" || return 1
   jump_matches SNAT || return 1
   snat_to_matches "${snat_addr}" || return 1
+  has_mark_148 || return 1
   # A POSTROUTING rule matches the clients' DNATed traffic, not the wg network's own traffic: a positive
   # -s <WG_SUBNET> never matches a client, -i is invalid in POSTROUTING and -o wg0 names the wrong interface.
+  # With the mangle mark `! -s <WG_SUBNET>` is optional (a rule with or without it matches).
   if has_positive_source "${wg_subnet}" || has_any_in_interface \
     || has_pair -o wg0 || has_pair --out-interface wg0; then
     return 1
   fi
-  if has_negated_source "${wg_subnet}" || has_conntrack_dnat; then
-    return 0
+  return 0
+}
+
+# A mangle PREROUTING rule marking tcp from wg0 to the LAN address (or Traefik's wg address) on a port, so the
+# POSTROUTING SNAT catches only traffic that came in on wg0.
+matches_mark_rule() {
+  local bin="$1" lan="$2" target_addr="$3" port="$4" family="$5" suffix
+  if [ "${family}" = 4 ]; then suffix=32; else suffix=128; fi
+  [ "${rule_args[0]}" = "${bin}" ] || return 1
+  line_is_add || return 1
+  has_table_mangle || return 1
+  has_chain PREROUTING || return 1
+  has_pair -i wg0 || has_pair --in-interface wg0 || return 1
+  protocol_is_positive tcp || return 1
+  if ! has_destination "${lan}" "${suffix}" \
+    && ! has_destination "${target_addr}" "${suffix}"; then
+    return 1
   fi
-  return 1
+  has_dport "${port}" || return 1
+  jump_matches MARK || return 1
+  mark_set_matches
+}
+
+# A filter FORWARD rule inserted from wg0 to Traefik's wg address that drops a protocol class: the tcp rule
+# drops everything but ports 80 and 443 (`-m multiport ! --dports 80,443`), and the non-tcp rule drops all
+# non-tcp (`! -p tcp`) or a `-p udp` twin.
+matches_drop_rule() {
+  local kind="$1" bin="$2" target_addr="$3" family="$4" suffix
+  if [ "${family}" = 4 ]; then suffix=32; else suffix=128; fi
+  [ "${rule_args[0]}" = "${bin}" ] || return 1
+  line_is_insert || return 1
+  has_table_filter || return 1
+  has_chain FORWARD || return 1
+  has_pair -i wg0 || has_pair --in-interface wg0 || return 1
+  has_destination "${target_addr}" "${suffix}" || return 1
+  jump_matches DROP || return 1
+  case "${kind}" in
+    tcp)
+      protocol_is_positive tcp || return 1
+      has_match_module multiport || return 1
+      has_negated_dports_80_and_443 || return 1
+      ;;
+    nontcp)
+      if protocol_is_negated_tcp; then
+        return 0
+      fi
+      if protocol_is_positive udp && ! has_positive_port_match; then
+        return 0
+      fi
+      return 1
+      ;;
+  esac
 }
 
 find_rule() {
@@ -392,6 +615,9 @@ find_rule() {
     case "${mode}" in
       dnat) matches_dnat_rule "$@" && return 0 ;;
       snat) matches_snat_rule "$@" && return 0 ;;
+      mark) matches_mark_rule "$@" && return 0 ;;
+      drop-tcp) matches_drop_rule tcp "$@" && return 0 ;;
+      drop-nontcp) matches_drop_rule nontcp "$@" && return 0 ;;
     esac
   done < "${calls_log}"
   return 1
@@ -459,6 +685,44 @@ if [ -z "${missing}" ]; then
   record main-v4-snat 1
 else
   record main-v4-snat 0 "problems:${missing}"
+fi
+
+missing=''
+for lan in 192.0.2.10 192.0.2.11; do
+  for port in 80 443; do
+    if ! find_rule mark iptables "${lan}" 203.0.113.43 "${port}" 4; then
+      missing="${missing} iptables mangle PREROUTING MARK 0x148/0x148 for ${lan}:${port};"
+    fi
+  done
+done
+for port in 80 443; do
+  if ! find_rule mark ip6tables 2001:db8:1::10 2001:db8::2b "${port}" 6; then
+    missing="${missing} ip6tables mangle PREROUTING MARK 0x148/0x148 for 2001:db8:1::10:${port};"
+  fi
+done
+if [ -z "${missing}" ]; then
+  record main-mangle-mark 1
+else
+  record main-mangle-mark 0 "missing rules:${missing}"
+fi
+
+missing=''
+if ! find_rule drop-tcp iptables 203.0.113.43 4; then
+  missing="${missing} iptables filter FORWARD DROP tcp other than 80,443 -> 203.0.113.43;"
+fi
+if ! find_rule drop-nontcp iptables 203.0.113.43 4; then
+  missing="${missing} iptables filter FORWARD DROP non-tcp -> 203.0.113.43;"
+fi
+if ! find_rule drop-tcp ip6tables 2001:db8::2b 6; then
+  missing="${missing} ip6tables filter FORWARD DROP tcp other than 80,443 -> 2001:db8::2b;"
+fi
+if ! find_rule drop-nontcp ip6tables 2001:db8::2b 6; then
+  missing="${missing} ip6tables filter FORWARD DROP non-tcp -> 2001:db8::2b;"
+fi
+if [ -z "${missing}" ]; then
+  record main-forward-drop 1
+else
+  record main-forward-drop 0 "missing rules:${missing}"
 fi
 
 missing=''
@@ -542,6 +806,32 @@ expect_invalid bad-wg-address-v6 \
   "HOST_LAN_ADDRESSES=192.0.2.10" "WG_SUBNET_V4=203.0.113.0/24" "WG_SUBNET_V6=2001:db8::/64" \
   "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::zzzz" \
   "TRAEFIK_WG_ADDRESS_V4=203.0.113.43" "TRAEFIK_WG_ADDRESS_V6=2001:db8::2b"
+expect_invalid leading-empty-host-lan-addresses \
+  "HOST_LAN_ADDRESSES=,192.0.2.10" "WG_SUBNET_V4=203.0.113.0/24" \
+  "WG_SUBNET_V6=2001:db8::/64" "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a" \
+  "TRAEFIK_WG_ADDRESS_V4=203.0.113.43" "TRAEFIK_WG_ADDRESS_V6=2001:db8::2b"
+expect_invalid trailing-empty-host-lan-addresses \
+  "HOST_LAN_ADDRESSES=192.0.2.10," "WG_SUBNET_V4=203.0.113.0/24" \
+  "WG_SUBNET_V6=2001:db8::/64" "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a" \
+  "TRAEFIK_WG_ADDRESS_V4=203.0.113.43" "TRAEFIK_WG_ADDRESS_V6=2001:db8::2b"
+expect_invalid middle-empty-host-lan-addresses \
+  "HOST_LAN_ADDRESSES=192.0.2.10,,192.0.2.11" "WG_SUBNET_V4=203.0.113.0/24" \
+  "WG_SUBNET_V6=2001:db8::/64" "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a" \
+  "TRAEFIK_WG_ADDRESS_V4=203.0.113.43" "TRAEFIK_WG_ADDRESS_V6=2001:db8::2b"
+expect_invalid space-host-lan-addresses \
+  "HOST_LAN_ADDRESSES=192.0.2.10, 192.0.2.11" "WG_SUBNET_V4=203.0.113.0/24" \
+  "WG_SUBNET_V6=2001:db8::/64" "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a" \
+  "TRAEFIK_WG_ADDRESS_V4=203.0.113.43" "TRAEFIK_WG_ADDRESS_V6=2001:db8::2b"
+# `*` in a folder that holds a file named 192.0.2.10: without `set -f` the glob expands to a valid address.
+glob_dir="${work}/glob-dir"
+mkdir -p "${glob_dir}"
+: > "${glob_dir}/192.0.2.10"
+run_cwd="${glob_dir}"
+expect_invalid glob-host-lan-addresses \
+  "HOST_LAN_ADDRESSES=*" "WG_SUBNET_V4=203.0.113.0/24" \
+  "WG_SUBNET_V6=2001:db8::/64" "WG_ADDRESS_V4=203.0.113.42" "WG_ADDRESS_V6=2001:db8::2a" \
+  "TRAEFIK_WG_ADDRESS_V4=203.0.113.43" "TRAEFIK_WG_ADDRESS_V6=2001:db8::2b"
+run_cwd="${work}"
 
 printf 'wg-home-dnat-test: %d passed, %d failed\n' "${passed}" "${failed}"
 [ "${failed}" -eq 0 ]

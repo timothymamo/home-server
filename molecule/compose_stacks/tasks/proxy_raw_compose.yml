@@ -596,6 +596,16 @@
       {{ found }}
     verify_proxy_raw_wg_easy_entrypoint: >-
       {{ (verify_proxy_raw_services.get('wg-easy', {}).get('raw', {}).get('entrypoint', [])) | to_json }}
+    verify_proxy_raw_wg_easy_entrypoint_list: >-
+      {%- set value = verify_proxy_raw_services.get('wg-easy', {}).get('raw', {}).get('entrypoint', []) -%}
+      {%- if value is sequence and value is not string -%}
+      {{ value | map('string') | list }}{%- else -%}
+      {{ [] }}{%- endif -%}
+    verify_proxy_raw_wg_easy_command: >-
+      {%- set value = verify_proxy_raw_services.get('wg-easy', {}).get('raw', {}).get('command', []) -%}
+      {%- if value is sequence and value is not string -%}
+      {{ value | map('string') | list }}{%- else -%}
+      {{ [] }}{%- endif -%}
 
 - name: Traefik joins wg at its fixed addresses, and wg-easy mounts and runs home-dnat.sh read-only at start
   ansible.builtin.assert:
@@ -613,19 +623,32 @@
         | map('bool') | list == [true]
       - >-
         verify_proxy_raw_wg_easy_home_dnat_mounts | map(attribute='target') | map('string')
-        | reject('equalto', '') | list | length == 1
+        | list == ['/opt/home-server/home-dnat.sh']
       - >-
         'entrypoint' in verify_proxy_raw_services.get('wg-easy', {}).get('raw', {}).keys()
       - "'home-dnat.sh' in verify_proxy_raw_wg_easy_entrypoint"
+      - >-
+        verify_proxy_raw_wg_easy_entrypoint_script
+        is search('/opt/home-server/home-dnat\\.sh && exec docker-entrypoint\\.sh')
+      - >-
+        '"$$@"' in verify_proxy_raw_wg_easy_entrypoint_script
+      - >-
+        verify_proxy_raw_wg_easy_command
+        == ['/usr/bin/dumb-init', 'node', 'server/index.mjs']
     fail_msg: >-
       issue #148: in the raw proxy compose.yaml, web must join wg with ipv4_address
       ${TRAEFIK_WG_ADDRESS_V4} and ipv6_address ${TRAEFIK_WG_ADDRESS_V6}, only web and wg-easy may join wg,
-      wg-easy must stay off proxy-net, mount ./wg-easy/home-dnat.sh read-only and run home-dnat.sh at container
-      start through its entrypoint; found wg joiners {{ verify_proxy_raw_wg_joiners }}, web wg
-      {{ verify_proxy_raw_web_wg }}, wg-easy networks
+      wg-easy must stay off proxy-net, mount ./wg-easy/home-dnat.sh read-only at
+      /opt/home-server/home-dnat.sh, run it at container start chained with && before
+      `exec docker-entrypoint.sh "$$@"`, and keep its command exactly dumb-init node server/index.mjs; found wg
+      joiners {{ verify_proxy_raw_wg_joiners }}, web wg {{ verify_proxy_raw_web_wg }}, wg-easy networks
       {{ verify_proxy_raw_services.get('wg-easy', {}).get('networks', {}) }}, home-dnat mounts
       {{ verify_proxy_raw_wg_easy_home_dnat_mounts }}, entrypoint
-      {{ verify_proxy_raw_wg_easy_entrypoint }}
+      {{ verify_proxy_raw_wg_easy_entrypoint }}, command {{ verify_proxy_raw_wg_easy_command }}
+  vars:
+    verify_proxy_raw_wg_easy_entrypoint_script: >-
+      {{ verify_proxy_raw_wg_easy_entrypoint_list[2]
+         if verify_proxy_raw_wg_easy_entrypoint_list | length > 2 else '' }}
 
 - name: Check which services join the internal socket-proxy network in the raw compose file
   ansible.builtin.set_fact:

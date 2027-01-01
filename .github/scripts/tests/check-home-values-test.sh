@@ -502,7 +502,10 @@ ${last_stderr}"
   else
     for key in "$@"; do
       key_re="${key//./\\.}"
-      if ! grep -Eq "^rule: .*${key_re}(, | \\(|\\.|\\$)" <<<"${rule_lines}"; then
+      # The key must end at a boundary before the next token: ', ' (another key), ' (' (the task suffix),
+      # '.' (a longer dotted path: compose_stacks_secret_files.monitoring.influxdb_password is a prefix of
+      # ...influxdb_password.mode), or the end of the line ($, unescaped: \$ in ERE is a literal dollar).
+      if ! grep -Eq "^rule: .*${key_re}(, | \\(|\\.|$)" <<<"${rule_lines}"; then
         ok=0
         detail="expected a rule: line naming ${key}, got '${combined}'"
         break
@@ -1200,6 +1203,18 @@ run_normal rule-wg-subnet-v4-overlaps-media-net "${case_dir}" "${case_dir}/main.
   "${case_dir}/secrets-plain.yml"
 expect_rule_failure rule-wg-subnet-v4-overlaps-media-net "${case_dir}/main.yml" \
   "${case_dir}/secrets-plain.yml" WG_SUBNET_V4 compose_stacks_media_net_subnet
+
+# --- Issue #157 (auditor, low): expect_rule_failure's end-of-line alternative matches a key at the end of a
+#     rule line. Feed the helper a synthetic rule line ending in the key through the recorded run's globals;
+#     with a literal '\$' in grep's ERE this failed, and the unescaped '$' accepts it. ---
+case_dir="${work}/rule-key-at-end-of-line"
+copy_base "${case_dir}"
+last_rc=1
+last_stdout='rule: HOME_SUBNETS'
+last_stderr=''
+last_changed=0
+expect_rule_failure rule-key-at-end-of-line "${case_dir}/main.yml" \
+  "${case_dir}/secrets-plain.yml" HOME_SUBNETS
 
 # --- A cached pinned yq is re-verified on every use: a planted executable is refused with a digest mismatch,
 #     never run and never replaced (curl is fake and records any download attempt). ---

@@ -480,16 +480,21 @@ prepare() {
 }
 
 # Succeeds when the checked-out repository's .sops.yaml lists the public key $1 (an age1 recipient, checked by
-# the caller's print function): a read-only, fixed-string, whole-key search of the file's lines with every
+# the caller's print function and again here): a read-only, whole-key search of the file's lines with every
 # comment cut off, whole-line or trailing (a # at a line's start or after whitespace, to the line's end; an age
-# recipient holds no #), so a key named only in a comment is not registered. Nothing is evaluated or sourced,
-# and nothing is written. A missing or unreadable file counts as not registered.
+# recipient holds no #), so a key named only in a comment is not registered. The key counts only as a token of
+# its own: at a line's start or after whitespace or a comma, and at the line's end or before whitespace or a
+# comma, so a key glued to another token (by #, -, : or anything else) is not registered. Nothing is evaluated
+# or sourced, and nothing is written. A missing or unreadable file counts as not registered.
 public_key_registered() {
   local sops_file="${checkout}/.sops.yaml"
+  # The key goes into the pattern below, so only an age recipient (letters and digits) gets that far.
+  [[ "$1" =~ ^age1[0-9a-z]+$ ]] || return 1
   [ -f "${sops_file}" ] && [ -r "${sops_file}" ] || return 1
   # A process substitution, not a pipe: only the search's status counts (with pipefail, grep -q stopping early
   # would fail the pipe on the reader's SIGPIPE).
-  LC_ALL=C grep -q -F -w -e "$1" < <(LC_ALL=C sed -E 's/(^|[[:space:]])#.*$//' "${sops_file}" 2>/dev/null)
+  LC_ALL=C grep -q -E -e "(^|[[:space:],])${1}([[:space:],]|\$)" \
+    < <(LC_ALL=C sed -E 's/(^|[[:space:]])#.*$//' "${sops_file}" 2>/dev/null)
 }
 
 # Prints the public key of the identity this run generated, from the comment line age-keygen just wrote above

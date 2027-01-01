@@ -66,9 +66,9 @@ allow=(
   'molecule/bootstrap/files/run_cases.py|"  - path_regex: ^inventories/home/.*\\.sops\\.yaml$\n"'
   'molecule/bootstrap/files/run_cases.py|"""A first step whose checkout'\''s .sops.yaml lists the instance'\''s public key, or does not (issue #158)."""'
   # The bootstrap scenario's failure messages for that step name .sops.yaml; they are printed, never read.
-  "molecule/bootstrap/verify.yml|issue #158: when the checked-out repository's .sops.yaml lists the host's public key, the first step"
-  "molecule/bootstrap/verify.yml|issue #158: when the checked-out repository's .sops.yaml does not list the host's public key (a"
-  'molecule/bootstrap/verify.yml|for an unregistered key: back up the identity and register the key in .sops.yaml first, and must not'
+  "molecule/bootstrap/verify.yml|issue #158: when the checked-out repository's .sops.yaml lists the host's public key ({{ item }}),"
+  "molecule/bootstrap/verify.yml|issue #158: when the checked-out repository's .sops.yaml does not list the host's public key"
+  'molecule/bootstrap/verify.yml|and register the key in .sops.yaml first, and must not print the --pull next step; output was'
   # A Jinja comment in the role's error text that points to the check of the home values; it reads nothing.
   "roles/compose_stacks/vars/main.yml|dev/check-home-values.sh shows it: by the entry's 0-based index in its list when its name is not a valid"
   # Task names and messages that name a secrets.sops.yaml or *.sops.yaml by kind; they are printed, never read.

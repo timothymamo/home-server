@@ -7,7 +7,9 @@
 # file changed in the source afterwards must still be copied on a third run. The script-owned manifest at the
 # destination's top is excluded from the ctime and owner check because the script rewrites it every run.
 # The PR's measurement (file count, rsync --itemize-changes line counts with the old archive flags and with the
-# share-friendly flags, and the second run's elapsed seconds) is printed with debug.
+# share-friendly flags, the old flags' itemize codes, and the second run's elapsed seconds) is printed with debug.
+# The share-friendly flags must report no itemized change on the unchanged CIFS-like destination, while the old
+# archive flags must report some, proving the destination really is CIFS-like.
 - name: Reset the CIFS rerun workspace, destination and log folder
   ansible.builtin.file:
     path: "{{ item }}"
@@ -137,7 +139,7 @@
   ansible.builtin.command:
     argv:
       - rsync
-      - -ain
+      - -an
       - --itemize-changes
       - --archive
       - --delete
@@ -156,18 +158,19 @@
   ansible.builtin.command:
     argv:
       - rsync
-      - -ain
+      - -an
       - --itemize-changes
-      - --archive
+      - --recursive
+      - --links
+      - --times
+      - --omit-dir-times
+      - --modify-window=1
       - --no-perms
       - --no-owner
       - --no-group
-      - --omit-dir-times
-      - --modify-window=1
-      - --delete
-      - --numeric-ids
       - --no-devices
       - --no-specials
+      - --delete
       - --exclude=/.home-server-executables
       - --exclude-from=/var/tmp/backup-test/backup/cifs-rerun/exclude-patterns
       - /var/tmp/backup-test/backup/cifs-rerun/source/
@@ -175,6 +178,23 @@
   register: backup_cifs_itemize_share
   changed_when: false
   failed_when: false
+
+- name: Start the old-flag itemize code counts
+  ansible.builtin.set_fact:
+    backup_cifs_itemize_archive_codes: {}
+
+- name: Count the old-flag itemize lines by their first 11 characters
+  ansible.builtin.set_fact:
+    backup_cifs_itemize_archive_codes: >-
+      {{ backup_cifs_itemize_archive_codes | combine({
+           item: backup_cifs_itemize_archive.stdout_lines
+                 | map('regex_replace', '^(.{11}).*$', '\\1')
+                 | select('equalto', item) | list | length
+         }) }}
+  loop: >-
+    {{ backup_cifs_itemize_archive.stdout_lines
+       | map('regex_replace', '^(.{11}).*$', '\\1')
+       | unique | sort | list }}
 
 - name: Record the destination ctimes before the second backup run
   ansible.builtin.command:
@@ -238,9 +258,28 @@
     msg:
       file_count: "{{ backup_cifs_file_count.stdout | length }}"
       itemize_lines_archive_flags: "{{ backup_cifs_itemize_archive.stdout_lines | length }}"
+      itemize_lines_archive_flags_by_code: "{{ backup_cifs_itemize_archive_codes }}"
       itemize_lines_share_flags: "{{ backup_cifs_itemize_share.stdout_lines | length }}"
       second_run_status: "{{ backup_cifs_second_status }}"
       second_run_seconds: "{{ backup_cifs_second_seconds }}"
+
+- name: The share-friendly flags itemize no change on the unchanged CIFS-like destination
+  ansible.builtin.assert:
+    that:
+      - backup_cifs_itemize_share.stdout_lines | length == 0
+    fail_msg: >-
+      the backup script's share-friendly flags must report 0 itemized changes on an unchanged tree against a
+      CIFS-like destination, so a rerun does no metadata work; the dry run reported
+      {{ backup_cifs_itemize_share.stdout_lines | length }} lines, samples={{
+      backup_cifs_itemize_share.stdout_lines[:5] }}
+
+- name: The old archive flags itemize changes on the CIFS-like destination
+  ansible.builtin.assert:
+    that:
+      - backup_cifs_itemize_archive.stdout_lines | length > 0
+    fail_msg: >-
+      the old archive flags must report at least one itemized change on the CIFS-like destination, which proves
+      the destination differs from the source in metadata the share cannot store; the dry run reported 0 lines
 
 - name: Record the destination ctimes after the second backup run
   ansible.builtin.command:

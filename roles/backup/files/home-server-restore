@@ -579,4 +579,4 @@ for ((depth = max_depth; depth >= 1; depth--)); do
 done
 hand_over . 1 "${BACKUP_RESTORE_OWNER}:${BACKUP_RESTORE_GROUP}" ${exception_paths[@]+"${exception_paths[@]}"}
 
-log "restore into ${target} complete: check it, then remove ${BACKUP_RESTORE_MARKER} and start the stacks"
+log "restore into ${target} complete: check it; the next step is the full ansible-pull run (home-server-pull-full), which starts the stacks; keep ${BACKUP_RESTORE_MARKER} until then (cut-over guide, step 17)"

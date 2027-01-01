@@ -18,9 +18,11 @@
 #     the mount's own file system (findmnt -T). The backup share holds other machines' backups, which an
 #     rsync --delete at its top, or into an unmounted folder, would remove. The destination is never created;
 #   - when the source is missing or empty;
-#   - when BACKUP_EXCLUDE_FILE holds a line that is not a literal path anchored at the source's top.
-# The destination check runs again after the wait for the pull lock, after the first pass and right before the
-# second. rsync gets the resolved "$dest/", never the variable as written, and --no-devices --no-specials; the
+#   - when BACKUP_EXCLUDE_FILE is not an absolute path, or holds a line that is not a literal path anchored at
+#     the source's top (checked after the wait for the pull lock, and copied to a root-only file of the run,
+#     which every copy and the manifest read alone).
+# The destination check runs again after the wait for the pull lock, after the first pass, after the stops and
+# after the re-copy, right before the second. rsync gets the resolved "$dest/", never the variable as written, and --no-devices --no-specials; the
 # pass with --delete gets --max-delete=BACKUP_MAX_DELETE, so a destination that passed the checks by mistake
 # cannot be emptied. It keeps no owner, group, mode or folder time (--no-perms --no-owner --no-group
 # --omit-dir-times): the share stores none of them, so keeping them meant a chmod, chown or utime on every file
@@ -32,8 +34,10 @@
 # The copy runs in two passes when BACKUP_QUIESCE names services (<stack>:<service> pairs): pass 1 copies while
 # every service runs, without --delete, so it moves nearly all the changes; a failure of pass 1 (other than exit
 # 24, files that vanished while it read them, which it logs) ends the run before any service stops. Then the
-# services are stopped (docker compose -p <stack> stop <service>), pass 2 copies with --delete what changed
-# since, and they are restarted (docker compose -p <stack> restart <service>) right after it, and on every way
+# services are stopped (docker compose -p <stack> stop <service>), the regular files pass 1 transferred are
+# copied again with --ignore-times (a file written in place during pass 1, at the same size and within the
+# second rsync's quick check compares, would otherwise keep a torn copy), pass 2 copies with --delete what
+# changed since, and they are restarted (docker compose -p <stack> restart <service>) right after it, and on every way
 # out once the first is stopped: success, a failed copy, an error or a signal (D16). With BACKUP_QUIESCE empty
 # the copy is pass 2 alone. It holds the ansible-pull runs' lock from before pass 1 to its end, so no pull run
 # starts a stopped service in the middle of the copy.
@@ -60,6 +64,8 @@ readonly executables_manifest=.home-server-executables
 log_file=""
 stopped=()
 stopped_at=0
+# The run's own temporary files (root, 0600, under the lock's folder), removed on every way out.
+temp_files=()
 
 log() {
   local line
@@ -144,6 +150,9 @@ on_exit() {
   if ! restart_services; then
     status=1
   fi
+  if [ "${#temp_files[@]}" -gt 0 ]; then
+    rm -f -- "${temp_files[@]}" || true
+  fi
   if [ "${status}" -eq 0 ]; then
     log "backup finished"
   else
@@ -185,17 +194,40 @@ is_excluded() {
   return 1
 }
 
-# One rsync pass from "$src/" to "$dest/" with the arguments given, its output to the log. It logs its start and
-# its duration and leaves rsync's exit status in pass_status; it never fails itself.
+# One rsync pass from "$src/" to "$dest/" with the arguments given. Its messages go to the log, and its standard
+# output too, unless out names a file, which then gets rsync's standard output alone (pass 1's --out-format
+# lines). It logs its start and its duration and leaves rsync's exit status in pass_status; it never fails
+# itself.
 run_pass() {
-  local name=$1 started=${SECONDS}
-  shift
+  local name=$1 out=$2 started=${SECONDS}
+  shift 2
   log "pass ${name} started: rsync $* -- ${src}/ ${dest}/"
   set +e
-  rsync "$@" -- "${src}/" "${dest}/" 2>&1 | log_stream
+  if [ -n "${out}" ]; then
+    rsync "$@" -- "${src}/" "${dest}/" 2>&1 >"${out}" | log_stream
+  else
+    rsync "$@" -- "${src}/" "${dest}/" 2>&1 | log_stream
+  fi
   pass_status=${PIPESTATUS[0]}
   set -e
   log "pass ${name} ended after $((SECONDS - started)) s with exit status ${pass_status}"
+}
+
+# A root-only temporary file of this run, under the lock's folder, removed on every way out.
+new_temp_file() {
+  local file
+  file="$(mktemp -- "${pull_lock_dir}/backup.$1.XXXXXX")"
+  temp_files+=("${file}")
+  printf '%s' "${file}"
+}
+
+# Sets decoded to a file name as rsync's output wrote it. rsync writes an unprintable byte of a name as \#ooo
+# (octal) and a backslash that precedes # as \#134, and every other byte as it is: doubling every backslash,
+# then turning each doubled \# into printf's \0, gives back every byte once printf %b reads it.
+decode_rsync_name() {
+  local name=${1//\\/\\\\}
+  name=${name//\\\\#/\\0}
+  printf -v decoded '%b' "${name}"
 }
 
 load_config
@@ -261,9 +293,9 @@ if [ -e "${BACKUP_RESTORE_MARKER}" ] || [ -L "${BACKUP_RESTORE_MARKER}" ]; then
   die "a restore is pending (${BACKUP_RESTORE_MARKER} exists): no backup runs until the maintainer removes it after the restore"
 fi
 
-# The destination check (PRD #15), in its order. It sets mount and dest, the resolved paths. It runs twice: here,
-# before any service is stopped, and again right before rsync, after the wait of up to two hours for the
-# ansible-pull lock, in which the share may have been unmounted.
+# The destination check (PRD #15), in its order. It sets mount and dest, the resolved paths. It runs here, before
+# any service is stopped, and again before each copy (recheck_destination below), the first after the wait of up
+# to two hours for the ansible-pull lock, in which the share may have been unmounted.
 check_destination() {
   local fs fs_target fs_type
   if ! mountpoint -q -- "${BACKUP_DESTINATION_MOUNT}"; then
@@ -323,28 +355,6 @@ fi
 case "${src%/}/" in "${dest%/}/"*) die "the source ${src} is inside the destination ${dest}" ;; esac
 case "${dest%/}/" in "${src%/}/"*) die "the destination ${dest} is inside the source ${src}" ;; esac
 
-# The excluded paths (issue #155): both passes read the file with --exclude-from, and the manifest leaves out
-# what falls under them. Without --delete-excluded rsync deletes no excluded path at the destination, so an
-# exclude only ever narrows what a pass copies or deletes. Every line is checked first: rsync would read a
-# wildcard or a rule prefix as more than the one path the manifest leaves out.
-excluded=()
-exclude_args=()
-if [ -n "${BACKUP_EXCLUDE_FILE}" ]; then
-  if [ ! -f "${BACKUP_EXCLUDE_FILE}" ] || [ ! -r "${BACKUP_EXCLUDE_FILE}" ]; then
-    die "the exclude file ${BACKUP_EXCLUDE_FILE} is not a readable file"
-  fi
-  while IFS= read -r line || [ -n "${line}" ]; do
-    case "${line}" in
-      '' | '#'*) continue ;;
-    esac
-    if ! is_exclude_path "${line}"; then
-      die "${BACKUP_EXCLUDE_FILE} holds $(printf '%q' "${line}"), not a literal path anchored at the source's top (/plex/Cache/)"
-    fi
-    excluded+=("${line}")
-  done <"${BACKUP_EXCLUDE_FILE}"
-  exclude_args=(--exclude-from="${BACKUP_EXCLUDE_FILE}")
-fi
-
 # The services to stop, checked before anything is copied.
 pairs=()
 if [ -n "${BACKUP_QUIESCE// /}" ]; then
@@ -387,6 +397,38 @@ recheck_destination() {
 }
 recheck_destination
 
+# The excluded paths (issue #155), read here, after the lock, so the list an ansible-pull run may rewrite while
+# the run waits is read once, before any copy and any stop. Every line is checked (rsync would read a wildcard or
+# a rule prefix as more than the one path the manifest leaves out), and the checked lines are copied to a
+# root-only file of this run, which both passes, the re-copy and the manifest read alone. Without
+# --delete-excluded rsync deletes no excluded path at the destination, so an exclude only ever narrows what a
+# pass copies or deletes. The file's path must be absolute: rsync reads --exclude-from=- as standard input.
+excluded=()
+exclude_args=()
+if [ -n "${BACKUP_EXCLUDE_FILE}" ]; then
+  case "${BACKUP_EXCLUDE_FILE}" in
+    /*) ;;
+    *) die "the exclude file ${BACKUP_EXCLUDE_FILE} is not an absolute path" ;;
+  esac
+  if [ ! -f "${BACKUP_EXCLUDE_FILE}" ] || [ ! -r "${BACKUP_EXCLUDE_FILE}" ]; then
+    die "the exclude file ${BACKUP_EXCLUDE_FILE} is not a readable file"
+  fi
+  while IFS= read -r line || [ -n "${line}" ]; do
+    case "${line}" in
+      '' | '#'*) continue ;;
+    esac
+    if ! is_exclude_path "${line}"; then
+      die "${BACKUP_EXCLUDE_FILE} holds $(printf '%q' "${line}"), not a literal path anchored at the source's top (/plex/Cache/)"
+    fi
+    excluded+=("${line}")
+  done <"${BACKUP_EXCLUDE_FILE}"
+  exclude_copy="$(new_temp_file exclude)"
+  if [ "${#excluded[@]}" -gt 0 ]; then
+    printf '%s\n' "${excluded[@]}" >"${exclude_copy}"
+  fi
+  exclude_args=(--exclude-from="${exclude_copy}")
+fi
+
 # What both passes copy (issue #155, docs/design/ownership.md#backup): folders, symlinks as symlinks, and file
 # contents with their modification times, which rsync's quick check compares. No owner, group or mode
 # (--no-owner --no-group --no-perms) and no folder time (--omit-dir-times): the share, mounted file_mode=0600
@@ -404,8 +446,11 @@ copy_args=(
 if [ "${#pairs[@]}" -gt 0 ]; then
   # Pass 1, with every service running and without --delete: it copies nearly every change while nothing is
   # stopped, so pass 2 has little left to do. Exit 24, files that vanished while it read them (a running
-  # service's temporary files), is no failure: pass 2 copies the tree again with the services stopped.
-  run_pass 1 "${copy_args[@]}"
+  # service's temporary files), is no failure: pass 2 copies the tree again with the services stopped. It writes
+  # one --out-format line per item it changes to a file of this run: %i, rsync's change summary, then |, then the
+  # name (%i never holds a |).
+  pass1_items="$(new_temp_file pass1)"
+  run_pass 1 "${pass1_items}" "${copy_args[@]}" --out-format='%i|%n'
   if [ "${pass_status}" -eq 24 ]; then
     log "pass 1: some files vanished while rsync read them (exit status 24): pass 2 copies again with the services stopped"
   elif [ "${pass_status}" -ne 0 ]; then
@@ -421,13 +466,44 @@ if [ "${#pairs[@]}" -gt 0 ]; then
     fi
   done
   recheck_destination
+
+  # The re-copy, with the services stopped: every regular file pass 1 transferred (a >f line), copied again with
+  # --ignore-times. Pass 1 gave each copy the modification time rsync read before it read the file, so a file a
+  # service wrote in place during pass 1, at the same size and within the time resolution rsync compares
+  # (whole seconds, --modify-window=1), would look unchanged to pass 2's quick check and keep a torn copy of a
+  # database. The list is NUL-separated (--from0), so any name, a line break included, is copied as it is; a
+  # name that is no longer a regular file (a temporary file the service removed before it stopped) is left to
+  # pass 2. No --delete: pass 2 deletes.
+  recopy_list="$(new_temp_file recopy)"
+  recopy_count=0
+  while IFS= read -r item || [ -n "${item}" ]; do
+    case "${item}" in
+      '>f'*'|'*) ;;
+      *) continue ;;
+    esac
+    decode_rsync_name "${item#*|}"
+    if [ -f "${src}/${decoded}" ] && [ ! -L "${src}/${decoded}" ]; then
+      printf '%s\0' "${decoded}" >>"${recopy_list}"
+      recopy_count=$((recopy_count + 1))
+    fi
+  done <"${pass1_items}"
+  if [ "${recopy_count}" -gt 0 ]; then
+    run_pass "1 re-copy of ${recopy_count} files" "" "${copy_args[@]}" --ignore-times --from0 \
+      --files-from="${recopy_list}"
+    if [ "${pass_status}" -ne 0 ]; then
+      die "the re-copy of pass 1's files failed with exit status ${pass_status}"
+    fi
+    recheck_destination
+  else
+    log "pass 1 transferred no file: nothing to copy again"
+  fi
 else
   log "BACKUP_QUIESCE names no service: the copy is pass 2 alone"
 fi
 
 # Pass 2, with the services stopped: what changed since pass 1, and --delete, which reaches only the resolved
 # "$dest/" and stops at --max-delete.
-run_pass 2 "${copy_args[@]}" --delete --max-delete="${BACKUP_MAX_DELETE}"
+run_pass 2 "" "${copy_args[@]}" --delete --max-delete="${BACKUP_MAX_DELETE}"
 if [ "${pass_status}" -ne 0 ]; then
   if [ "${pass_status}" -eq 25 ]; then
     die "rsync stopped at --max-delete=${BACKUP_MAX_DELETE}: it would delete more files than that; check the destination before raising backup_max_delete for one run"

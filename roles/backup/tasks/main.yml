@@ -33,6 +33,9 @@
     backup_clause_pattern: '^([ugo]+)=([rwX]*)\Z'
     # Found in an entry that holds a line break or a NUL: the rendered file holds one path per line.
     backup_executable_line_pattern: '[\n\r\x00]'
+    # A backup_exclude entry: /-separated non-empty components with no wildcard, backslash, line break or NUL,
+    # and an optional trailing / (a folder). The same rule as the script's check of BACKUP_EXCLUDE_FILE.
+    backup_exclude_pattern: '^(/[^/*?\[\\\n\r\x00]+)+/?\Z'
     backup_invalid: >-
       {%- if backup_destination is not defined or backup_destination is not string -%}
       backup_destination is required (this host's folder on the backup share);{{ ' ' }}
@@ -125,6 +128,19 @@
       component;{{ ' ' }}
       {%- endfor -%}
       {%- endif -%}
+      {%- if backup_exclude is string or backup_exclude is mapping or backup_exclude is not sequence -%}
+      backup_exclude must be a list;{{ ' ' }}
+      {%- else -%}
+      {%- for backup_exclude_entry in backup_exclude
+            if backup_exclude_entry is not string
+            or backup_exclude_entry is not match(backup_exclude_pattern)
+            or backup_exclude_entry.split('/')[1:] | reject('equalto', '') | select('in', ['.', '..']) | list
+               | length > 0 -%}
+      backup_exclude entry {{ backup_exclude_entry }} must be a literal path on one line anchored at
+      backup_source's top (/plex/Cache/ for a folder), without a wildcard (* ? [ \), an empty, . or ..
+      component;{{ ' ' }}
+      {%- endfor -%}
+      {%- endif -%}
 
 - name: Install rsync
   ansible.builtin.apt:
@@ -154,7 +170,7 @@
     - home-server-restore
 
 # backup.env names this host's folder on the NAS (real data): root's alone.
-- name: Write the scripts' settings, the restore's ownership exceptions and its executables
+- name: Write the scripts' settings, the backup's excludes, the restore's ownership exceptions and its executables
   ansible.builtin.template:
     src: "{{ item }}.j2"
     dest: "/etc/home-server/{{ item }}"
@@ -163,6 +179,7 @@
     mode: "0600"
   loop:
     - backup.env
+    - backup-exclude
     - restore-exceptions
     - restore-executables
 

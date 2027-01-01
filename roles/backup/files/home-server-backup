@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # home-server-backup: copies the services' config data (BACKUP_SOURCE, /srv/appdata) into this host's folder on
-# the NAS's backup share (BACKUP_DESTINATION) with rsync --archive --delete (PRD #15, docs/design/ownership.md).
-# Installed by the home-server backup role (roles/backup): edits here are put back by the next ansible-pull run.
+# the NAS's backup share (BACKUP_DESTINATION) with rsync --delete (PRD #15, issue #155,
+# docs/design/ownership.md#backup). Installed by the home-server backup role (roles/backup): edits here are put
+# back by the next ansible-pull run.
 #
 # Usage: home-server-backup   (as root, no arguments; started by home-server-backup.timer)
 #
@@ -16,17 +17,26 @@
 #     mount point; both paths resolve (realpath -e); the destination is strictly below the mount; and it is on
 #     the mount's own file system (findmnt -T). The backup share holds other machines' backups, which an
 #     rsync --delete at its top, or into an unmounted folder, would remove. The destination is never created;
-#   - when the source is missing or empty.
-# The destination check runs again right before the copy, after the wait for the pull lock. rsync then gets the
-# resolved "$dest/", never the variable as written, --no-devices --no-specials, and
-# --max-delete=BACKUP_MAX_DELETE, so a destination that passed the checks by mistake cannot be emptied.
-# After the copy it writes .home-server-executables at the destination's top, the source's executable files, which
-# the share's file_mode=0600 does not keep and home-server-restore makes executable again.
+#   - when the source is missing or empty;
+#   - when BACKUP_EXCLUDE_FILE holds a line that is not a literal path anchored at the source's top.
+# The destination check runs again after the wait for the pull lock, after the first pass and right before the
+# second. rsync gets the resolved "$dest/", never the variable as written, and --no-devices --no-specials; the
+# pass with --delete gets --max-delete=BACKUP_MAX_DELETE, so a destination that passed the checks by mistake
+# cannot be emptied. It keeps no owner, group, mode or folder time (--no-perms --no-owner --no-group
+# --omit-dir-times): the share stores none of them, so keeping them meant a chmod, chown or utime on every file
+# at every run. --modify-window=1 allows for the share's coarser file times. The paths of BACKUP_EXCLUDE_FILE
+# are neither copied nor deleted at the destination. After the copy it writes .home-server-executables at the
+# destination's top, the source's executable files outside the excluded paths, which the share's
+# file_mode=0600 does not keep and home-server-restore makes executable again.
 #
-# The services of BACKUP_QUIESCE (<stack>:<service> pairs) are stopped with docker compose -p <stack> stop
-# <service> before the copy and restarted (docker compose -p <stack> restart <service>) after it on every way out
-# once the first is stopped: success, a failed copy, an error or a signal (D16). It holds the ansible-pull runs'
-# lock meanwhile, so no pull run starts a stopped service in the middle of the copy.
+# The copy runs in two passes when BACKUP_QUIESCE names services (<stack>:<service> pairs): pass 1 copies while
+# every service runs, without --delete, so it moves nearly all the changes; a failure of pass 1 (other than exit
+# 24, files that vanished while it read them, which it logs) ends the run before any service stops. Then the
+# services are stopped (docker compose -p <stack> stop <service>), pass 2 copies with --delete what changed
+# since, and they are restarted (docker compose -p <stack> restart <service>) right after it, and on every way
+# out once the first is stopped: success, a failed copy, an error or a signal (D16). With BACKUP_QUIESCE empty
+# the copy is pass 2 alone. It holds the ansible-pull runs' lock from before pass 1 to its end, so no pull run
+# starts a stopped service in the middle of the copy.
 #
 # Each run's messages and rsync's output go to standard error (the journal) and to
 # BACKUP_LOG_DIR/backup-YYYYMMDD-HHMMSS.log (UTC), whose logs older than BACKUP_LOG_RETENTION_DAYS days it
@@ -41,7 +51,7 @@ readonly pull_lock=/run/home-server/pull.lock
 readonly pull_lock_wait_seconds=7200
 readonly config_keys=(
   BACKUP_SOURCE BACKUP_DESTINATION BACKUP_DESTINATION_MOUNT BACKUP_LOG_DIR BACKUP_LOG_RETENTION_DAYS
-  BACKUP_MAX_DELETE BACKUP_RESTORE_MARKER BACKUP_QUIESCE BACKUP_RESTORE_TARGET BACKUP_RESTORE_OWNER
+  BACKUP_MAX_DELETE BACKUP_RESTORE_MARKER BACKUP_QUIESCE BACKUP_EXCLUDE_FILE BACKUP_RESTORE_TARGET BACKUP_RESTORE_OWNER
   BACKUP_RESTORE_GROUP BACKUP_RESTORE_EXCEPTIONS_FILE BACKUP_RESTORE_EXECUTABLES_FILE
 )
 # The executables manifest at the destination's top, which home-server-restore reads (see the copy below).
@@ -49,6 +59,7 @@ readonly executables_manifest=.home-server-executables
 
 log_file=""
 stopped=()
+stopped_at=0
 
 log() {
   local line
@@ -111,16 +122,28 @@ load_config() {
 # unit that lands during docker compose stop kills the CLI, not the container's stop, so the container may still
 # be stopping when this runs; start would find it running and leave it to stop, while restart waits for the stop
 # and starts it again. A service that does not restart makes the run fail, so the failure is notified.
-on_exit() {
-  local status=$1 pair
-  trap - EXIT
+restart_services() {
+  local pair failed=0
   for pair in "${stopped[@]+"${stopped[@]}"}"; do
     log "restarting ${pair#*:} of stack ${pair%%:*}"
     if ! docker compose -p "${pair%%:*}" restart "${pair#*:}" 2>&1 | log_stream; then
       log "error: could not restart ${pair#*:} of stack ${pair%%:*}: start it by hand"
-      status=1
+      failed=1
     fi
   done
+  if [ "${#stopped[@]}" -gt 0 ]; then
+    log "the services were stopped for $((SECONDS - stopped_at)) s"
+  fi
+  stopped=()
+  return "${failed}"
+}
+
+on_exit() {
+  local status=$1
+  trap - EXIT
+  if ! restart_services; then
+    status=1
+  fi
   if [ "${status}" -eq 0 ]; then
     log "backup finished"
   else
@@ -131,6 +154,48 @@ on_exit() {
 
 is_uint() {
   [[ "$1" =~ ^[0-9]+$ ]]
+}
+
+# A line of BACKUP_EXCLUDE_FILE, the role's backup_exclude rule: a literal path anchored at the source's top,
+# /-separated non-empty components with no wildcard (* ? [), backslash or carriage return, none of them . or ..,
+# and an optional trailing / for a folder. rsync reads such a line as that one path, and so does the manifest
+# below.
+is_exclude_path() {
+  local pattern=$'^(/[^/*?[\\\r]+)+/?$'
+  [[ "$1" =~ ${pattern} ]] || return 1
+  case "${1%/}/" in
+    */./* | */../*) return 1 ;;
+  esac
+}
+
+# True when the source-relative name is under an excluded path: the path itself (unless the entry ends with /,
+# which rsync matches only to a folder) or anything below it.
+is_excluded() {
+  local name=$1 entry path
+  for entry in "${excluded[@]+"${excluded[@]}"}"; do
+    path="${entry#/}"
+    path="${path%/}"
+    if [ "${name}" = "${path}" ] && [ "${entry%/}" = "${entry}" ]; then
+      return 0
+    fi
+    case "${name}" in
+      "${path}"/*) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# One rsync pass from "$src/" to "$dest/" with the arguments given, its output to the log. It logs its start and
+# its duration and leaves rsync's exit status in pass_status; it never fails itself.
+run_pass() {
+  local name=$1 started=${SECONDS}
+  shift
+  log "pass ${name} started: rsync $* -- ${src}/ ${dest}/"
+  set +e
+  rsync "$@" -- "${src}/" "${dest}/" 2>&1 | log_stream
+  pass_status=${PIPESTATUS[0]}
+  set -e
+  log "pass ${name} ended after $((SECONDS - started)) s with exit status ${pass_status}"
 }
 
 load_config
@@ -144,6 +209,7 @@ for key in BACKUP_SOURCE BACKUP_DESTINATION BACKUP_DESTINATION_MOUNT BACKUP_REST
 done
 BACKUP_LOG_DIR="${BACKUP_LOG_DIR:-}"
 BACKUP_QUIESCE="${BACKUP_QUIESCE:-}"
+BACKUP_EXCLUDE_FILE="${BACKUP_EXCLUDE_FILE:-}"
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "home-server-backup: error: run it as root" >&2
@@ -257,22 +323,30 @@ fi
 case "${src%/}/" in "${dest%/}/"*) die "the source ${src} is inside the destination ${dest}" ;; esac
 case "${dest%/}/" in "${src%/}/"*) die "the destination ${dest} is inside the source ${src}" ;; esac
 
-if [ -n "${log_file}" ]; then
-  find "${log_dir}" -mindepth 1 -maxdepth 1 -type f -name 'backup-*.log' \
-    -mmin "+$((BACKUP_LOG_RETENTION_DAYS * 1440))" -print -delete 2>&1 | log_stream
+# The excluded paths (issue #155): both passes read the file with --exclude-from, and the manifest leaves out
+# what falls under them. Without --delete-excluded rsync deletes no excluded path at the destination, so an
+# exclude only ever narrows what a pass copies or deletes. Every line is checked first: rsync would read a
+# wildcard or a rule prefix as more than the one path the manifest leaves out.
+excluded=()
+exclude_args=()
+if [ -n "${BACKUP_EXCLUDE_FILE}" ]; then
+  if [ ! -f "${BACKUP_EXCLUDE_FILE}" ] || [ ! -r "${BACKUP_EXCLUDE_FILE}" ]; then
+    die "the exclude file ${BACKUP_EXCLUDE_FILE} is not a readable file"
+  fi
+  while IFS= read -r line || [ -n "${line}" ]; do
+    case "${line}" in
+      '' | '#'*) continue ;;
+    esac
+    if ! is_exclude_path "${line}"; then
+      die "${BACKUP_EXCLUDE_FILE} holds $(printf '%q' "${line}"), not a literal path anchored at the source's top (/plex/Cache/)"
+    fi
+    excluded+=("${line}")
+  done <"${BACKUP_EXCLUDE_FILE}"
+  exclude_args=(--exclude-from="${BACKUP_EXCLUDE_FILE}")
 fi
 
-# The ansible-pull runs' lock (docs/design/ansible-pull-flow.md): no pull run deploys a stack, and so starts a
-# stopped service, while the copy runs.
-if [ ! -d "${pull_lock_dir}" ]; then
-  mkdir -m 0700 -- "${pull_lock_dir}"
-fi
-exec {lock_fd}>>"${pull_lock}"
-log "waiting for the ansible-pull lock ${pull_lock}"
-if ! flock -w "${pull_lock_wait_seconds}" "${lock_fd}"; then
-  die "an ansible-pull run held ${pull_lock} for more than ${pull_lock_wait_seconds} seconds"
-fi
-
+# The services to stop, checked before anything is copied.
+pairs=()
 if [ -n "${BACKUP_QUIESCE// /}" ]; then
   if ! command -v docker >/dev/null; then
     die "BACKUP_QUIESCE names services but docker is not installed"
@@ -283,6 +357,62 @@ if [ -n "${BACKUP_QUIESCE// /}" ]; then
       die "BACKUP_QUIESCE holds ${pair}, not a <stack>:<service> pair"
     fi
   done
+fi
+
+if [ -n "${log_file}" ]; then
+  find "${log_dir}" -mindepth 1 -maxdepth 1 -type f -name 'backup-*.log' \
+    -mmin "+$((BACKUP_LOG_RETENTION_DAYS * 1440))" -print -delete 2>&1 | log_stream
+fi
+
+# The ansible-pull runs' lock (docs/design/ansible-pull-flow.md): no pull run deploys a stack, and so starts a
+# stopped service, while either pass runs. It is held from here to the run's end.
+if [ ! -d "${pull_lock_dir}" ]; then
+  mkdir -m 0700 -- "${pull_lock_dir}"
+fi
+exec {lock_fd}>>"${pull_lock}"
+log "waiting for the ansible-pull lock ${pull_lock}"
+if ! flock -w "${pull_lock_wait_seconds}" "${lock_fd}"; then
+  die "an ansible-pull run held ${pull_lock} for more than ${pull_lock_wait_seconds} seconds"
+fi
+
+# The destination check again, right before a copy: the share may have gone while the run waited for the lock
+# (issue #58, item 4) or while pass 1 ran. The destination must still resolve to the folder the source was
+# checked against.
+checked_dest="${dest}"
+recheck_destination() {
+  check_destination
+  if [ "${dest}" != "${checked_dest}" ]; then
+    die "the destination ${BACKUP_DESTINATION} now resolves to ${dest}, not ${checked_dest}"
+  fi
+}
+recheck_destination
+
+# What both passes copy (issue #155, docs/design/ownership.md#backup): folders, symlinks as symlinks, and file
+# contents with their modification times, which rsync's quick check compares. No owner, group or mode
+# (--no-owner --no-group --no-perms) and no folder time (--omit-dir-times): the share, mounted file_mode=0600
+# dir_mode=0700, stores none of them, so keeping them made rsync chmod, chown or touch every file at every run;
+# the restore sets owners and modes itself. --modify-window=1: the share's file times may be coarser than ext4's.
+# --no-devices --no-specials, as in the restore: a device node, socket or FIFO a container planted in its appdata
+# is never created on the share, where it could break the nightly copy. The manifest's exclude, anchored at the
+# top, keeps the executables manifest out of the copy and, rsync deleting no excluded file without
+# --delete-excluded, keeps the destination's own manifest from --delete until it is replaced below.
+copy_args=(
+  --recursive --links --times --omit-dir-times --modify-window=1 --no-perms --no-owner --no-group
+  --no-devices --no-specials --exclude="/${executables_manifest}" "${exclude_args[@]+"${exclude_args[@]}"}"
+)
+
+if [ "${#pairs[@]}" -gt 0 ]; then
+  # Pass 1, with every service running and without --delete: it copies nearly every change while nothing is
+  # stopped, so pass 2 has little left to do. Exit 24, files that vanished while it read them (a running
+  # service's temporary files), is no failure: pass 2 copies the tree again with the services stopped.
+  run_pass 1 "${copy_args[@]}"
+  if [ "${pass_status}" -eq 24 ]; then
+    log "pass 1: some files vanished while rsync read them (exit status 24): pass 2 copies again with the services stopped"
+  elif [ "${pass_status}" -ne 0 ]; then
+    die "pass 1 failed with exit status ${pass_status}: no service was stopped"
+  fi
+  recheck_destination
+  stopped_at=${SECONDS}
   for pair in "${pairs[@]}"; do
     stopped+=("${pair}")
     log "stopping ${pair#*:} of stack ${pair%%:*}"
@@ -290,37 +420,33 @@ if [ -n "${BACKUP_QUIESCE// /}" ]; then
       die "could not stop ${pair#*:} of stack ${pair%%:*}: no copy of a database being written"
     fi
   done
+  recheck_destination
+else
+  log "BACKUP_QUIESCE names no service: the copy is pass 2 alone"
 fi
 
-# The destination check again, right before the copy: the share may have gone while the run waited for the lock
-# (issue #58, item 4). The destination must still resolve to the folder the source was checked against.
-checked_dest="${dest}"
-check_destination
-if [ "${dest}" != "${checked_dest}" ]; then
-  die "the destination ${BACKUP_DESTINATION} now resolves to ${dest}, not ${checked_dest}"
-fi
-
-# --no-devices --no-specials, as in the restore: a device node, socket or FIFO a container planted in its
-# appdata is never created on the share, where it could break the nightly copy. The exclude, anchored at the
-# top, keeps the executables manifest out of the copy and, rsync deleting no excluded file without
-# --delete-excluded, keeps the destination's own manifest from --delete until it is replaced below.
-log "rsync --archive --delete --no-devices --no-specials --max-delete=${BACKUP_MAX_DELETE} --exclude=/${executables_manifest} ${src}/ ${dest}/"
-set +e
-rsync --archive --delete --numeric-ids --no-devices --no-specials --max-delete="${BACKUP_MAX_DELETE}" \
-  --exclude="/${executables_manifest}" -- "${src}/" "${dest}/" 2>&1 | log_stream
-rsync_status=${PIPESTATUS[0]}
-set -e
-if [ "${rsync_status}" -ne 0 ]; then
-  if [ "${rsync_status}" -eq 25 ]; then
+# Pass 2, with the services stopped: what changed since pass 1, and --delete, which reaches only the resolved
+# "$dest/" and stops at --max-delete.
+run_pass 2 "${copy_args[@]}" --delete --max-delete="${BACKUP_MAX_DELETE}"
+if [ "${pass_status}" -ne 0 ]; then
+  if [ "${pass_status}" -eq 25 ]; then
     die "rsync stopped at --max-delete=${BACKUP_MAX_DELETE}: it would delete more files than that; check the destination before raising backup_max_delete for one run"
   fi
-  die "rsync failed with exit status ${rsync_status}"
+  die "pass 2 failed with exit status ${pass_status}"
 fi
 log "copy complete"
 
+# The services start again as soon as the copy is done: the manifest below reads the source alone. A service
+# that does not restart fails the run once the manifest is written.
+restart_failed=""
+if ! restart_services; then
+  restart_failed=yes
+fi
+
 # The executables manifest (issue #99): the share is mounted with file_mode=0600, so the copy keeps no execute
 # bit, and home-server-restore gives u+x,g+x back to each file listed here. One path per line, relative to the
-# source, of every regular file of the source with any execute bit, never following a symlink. A name holding a
+# source, of every regular file of the source with any execute bit outside the excluded paths (which the copy
+# does not hold), never following a symlink. A name holding a
 # line break cannot be written on one line: it is skipped with a warning (backup_restore_executables cannot
 # list it either; the maintainer sets its mode by hand after a restore). Written to a temporary file beside it,
 # then moved over the old one, so a run that stops leaves the last complete manifest (and a temporary file
@@ -334,6 +460,9 @@ while IFS= read -r -d '' name; do
       continue
       ;;
   esac
+  if is_excluded "${name}"; then
+    continue
+  fi
   printf '%s\n' "${name}" >>"${manifest_tmp}"
 done < <(find -P "${src}" -mindepth 1 -type f -perm /0111 -printf '%P\0')
 if ! wait "$!"; then
@@ -341,3 +470,6 @@ if ! wait "$!"; then
 fi
 mv -f -- "${manifest_tmp}" "${dest}/${executables_manifest}"
 log "wrote ${dest}/${executables_manifest}"
+if [ -n "${restart_failed}" ]; then
+  die "a stopped service did not restart: start it by hand"
+fi

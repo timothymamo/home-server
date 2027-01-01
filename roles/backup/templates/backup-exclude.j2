@@ -1,0 +1,6 @@
+# Managed by the home-server backup role (roles/backup): edits here are put back by the next run.
+# Read by /usr/local/sbin/home-server-backup (rsync --exclude-from): one literal path per line, anchored at the
+# source's top, a folder ending with /. The backup copies none of them and deletes none of them on the NAS.
+{% for backup_exclude_entry in backup_exclude %}
+{{ backup_exclude_entry }}
+{% endfor %}

@@ -284,7 +284,7 @@ holds, decisions and the unit branches of waiting PRs). The skill refers to thes
 | CLI | `~/.local/bin/dot-agent-deck` |
 | Unit limit | By the VM's size, the most that both its CPUs (`nproc`) and its memory reach: 1 running unit, 2 from 5 CPUs and 10 GiB, 3 from 8 CPUs and 16 GiB, 4 from 10 CPUs and 20 GiB, never more than 4 (`free -g` prints the memory's total just under it: 9 for 10 GiB; read both at a session's start and when the maintainer says the VM was resized): a unit is closed once its PR is verified and reported ready |
 | Review limit | 10 PRs waiting for the maintainer's review or merge from 09:30 until 20:00, 20 from 20:00 until 09:30 (the local clock of the machine the deck runs on; counted as the sentence below the table says), not counting Renovate's PRs (author `app/renovate`; their label `dependencies` alone excludes nothing) or, with the release App, release-please's release PR (author `app/home-server-release`, head branch `release-please--branches--*` and label `autorelease: pending`, never the label alone) |
-| Checks on a merged scratch tree | `make check` |
+| Checks on a merged scratch tree | By the PR: none, a reduced check (`make check-lint` and the molecule scenarios the change reaches) or the full `make check`, as the section "The scratch check" of `.claude/skills/dispatch/PROJECT.md` decides |
 | Maintainer notes directory | `.notes/` in the repository root (git-ignored) |
 | Release flow | With the release App, the release-please PR, reviewed with the `release-tag` skill; without it, the maintainer releases by hand (`gh release create`) |
 

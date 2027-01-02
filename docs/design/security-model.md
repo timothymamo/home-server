@@ -167,10 +167,11 @@ Rules that follow:
   phone. Until then the maintainer checks on each apply of the proxy stack that the port is bound to
   `127.0.0.1` alone (`ss -ltnp`), that `fail2ban.<home domain>` does not answer, and that no other host-network
   service is added without a review of this risk; the apply check stays the maintainer's (#78).
-- **wg-easy's UI is reached only by Traefik.** wg-easy and Traefik share a network of their own, `wg-net`,
-  which no other container joins: wg-easy is not on `proxy-net`, whose other containers would otherwise reach
-  its UI without Authelia (#78). Traefik also joins wg-easy's `wg` network, at fixed addresses, for the VPN's
-  clients (below); no other container joins `wg` either.
+- **wg-easy's UI is reached only by Traefik.** wg-easy joins one network, the proxy stack's `wg`, which only
+  Traefik shares with it, at fixed addresses, for the VPN's clients (below); Traefik reaches the UI there, at
+  `WG_ADDRESS_V4`, on `:51821` (#153; it had a second network of the two alone, `wg-net`, until then). wg-easy
+  is not on `proxy-net`, whose other containers would otherwise reach its UI without Authelia (#78). A VPN
+  client does not reach the UI directly either: `home-dnat.sh` drops its requests for `:51821` (below).
 
 ### How a WireGuard client reaches a home-only name
 
@@ -197,9 +198,13 @@ So the request never reaches the host:
   The mark, not a source range, says the packet came in on `wg0`: nothing from another interface is ever
   SNATed to wg-easy's address. And once per family, in `mangle`'s `FORWARD`: TCP in on `wg0` to Traefik's `wg`
   address on any port but 80 and 443 is dropped, and so is every other protocol, so at Traefik's `wg` address
-  a client reaches Traefik on those two ports alone (never its metrics on `:8082`); Traefik's `wg-net` address
-  is not covered (the known gaps below). `mangle`'s `FORWARD` runs before `filter`'s and sees
-  the destination after DNAT. The rules name one interface, `wg0`, the WireGuard interface wg-easy creates
+  a client reaches Traefik on those two ports alone (never its metrics on `:8082`). `wg` is the one network
+  wg-easy shares with Traefik (#153), so that is Traefik's only address a client reaches through wg-easy.
+  `mangle`'s `FORWARD` runs before `filter`'s and sees the destination after DNAT. And once per family, in
+  `mangle`'s `INPUT`: TCP in on `wg0` to port 51821, wg-easy's UI, at any of wg-easy's own addresses is dropped
+  (#153), so a VPN client reaches the UI only through Traefik and Authelia, like everyone else; Traefik's own
+  request comes over the `wg` bridge, never `wg0`, and passes. `mangle`'s `INPUT` runs before `filter`'s,
+  where wg-easy's PostUp appends its accepts. The rules name one interface, `wg0`, the WireGuard interface wg-easy creates
   under that fixed name, and never Docker's `eth0` or `eth1`, whose order Docker does not keep; they are
   checked before they are added, and a bad value stops the container before any rule. wg-easy's own PostUp
   appends its MASQUERADE and its `filter` `FORWARD` accepts and its PostDown deletes only those; neither
@@ -223,23 +228,72 @@ So the request never reaches the host:
   loads it for some bridge settings, not for every one). Where it is, one client's failed logins or scanned
   paths (5 401s in 10 minutes, or 2 probes) ban every VPN client from every home-only name for the jail's ban
   time; where it is not, the ban stops nothing from the VPN. Either way Authelia's `regulation`
-  still locks the account. No `ignoreip` is set for wg-easy's address yet: fail2ban's jails come from
-  `stacks/proxy/fail2ban/`, copied as they are by `seed-config.sh`, which reads no `.env` value, so an
-  `ignoreip` needs the seed to write one from the environment (a follow-up).
-- **Known gap: Traefik's `wg-net` address.** Traefik also sits on `wg-net`, at an address Docker assigns and
-  the `mangle` `FORWARD` drops do not name. A VPN client that sends to that address on any port, `:8082` (the
-  metrics) included, is forwarded by wg-easy's own `-A FORWARD -i wg0 -j ACCEPT`; Traefik answers only if
-  wg-easy's MASQUERADE device happens to be its `wg-net` interface, which depends on Docker's interface order.
-  Only VPN clients have this path. The follow-up: drop `wg-net` now that Traefik shares `wg` with wg-easy, or
-  pin `wg-net`'s subnet and drop `wg0` traffic to it.
-- **Known gap: wg-easy's UI from the VPN.** A VPN client reaches wg-easy's UI on `:51821` at wg-easy itself,
-  without Authelia; wg-easy's own login still applies. It predates #148; the follow-up drops `wg0` traffic to
-  wg-easy's own addresses on that port.
+  still locks the account. This shared address is why the Traefik jails ignore it (next item).
+- **fail2ban's Traefik jails ignore wg-easy's two addresses** (proposed in #153; the maintainer may overturn
+  it). At every start fail2ban's `seed-config.sh` writes `jail.d/zz-ignoreip.local`: for each Traefik jail,
+  the seed's jails that set `banaction = docker-user` (`traefik-auth` and `traefik-botsearch`), an `ignoreip`
+  of fail2ban's own loopbacks (`127.0.0.1/8 ::1`) and `WG_ADDRESS_V4` and `WG_ADDRESS_V6`, each only when the
+  stack sets it, from fail2ban's environment. Never `[DEFAULT]` and never another jail: `sshd` still bans
+  those addresses, accepted because the host's SSH takes keys alone (`PasswordAuthentication no`, so failed
+  attempts guess nothing), and an `sshd` ban is a rule on the host's `INPUT` chain for the SSH port alone,
+  which the maintainer lifts from the LAN (`sudo docker exec fail2ban fail2ban-client set sshd unbanip
+  <address>`) or waits out (1
+  hour). Why the Traefik jails: a ban of that address locks out every VPN client at once,
+  the maintainer included, and only where `br_netfilter` is on, so it punishes everyone for one client and
+  protects nothing elsewhere; a VPN client already holds a WireGuard key, a credential of its own, and
+  Authelia's `regulation` still locks the account after failed logins, and wg-easy's own login still applies.
+  What still limits a VPN client: its WireGuard key (revoked in wg-easy's UI), `home-dnat.sh`'s drops (80 and
+  443 alone at Traefik, never wg-easy's UI port), Authelia's `regulation` and each service's own login. The
+  seed writes host addresses only: a value with a prefix other than `/32` or `/128`, or anything but an
+  address, stops the script with nothing ignored; `WG_SUBNET_V4`, `WG_SUBNET_V6`, `HOME_SUBNETS` and anything
+  wider are never ignored, so a LAN address is still banned as before. The `.local` files in `jail.d` are
+  read after fail2ban-ui's `jail.local`, and in name order, so `zz-ignoreip.local` comes after the jails' own
+  files too: the UI cannot drop the two addresses from the Traefik jails, neither by its global `ignoreip`
+  nor by a jail-level one, and an ignore list set in the UI applies to every other jail but not to these two
+  (the seed's list replaces it there). Each section sets `ignoreip` alone, so no other setting of a jail
+  changes, and fail2ban-ui stays on the loopback alone. The seed finds the Traefik jails only in the
+  `*.conf` and `*.local` files of its `jail.d` (the ones fail2ban reads), read as fail2ban reads them: a
+  section header is `[name]` at the start of its line with nothing but spaces after it, and a section's
+  effective `banaction` is the last one set for it. A jail is a Traefik jail when that effective `banaction`
+  is `docker-user` or `docker-user[...]`; any other line starting with `[` (indented, with a note after it,
+  malformed) is refused, and so is any other uncommented mention of `docker-user` (`action = docker-user`, a
+  line before any section), so no jail bans through `docker-user` without the `ignoreip`. A new Traefik jail
+  must therefore ban through an action named `docker-user`: one with another ban action gets no `ignoreip`
+  unless the seed is extended to find it. When `seed-config.sh` refuses, fail2ban still starts, with the
+  jails copied and no `ignoreip` file: fail-closed for security, since wg-easy's addresses stay bannable at
+  Traefik, and the refusal shows only in the container's log (`sudo docker logs fail2ban`). A refusal always
+  comes after the seed removed the file; an error before that (copying the seed's files over the live ones)
+  stops the script with the file of an earlier start, if any, left in place. linuxserver's
+  init runs the seed only when it is executable: the deployer copies it `0755`
+  ([compose-stacks.md](compose-stacks.md)). Until #153's fix it copied it `0644`, so on a host deployed
+  before that fix the seed has never run: its live `jail.d`, `filter.d` and `action.d` are those restored
+  from the old setup's appdata and fail2ban-ui's, with no `zz-ignoreip.local`, and the first start after the
+  fix copies the seed's files over them (the cut-over guide's step 20 checks the result).
+- **The first pull after #153's fix, on a host already deployed.** The seed's mode changes from `0644` to
+  `0755`, so the deployer sees a copied file of the proxy stack changed and recreates the whole proxy stack:
+  a short outage of the home-only names, and every VPN session drops. The seed's first run then starts the
+  `sshd` jail (on the host's `INPUT`: 5 failures in 10 minutes ban for an hour, and it ignores neither the
+  shared WireGuard address nor `HOME_SUBNETS`) and the two Traefik jails (on `DOCKER-USER`). It overwrites
+  only the live files that have the same names as its own: any other old file in `jail.d`, `filter.d` or
+  `action.d` stays, and fail2ban merges it with the seed's by name order. A jail whose `logpath` does not
+  exist yet (`/var/log/auth.log` for `sshd`, Traefik's `access.log`) can stop fail2ban at its first start;
+  `sudo docker logs fail2ban` then names the missing file (`fail2ban-client status` answers only while
+  fail2ban's server runs, so it shows the jails once it is back), and restarting fail2ban once the log exists
+  recovers. So that first pull is started from home or the LAN, or at the host's console, never over
+  the VPN: the recreation drops the session, and the `sshd` jail can ban the shared VPN address, which every
+  VPN client shares. An ssh client that offers many keys (1Password's agent) counts each refused key as a
+  failure ("Too many authentication failures"), so ssh to the host offers the host's key alone
+  ([the ansible-pull guide](../guides/ansible-pull.md#before-you-start) has the steps).
+- **CI checks wg-easy's entrypoint.** `stacks/proxy/compose.yaml` repeats the pinned image's `Entrypoint` and
+  `Cmd` to run `home-dnat.sh` first, and a new image could change them without a word in its tag. CI's lint
+  job pulls the image the file pins, for `linux/amd64` and `linux/arm64`, and
+  `.github/scripts/wg-easy-entrypoint.sh` fails when its `Entrypoint` or `Cmd` no longer equals what the file
+  sets (#153); Renovate's note on wg-easy's PRs keeps the hooks and the `WorkingDir` to read by hand.
 
 IPv6 works the same way where the host has a LAN IPv6 address for a client to reach (a ULA, since the uplink
 has no global one, [below](#the-routers-port-forwards)) and wg-easy gives its clients IPv6; with IPv4
 addresses alone in `HOST_LAN_ADDRESSES`, no IPv6 mark, DNAT or SNAT rule is added, while the two `ip6tables`
-drops to `TRAEFIK_WG_ADDRESS_V6` are added always.
+drops to `TRAEFIK_WG_ADDRESS_V6` and the one to wg-easy's UI port are added always.
 
 `WG_SUBNET_V4` and `WG_SUBNET_V6` are the subnets of the Docker network `wg`, where wg-easy and Traefik sit.
 They are not the range wg-easy gives its clients, which lives in its database (`wg-easy.db`, set once by

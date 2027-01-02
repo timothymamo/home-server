@@ -105,6 +105,19 @@
   changed_when: false
   failed_when: false
 
+- name: Find any restore exclude copy left under /run after the failed restore
+  ansible.builtin.command:
+    argv:
+      - find
+      - /run
+      - -maxdepth
+      - "1"
+      - -name
+      - home-server-restore-exclude.*
+      - -print
+  register: restore_failure_after_copy_exclude_leftover
+  changed_when: false
+
 - name: List every entry below the failure-after-copy target
   ansible.builtin.find:
     paths: /var/tmp/backup-test/restore/failure-after-copy/target
@@ -166,3 +179,12 @@
       restore_failure_after_copy_run.rc }}, stderr={{ restore_failure_after_copy_run.stderr }}, target entries={{
       restore_failure_after_copy_paths }}, target stat={{
       restore_failure_after_copy_target_stat.stat | default({}) }}
+
+# The copy is removed right after rsync (the success line), not through on_exit: this checks that removal.
+- name: The failed restore removes its exclude copy from /run
+  ansible.builtin.assert:
+    that:
+      - restore_failure_after_copy_exclude_leftover.stdout_lines | length == 0
+    fail_msg: >-
+      a restore that fails after the copy must remove its temporary copy of the checked excludes under /run;
+      leftover entries={{ restore_failure_after_copy_exclude_leftover.stdout_lines }}

@@ -8,6 +8,7 @@ reached through SSH ([security model](../design/security-model.md#exposure)). No
 
 - [ ] ssh to the host works from the Mac with one key
   ([Set up the maintainer's workstation](set-up-the-maintainer-workstation.md#3-set-up-ssh)).
+- [ ] In the host's shell over ssh (zsh), run `setopt interactivecomments` before you paste a block.
 
 | Placeholder | What to type |
 |---|---|

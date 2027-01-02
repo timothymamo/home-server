@@ -163,6 +163,40 @@ add_secret_entry() {
   mv "${file}.tmp" "${file}"
 }
 
+# Adds a new stack key under compose_stacks_secret_files with one secret-file entry missing its mode, so the
+# check reports the stack key (as a fixed word unless it is a stacks/* directory) and the missing field.
+add_secret_stack_missing_mode() {
+  local file="$1" stack="$2" secret="$3" content="$4"
+  if ! awk -v stack="${stack}" -v secret="${secret}" -v content="${content}" '
+    BEGIN { inserted = 0; q = sprintf("%c", 34) }
+    /^compose_stacks_secret_files:[[:space:]]*$/ { in_files = 1; print; next }
+    in_files && /^[^[:space:]]/ {
+      print "  " q stack q ":"
+      print "    - name: " secret
+      print "      content: " q content q
+      print "      owner: root"
+      print "      group: root"
+      inserted = 1
+      in_files = 0
+    }
+    { print }
+    END {
+      if (in_files) {
+        print "  " q stack q ":"
+        print "    - name: " secret
+        print "      content: " q content q
+        print "      owner: root"
+        print "      group: root"
+        inserted = 1
+      }
+      if (!inserted) exit 1
+    }
+  ' "${file}" > "${file}.tmp"; then
+    helper_nothing_removed add_secret_stack_missing_mode "${stack} in ${file}"
+  fi
+  mv "${file}.tmp" "${file}"
+}
+
 # Removes one scalar from compose_stacks_env.<stack> in secrets-plain.yml.
 drop_env_key() {
   local file="$1" stack="$2" key="$3"
@@ -664,6 +698,37 @@ run_normal secret-file-entry-undeclared-name-missing-field "${case_dir}" "${case
 expect_failure_line secret-file-entry-undeclared-name-missing-field "${case_dir}/main.yml" \
   "${case_dir}/secrets-plain.yml" \
   "missing: compose_stacks_secret_files.monitoring.${entry_index}.mode" "${undeclared_name}"
+
+# --- Issue #123 (PR #126 follow-up) and the compose_stacks role's compose_stacks_name_pattern
+#     (^[a-z0-9][a-z0-9_-]*): a compose_stacks_secret_files stack key is reported by name only when it matches the
+#     pattern and is an existing stacks/<stack>/ directory; a key with other characters (command substitution, a
+#     path, uppercase, a leading underscore) or a valid-looking future stack that no stacks/ folder uses is
+#     reported as the fixed word <unknown stack>, and the raw key is never echoed. A valid name with a digit and
+#     a hyphen whose stacks/<stack>/ folder exists is reported as is. The folder column builds a scratch root
+#     with stacks/<stack>/ for the cases that pin the pattern against an existing directory. ---
+while IFS='|' read -r name stack forbidden folder expected; do
+  [ -n "${name}" ] || continue
+  case_dir="${work}/${name}"
+  copy_base "${case_dir}"
+  add_secret_stack_missing_mode "${case_dir}/secrets-plain.yml" "${stack}" future_secret \
+    "madeup-future-secret-9f3a"
+  if [ "${folder}" = scratch ]; then
+    make_scratch_root "${case_dir}"
+    mkdir -p "${case_dir}/stacks/${stack}"
+    run_normal "${name}" "${case_dir}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" "${case_dir}"
+  else
+    run_normal "${name}" "${case_dir}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml"
+  fi
+  expect_failure_line "${name}" "${case_dir}/main.yml" "${case_dir}/secrets-plain.yml" \
+    "${expected}" "${forbidden}"
+done <<'CASES'
+secret-file-unknown-stack-cmd-substitution|evil$(x)|evil$(x)||missing: compose_stacks_secret_files.<unknown stack>.0.mode
+secret-file-unknown-stack-parent-path|../x|../x||missing: compose_stacks_secret_files.<unknown stack>.0.mode
+secret-file-unknown-stack-uppercase|Proxy|Proxy||missing: compose_stacks_secret_files.<unknown stack>.0.mode
+secret-file-unknown-stack-not-a-directory|future_stack|future_stack||missing: compose_stacks_secret_files.<unknown stack>.0.mode
+secret-file-unknown-stack-leading-underscore|_leading|_leading|scratch|missing: compose_stacks_secret_files.<unknown stack>.0.mode
+secret-file-stack-name-with-hyphen-and-digit|stack-2||scratch|missing: compose_stacks_secret_files.stack-2.0.mode
+CASES
 
 # --- compose_stacks_secret_file_groups.<stack> is required when the role reads it for a stack's secret group. ---
 case_dir="${work}/missing-secret-file-groups-monitoring"

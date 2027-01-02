@@ -67,15 +67,23 @@ readonly verify_key_fingerprints=(
 )
 
 # sops, from its GitHub release (the secrets backend, #8): the version, and the SHA-256 of the binary for each
-# architecture the host may have, from the release's sops-<version>.checksums.txt. Renovate moves the three
+# architecture the host may have, from the release's sops-<version>.checksums.txt. Renovate moves them all
 # together (.github/renovate.json5). The PRD records why this release, and why the host's identity is X25519.
+# The two darwin digests are not used here: the Mac's sops, installed by hand in docs/guides/add-a-secret.md, is
+# checked against them, so the Mac runs the release the host runs (issue #123).
 # renovate: datasource=github-releases depName=getsops/sops
 sops_version="v3.13.3"
 # renovate: datasource=github-release-attachments depName=getsops/sops digestVersion=v3.13.3
 sops_sha256_linux_amd64="e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b"
 # renovate: datasource=github-release-attachments depName=getsops/sops digestVersion=v3.13.3
 sops_sha256_linux_arm64="53b0abacd38ef1b12a66d6c100956691b9cefce018d91f81e73ddf7438b94d77"
-readonly sops_version sops_sha256_linux_amd64 sops_sha256_linux_arm64
+# renovate: datasource=github-release-attachments depName=getsops/sops digestVersion=v3.13.3
+sops_sha256_darwin_amd64="42162d5cef10b74fcf80a045a70e658d7ce6e63d6ea1be6f347e44015714468d"
+# renovate: datasource=github-release-attachments depName=getsops/sops digestVersion=v3.13.3
+sops_sha256_darwin_arm64="b97c0d434aab577dc40310e8d22ff9e45eef4c80638ab978daae9b4681c59286"
+# shellcheck disable=SC2034 # the darwin digests are read from this file by the Mac's install, not used here
+readonly sops_version sops_sha256_linux_amd64 sops_sha256_linux_arm64 sops_sha256_darwin_amd64 \
+  sops_sha256_darwin_arm64
 
 die() {
   echo "bootstrap.sh: $*" >&2

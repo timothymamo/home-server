@@ -1,0 +1,14 @@
+---
+# Case (issue #164): an ownership exception at or under an excluded path is contradictory, so the restore must
+# refuse it before anything is copied: it exits non-zero with a message naming both the exception path and the
+# excluded path, and the target, its entries and the marker stay unchanged.
+- name: Check each ownership exception at or under an excluded path is refused before copying
+  ansible.builtin.include_tasks: tasks/restore_exclude_exception_one_case.yml
+  loop:
+    - name: at-excluded
+      exception_path: plex/Cache
+    - name: under-excluded
+      exception_path: plex/Cache/nested
+  loop_control:
+    loop_var: restore_exclude_exception_c
+    label: "{{ restore_exclude_exception_c.name }}"

@@ -370,18 +370,26 @@ done
 # other name, which may be a secret pasted into the wrong field, is never printed. yq emits each entry as
 # <index><TAB><name><TAB><stack>, with / for a name that is not a string of the role's rule (stack_secret_name_re,
 # which / never fits), so the membership test runs in bash alone and no inventory value reaches a command line.
+# The stack key is emitted only when it matches stack_key_re, and / otherwise; it is then printed only when it is
+# a stacks/<stack>/ folder, and as the fixed word <unknown stack> otherwise (issue #123): a future stack's key, or
+# a key pasted with a value, is never echoed. stack_key_re is the role's compose_stacks_name_pattern
+# (roles/compose_stacks/vars/main.yml) in Go's regexp, which yq's test uses: $ without the m flag ends the text.
+readonly stack_key_re='^[a-z0-9][a-z0-9_-]*$'
 for field in content owner group mode; do
-  expr="(.compose_stacks_secret_files // {}) | select(tag == \"!!map\") | to_entries | .[] | .key as \$s
+  expr="(.compose_stacks_secret_files // {}) | select(tag == \"!!map\") | to_entries | .[]
+    | ((.key | select(tag == \"!!str\" and test(\"${stack_key_re}\"))) // \"/\") as \$s
     | .value | select(tag == \"!!seq\") | to_entries | .[]
     | select((.value | tag) != \"!!map\" or .value.${field} == null)
     | (.key | tostring) + \"\t\" + ((.value | select(tag == \"!!map\") | .name
-        | select(tag == \"!!str\" and test(\"${stack_secret_name_re}\"))) // \"/\") + \"\t\" + (\$s | tostring)"
+        | select(tag == \"!!str\" and test(\"${stack_secret_name_re}\"))) // \"/\") + \"\t\" + \$s"
   for role in main secrets; do
     if [ "${role}" = main ]; then text="${main_text}"; else text="${secrets_text}"; fi
     entries="$(yq_text "${text}" "${expr}")" || fail "cannot read the ${role} file's secret files"
     while IFS=$'\t' read -r index name stack; do
       [ -n "${index}" ] || continue
-      if [ "${name}" != / ] && has_line "${declared_secrets}" "${stack}	${name}"; then
+      if [ "${stack}" = / ] || [ ! -d "${root}/stacks/${stack}" ]; then
+        report "missing: compose_stacks_secret_files.<unknown stack>.${index}.${field}"
+      elif [ "${name}" != / ] && has_line "${declared_secrets}" "${stack}	${name}"; then
         report "missing: compose_stacks_secret_files.${stack}.${name}.${field}"
       else
         report "missing: compose_stacks_secret_files.${stack}.${index}.${field}"

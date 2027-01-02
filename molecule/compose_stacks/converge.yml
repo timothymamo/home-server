@@ -2190,6 +2190,33 @@
         expected_failed_task: "Check proxy-net's IP range"
         forbidden_values:
           - not-a-cidr
+      # Issue #153 / #123 follow-up (auditor 1): a symlink in an enabled stack's source folder must be refused
+      # before anything is created, naming compose_stacks and the link's path relative to the stack, never the
+      # target's content. prepare.yml builds both fixture sources on the controller.
+      - name: source-file-symlink
+        stack: with_file_symlink
+        env: {}
+        stacks_src: /var/tmp/home-server-compose-stacks-source-symlink-fixture/stacks
+        expect_patterns:
+          - compose_stacks
+          - link-to-file
+        expected_violation: link-to-file
+        forbidden_values:
+          - changeme-symlink-target-file-153
+        absent_paths:
+          - link-to-file
+      - name: source-directory-symlink
+        stack: with_dir_symlink
+        env: {}
+        stacks_src: /var/tmp/home-server-compose-stacks-source-symlink-fixture/stacks
+        expect_patterns:
+          - compose_stacks
+          - link-to-dir
+        expected_violation: link-to-dir
+        forbidden_values:
+          - changeme-symlink-target-dir-153
+        absent_paths:
+          - link-to-dir
   tasks:
     - name: Run each compose_stacks refusal case
       ansible.builtin.include_tasks: tasks/refuse_case.yml

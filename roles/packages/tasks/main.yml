@@ -65,19 +65,36 @@
     quiet: true
 
 # The values are written into a sysctl drop-in and a journald drop-in: only plain numbers and a time span pass.
-- name: Check the crash-trace settings
+# A negative kernel.panic reboots at once, with no time for the message to reach pstore.
+- name: Check the panic timeout
   ansible.builtin.assert:
     that:
-      - (packages_kernel_panic_sysctls.values() | map('string') | select('match', '^-?[0-9]{1,6}\Z') | list
-        | length) == (packages_kernel_panic_sysctls | length)
+      - packages_kernel_panic | string is match('^[0-9]{1,6}\Z')
+    fail_msg: >-
+      packages: packages_kernel_panic must be a non-negative integer, the seconds before a panic reboots (0 never
+      reboots); found packages_kernel_panic={{ packages_kernel_panic }}
+    quiet: true
+
+- name: Check the panic switches
+  ansible.builtin.assert:
+    that:
+      - (packages_kernel_panic_switches.values() | map('string') | select('in', ['0', '1']) | list | length)
+        == (packages_kernel_panic_switches | length)
+    fail_msg: >-
+      packages: packages_kernel_panic_on_oops, packages_kernel_softlockup_panic, packages_kernel_hardlockup_panic
+      and packages_kernel_nmi_watchdog must each be 0 or 1; found
+      {{ packages_kernel_panic_switches.items() | map('join', '=') | join(', ') }}
+    quiet: true
+
+- name: Check the journald sync interval and the EFI pstore switch
+  ansible.builtin.assert:
+    that:
       - packages_journald_sync_interval is string
       - packages_journald_sync_interval is match('^[0-9]+(us|ms|s|min|h)?\Z')
       - packages_pstore_efi is boolean
     fail_msg: >-
-      packages: packages_kernel_panic, packages_kernel_panic_on_oops, packages_kernel_softlockup_panic,
-      packages_kernel_hardlockup_panic and packages_kernel_nmi_watchdog must be integers,
-      packages_journald_sync_interval a time span (30s, 1min) and packages_pstore_efi a boolean; found
-      {{ packages_kernel_panic_sysctls }}, packages_journald_sync_interval={{ packages_journald_sync_interval }},
+      packages: packages_journald_sync_interval must be a time span (30s, 1min) and packages_pstore_efi a
+      boolean; found packages_journald_sync_interval={{ packages_journald_sync_interval }},
       packages_pstore_efi={{ packages_pstore_efi }}
     quiet: true
 
@@ -294,7 +311,7 @@
 
 - name: Sync the journal to disk often
   ansible.builtin.template:
-    src: 60-home-server-journald.conf.j2
+    src: journald.conf.d-60-home-server.conf.j2
     dest: /etc/systemd/journald.conf.d/60-home-server.conf
     owner: root
     group: root
@@ -312,10 +329,36 @@
     mode: "0644"
   when: packages_pstore_efi
 
+- name: Drop the modprobe option that turns the EFI pstore backend off
+  ansible.builtin.file:
+    path: /etc/modprobe.d/home-server-pstore.conf
+    state: absent
+  when: packages_pstore_efi
+
 - name: Leave the EFI pstore backend out
   ansible.builtin.file:
     path: /etc/modules-load.d/home-server-pstore.conf
     state: absent
+  when: not packages_pstore_efi
+
+# Leaving the module out of modules-load.d is not enough: systemd-pstore.service loads efi_pstore itself through
+# modprobe@efi_pstore.service. The option keeps the module from registering as a pstore backend when it loads.
+- name: Create modprobe's configuration folder
+  ansible.builtin.file:
+    path: /etc/modprobe.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: not packages_pstore_efi
+
+- name: Turn the EFI pstore backend off when the module loads
+  ansible.builtin.copy:
+    src: home-server-pstore-disable.conf
+    dest: /etc/modprobe.d/home-server-pstore.conf
+    owner: root
+    group: root
+    mode: "0644"
   when: not packages_pstore_efi
 
 - name: Check for the installer's network interfaces file

@@ -54,16 +54,19 @@ packages_uplink_interface: "{{ ansible_default_ipv4.interface }}"
 
 # Reboot on a kernel lockup, and leave a message (#178), written to /etc/sysctl.d/60-home-server-panic.conf.
 # Seconds the kernel waits after a panic before it reboots: time for the panic message to reach pstore. 0 never
-# reboots (Debian's default), which leaves a hung host hung until the power is pulled.
+# reboots (Debian's default), which leaves a hung host hung until the power is pulled. A non-negative integer.
 packages_kernel_panic: 10
+# The four switches below are 0 or 1.
 # 1: an oops panics (and so reboots) instead of leaving the kernel running in an unknown state.
 packages_kernel_panic_on_oops: 1
-# 1: a soft lockup (a CPU stuck in the kernel, the watchdog thread not scheduled) panics.
+# 1: a soft lockup (a CPU stuck in the kernel for 2 x watchdog_thresh, 20 s, the watchdog thread not scheduled)
+# panics. It may have recovered on its own (reclaim, an NFS commit scan under load): 0 keeps the warning in the
+# journal and does not reboot.
 packages_kernel_softlockup_panic: 1
 # 1: a hard lockup (a CPU that no longer takes interrupts, found by the NMI watchdog) panics.
 packages_kernel_hardlockup_panic: 1
-# 1: the NMI watchdog, which finds hard lockups, is on. No panic on a hung task (kernel.hung_task_panic stays 0):
-# a task stuck on a CIFS or NFS mount would then reboot the host.
+# 1: the NMI watchdog, which finds hard lockups, is on. The drop-in also writes kernel.hung_task_panic = 0, which
+# is not a variable: a task stuck on a CIFS or NFS mount must never reboot the host.
 packages_kernel_nmi_watchdog: 1
 
 # How often journald syncs the journal to disk (SyncIntervalSec=, systemd's default 5min): the entries of the
@@ -71,5 +74,7 @@ packages_kernel_nmi_watchdog: 1
 packages_journald_sync_interval: 30s
 
 # true: the EFI pstore backend (efi_pstore) is loaded at boot, so a panic's message is kept in an EFI variable
-# and systemd-pstore copies it to /var/lib/systemd/pstore at the next boot. It works with Secure Boot on.
+# and systemd-pstore copies it to /var/lib/systemd/pstore at the next boot. It works with Secure Boot on. false:
+# the module is not listed in modules-load.d, and /etc/modprobe.d/home-server-pstore.conf sets
+# pstore_disable=Y, since systemd-pstore.service loads efi_pstore itself.
 packages_pstore_efi: true

@@ -16,8 +16,9 @@ service back on its restored data ([PRD #16](../../prds/16-cut-over-and-decommis
   brew install yq ansible
   ansible-playbook --version | head -1   # ansible-playbook [core 2.19 or later]
   ```
-- [ ] In the Mac's terminal, run `setopt interactivecomments` (or put it in `~/.zshrc`); in the host's shell
-  over ssh (zsh, from step 8's host play on), run it too before you paste a block.
+- [ ] Run `setopt interactivecomments` in every zsh you paste a block into, before the first block: the
+  Mac's terminal (or put it in `~/.zshrc`), the old host's shell over ssh (its login shell is zsh) before the
+  reinstall, and the new host's shell over ssh from step 8's host play on.
 - [ ] Type real values for `<...>`, never a shell variable.
 - [ ] Know the [rollback](#rollback) of each step.
 - [ ] Only if your ssh agent offers many keys (1Password's): ssh to the NAS with its password, as every NAS
@@ -624,7 +625,8 @@ Only once step 18's first backup has finished: until then the services it stoppe
   sudo docker exec fail2ban fail2ban-client get traefik-auth ignoreip        # 127.0.0.1/8, ::1, <WG_ADDRESS_V4>, <WG_ADDRESS_V6>
   sudo docker exec fail2ban fail2ban-client get traefik-botsearch ignoreip   # the same
   sudo docker exec fail2ban fail2ban-client get sshd ignoreip                # neither <WG_ADDRESS_V4> nor <WG_ADDRESS_V6>
-  sudo docker logs fail2ban 2>&1 | grep seed-config.sh   # prints nothing; else what the seed refused (no ignoreip then)
+  sudo stat -c '%U %a' /opt/home-server/stacks/proxy/fail2ban/seed-config.sh   # root 755
+  sudo docker logs fail2ban 2>&1 | grep seed-config.sh   # prints nothing; else what the seed refused (no ignoreip then), or "not an executable file": the seed never ran
   sudo docker network inspect proxy_wg --format '{{range .Containers}}{{.Name}} {{end}}'   # only web and wg-easy
   sudo ls -A /srv/appdata/influxdb2-config               # as step 11
   sudo docker logs telegraf --since 10m                  # no write error

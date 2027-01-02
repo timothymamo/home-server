@@ -251,12 +251,21 @@ So the request never reaches the host:
   nor by a jail-level one, and an ignore list set in the UI applies to every other jail but not to these two
   (the seed's list replaces it there). Each section sets `ignoreip` alone, so no other setting of a jail
   changes, and fail2ban-ui stays on the loopback alone. The seed finds the Traefik jails only in the
-  `*.conf` and `*.local` files of its `jail.d` (the ones fail2ban reads), in a section of its own file,
-  with `banaction = docker-user` or `banaction = docker-user[...]`; any other mention of `docker-user` there
-  (`action = docker-user`, a line before any section) is refused, so no jail bans through `docker-user`
-  without the `ignoreip`. When `seed-config.sh` refuses, fail2ban still starts, with the jails copied and no
-  `ignoreip` file: fail-closed for security, since wg-easy's addresses stay bannable at Traefik, and the
-  refusal shows only in the container's log (`sudo docker logs fail2ban`).
+  `*.conf` and `*.local` files of its `jail.d` (the ones fail2ban reads), read as fail2ban reads them: a
+  section header is `[name]` at the start of its line with nothing but spaces after it, and a section's
+  effective `banaction` is the last one set for it. A jail is a Traefik jail when that effective `banaction`
+  is `docker-user` or `docker-user[...]`; any other line starting with `[` (indented, with a note after it,
+  malformed) is refused, and so is any other uncommented mention of `docker-user` (`action = docker-user`, a
+  line before any section), so no jail bans through `docker-user` without the `ignoreip`. A new Traefik jail
+  must therefore ban through an action named `docker-user`: one with another ban action gets no `ignoreip`
+  unless the seed is extended to find it. When `seed-config.sh` refuses, fail2ban still starts, with the
+  jails copied and no `ignoreip` file: fail-closed for security, since wg-easy's addresses stay bannable at
+  Traefik, and the refusal shows only in the container's log (`sudo docker logs fail2ban`). linuxserver's
+  init runs the seed only when it is executable: the deployer copies it `0755`
+  ([compose-stacks.md](compose-stacks.md)). Until #153's fix it copied it `0644`, so on a host deployed
+  before that fix the seed has never run: its live `jail.d`, `filter.d` and `action.d` are those restored
+  from the old setup's appdata and fail2ban-ui's, with no `zz-ignoreip.local`, and the first start after the
+  fix copies the seed's files over them (the cut-over guide's step 20 checks the result).
 - **CI checks wg-easy's entrypoint.** `stacks/proxy/compose.yaml` repeats the pinned image's `Entrypoint` and
   `Cmd` to run `home-dnat.sh` first, and a new image could change them without a word in its tag. CI's lint
   job pulls the image the file pins, for `linux/amd64` and `linux/arm64`, and

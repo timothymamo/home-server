@@ -180,6 +180,7 @@
       restore_failure_after_copy_paths }}, target stat={{
       restore_failure_after_copy_target_stat.stat | default({}) }}
 
+# The copy is removed right after rsync (the success line), not through on_exit: this checks that removal.
 - name: The failed restore removes its exclude copy from /run
   ansible.builtin.assert:
     that:

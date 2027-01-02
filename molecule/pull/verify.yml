@@ -9,8 +9,6 @@
       - /etc/systemd/system/home-server-pull-failure.service
       - /etc/systemd/system/home-server-pull.timer
       - /etc/systemd/system/home-server-pull-full.timer
-    verify_temp_secret_key_file: >-
-      {{ playbook_dir }}/../../roles/pull/files/verify-secret-key.asc
   tasks:
     - name: Load the pull role's defaults to read the pinned verification fingerprints
       ansible.builtin.include_vars:
@@ -661,7 +659,9 @@
 
     # --- A key file holding a secret key (auditor finding 4): the role reads each key file with gpg --show-keys
     # and must refuse a file that holds a sec record, naming that key files hold public keys only, even when its
-    # primary fingerprint is pinned. The throwaway key is made inside the instance and never committed. ---
+    # primary fingerprint is pinned. The throwaway key is made inside the instance and never committed; the
+    # temporary key folder is made on the controller, outside the repository, so the tests never write into
+    # roles/pull/files. ---
     - name: Generate a throwaway signing key in the instance for the key-file and rotation checks
       ansible.builtin.command:
         argv:
@@ -709,28 +709,59 @@
                      "secret_armored": base64.b64encode(secret).decode("ascii")}, sys.stdout)
       register: verify_generate_key
       changed_when: false
+      no_log: true
 
     - name: Read the throwaway signing key's fingerprint and armored keys
       ansible.builtin.set_fact:
         verify_test_key: "{{ verify_generate_key.stdout | from_json }}"
-
-    - name: Seed a throwaway secret-key file in the pull role's key files for the refusal check
-      ansible.builtin.copy:
-        content: "{{ verify_test_key.secret_armored | b64decode }}"
-        dest: "{{ verify_temp_secret_key_file }}"
-        mode: "0644"
-      delegate_to: localhost
-      vars:
-        ansible_connection: local
-        ansible_python_interpreter: "{{ ansible_playbook_python }}"
-      changed_when: false
+      no_log: true
 
     - name: The pull role refuses a key file holding a secret key, even with its fingerprint pinned
       block:
-        - name: Apply the pull role with a secret-key key file and its fingerprint pinned
+        - name: Create a temporary key folder on the controller for the secret-key refusal check
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: pull-verify-key-dir-
+            suffix: "-secret-key"
+          delegate_to: localhost
+          vars:
+            ansible_connection: local
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_secret_key_temp_dir
+          changed_when: false
+
+        - name: Copy the role's public key files into the temporary key folder
+          ansible.builtin.copy:
+            src: "{{ item }}"
+            dest: "{{ verify_secret_key_temp_dir.path }}/"
+            mode: "0644"
+          loop: >-
+            {{ query('ansible.builtin.fileglob', playbook_dir ~ '/../../roles/pull/files/*.asc') | sort }}
+          loop_control:
+            label: "{{ item | basename }}"
+          delegate_to: localhost
+          vars:
+            ansible_connection: local
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          changed_when: false
+
+        - name: Write a throwaway secret-key file into the temporary key folder
+          ansible.builtin.copy:
+            content: "{{ verify_test_key.secret_armored | b64decode }}"
+            dest: "{{ verify_secret_key_temp_dir.path }}/verify-secret-key.asc"
+            mode: "0644"
+          delegate_to: localhost
+          vars:
+            ansible_connection: local
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          changed_when: false
+          no_log: true
+
+        - name: Apply the pull role with the temporary key folder holding a secret key and its fingerprint pinned
           ansible.builtin.include_role:
             name: pull
           vars:
+            pull_verify_key_dir: "{{ verify_secret_key_temp_dir.path }}"
             pull_verify_key_fingerprint: >-
               {{ verify_pull_fingerprints + [verify_test_key.fingerprint] }}
 
@@ -744,15 +775,18 @@
             verify_secret_key_file_failed_task: "{{ ansible_failed_task.name }}"
             verify_secret_key_file_error: "{{ ansible_failed_result.msg | default('') }}"
       always:
-        - name: Remove the throwaway secret-key file from the pull role's key files
+        - name: Remove the temporary key folder on the controller for the secret-key refusal check
           ansible.builtin.file:
-            path: "{{ verify_temp_secret_key_file }}"
+            path: "{{ verify_secret_key_temp_dir.path | default('') }}"
             state: absent
           delegate_to: localhost
           vars:
             ansible_connection: local
             ansible_python_interpreter: "{{ ansible_playbook_python }}"
           changed_when: false
+          when: >-
+            verify_secret_key_temp_dir is defined
+            and verify_secret_key_temp_dir.path is defined
 
     - name: List the public keys in the root-only keyring after the secret-key refusal
       ansible.builtin.command:
@@ -805,6 +839,304 @@
           error={{ verify_secret_key_file_error | default('') }},
           keyring after={{ verify_gnupg_primary_fingerprints_after_secret | default([]) }},
           pinned={{ verify_pull_fingerprints }}
+
+    # --- A key file that gpg reads with rc 0 but that holds no primary key (only a user-ID packet): the role
+    # must refuse it by name with the bootstrap wording "holds no public key", distinct from files gpg cannot
+    # read, and leave the keyring unchanged. The extra key folder is made on the controller, outside the
+    # repository, and removed in always. ---
+    - name: The pull role refuses a key file that gpg reads but that holds no primary key
+      block:
+        - name: Create a temporary key folder on the controller for the no-key refusal check
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: pull-verify-key-dir-
+            suffix: "-no-key"
+          delegate_to: localhost
+          vars:
+            ansible_connection: local
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          register: verify_no_key_temp_dir
+          changed_when: false
+
+        - name: Copy the role's public key files into the temporary key folder for the no-key refusal check
+          ansible.builtin.copy:
+            src: "{{ item }}"
+            dest: "{{ verify_no_key_temp_dir.path }}/"
+            mode: "0644"
+          loop: >-
+            {{ query('ansible.builtin.fileglob', playbook_dir ~ '/../../roles/pull/files/*.asc') | sort }}
+          loop_control:
+            label: "{{ item | basename }}"
+          delegate_to: localhost
+          vars:
+            ansible_connection: local
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          changed_when: false
+
+        - name: Write the armored user-ID-only key file into the temporary key folder
+          ansible.builtin.copy:
+            src: "{{ playbook_dir }}/files/verify-key-no-key.asc"
+            dest: "{{ verify_no_key_temp_dir.path }}/verify-key-no-key.asc"
+            mode: "0644"
+          delegate_to: localhost
+          vars:
+            ansible_connection: local
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          changed_when: false
+
+        - name: Apply the pull role with the temporary key folder holding a key file with no primary key
+          ansible.builtin.include_role:
+            name: pull
+          vars:
+            pull_verify_key_dir: "{{ verify_no_key_temp_dir.path }}"
+
+        - name: Record that the pull role accepted a key file holding no primary key
+          ansible.builtin.set_fact:
+            verify_no_key_file_rejected: false
+      rescue:
+        - name: Record that the pull role rejected a key file holding no primary key and its message
+          ansible.builtin.set_fact:
+            verify_no_key_file_rejected: true
+            verify_no_key_file_failed_task: "{{ ansible_failed_task.name }}"
+            verify_no_key_file_error: "{{ ansible_failed_result.msg | default('') }}"
+      always:
+        - name: Remove the temporary key folder on the controller for the no-key refusal check
+          ansible.builtin.file:
+            path: "{{ verify_no_key_temp_dir.path | default('') }}"
+            state: absent
+          delegate_to: localhost
+          vars:
+            ansible_connection: local
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          changed_when: false
+          when: >-
+            verify_no_key_temp_dir is defined
+            and verify_no_key_temp_dir.path is defined
+
+    - name: List the public keys in the root-only keyring after the no-key refusal
+      ansible.builtin.command:
+        argv:
+          - gpg
+          - --homedir
+          - /etc/home-server/gnupg
+          - --with-colons
+          - --list-keys
+      environment:
+        LC_ALL: C
+      register: verify_gnupg_keys_after_no_key
+      changed_when: false
+
+    - name: Read the primary key fingerprints after the no-key refusal
+      ansible.builtin.set_fact:
+        verify_gnupg_primary_fingerprints_after_no_key: >-
+          {%- set found = namespace(fingerprints=[], primary=false) -%}
+          {%- for line in verify_gnupg_keys_after_no_key.stdout_lines -%}
+          {%- if line.startswith('pub:') -%}
+          {%- set found.primary = true -%}
+          {%- elif line.startswith('sub:') -%}
+          {%- set found.primary = false -%}
+          {%- elif line.startswith('fpr:') and found.primary -%}
+          {%- set found.fingerprints = found.fingerprints + [line.split(':')[9]] -%}
+          {%- set found.primary = false -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ found.fingerprints }}
+
+    - name: The pull role fails on a key file holding no public key, names it and leaves the keyring unchanged
+      ansible.builtin.assert:
+        that:
+          - verify_no_key_file_rejected | default(false) | bool
+          - >-
+            'verify-key-no-key.asc' in (verify_no_key_file_error | default(''))
+          - >-
+            (verify_no_key_file_error | default('')) is search('(?i)holds no public key')
+          - >-
+            verify_gnupg_primary_fingerprints_after_no_key | sort
+            == verify_gnupg_primary_fingerprints_after_secret | sort
+          - >-
+            verify_gnupg_primary_fingerprints_after_no_key | sort
+            == verify_pull_fingerprints | sort
+        fail_msg: >-
+          the pull role must refuse a key file gpg reads but that holds no primary key, naming the file and
+          saying it "holds no public key" (not lumping it with files gpg cannot read), and leave
+          /etc/home-server/gnupg as it was; rejected={{ verify_no_key_file_rejected | default(false) }},
+          failed_task={{ verify_no_key_file_failed_task | default('') }},
+          error={{ verify_no_key_file_error | default('') }},
+          keyring after={{ verify_gnupg_primary_fingerprints_after_no_key | default([]) }},
+          pinned={{ verify_pull_fingerprints }}
+
+    # --- A secret key already present in /etc/home-server/gnupg: the role must refuse it by name, naming its
+    # fingerprint, before it changes the keyring further. The throwaway secret key is imported here and removed
+    # in always so the keyring-exactness assertions still hold. ---
+    - name: Import a throwaway secret key into the root-only keyring before the secret-key refusal check
+      ansible.builtin.command:
+        argv:
+          - gpg
+          - --batch
+          - --homedir
+          - /etc/home-server/gnupg
+          - --import
+        stdin: "{{ verify_test_key.secret_armored | b64decode }}"
+      environment:
+        LC_ALL: C
+      changed_when: true
+      no_log: true
+
+    - name: List the secret keys in the root-only keyring before the secret-key refusal check
+      ansible.builtin.command:
+        argv:
+          - gpg
+          - --batch
+          - --homedir
+          - /etc/home-server/gnupg
+          - --with-colons
+          - --list-secret-keys
+      environment:
+        LC_ALL: C
+      register: verify_gnupg_secret_keys_before
+      changed_when: false
+
+    - name: The throwaway secret key is in the root-only keyring before the role runs
+      ansible.builtin.assert:
+        that:
+          - verify_test_key.fingerprint in verify_gnupg_secret_keys_before.stdout
+        fail_msg: >-
+          the throwaway secret key {{ verify_test_key.fingerprint }} was not seeded into
+          /etc/home-server/gnupg; secret keys {{ verify_gnupg_secret_keys_before.stdout }}
+
+    - name: The pull role refuses a root-only keyring that holds a secret key
+      block:
+        - name: Apply the pull role with a secret key in /etc/home-server/gnupg
+          ansible.builtin.include_role:
+            name: pull
+
+        - name: Record that the pull role accepted a keyring holding a secret key
+          ansible.builtin.set_fact:
+            verify_keyring_secret_key_rejected: false
+      rescue:
+        - name: Record that the pull role rejected a keyring holding a secret key and its message
+          ansible.builtin.set_fact:
+            verify_keyring_secret_key_rejected: true
+            verify_keyring_secret_key_failed_task: "{{ ansible_failed_task.name }}"
+            verify_keyring_secret_key_error: "{{ ansible_failed_result.msg | default('') }}"
+      always:
+        - name: List the public keys in the root-only keyring after the secret-key refusal check
+          ansible.builtin.command:
+            argv:
+              - gpg
+              - --homedir
+              - /etc/home-server/gnupg
+              - --with-colons
+              - --list-keys
+          environment:
+            LC_ALL: C
+          register: verify_gnupg_keys_after_keyring_secret
+          changed_when: false
+
+        - name: Read the primary key fingerprints after the secret-key refusal check
+          ansible.builtin.set_fact:
+            verify_gnupg_primary_fingerprints_after_keyring_secret: >-
+              {%- set found = namespace(fingerprints=[], primary=false) -%}
+              {%- for line in verify_gnupg_keys_after_keyring_secret.stdout_lines -%}
+              {%- if line.startswith('pub:') -%}
+              {%- set found.primary = true -%}
+              {%- elif line.startswith('sub:') -%}
+              {%- set found.primary = false -%}
+              {%- elif line.startswith('fpr:') and found.primary -%}
+              {%- set found.fingerprints = found.fingerprints + [line.split(':')[9]] -%}
+              {%- set found.primary = false -%}
+              {%- endif -%}
+              {%- endfor -%}
+              {{ found.fingerprints }}
+
+        - name: List the secret keys in the root-only keyring after the secret-key refusal check
+          ansible.builtin.command:
+            argv:
+              - gpg
+              - --batch
+              - --homedir
+              - /etc/home-server/gnupg
+              - --with-colons
+              - --list-secret-keys
+          environment:
+            LC_ALL: C
+          register: verify_gnupg_secret_keys_after_refusal
+          changed_when: false
+
+        - name: Remove the throwaway secret key from the root-only keyring
+          ansible.builtin.command:
+            argv:
+              - gpg
+              - --batch
+              - --yes
+              - --homedir
+              - /etc/home-server/gnupg
+              - --delete-secret-and-public-key
+              - "{{ verify_test_key.fingerprint }}"
+          environment:
+            LC_ALL: C
+          changed_when: false
+
+    - name: The pull role fails on a secret key in the keyring, names its fingerprint and leaves the keyring
+      ansible.builtin.assert:
+        that:
+          - verify_keyring_secret_key_rejected | default(false) | bool
+          - >-
+            (verify_keyring_secret_key_error | default('')) is search('(?i)secret key')
+          - >-
+            verify_test_key.fingerprint in (verify_keyring_secret_key_error | default(''))
+          - >-
+            verify_gnupg_primary_fingerprints_after_keyring_secret | sort
+            == (verify_pull_fingerprints + [verify_test_key.fingerprint]) | sort
+          - verify_test_key.fingerprint in verify_gnupg_secret_keys_after_refusal.stdout
+        fail_msg: >-
+          the pull role must refuse a secret key in /etc/home-server/gnupg, naming the secret key and its
+          fingerprint {{ verify_test_key.fingerprint }}, before it changes the keyring further; rejected=
+          {{ verify_keyring_secret_key_rejected | default(false) }},
+          failed_task={{ verify_keyring_secret_key_failed_task | default('') }},
+          error={{ verify_keyring_secret_key_error | default('') }},
+          keyring after={{ verify_gnupg_primary_fingerprints_after_keyring_secret | default([]) }},
+          secret keys after={{ verify_gnupg_secret_keys_after_refusal.stdout | default('') }}
+
+    - name: List the public keys in the root-only keyring after removing the throwaway secret key
+      ansible.builtin.command:
+        argv:
+          - gpg
+          - --homedir
+          - /etc/home-server/gnupg
+          - --with-colons
+          - --list-keys
+      environment:
+        LC_ALL: C
+      register: verify_gnupg_keys_after_secret_cleanup
+      changed_when: false
+
+    - name: Read the primary key fingerprints after removing the throwaway secret key
+      ansible.builtin.set_fact:
+        verify_gnupg_primary_fingerprints_after_secret_cleanup: >-
+          {%- set found = namespace(fingerprints=[], primary=false) -%}
+          {%- for line in verify_gnupg_keys_after_secret_cleanup.stdout_lines -%}
+          {%- if line.startswith('pub:') -%}
+          {%- set found.primary = true -%}
+          {%- elif line.startswith('sub:') -%}
+          {%- set found.primary = false -%}
+          {%- elif line.startswith('fpr:') and found.primary -%}
+          {%- set found.fingerprints = found.fingerprints + [line.split(':')[9]] -%}
+          {%- set found.primary = false -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ found.fingerprints }}
+
+    - name: Removing the throwaway secret key leaves the root-only keyring holding only the pinned keys
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_gnupg_primary_fingerprints_after_secret_cleanup | sort
+            == verify_pull_fingerprints | sort
+        fail_msg: >-
+          removing the throwaway secret key must leave /etc/home-server/gnupg holding only the pinned keys;
+          keyring {{ verify_gnupg_primary_fingerprints_after_secret_cleanup | default([]) }},
+          pinned {{ verify_pull_fingerprints }}
 
     # --- Rotation (reviewer 6, auditor 3): a key no longer pinned is deleted from the keyring by the role. ---
     - name: Import a throwaway public key into the root-only keyring before the rotation check

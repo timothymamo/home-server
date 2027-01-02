@@ -1,11 +1,11 @@
 ---
-# Case (issue #155, auditor finding): a parent folder of a listed file can be swapped for a symlink to a folder
-# outside the source between the find that lists the changed files and the re-copy itself. The source file
-# svc2/dir/shadow is rewritten after pass 1 (so find lists it with a fresh ctime); the rsync stub's before-match
-# hook for --ignore-times then moves svc2/dir aside and points it at an outside folder holding a same-size file
-# with HOST-ONLY-SECRET, right before the re-copy runs. Pass 2 is made to fail so a file the re-copy wrote into the
-# destination survives the run. No file anywhere under the destination may hold HOST-ONLY-SECRET: the re-copy's
-# recursive rsync with --links never enters a folder that became a symlink after find.
+# Case (issue #155, auditor finding; issue #174): a parent folder of a listed file can be swapped for a symlink to
+# a folder outside the source between the find that lists the changed files and the stopped-window copy itself.
+# The source file svc2/dir/shadow is rewritten after pass 1 (so find lists it with a fresh ctime); the rsync
+# stub's before-match hook for --ignore-times then moves svc2/dir aside and points it at an outside folder
+# holding a same-size file with HOST-ONLY-SECRET, right before the stopped-window copy runs. No file anywhere
+# under the destination may hold HOST-ONLY-SECRET: the stopped-window copy's recursive rsync with --links never
+# enters a folder that became a symlink after find.
 - name: Reset the symlink-swap-before-recopy workspace and destination
   ansible.builtin.file:
     path: "{{ item }}"
@@ -80,8 +80,6 @@
     STUB_SWAP_OUTSIDE: /var/tmp/backup-test/backup/symlink-swap-recopy/outside
     STUB_SWAP_DESTINATION_COPY: /mnt/testshare/work/symlink-swap-recopy/svc2/dir/shadow
     STUB_SWAP_MARKER: /var/tmp/backup-test/backup/symlink-swap-recopy/swapped
-    STUB_RSYNC_FAIL_MATCH: "--delete"
-    STUB_RSYNC_FAIL_STATUS: "1"
   register: backup_symlink_swap_recopy_run
   changed_when: false
   failed_when: false

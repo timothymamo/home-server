@@ -125,3 +125,19 @@
         owner: root
         group: root
         mode: "0755"
+
+    - name: Install the rsync after-first-call hook for the stopped-window deletion case
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/delete-source-hook.sh"
+        dest: /opt/backup-test/delete-source-hook.sh
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the rsync before-match slow hook for the stopped-window time-limit case
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/slow-stopped-window-hook.sh"
+        dest: /opt/backup-test/slow-stopped-window-hook.sh
+        owner: root
+        group: root
+        mode: "0755"

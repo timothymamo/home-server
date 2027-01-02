@@ -1,7 +1,8 @@
 ---
 # Case (issue #155, review finding 3): the run's own root-only temporary files under /run/home-server are
-# removed on every way out: after a successful run, after a run whose pass 2 fails, after a run refused for an
-# invalid exclude line and after a run whose pass 1 fails after the exclude copy was created. /run/home-server is
+# removed on every way out: after a successful run, after a run whose stopped-window copy fails, after a run
+# refused for an invalid exclude line and after a run whose pass 1 fails after the exclude copy was created.
+# /run/home-server is
 # cleaned of backup.* files before each run so an earlier case cannot leak into the check.
 - name: Reset the temp-files workspace and destinations
   ansible.builtin.file:
@@ -96,10 +97,17 @@
       backup_temp_ok_run.rc }}, leftover={{ backup_temp_ok_left.files | map(attribute='path') | list }},
       stderr={{ backup_temp_ok_run.stderr | default('') }}
 
-- name: Clean /run/home-server of backup temporary files before the failed pass 2 run
+- name: Clean /run/home-server of backup temporary files before the failed stopped-window run
   ansible.builtin.include_tasks: tasks/cleanup_backup_temp_files.yml
 
-- name: Run the backup script with pass 2 failing
+- name: Give the temp-files source file a fresh mtime before the failed stopped-window run
+  ansible.builtin.command:
+    argv:
+      - touch
+      - /var/tmp/backup-test/backup/temp-files/source/file.txt
+  changed_when: false
+
+- name: Run the backup script with the stopped-window copy failing
   ansible.builtin.command:
     argv:
       - /usr/local/sbin/home-server-backup
@@ -115,13 +123,13 @@
     BACKUP_QUIESCE: "stack-a:svc-a"
     BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/temp-files/exclude-empty
     STUB_RECORD: /var/tmp/backup-test/backup/temp-files/record-fail
-    STUB_RSYNC_FAIL_MATCH: "--delete"
+    STUB_RSYNC_FAIL_MATCH: "--ignore-times"
     STUB_RSYNC_FAIL_STATUS: "1"
   register: backup_temp_fail_run
   changed_when: false
   failed_when: false
 
-- name: Find backup temporary files left after the failed pass 2 run
+- name: Find backup temporary files left after the failed stopped-window run
   ansible.builtin.find:
     paths: /run/home-server
     patterns:
@@ -131,23 +139,29 @@
   register: backup_temp_fail_left
   changed_when: false
 
-- name: Read the failed pass 2 run record
+- name: Read the failed stopped-window run record
   ansible.builtin.slurp:
     src: /var/tmp/backup-test/backup/temp-files/record-fail
   register: backup_temp_fail_record
   changed_when: false
 
-- name: A failed pass 2 exits non-zero, ran the delete pass and leaves no backup temporary file
+- name: A failed stopped-window copy exits non-zero, ran after the stop and leaves no backup temporary file
   ansible.builtin.assert:
     that:
       - backup_temp_fail_run.rc != 0
       - >-
         (backup_temp_fail_record.content | b64decode).splitlines()
-        | select('match', '^rsync ') | select('search', '(^| )--delete( |$)') | list | length == 1
+        | select('equalto', 'docker compose -p stack-a stop svc-a') | list | length == 1
+      - >-
+        (backup_temp_fail_record.content | b64decode).splitlines()
+        | select('equalto', 'docker compose -p stack-a restart svc-a') | list | length == 1
+      - >-
+        (backup_temp_fail_record.content | b64decode).splitlines()
+        | select('match', '^rsync ') | select('search', '(^| )--ignore-times( |$)') | list | length == 1
       - backup_temp_fail_left.files | length == 0
     fail_msg: >-
-      a backup run whose pass 2 fails must exit non-zero and remove its temporary files under /run/home-server;
-      rc={{ backup_temp_fail_run.rc }}, leftover={{
+      a backup run whose stopped-window copy fails must exit non-zero, restart the stopped service and remove its
+      temporary files under /run/home-server; rc={{ backup_temp_fail_run.rc }}, leftover={{
       backup_temp_fail_left.files | map(attribute='path') | list }}, stderr={{
       backup_temp_fail_run.stderr | default('') }}
 

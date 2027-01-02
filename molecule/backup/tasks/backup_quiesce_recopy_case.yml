@@ -1,6 +1,7 @@
 ---
-# Case (issue #155, review finding 1): pass 1 runs while the services run, so a file it copied can be rewritten
-# in place at the same size and mtime before pass 2. Several new source files, at the top and nested, whose names
+# Case (issue #155, issue #174, review finding 1): pass 1 runs while the services run, so a file it copied can be
+# rewritten in place at the same size and mtime before the stopped-window copy. Several new source files, at the
+# top and nested, whose names
 # cover the rsync filter syntax and the shell's quoting (a leading # or ;, a literal backslash and octal-looking
 # digits, a newline, a wildcard, a backslash inside a wildcard name, brackets, a leading dash, --delete,
 # non-ASCII bytes and a trailing space), are

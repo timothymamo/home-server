@@ -1,10 +1,10 @@
 ---
-# Case (issue #155, review finding 2, round 4): the destination check runs again after the re-copy's listing,
-# right before the re-copy's rsync. The rsync after-first-call hook rewrites the source file after pass 1 (same
-# size, destination copy's mtime) so the re-copy has a file to copy and its listing runs; findmnt fails from its
-# fifth call, the check after that listing. The run must exit non-zero, stop both services, record exactly five
-# findmnt calls, run no rsync with --ignore-times (the re-copy) and none with --delete (pass 2), and still
-# restart both stopped services.
+# Case (issue #155, review finding 2, round 4; issue #174): the destination check runs again after the
+# stopped-window listing, right before the stopped-window copy. The rsync after-first-call hook rewrites the
+# source file after pass 1 (same size, destination copy's mtime) so the stopped-window list has a file to copy
+# and its listing runs; findmnt fails from its fifth call, the check after that listing. The run must exit
+# non-zero, stop both services, record exactly five findmnt calls, run no rsync with --ignore-times and no rsync
+# after the stops (pass 1's --delete ran before them), and still restart both stopped services.
 - name: Reset the after-listing re-check workspace and destination
   ansible.builtin.file:
     path: "{{ item }}"
@@ -107,7 +107,7 @@
     backup_recheck_listing_calls_count: >-
       {{ (backup_recheck_listing_calls.content | b64decode) | trim }}
 
-- name: The destination is re-checked after the re-copy's listing before the re-copy and pass 2
+- name: The destination is re-checked after the stopped-window listing before the stopped-window copy
   ansible.builtin.assert:
     that:
       - backup_recheck_listing_run.rc != 0
@@ -117,13 +117,15 @@
       - backup_recheck_listing_marker.stat.exists
       - backup_recheck_listing_calls_count == "5"
       - backup_recheck_listing_findmnt | length == 5
-      - backup_recheck_listing_rsync | length >= 1
+      - backup_recheck_listing_rsync | length == 1
+      - "'--delete' in backup_recheck_listing_rsync[0].split()"
       - >-
         backup_recheck_listing_rsync
         | select('search', '(^| )--ignore-times( |$)') | list | length == 0
       - >-
-        backup_recheck_listing_rsync
-        | select('search', '(^| )--delete( |$)') | list | length == 0
+        (backup_recheck_listing_lines[
+           backup_recheck_listing_lines.index('docker compose -p stack-a stop svc-a'):]
+         | select('match', '^rsync ') | list | length) == 0
       - >-
         backup_recheck_listing_docker | select('equalto', 'docker compose -p stack-a stop svc-a') | list
         | length == 1
@@ -140,10 +142,11 @@
         backup_recheck_listing_docker | select('match', '^docker compose -p [^ ]+ start ') | list
         | length == 0
     fail_msg: >-
-      when the re-copy runs, the listing must find the rewritten source file (no "no file changed since pass 1
-      started: nothing to copy again" message), so a destination that leaves the mount during its listing is
-      caught by the check right after the listing (findmnt call 5), before the re-copy and pass 2: the run must
-      exit non-zero, record exactly five findmnt calls, run no rsync with --ignore-times and none with --delete,
-      and restart both stopped services; rc={{ backup_recheck_listing_run.rc }}, findmnt calls={{
+      when the stopped-window list has a file to copy, the listing must find the rewritten source file (no "no
+      file changed since pass 1 started: nothing to copy again" message), so a destination that leaves the mount
+      during its listing is caught by the check right after the listing (findmnt call 5), before the stopped-window
+      copy: the run must exit non-zero, record exactly five findmnt calls, run no rsync with --ignore-times and no
+      rsync after the stops (only pass 1's --delete before them), and restart both stopped services; rc={{
+      backup_recheck_listing_run.rc }}, findmnt calls={{
       backup_recheck_listing_calls_count }}, stderr={{ backup_recheck_listing_run.stderr | default('') }},
       record={{ backup_recheck_listing_lines | default([]) }}

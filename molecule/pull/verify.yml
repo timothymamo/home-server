@@ -212,8 +212,8 @@
           - item is search('(?m)^RuntimeDirectoryMode=0700\s*$')
           - item is search('(?m)^RuntimeDirectoryPreserve=yes\s*$')
           - item is search('(?m)^TimeoutStartSec=3h\s*$')
-          - item is search('(?m)^ExecStart=.*--verify-commit\b')
-          - item is search('(?m)^Environment=GNUPGHOME=/etc/home-server/gnupg\s*$')
+          - item is search('(?m)^ExecStart=.*--verify-commit\\b')
+          - item is search('(?m)^Environment=GNUPGHOME=/etc/home-server/gnupg\\s*$')
           - item is search('(?m)^EnvironmentFile=/etc/home-server/pull\.env\s*$')
           - >-
             item is search('(?m)^Environment=SOPS_AGE_KEY_FILE=/etc/home-server/age\.key\s*$')

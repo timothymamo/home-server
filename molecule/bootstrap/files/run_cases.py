@@ -27,6 +27,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 
 TEST_DIR = "/opt/bootstrap-test"
 BIN_DIR = TEST_DIR + "/bin"
@@ -298,6 +299,54 @@ def stat_of(path):
 def read_b64(path):
     with open(path, "rb") as handle:
         return base64.b64encode(handle.read()).decode("ascii")
+
+
+def generate_unpinned_key():
+    """An armored made-up signing key and its primary fingerprint, from a throwaway GNUPGHOME."""
+    home = tempfile.mkdtemp(prefix="gnupg-unpinned-", dir=TEST_DIR)
+    os.chmod(home, 0o700)
+    environment = dict(os.environ, LC_ALL="C")
+    try:
+        generated = subprocess.run(
+            ["/usr/bin/gpg", "--batch", "--no-options", "--homedir", home,
+             "--pinentry-mode", "loopback", "--passphrase", "",
+             "--quick-generate-key", "Unpinned Test Key <unpinned@example.invalid>",
+             "ed25519", "sign", "never"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment, check=False,
+        )
+        if generated.returncode != 0:
+            raise CaseFailed(
+                f"generating the unpinned test key exited {generated.returncode}: "
+                f"{text(generated.stderr).strip()}"
+            )
+        exported = subprocess.run(
+            ["/usr/bin/gpg", "--batch", "--no-options", "--homedir", home, "--armor", "--export"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment, check=False,
+        )
+        listing = subprocess.run(
+            ["/usr/bin/gpg", "--batch", "--no-options", "--homedir", home,
+             "--with-colons", "--list-keys"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment, check=False,
+        )
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+    if exported.returncode != 0 or not exported.stdout.strip():
+        raise CaseFailed(f"exporting the unpinned test key failed: {text(exported.stderr).strip()}")
+    if listing.returncode != 0:
+        raise CaseFailed(f"listing the unpinned test key failed: {text(listing.stderr).strip()}")
+    primary = False
+    fingerprints = []
+    for row in text(listing.stdout).splitlines():
+        if row.startswith("pub:"):
+            primary = True
+        elif row.startswith("sub:"):
+            primary = False
+        elif row.startswith("fpr:") and primary:
+            fingerprints.append(row.split(":")[9])
+            primary = False
+    if len(fingerprints) != 1:
+        raise CaseFailed(f"the unpinned test key listed fingerprints {fingerprints}")
+    return exported.stdout, fingerprints[0]
 
 
 def keyring_fingerprints(case):
@@ -710,6 +759,56 @@ def config_dir_pull_env_case(spec):
     case.snapshot_logs("cmd.log", "systemd-run.log", "ansible-pull.log")
 
 
+def verify_key_checkout_case(name):
+    """A pre-seeded checkout and age key for a first step that reaches the commit-signing key check."""
+    case = Case(name)
+    case.remove(*HOME_DIRS, SOPS)
+    case.mkdir(CONFIG_DIR)
+    case.write(AGE_KEY, "changeme\n", 0o400)
+    case.mkdir("/var/lib/home-server", 0o755)
+    checkout = "/var/lib/home-server/checkout"
+    case.mkdir(checkout, 0o700)
+    case.mkdir(checkout + "/.git", 0o700)
+    case.mkdir(checkout + "/bootstrap", 0o755)
+    case.mkdir(checkout + "/roles/pull/files", 0o755)
+    for fixture, target in [("requirements.yml", checkout + "/requirements.yml"),
+                            ("requirements-host.txt", checkout + "/bootstrap/requirements-host.txt")]:
+        with open(FIXTURES_DIR + "/" + fixture, "rb") as handle:
+            case.write(target, handle.read(), 0o644)
+    return case, checkout
+
+
+def finish_verify_key_case(case):
+    case.save("gnupg.exists", stat_of(CONFIG_DIR + "/gnupg")["exists"])
+    case.save("etc-home-server.entries", case.entries(CONFIG_DIR))
+    case.snapshot_logs("cmd.log", "systemd-run.log", "ansible-pull.log")
+
+
+def unpinned_verify_key_case():
+    """The first step against a checkout holding the pinned key plus a generated unpinned one."""
+    case, checkout = verify_key_checkout_case("verify-unpinned-key")
+    with open(FIXTURES_DIR + "/github-web-flow.asc", "rb") as handle:
+        case.write(checkout + "/roles/pull/files/github-web-flow.asc", handle.read(), 0o644)
+    extra_key, fingerprint = generate_unpinned_key()
+    case.write(checkout + "/roles/pull/files/unpinned.asc", extra_key, 0o644)
+    case.save("unpinned.fingerprint", fingerprint)
+    case.clear_logs(*ALL_LOGS)
+    rc, output = case.run()
+    case.save("rc", rc)
+    case.save("out", output)
+    finish_verify_key_case(case)
+
+
+def no_verify_key_file_case():
+    """The first step against a checkout with no *.asc key file in roles/pull/files."""
+    case, _ = verify_key_checkout_case("verify-no-key-file")
+    case.clear_logs(*ALL_LOGS)
+    rc, output = case.run()
+    case.save("rc", rc)
+    case.save("out", output)
+    finish_verify_key_case(case)
+
+
 def key_rerun_no_comment():
     """A repeated first step with a key lacking its public key comment (tasks/key_rerun_no_comment_case.yml)."""
     case = Case("key-rerun-no-comment")
@@ -834,6 +933,8 @@ def main():
             invalid_key_case(case)
         for case in spec["config_dir_pull_env_cases"]:
             config_dir_pull_env_case(case)
+        unpinned_verify_key_case()
+        no_verify_key_file_case()
         key_rerun_no_comment()
         age_keygen_failure()
         age_keygen_derive_failure()

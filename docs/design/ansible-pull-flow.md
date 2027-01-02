@@ -34,7 +34,9 @@ how it runs. The user guide [How ansible-pull runs](../guides/ansible-pull.md) i
    repository into ansible-pull's checkout at the ref `pull.env` pins, or `main`, fills the
    [commit-verification keyring](#commit-verification) `/etc/home-server/gnupg` (root, `0700`) from the
    checkout's `roles/pull/files/*.asc` once their keys are exactly the fingerprints the script pins (the
-   `pull` role's list; a mismatch stops the script before the keyring is created or changed), creates
+   `pull` role's list; a mismatch stops the script before the keyring is created or changed), checks the
+   checkout's commit against that keyring (`git verify-commit HEAD`, with `GNUPGHOME` the keyring; a commit that
+   does not verify stops the script before anything is installed from the checkout), creates
    `/opt/home-server/venv` from `bootstrap/requirements-host.txt` (ansible-core pinned by hash, the version CI
    tests with), and installs the collections of `requirements.yml` (`community.sops` among them) into
    `/opt/home-server/collections`, then writes the SHA-256 of that `requirements.yml` to
@@ -72,6 +74,7 @@ how it runs. The user guide [How ansible-pull runs](../guides/ansible-pull.md) i
      -p Environment=SOPS_AGE_KEY_FILE=/etc/home-server/age.key \
      -p Environment=GNUPGHOME=/etc/home-server/gnupg \
      -p Environment=LC_ALL=C.UTF-8 \
+     -p WorkingDirectory=/ \
      /usr/bin/flock /run/home-server/pull.lock /opt/home-server/venv/bin/ansible-pull \
      --url '${HOME_SERVER_REPO}' --checkout '${HOME_SERVER_REF}' --full --verify-commit ... '${HOME_SERVER_PLAYBOOK}'
    ```
@@ -333,9 +336,10 @@ merge on github.com, the maintainer's own included ([D17](decisions.md#decisions
 
 **The keyring.** The `pull` role first checks every key file it ships (`roles/pull/files/*.asc`) against the
 pinned list, right after its refusal of sops ciphertext and before anything is applied: a file that holds a
-secret key (key files hold public keys only), a key whose fingerprint is not pinned, or a pinned fingerprint
-that no file holds, fails the run and leaves the keyring as it was. gpg reads each file with
-`--show-keys --no-keyring`, which opens no keyring and writes nothing. Then
+secret key (key files hold public keys only) or no public key at all, a key whose fingerprint is not pinned,
+or a pinned fingerprint that no file holds, fails the run and leaves the keyring as it was. gpg reads each file
+with `--show-keys --no-keyring`, which opens no keyring and writes nothing. A secret key found in the keyring
+itself (`--list-secret-keys`) fails the run too, naming its fingerprint, before the keyring is changed. Then
 the role imports a pinned key the keyring lacks and deletes a key no longer pinned, so a rotation's second PR
 drops the old key. gpg is there from `bootstrap.sh` and the `packages` role; the `pull` role does not install it,
 since nothing may change before its check, and its refusal says when gpg cannot read the files. The keyring

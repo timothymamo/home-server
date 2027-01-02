@@ -181,7 +181,8 @@ No playbook ran: the host stays at the last commit it applied, and every run fai
   # GOODSIG and VALIDSIG: it verifies now (a key installed since); start a run
   # NO_PUBKEY <key id>: signed by a key the keyring lacks
   # BADSIG, or no [GNUPG:] line at all: altered, or not signed: not created on github.com
-  gpg --homedir /etc/home-server/gnupg --with-colons --list-keys | grep '^fpr'   # the pinned keys alone
+  gpg --homedir /etc/home-server/gnupg --with-colons --list-keys |
+    awk -F: '$1 == "pub" { p = 1; next } $1 == "sub" { p = 0 } $1 == "fpr" && p { print $10; p = 0 }'   # the pinned fingerprints alone, one a line
   ```
 
 - [ ] `NO_PUBKEY` with GitHub's new key id, after GitHub announced a new web-flow key: step 9, "If the switch
@@ -259,7 +260,7 @@ Only when no key you can install verifies a commit you must apply, and only a co
 (step 5's checks). One run, under the runs' lock, without `--verify-commit`; every later run verifies again, and
 fails while the pin holds that commit.
 
-- [ ] Pin the commit with step 5's `sed` and `cat` lines only, not its full run (which would fail
+- [ ] Pin the commit with step 5's `sed` line and the `grep` below only, not its full run (which would fail
   verification), then run the full service's command once without `--verify-commit`.
   ```
   # new host (ssh <admin>@<host>), as root (sudo -i)

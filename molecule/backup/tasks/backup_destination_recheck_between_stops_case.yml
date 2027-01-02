@@ -1,8 +1,8 @@
 ---
-# Case (issue #155, review finding 2): the destination is checked again between the last stop and pass 2. The
-# findmnt stub succeeds for the first three calls (before the source, after the lock and after pass 1) and fails
-# from its fourth, the check after both services have been stopped: the run must exit non-zero, never run pass 2
-# (no rsync with --delete), and still restart both services.
+# Case (issue #155, review finding 2): the destination is checked again after the stops before the stopped-window
+# copy. The findmnt stub succeeds for the first three calls (before the source, after the lock and after pass 1)
+# and fails from its fourth, the check after both services have been stopped: the run must exit non-zero, run no
+# rsync after the stops (no stopped-window copy), and still restart both services.
 - name: Reset the between-stops re-check workspace and destination
   ansible.builtin.file:
     path: "{{ item }}"
@@ -76,14 +76,16 @@
       {{ (backup_between_stops_record.content | b64decode).splitlines()
          | select('match', '^docker ') | list }}
 
-- name: A destination re-check failure after both stops aborts before pass 2 and restarts both services
+- name: A destination re-check failure after both stops aborts before the stopped-window copy and restarts both
   ansible.builtin.assert:
     that:
       - backup_between_stops_run.rc != 0
-      - backup_between_stops_rsync | length >= 1
+      - backup_between_stops_rsync | length == 1
+      - "'--delete' in backup_between_stops_rsync[0].split()"
       - >-
-        backup_between_stops_rsync
-        | select('search', '(^| )--delete( |$)') | list | length == 0
+        (backup_between_stops_lines[
+           backup_between_stops_lines.index('docker compose -p stack-a stop svc-a'):]
+         | select('match', '^rsync ') | list | length) == 0
       - >-
         backup_between_stops_docker | select('equalto', 'docker compose -p stack-a stop svc-a') | list
         | length == 1
@@ -112,6 +114,6 @@
         (backup_between_stops_lines.index('docker compose -p stack-b stop svc-b')
          < backup_between_stops_lines.index('docker compose -p stack-b restart svc-b'))
     fail_msg: >-
-      when the destination check after both services are stopped fails, the run must exit non-zero, never run
-      pass 2 (no rsync with --delete), and restart both stopped services; rc={{
+      when the destination check after both services are stopped fails, the run must exit non-zero, run no rsync
+      after the stops (only pass 1's --delete before them) and restart both stopped services; rc={{
       backup_between_stops_run.rc }}, record={{ backup_between_stops_lines }}

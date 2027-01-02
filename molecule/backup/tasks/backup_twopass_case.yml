@@ -1,11 +1,12 @@
 ---
-# Case 25 (issue #155): the backup runs in two passes so BACKUP_QUIESCE services are stopped only for the second,
-# short pass. With the recording stubs first on PATH, the log shows, in order: the pull lock, a destination check,
-# pass 1 without --delete and before any service stops, a destination check again, every service stopped, pass 2
-# with --delete and --max-delete, every service restarted, and the executables manifest rename. Both passes carry
-# the share-friendly flags and --exclude-from=$BACKUP_EXCLUDE_FILE. Pass 1 failing with a status other than 24
-# stops the run before any service is stopped and before pass 2; pass 1 exiting 24 is logged and the run goes on
-# to pass 2.
+# Case 25 (issues #155, #174): with BACKUP_QUIESCE set, pass 1 is the one full-tree copy and full-tree delete
+# and runs with --delete and --max-delete while the services run. With the recording stubs first on PATH, the log
+# shows, in order: the pull lock, a destination check, pass 1 with --delete and --max-delete before any service
+# stops, a destination check again, every service stopped, one stopped-window copy restricted by the filter
+# merge file (--from0, --ignore-times and --max-delete) after the stops, every service restarted, and the
+# executables manifest rename. No rsync runs after the first restart. Every rsync between the first stop and the
+# first restart carries the filter merge file. Pass 1 failing with a status other than 24 stops the run before
+# any service is stopped; pass 1 exiting 24 is logged and the run goes on to the stopped-window copy.
 - name: Reset the two-pass workspace, destinations and logs
   ansible.builtin.file:
     path: "{{ item }}"
@@ -64,6 +65,19 @@
       content: ""
   changed_when: false
 
+- name: Give the two-pass source files a fresh mtime just before the order run
+  ansible.builtin.command:
+    argv:
+      - find
+      - /var/tmp/backup-test/backup/twopass/source
+      - -type
+      - f
+      - -exec
+      - touch
+      - "{}"
+      - +
+  changed_when: false
+
 - name: Run the backup script with quiesce, the stubs and the exclude file
   ansible.builtin.command:
     argv:
@@ -114,9 +128,6 @@
     that:
       - backup_twopass_order_run.rc == 0
       - backup_twopass_order_rsync | length >= 2
-      - >-
-        backup_twopass_order_rsync
-        | select('search', '(^| )--delete( |$)') | list | length == 1
       - backup_twopass_order_flock | length == 1
       - backup_twopass_order_findmnt | length >= 2
       - backup_twopass_order_mv | length == 1
@@ -135,8 +146,8 @@
       - >-
         backup_twopass_order_lines | select('match', '^docker compose -p [^ ]+ start ') | list | length == 0
     fail_msg: >-
-      the backup script must run two rsync passes around the quiesced services, take the pull lock and write the
-      manifest, never starting a service; rc={{ backup_twopass_order_run.rc }}, record={{
+      the backup script must run a full pass 1 and one stopped-window copy around the quiesced services, take the
+      pull lock and write the manifest, never starting a service; rc={{ backup_twopass_order_run.rc }}, record={{
       backup_twopass_order_lines }}
 
 - name: Parse the two-pass stop, restart and record positions
@@ -154,60 +165,71 @@
     backup_twopass_order_mv_idx: >-
       {{ backup_twopass_order_lines.index(backup_twopass_order_mv[0]) | int }}
 
-- name: Find the first and last stop positions in the two-pass record
+- name: Find the first and last stop and first restart positions in the two-pass record
   ansible.builtin.set_fact:
     backup_twopass_order_first_stop_idx: >-
       {{ [backup_twopass_order_stop_a_idx | int, backup_twopass_order_stop_b_idx | int] | min }}
     backup_twopass_order_last_stop_idx: >-
       {{ [backup_twopass_order_stop_a_idx | int, backup_twopass_order_stop_b_idx | int] | max }}
+    backup_twopass_order_first_restart_idx: >-
+      {{ [backup_twopass_order_restart_a_idx | int, backup_twopass_order_restart_b_idx | int] | min }}
 
-- name: Select pass 1 before the stops and pass 2 as the rsync call with --delete
+- name: Select pass 1 before the stops and the stopped-window copy after them
   ansible.builtin.set_fact:
     backup_twopass_order_pass1_line: >-
       {{ backup_twopass_order_lines[:(backup_twopass_order_first_stop_idx | int)]
          | select('match', '^rsync ') | first }}
-    backup_twopass_order_pass2_line: >-
-      {{ backup_twopass_order_rsync | select('search', '(^| )--delete( |$)') | first }}
+    backup_twopass_order_window_lines: >-
+      {{ backup_twopass_order_lines[
+           ((backup_twopass_order_last_stop_idx | int) + 1):(backup_twopass_order_first_restart_idx | int)]
+         | select('match', '^rsync ') | list }}
+    backup_twopass_order_window_line: >-
+      {{ backup_twopass_order_lines[
+           ((backup_twopass_order_last_stop_idx | int) + 1):(backup_twopass_order_first_restart_idx | int)]
+         | select('match', '^rsync ') | first }}
 
 - name: Parse the two-pass rsync arguments and call positions
   ansible.builtin.set_fact:
     backup_twopass_order_pass1_args: "{{ backup_twopass_order_pass1_line.split() }}"
-    backup_twopass_order_pass2_args: "{{ backup_twopass_order_pass2_line.split() }}"
     backup_twopass_order_pass1_idx: >-
       {{ backup_twopass_order_lines.index(backup_twopass_order_pass1_line) | int }}
-    backup_twopass_order_pass2_idx: >-
-      {{ backup_twopass_order_lines.index(backup_twopass_order_pass2_line) | int }}
+    backup_twopass_order_window_args: "{{ backup_twopass_order_window_line.split() }}"
+    backup_twopass_order_window_idx: >-
+      {{ backup_twopass_order_lines.index(backup_twopass_order_window_line) | int }}
 
-- name: Parse the last rsync call before pass 2 in the two-pass record
+- name: Parse the last rsync call before the stopped-window copy in the two-pass record
   ansible.builtin.set_fact:
-    backup_twopass_order_last_rsync_before_pass2_idx: >-
+    backup_twopass_order_last_rsync_before_window_idx: >-
       {{ backup_twopass_order_lines.index(
-           backup_twopass_order_lines[:(backup_twopass_order_pass2_idx | int)]
+           backup_twopass_order_lines[:(backup_twopass_order_window_idx | int)]
            | select('match', '^rsync ') | list | last) | int }}
 
-- name: Both rsync passes use the share-friendly flags, the exclude file and the pass-specific delete options
+- name: Pass 1 carries --delete and --max-delete and the stopped-window copy uses the merge filter
   ansible.builtin.assert:
     that:
       - >-
         (backup_twopass_required_flags | reject('in', backup_twopass_order_pass1_args) | list | length) == 0
       - >-
-        (backup_twopass_required_flags | reject('in', backup_twopass_order_pass2_args) | list | length) == 0
+        (backup_twopass_required_flags | reject('in', backup_twopass_order_window_args) | list | length) == 0
       - >-
         (backup_twopass_order_pass1_args | select('match', '^--exclude-from(=|$)') | list | length) == 1
+      - "'--delete' in backup_twopass_order_pass1_args"
       - >-
-        (backup_twopass_order_pass2_args | select('match', '^--exclude-from(=|$)') | list | length) == 1
+        ('--max-delete=1000' in backup_twopass_order_pass1_args)
+        or (('--max-delete' in backup_twopass_order_pass1_args) and ('1000' in backup_twopass_order_pass1_args))
+      - backup_twopass_order_window_lines | length == 1
+      - (backup_twopass_order_window_line is search('--filter[= ]merge'))
+      - "'--from0' in backup_twopass_order_window_args"
+      - "'--ignore-times' in backup_twopass_order_window_args"
       - >-
-        backup_twopass_order_pass1_args | select('match', '^--delete') | list | length == 0
-      - "'--delete' in backup_twopass_order_pass2_args"
-      - >-
-        ('--max-delete=1000' in backup_twopass_order_pass2_args)
-        or (('--max-delete' in backup_twopass_order_pass2_args)
-            and ('1000' in backup_twopass_order_pass2_args))
+        ('--max-delete=1000' in backup_twopass_order_window_args)
+        or (('--max-delete' in backup_twopass_order_window_args) and ('1000' in backup_twopass_order_window_args))
     fail_msg: >-
-      both rsync passes must get --no-perms --no-owner --no-group --omit-dir-times --modify-window=1
-      --no-devices --no-specials and --exclude-from, pass 1 without --delete and pass 2 with --delete and
-      --max-delete=1000; pass 1 was {{ backup_twopass_order_pass1_args }}, pass 2 was {{
-      backup_twopass_order_pass2_args }}
+      with BACKUP_QUIESCE set, pass 1 must get --no-perms --no-owner --no-group --omit-dir-times
+      --modify-window=1 --no-devices --no-specials, --exclude-from, --delete and --max-delete=1000, and the one
+      stopped-window copy between the stops and the restarts must get the share flags, --filter=merge,
+      --from0, --ignore-times and --max-delete=1000; pass 1 was {{ backup_twopass_order_pass1_args }},
+      stopped-window copy was {{ backup_twopass_order_window_args }}
   vars:
     backup_twopass_required_flags:
       - --no-perms
@@ -218,7 +240,7 @@
       - --no-devices
       - --no-specials
 
-- name: The call record orders the lock, checks, pass 1, stops, re-check, pass 2, restarts and the manifest rename
+- name: The call record orders the lock, checks, pass 1, stops, re-check, stopped-window copy, restarts and mv
   ansible.builtin.assert:
     that:
       - (backup_twopass_order_flock_idx | int) < (backup_twopass_order_pass1_idx | int)
@@ -236,36 +258,43 @@
          | select('match', '^findmnt ') | list | length) >= 1
       - >-
         (backup_twopass_order_lines[
-          (backup_twopass_order_last_stop_idx | int) + 1 : (backup_twopass_order_pass2_idx | int)]
+          (backup_twopass_order_last_stop_idx | int) + 1 : (backup_twopass_order_window_idx | int)]
          | select('match', '^findmnt ') | list | length) >= 1
-      - (backup_twopass_order_stop_a_idx | int) < (backup_twopass_order_pass2_idx | int)
-      - (backup_twopass_order_stop_b_idx | int) < (backup_twopass_order_pass2_idx | int)
-      - (backup_twopass_order_pass2_idx | int) < (backup_twopass_order_restart_a_idx | int)
-      - (backup_twopass_order_pass2_idx | int) < (backup_twopass_order_restart_b_idx | int)
+      - (backup_twopass_order_stop_a_idx | int) < (backup_twopass_order_window_idx | int)
+      - (backup_twopass_order_stop_b_idx | int) < (backup_twopass_order_window_idx | int)
+      - (backup_twopass_order_window_idx | int) < (backup_twopass_order_restart_a_idx | int)
+      - (backup_twopass_order_window_idx | int) < (backup_twopass_order_restart_b_idx | int)
       - (backup_twopass_order_restart_a_idx | int) < (backup_twopass_order_mv_idx | int)
       - (backup_twopass_order_restart_b_idx | int) < (backup_twopass_order_mv_idx | int)
+      - >-
+        (backup_twopass_order_lines[(backup_twopass_order_first_restart_idx | int):]
+         | select('match', '^rsync ') | list | length) == 0
+      - >-
+        (backup_twopass_order_lines[(backup_twopass_order_first_restart_idx | int):]
+         | select('match', '^rsync ') | select('search', '(^| )--delete( |$)') | list | length) == 0
     fail_msg: >-
-      the call order must be: lock, destination check, pass 1 without --delete and before any stop, destination
-      check again, every stop, destination check after the last stop, pass 2 with --delete, every restart, then
-      the manifest rename; record={{ backup_twopass_order_lines }}
+      the call order must be: lock, destination check, pass 1 with --delete before any stop, destination check
+      again, every stop, destination check after the last stop, the stopped-window copy, every restart, then the
+      manifest rename, with no rsync and no --delete after the first restart; record={{
+      backup_twopass_order_lines }}
 
-- name: A destination re-check runs between the last rsync call before pass 2 and pass 2 after the stops
+- name: A destination re-check runs between the last rsync before the stopped-window copy and that copy
   ansible.builtin.assert:
     that:
       - >-
         (backup_twopass_order_lines[
-          ((backup_twopass_order_last_rsync_before_pass2_idx | int) + 1):(
-            backup_twopass_order_pass2_idx | int)]
+          ((backup_twopass_order_last_rsync_before_window_idx | int) + 1):(
+            backup_twopass_order_window_idx | int)]
          | select('match', '^findmnt ') | list | length) >= 1
       - >-
         (backup_twopass_order_lines[
           ((backup_twopass_order_last_stop_idx | int) + 1):(
-            backup_twopass_order_pass2_idx | int)]
+            backup_twopass_order_window_idx | int)]
          | select('match', '^findmnt ') | list | length) >= 2
     fail_msg: >-
-      a destination check must run after the last rsync call before pass 2 and there must be a check right
-      before pass 2 after the stops, on every path including one where the re-copy has nothing to do: a check
-      after the stops alone is not the one before pass 2; record={{ backup_twopass_order_lines }}
+      a destination check must run after the last rsync before the stopped-window copy and there must be a check
+      right before the stopped-window copy after the stops, on every path including one where the list is empty:
+      a check after the stops alone is not the one before the copy; record={{ backup_twopass_order_lines }}
 
 - name: Stat and read the manifest written after the restarts in the two-pass run
   ansible.builtin.stat:
@@ -338,7 +367,7 @@
   register: backup_twopass_pass1_fail_manifest_stat
   changed_when: false
 
-- name: A pass 1 failure other than 24 exits non-zero before any stop and never runs pass 2
+- name: A pass 1 failure other than 24 exits non-zero before any stop and never runs the stopped-window copy
   ansible.builtin.assert:
     that:
       - backup_twopass_pass1_fail_run.rc != 0
@@ -346,9 +375,22 @@
       - backup_twopass_pass1_fail_docker | length == 0
       - not backup_twopass_pass1_fail_manifest_stat.stat.exists
     fail_msg: >-
-      when pass 1 exits 23 the backup script must exit non-zero, stop no service, run no pass 2 and write no
-      manifest; rc={{ backup_twopass_pass1_fail_run.rc }}, record={{
+      when pass 1 exits 23 the backup script must exit non-zero, stop no service, run no stopped-window copy and
+      write no manifest; rc={{ backup_twopass_pass1_fail_run.rc }}, record={{
       backup_twopass_pass1_fail_lines }}
+
+- name: Give the source files a fresh mtime just before the pass 1 vanished run
+  ansible.builtin.command:
+    argv:
+      - find
+      - /var/tmp/backup-test/backup/twopass/source
+      - -type
+      - f
+      - -exec
+      - touch
+      - "{}"
+      - +
+  changed_when: false
 
 - name: Run the backup script with pass 1 exiting 24 as when files vanish
   ansible.builtin.command:
@@ -407,17 +449,17 @@
   changed_when: false
   failed_when: false
 
-- name: Select the vanished run's delete pass line and position
+- name: Select the vanished run's stopped-window copy line and position
   ansible.builtin.set_fact:
     backup_twopass_vanish_pass2_line: >-
-      {{ backup_twopass_vanish_rsync | select('search', '(^| )--delete( |$)') | first }}
+      {{ backup_twopass_vanish_rsync | select('search', '(^| )--ignore-times( |$)') | first }}
 
-- name: Parse the vanished run's delete pass position
+- name: Parse the vanished run's stopped-window copy position
   ansible.builtin.set_fact:
     backup_twopass_vanish_pass2_idx: >-
       {{ backup_twopass_vanish_lines.index(backup_twopass_vanish_pass2_line) | int }}
 
-- name: Pass 1 exiting 24 is logged and the run goes on to pass 2, restarts and the manifest normally
+- name: Pass 1 exiting 24 is logged and the run goes on to the stopped-window copy, restarts and the manifest
   ansible.builtin.assert:
     that:
       - backup_twopass_vanish_run.rc == 0
@@ -463,6 +505,6 @@
       - ((backup_twopass_vanish_file_slurp.content | default('')) | b64decode) == "appdata\n"
     fail_msg: >-
       when pass 1 exits 24 (files vanished while live) the backup script must log it and continue to stop the
-      services, run pass 2, restart them, copy the output and write the manifest; rc={{
+      services, run the stopped-window copy, restart them, copy the output and write the manifest; rc={{
       backup_twopass_vanish_run.rc }}, stderr={{ backup_twopass_vanish_run.stderr }}, record={{
       backup_twopass_vanish_lines }}

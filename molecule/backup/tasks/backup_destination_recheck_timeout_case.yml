@@ -1,0 +1,210 @@
+---
+# Case (issue #174, review finding): a destination check after the services stopped is bounded by
+# BACKUP_QUIESCE_MAX. With BACKUP_QUIESCE_MAX=2, one service stopped by a normal docker stub and the findmnt stub
+# sleeping 30 s on its fourth call (the check after the stops), timeout kills the sleep at the limit: the run must
+# exit non-zero within 20 s, stop the service once and restart it, run no rsync after the stop (only pass 1's
+# --delete before it), name BACKUP_QUIESCE_MAX in stderr and the dated log, and leave no backup.* temporary file.
+- name: Reset the re-check timeout workspace and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/recheck-timeout
+    - /mnt/testshare/work/recheck-timeout
+  changed_when: false
+
+- name: Create the re-check timeout source, log and destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/recheck-timeout/source
+    - /var/tmp/backup-test/backup/recheck-timeout/logs
+    - /mnt/testshare/work/recheck-timeout
+  changed_when: false
+
+- name: Create the re-check timeout source file, empty exclude file and empty call record
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/backup/recheck-timeout/source/db.txt
+      content: "appdata\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/recheck-timeout/excludes
+      content: ""
+      mode: "0600"
+    - dest: /var/tmp/backup-test/backup/recheck-timeout/record
+      content: ""
+      mode: "0644"
+  changed_when: false
+
+- name: Clean /run/home-server of backup temporary files before the re-check timeout run
+  ansible.builtin.include_tasks: tasks/cleanup_backup_temp_files.yml
+
+- name: Record the clock before the re-check timeout run
+  ansible.builtin.command:
+    argv:
+      - date
+      - +%s
+  register: backup_recheck_timeout_start
+  changed_when: false
+
+- name: Give the re-check timeout source file a fresh mtime just before the run
+  ansible.builtin.command:
+    argv:
+      - touch
+      - /var/tmp/backup-test/backup/recheck-timeout/source/db.txt
+  changed_when: false
+
+- name: Run the backup script with BACKUP_QUIESCE_MAX=2 and a slow findmnt on the check after the stop
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/recheck-timeout/source
+    BACKUP_DESTINATION: /mnt/testshare/work/recheck-timeout
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/recheck-timeout/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_QUIESCE_MAX: "2"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/recheck-timeout/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a"
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/recheck-timeout/excludes
+    STUB_RECORD: /var/tmp/backup-test/backup/recheck-timeout/record
+    STUB_FINDMNT_CALLS_FILE: /var/tmp/backup-test/backup/recheck-timeout/findmnt-calls
+    STUB_FINDMNT_SLOW_CALL: "4"
+    STUB_FINDMNT_SLOW_SECONDS: "30"
+    STUB_FINDMNT_SLOW_MARKER: /var/tmp/backup-test/backup/recheck-timeout/slow-started
+  register: backup_recheck_timeout_run
+  changed_when: false
+  failed_when: false
+  timeout: 25
+
+- name: Record the clock after the re-check timeout run
+  ansible.builtin.command:
+    argv:
+      - date
+      - +%s
+  register: backup_recheck_timeout_end
+  changed_when: false
+
+- name: Read the re-check timeout call record
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/backup/recheck-timeout/record
+  register: backup_recheck_timeout_record
+  changed_when: false
+  failed_when: false
+
+- name: Read the re-check timeout findmnt call count
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/backup/recheck-timeout/findmnt-calls
+  register: backup_recheck_timeout_calls
+  changed_when: false
+  failed_when: false
+
+- name: Stat the re-check timeout slow findmnt marker
+  ansible.builtin.stat:
+    path: /var/tmp/backup-test/backup/recheck-timeout/slow-started
+  register: backup_recheck_timeout_marker
+  changed_when: false
+
+- name: Find the log files of the re-check timeout run
+  ansible.builtin.find:
+    paths: /var/tmp/backup-test/backup/recheck-timeout/logs
+    patterns:
+      - "*.log"
+    file_type: file
+  register: backup_recheck_timeout_log_find
+  changed_when: false
+
+- name: Read the re-check timeout log files
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop: "{{ backup_recheck_timeout_log_find.files | map(attribute='path') | list }}"
+  register: backup_recheck_timeout_log_slurps
+  changed_when: false
+
+- name: Find backup temporary files left after the re-check timeout run
+  ansible.builtin.find:
+    paths: /run/home-server
+    patterns:
+      - "backup.*"
+    recurse: false
+    file_type: any
+  register: backup_recheck_timeout_left
+  changed_when: false
+
+- name: Split the re-check timeout call record and locate its stop, restart and rsync calls
+  ansible.builtin.set_fact:
+    backup_recheck_timeout_lines: "{{ (backup_recheck_timeout_record.content | b64decode).splitlines() }}"
+    backup_recheck_timeout_rsync: >-
+      {{ (backup_recheck_timeout_record.content | b64decode).splitlines()
+         | select('match', '^rsync ') | list }}
+    backup_recheck_timeout_docker: >-
+      {{ (backup_recheck_timeout_record.content | b64decode).splitlines()
+         | select('match', '^docker ') | list }}
+    backup_recheck_timeout_stop_idx: >-
+      {{ (backup_recheck_timeout_record.content | b64decode).splitlines().index(
+           'docker compose -p stack-a stop svc-a')
+         if 'docker compose -p stack-a stop svc-a' in
+            (backup_recheck_timeout_record.content | b64decode).splitlines() else -1 }}
+    backup_recheck_timeout_restart_idx: >-
+      {{ (backup_recheck_timeout_record.content | b64decode).splitlines().index(
+           'docker compose -p stack-a restart svc-a')
+         if 'docker compose -p stack-a restart svc-a' in
+            (backup_recheck_timeout_record.content | b64decode).splitlines() else -1 }}
+
+- name: A slow destination check after the stop ends at the limit, restarts the service and logs it
+  ansible.builtin.assert:
+    that:
+      - backup_recheck_timeout_marker.stat.exists
+      - "'rc' in backup_recheck_timeout_run"
+      - backup_recheck_timeout_run.rc != 0
+      - >-
+        ((backup_recheck_timeout_end.stdout | int) - (backup_recheck_timeout_start.stdout | int)) < 20
+      - ((backup_recheck_timeout_calls.content | default('') | b64decode) | trim) == "4"
+      - >-
+        backup_recheck_timeout_docker | select('equalto', 'docker compose -p stack-a stop svc-a')
+        | list | length == 1
+      - >-
+        backup_recheck_timeout_docker | select('equalto', 'docker compose -p stack-a restart svc-a')
+        | list | length == 1
+      - >-
+        backup_recheck_timeout_docker | select('match', '^docker compose -p [^ ]+ start ')
+        | list | length == 0
+      - (backup_recheck_timeout_stop_idx | int) < (backup_recheck_timeout_restart_idx | int)
+      - backup_recheck_timeout_rsync | length == 1
+      - "'--delete' in backup_recheck_timeout_rsync[0].split()"
+      - >-
+        backup_recheck_timeout_rsync | select('search', '(^| )--ignore-times( |$)') | list | length == 0
+      - >-
+        (backup_recheck_timeout_lines[(backup_recheck_timeout_stop_idx | int):]
+         | select('match', '^rsync ') | list | length) == 0
+      - (backup_recheck_timeout_run.stderr | default('')) is search('(?i)backup_quiesce_max')
+      - backup_recheck_timeout_log_slurps.results | length >= 1
+      - >-
+        (backup_recheck_timeout_log_slurps.results | map(attribute='content') | map('b64decode')
+         | join('\n')) is search('(?i)backup_quiesce_max')
+      - backup_recheck_timeout_left.files | length == 0
+    fail_msg: >-
+      with BACKUP_QUIESCE_MAX=2 a findmnt that sleeps 30 s on the destination check after the service stopped (its
+      fourth call) must be stopped at the limit: the run must exit non-zero within 20 s, stop and restart the
+      service once, run no rsync after the stop (only pass 1's --delete before it), log a line naming
+      BACKUP_QUIESCE_MAX to stderr and the dated log, and leave no backup.* temporary file under /run/home-server;
+      marker={{ backup_recheck_timeout_marker.stat.exists }}, rc={{
+      backup_recheck_timeout_run.rc | default('unset') }}, elapsed={{
+      ((backup_recheck_timeout_end.stdout | int) - (backup_recheck_timeout_start.stdout | int))
+      if backup_recheck_timeout_end.stdout is defined else 'unset' }} s, findmnt calls={{
+      (backup_recheck_timeout_calls.content | default('') | b64decode) | trim }}, stderr={{
+      backup_recheck_timeout_run.stderr | default('') }}, leftover={{
+      backup_recheck_timeout_left.files | map(attribute='path') | list }}, record={{
+      backup_recheck_timeout_lines | default([]) }}

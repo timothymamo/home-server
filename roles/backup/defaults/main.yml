@@ -29,6 +29,17 @@ backup_log_retention_days: 30
 # maintainer looks before raising it for one run.
 backup_max_delete: 1000
 
+# The most seconds the backup_quiesce services may stay stopped (issue #174): from the first stop to the end of
+# the stopped-window copy: at most this, plus the one docker compose stop in progress when it passes (a stop is
+# not interrupted; no further service is stopped). Past it the run stops the listing, destination check or copy
+# in progress, restarts the services and fails. 300: on the host the
+# stopped window once copied 184 files in 28 s, so this is ten times that, and still bounds how long proxy and
+# monitoring find the stopped services gone. A whole number of at least 1. It holds only while the backup share
+# is mounted soft (the CIFS default, which the mounts role keeps): with a hard option on that share a process
+# waiting on a hung NAS retries without end and may not be killable, and the services would stay stopped as
+# long as the NAS hangs.
+backup_quiesce_max: 300
+
 # When the timer starts the backup (systemd OnCalendar=). After the daily full ansible-pull run (03:00 by
 # default); the backup holds the pull runs' lock while it runs, so the two never overlap. Persistent=true: a run
 # missed while the host was off starts at the next boot.

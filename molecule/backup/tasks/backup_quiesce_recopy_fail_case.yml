@@ -1,8 +1,9 @@
 ---
-# Case (issue #155, reviewer 4): the re-copy itself fails after a file changed during pass 1. Pass 1 copies the
-# file, the after-first-call hook rewrites it at the same size and destination mtime, then the service stops and
-# the re-copy (the rsync call carrying --ignore-times) fails. The run must exit non-zero, never run pass 2 (no
-# rsync call with --delete) and still restart the stopped service.
+# Case (issue #155, reviewer 4; issue #174): the stopped-window copy itself fails after a file changed during
+# pass 1. Pass 1 copies the file, the after-first-call hook rewrites it at the same size and destination mtime,
+# then the service stops and the one stopped-window copy (the rsync call carrying --ignore-times and the filter
+# merge file) fails. The run must exit non-zero, run no further rsync after the failed copy, and still restart
+# the stopped service.
 - name: Reset the quiesce re-copy failure workspace and destination
   ansible.builtin.file:
     path: "{{ item }}"
@@ -122,7 +123,7 @@
          if backup_quiesce_recop_fail_rsync
             | select('search', '(^| )--ignore-times( |$)') | list | length == 1 else -1 }}
 
-- name: A failed re-copy exits non-zero, never runs pass 2 and restarts the stopped service
+- name: A failed stopped-window copy exits non-zero, runs no further rsync and restarts the stopped service
   ansible.builtin.assert:
     that:
       - backup_quiesce_recop_fail_run.rc != 0
@@ -134,11 +135,14 @@
         backup_quiesce_recop_fail_lines
         | select('equalto', 'docker compose -p stack-a restart svc-a') | list | length == 1
       - >-
-        backup_quiesce_recop_fail_rsync
-        | select('search', '(^| )--delete( |$)') | list | length == 0
+        backup_quiesce_recop_fail_lines[
+          ((backup_quiesce_recop_fail_stop_idx | int) + 1):]
+        | select('match', '^rsync ') | list | length == 1
       - >-
         backup_quiesce_recop_fail_rsync
         | select('search', '(^| )--ignore-times( |$)') | list | length == 1
+      - >-
+        backup_quiesce_recop_fail_recopy_lines[0] is search('--filter[= ]merge')
       - >-
         (backup_quiesce_recop_fail_stop_idx | int)
         < (backup_quiesce_recop_fail_recopy_idx | int)
@@ -149,6 +153,7 @@
         backup_quiesce_recop_fail_lines
         | select('match', '^docker compose -p [^ ]+ start ') | list | length == 0
     fail_msg: >-
-      when the re-copy with --ignore-times fails after the service stops, the backup script must exit non-zero,
-      never run pass 2 (no rsync with --delete) and restart the service after the failed call; rc={{
-      backup_quiesce_recop_fail_run.rc }}, record={{ backup_quiesce_recop_fail_lines | default([]) }}
+      when the stopped-window copy with --ignore-times and the filter merge file fails after the service stops,
+      the backup script must exit non-zero, run no further rsync and restart the service after the failed call;
+      rc={{ backup_quiesce_recop_fail_run.rc }}, record={{
+      backup_quiesce_recop_fail_lines | default([]) }}

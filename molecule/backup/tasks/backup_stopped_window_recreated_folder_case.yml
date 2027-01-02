@@ -1,0 +1,218 @@
+---
+# Case (issue #174, auditor finding): a changed folder removed and recreated between the stopped-window copy's
+# two listings. The source starts with app/keep.txt and app/tmp-build/old.tmp, so pass 1 copies both to the
+# destination; the rsync after-first-call hook writes app/tmp-build/build.tmp (marking app/tmp-build changed) and
+# other/new.tmp (marking other changed, so the second listing runs again after app/tmp-build is dropped). At the
+# second listing's start the find stub removes app/tmp-build; after the script drops it, a later find round
+# succeeds on other and the stub recreates app/tmp-build as an empty real folder before it exits. The run must
+# exit 0 and still keep the destination's pass 1 copy app/tmp-build/old.tmp.
+- name: Reset the recreated-folder workspace and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/stopped-window-recreate
+    - /mnt/testshare/work/stopped-window-recreate
+  changed_when: false
+
+- name: Create the recreated-folder source, app, tmp-build, other, log and destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/stopped-window-recreate/source/app/tmp-build
+    - /var/tmp/backup-test/backup/stopped-window-recreate/source/other
+    - /var/tmp/backup-test/backup/stopped-window-recreate/logs
+    - /mnt/testshare/work/stopped-window-recreate
+  changed_when: false
+
+- name: Create the recreated-folder source files, exclude file and empty call record
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/backup/stopped-window-recreate/source/app/keep.txt
+      content: "keep\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/stopped-window-recreate/source/app/tmp-build/old.tmp
+      content: "old-build\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/stopped-window-recreate/excludes
+      content: ""
+      mode: "0600"
+    - dest: /var/tmp/backup-test/backup/stopped-window-recreate/record
+      content: ""
+      mode: "0644"
+  changed_when: false
+
+- name: Give the recreated-folder source tree an old mtime so only the hook changes its folders
+  ansible.builtin.command:
+    argv:
+      - find
+      - /var/tmp/backup-test/backup/stopped-window-recreate/source
+      - -exec
+      - touch
+      - -d
+      - 1 minute ago
+      - "{}"
+      - +
+  changed_when: false
+
+- name: Wait four seconds so the source tree's ctime is older than the stopped-window copy's margin
+  ansible.builtin.command:
+    argv:
+      - sleep
+      - "4"
+  changed_when: false
+
+- name: Run the backup script with quiesce and a changed folder removed and recreated before the second listing
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/stopped-window-recreate/source
+    BACKUP_DESTINATION: /mnt/testshare/work/stopped-window-recreate
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/stopped-window-recreate/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/stopped-window-recreate/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a"
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/stopped-window-recreate/excludes
+    STUB_RECORD: /var/tmp/backup-test/backup/stopped-window-recreate/record
+    STUB_RSYNC_CALLS_FILE: /var/tmp/backup-test/backup/stopped-window-recreate/calls
+    STUB_RSYNC_AFTER_CALL_HOOK: /opt/backup-test/vanish-folder-hook.sh
+    STUB_RSYNC_AFTER_CALL: "1"
+    STUB_VANISH_COPY: /mnt/testshare/work/stopped-window-recreate/app/keep.txt
+    STUB_VANISH_OLD_COPY: /mnt/testshare/work/stopped-window-recreate/app/tmp-build/old.tmp
+    STUB_VANISH_FOLDER: /var/tmp/backup-test/backup/stopped-window-recreate/source/app/tmp-build
+    STUB_VANISH_OTHER_FILE: /var/tmp/backup-test/backup/stopped-window-recreate/source/other/new.tmp
+    STUB_VANISH_MARKER: /var/tmp/backup-test/backup/stopped-window-recreate/hooked
+    STUB_FIND_VANISH_PATH: /var/tmp/backup-test/backup/stopped-window-recreate/source/app/tmp-build
+    STUB_FIND_VANISH_MARKER: /var/tmp/backup-test/backup/stopped-window-recreate/vanished
+    STUB_FIND_RECREATE: "1"
+  register: backup_recreate_run
+  changed_when: false
+  failed_when: false
+
+- name: Read the recreated-folder call record
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/backup/stopped-window-recreate/record
+  register: backup_recreate_record
+  changed_when: false
+
+- name: Stat the recreated-folder markers, source folder and destination entries
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /var/tmp/backup-test/backup/stopped-window-recreate/hooked
+    - /var/tmp/backup-test/backup/stopped-window-recreate/vanished
+    - /var/tmp/backup-test/backup/stopped-window-recreate/source/app/tmp-build
+    - /mnt/testshare/work/stopped-window-recreate/app/keep.txt
+    - /mnt/testshare/work/stopped-window-recreate/app/tmp-build/old.tmp
+    - /mnt/testshare/work/stopped-window-recreate/app/tmp-build
+  register: backup_recreate_stats
+  changed_when: false
+
+- name: Read the recreated folder's destination copy
+  ansible.builtin.slurp:
+    src: /mnt/testshare/work/stopped-window-recreate/app/tmp-build/old.tmp
+  register: backup_recreate_old_copy
+  changed_when: false
+  failed_when: false
+
+- name: Find the log files of the recreated-folder run
+  ansible.builtin.find:
+    paths: /var/tmp/backup-test/backup/stopped-window-recreate/logs
+    patterns:
+      - "*.log"
+    file_type: file
+  register: backup_recreate_log_find
+  changed_when: false
+
+- name: Read the recreated-folder log files
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop: "{{ backup_recreate_log_find.files | map(attribute='path') | list }}"
+  register: backup_recreate_log_slurps
+  changed_when: false
+
+- name: Split the recreated-folder call record and locate the stop, restart and window rsync calls
+  ansible.builtin.set_fact:
+    backup_recreate_lines: "{{ (backup_recreate_record.content | b64decode).splitlines() }}"
+    backup_recreate_docker: >-
+      {{ (backup_recreate_record.content | b64decode).splitlines()
+         | select('match', '^docker ') | list }}
+    backup_recreate_stop_idx: >-
+      {{ (backup_recreate_record.content | b64decode).splitlines().index(
+           'docker compose -p stack-a stop svc-a')
+         if 'docker compose -p stack-a stop svc-a' in
+            (backup_recreate_record.content | b64decode).splitlines() else -1 }}
+    backup_recreate_restart_idx: >-
+      {{ (backup_recreate_record.content | b64decode).splitlines().index(
+           'docker compose -p stack-a restart svc-a')
+         if 'docker compose -p stack-a restart svc-a' in
+            (backup_recreate_record.content | b64decode).splitlines() else -1 }}
+
+- name: Select the rsync calls of the recreated-folder run's stopped window
+  ansible.builtin.set_fact:
+    backup_recreate_window_rsync: >-
+      {{ backup_recreate_lines[
+           ((backup_recreate_stop_idx | int) + 1):(backup_recreate_restart_idx | int)]
+         | select('match', '^rsync ') | list }}
+
+- name: A changed folder removed and recreated between the listings keeps its destination copy
+  ansible.builtin.assert:
+    that:
+      - backup_recreate_run.rc == 0
+      - backup_recreate_stats.results[0].stat.exists
+      - backup_recreate_stats.results[1].stat.exists
+      - backup_recreate_stats.results[2].stat.exists
+      - backup_recreate_stats.results[2].stat.isdir
+      - backup_recreate_stats.results[3].stat.exists
+      - backup_recreate_stats.results[4].stat.exists
+      - backup_recreate_stats.results[5].stat.isdir
+      - ((backup_recreate_old_copy.content | default('')) | b64decode) == "old-build\n"
+      - (backup_recreate_run.stderr | default('')) is search('vanished before its listing')
+      - (backup_recreate_run.stderr | default('')) is search('tmp-build')
+      - backup_recreate_log_slurps.results | length >= 1
+      - >-
+        (backup_recreate_log_slurps.results | map(attribute='content') | map('b64decode')
+         | join('\n')) is search('vanished before its listing')
+      - >-
+        (backup_recreate_log_slurps.results | map(attribute='content') | map('b64decode')
+         | join('\n')) is search('tmp-build')
+      - >-
+        backup_recreate_docker | select('equalto', 'docker compose -p stack-a stop svc-a')
+        | list | length == 1
+      - >-
+        backup_recreate_docker | select('equalto', 'docker compose -p stack-a restart svc-a')
+        | list | length == 1
+      - >-
+        backup_recreate_docker | select('match', '^docker compose -p [^ ]+ start ')
+        | list | length == 0
+      - (backup_recreate_stop_idx | int) < (backup_recreate_restart_idx | int)
+      - backup_recreate_window_rsync | length >= 1
+      - >-
+        (backup_recreate_window_rsync | select('search', '--filter[= ]merge') | list | length)
+        == (backup_recreate_window_rsync | length)
+    fail_msg: >-
+      a changed folder listed by the first stopped-window find (app/tmp-build) that is removed before the second
+      listing and recreated as an empty real folder before the deferred rule loop must stay dropped: the run must
+      exit 0 and keep destination app/tmp-build/old.tmp instead of writing a + folder rule that lets --delete
+      remove it; rc={{ backup_recreate_run.rc }}, hooked={{
+      backup_recreate_stats.results[0].stat.exists }}, vanished={{
+      backup_recreate_stats.results[1].stat.exists }}, source folder exists={{
+      backup_recreate_stats.results[2].stat.exists }}, keep exists={{
+      backup_recreate_stats.results[3].stat.exists }}, old copy exists={{
+      backup_recreate_stats.results[4].stat.exists }}, destination folder exists={{
+      backup_recreate_stats.results[5].stat.exists }}, old copy={{
+      (backup_recreate_old_copy.content | default('')) | b64decode }}, stderr={{
+      backup_recreate_run.stderr | default('') }}, record={{ backup_recreate_lines }}

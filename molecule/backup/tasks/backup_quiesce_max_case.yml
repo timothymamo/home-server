@@ -1,0 +1,171 @@
+---
+# Case (issue #174): BACKUP_QUIESCE_MAX=2 is set in the environment and the stopped-window copy is made slow by
+# the rsync stub's before-match hook on the merge filter (sleeping 30 s). After the limit from the first stop,
+# the script must stop the stopped-window copy, restart every stopped service, log a line naming the limit to
+# stderr and the dated log, remove its temporary files and exit non-zero, well before the 30-second sleep ends.
+- name: Reset the quiesce-max workspace and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/quiesce-max
+    - /mnt/testshare/work/quiesce-max
+  changed_when: false
+
+- name: Create the quiesce-max source, log and destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/quiesce-max/source
+    - /var/tmp/backup-test/backup/quiesce-max/logs
+    - /mnt/testshare/work/quiesce-max
+  changed_when: false
+
+- name: Create the quiesce-max source file, empty exclude file and empty call record
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/backup/quiesce-max/source/db.txt
+      content: "before-0123456\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/quiesce-max/excludes
+      content: ""
+      mode: "0600"
+    - dest: /var/tmp/backup-test/backup/quiesce-max/record
+      content: ""
+      mode: "0644"
+  changed_when: false
+
+- name: Clean /run/home-server of backup temporary files before the quiesce-max run
+  ansible.builtin.include_tasks: tasks/cleanup_backup_temp_files.yml
+
+- name: Record the clock before the quiesce-max run
+  ansible.builtin.command:
+    argv:
+      - date
+      - +%s
+  register: backup_quiesce_max_start
+  changed_when: false
+
+- name: Give the quiesce-max source file a fresh mtime just before the run
+  ansible.builtin.command:
+    argv:
+      - touch
+      - /var/tmp/backup-test/backup/quiesce-max/source/db.txt
+  changed_when: false
+
+- name: Run the backup script with BACKUP_QUIESCE_MAX=2 and a slow stopped-window copy
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/quiesce-max/source
+    BACKUP_DESTINATION: /mnt/testshare/work/quiesce-max
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/quiesce-max/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_QUIESCE_MAX: "2"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/quiesce-max/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a"
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/quiesce-max/excludes
+    STUB_RECORD: /var/tmp/backup-test/backup/quiesce-max/record
+    STUB_RSYNC_BEFORE_MATCH: "merge"
+    STUB_RSYNC_BEFORE_MATCH_HOOK: /opt/backup-test/slow-stopped-window-hook.sh
+    STUB_SLOW_SECONDS: "30"
+    STUB_SLOW_MARKER: /var/tmp/backup-test/backup/quiesce-max/slow-started
+  register: backup_quiesce_max_run
+  changed_when: false
+  failed_when: false
+  timeout: 25
+
+- name: Record the clock after the quiesce-max run
+  ansible.builtin.command:
+    argv:
+      - date
+      - +%s
+  register: backup_quiesce_max_end
+  changed_when: false
+
+- name: Read the quiesce-max call record
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/backup/quiesce-max/record
+  register: backup_quiesce_max_record
+  changed_when: false
+  failed_when: false
+
+- name: Stat the quiesce-max slow hook marker
+  ansible.builtin.stat:
+    path: /var/tmp/backup-test/backup/quiesce-max/slow-started
+  register: backup_quiesce_max_marker
+  changed_when: false
+
+- name: Find the log files of the quiesce-max run
+  ansible.builtin.find:
+    paths: /var/tmp/backup-test/backup/quiesce-max/logs
+    patterns:
+      - "*.log"
+    file_type: file
+  register: backup_quiesce_max_log_find
+  changed_when: false
+
+- name: Read the quiesce-max log files
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop: "{{ backup_quiesce_max_log_find.files | map(attribute='path') | list }}"
+  register: backup_quiesce_max_log_slurps
+  changed_when: false
+
+- name: Find backup temporary files left after the quiesce-max run
+  ansible.builtin.find:
+    paths: /run/home-server
+    patterns:
+      - "backup.*"
+    recurse: false
+    file_type: any
+  register: backup_quiesce_max_left
+  changed_when: false
+
+- name: The quiesce-max run stops at the limit, restarts the service, logs the limit and cleans its temp files
+  ansible.builtin.assert:
+    that:
+      - backup_quiesce_max_marker.stat.exists
+      - "'rc' in backup_quiesce_max_run"
+      - backup_quiesce_max_run.rc != 0
+      - >-
+        ((backup_quiesce_max_end.stdout | int) - (backup_quiesce_max_start.stdout | int)) < 20
+      - >-
+        (backup_quiesce_max_record.content | b64decode).splitlines()
+        | select('equalto', 'docker compose -p stack-a stop svc-a') | list | length == 1
+      - >-
+        (backup_quiesce_max_record.content | b64decode).splitlines()
+        | select('equalto', 'docker compose -p stack-a restart svc-a') | list | length == 1
+      - >-
+        (backup_quiesce_max_record.content | b64decode).splitlines()
+        | select('match', '^docker compose -p [^ ]+ start ') | list | length == 0
+      - (backup_quiesce_max_run.stderr | default('')) is search('(?i)backup_quiesce_max')
+      - backup_quiesce_max_log_slurps.results | length >= 1
+      - >-
+        (backup_quiesce_max_log_slurps.results | map(attribute='content') | map('b64decode')
+         | join('\n')) is search('(?i)backup_quiesce_max')
+      - backup_quiesce_max_left.files | length == 0
+    fail_msg: >-
+      with BACKUP_QUIESCE_MAX=2 a stopped-window copy still running after the limit must be stopped, every
+      stopped service restarted, a line naming the limit logged and the run exited non-zero well before the
+      30-second sleep ends, with no backup.* temporary file left under /run/home-server; marker={{
+      backup_quiesce_max_marker.stat.exists }}, rc={{
+      backup_quiesce_max_run.rc | default('unset') }}, elapsed={{
+      ((backup_quiesce_max_end.stdout | int) - (backup_quiesce_max_start.stdout | int))
+      if backup_quiesce_max_end.stdout is defined else 'unset' }} s, stderr={{
+      backup_quiesce_max_run.stderr | default('') }}, leftover={{
+      backup_quiesce_max_left.files | map(attribute='path') | list }}, record={{
+      (backup_quiesce_max_record.content | default('')) | b64decode }}

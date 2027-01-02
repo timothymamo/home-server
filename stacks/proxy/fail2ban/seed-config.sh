@@ -89,31 +89,47 @@ if [ -n "${WG_ADDRESS_V6-}" ]; then
   ignore="${ignore} ${address}"
 fi
 
-# The Traefik jails: the sections of the seed's jail.d files that set banaction = docker-user, with or without
-# spaces around = and with or without [parameters] (they ban at Traefik's published ports,
-# action.d/docker-user.local). Only *.conf and *.local are read, the files fail2ban itself reads, and each file
-# starts with no section. Any other uncommented mention of docker-user (action = docker-user, or a line before
-# any section) stops the script rather than leaving a jail that bans through docker-user without the ignoreip.
-# A name that is not a plain jail name stops the script too.
+# The Traefik jails: the sections of the seed's jail.d files whose effective banaction is docker-user, with or
+# without spaces around = and with or without [parameters] (they ban at Traefik's published ports,
+# action.d/docker-user.local). The files are read as fail2ban reads them: only *.conf and *.local, in that
+# order and by name, each starting with no section; a section header is [name] at the start of its line, with
+# nothing after it but spaces; and a section's effective banaction is the last one set for it, in any file.
+# Any other line starting with [ (indented, with a note after it, or malformed) stops the script, since
+# fail2ban would read it differently; so does any other uncommented mention of docker-user (action =
+# docker-user, or a line before any section), rather than leaving a jail that bans through docker-user without
+# the ignoreip. A name that is not a plain jail name stops the script too.
 shopt -s nullglob
 seed_jail_files=(/seed/jail.d/*.conf /seed/jail.d/*.local)
 shopt -u nullglob
 [ "${#seed_jail_files[@]}" -gt 0 ] || fail "no jail in the seed's jail.d sets banaction = docker-user"
 found="$(awk '
   FNR == 1 { section = "" }
-  /^[[:space:]]*\[[^]]+\][[:space:]]*$/ {
+  /^\[[^]]+\][[:space:]]*$/ {
     section = $0
-    sub(/^[[:space:]]*\[/, "", section)
+    sub(/^\[/, "", section)
     sub(/\][[:space:]]*$/, "", section)
+    if (!(section in seen)) { seen[section] = 1; order[++sections] = section }
     next
   }
   /^[[:space:]]*[#;]/ { next }
-  section != "" && /^[[:space:]]*banaction[[:space:]]*=[[:space:]]*docker-user(\[[^]]*\])?[[:space:]]*(#.*)?$/ {
-    print "jail " section
-    next
+  /^[[:space:]]*\[/ { print "malformed " FILENAME; next }
+  section != "" && /^[[:space:]]*banaction[[:space:]]*=/ {
+    if ($0 ~ /^[[:space:]]*banaction[[:space:]]*=[[:space:]]*docker-user(\[[^]]*\])?[[:space:]]*(#.*)?$/) {
+      banaction[section] = "docker-user"
+      next
+    }
+    banaction[section] = "other"
   }
   /docker-user/ { print "unrecognised " FILENAME }
+  END {
+    for (i = 1; i <= sections; i++) {
+      if (banaction[order[i]] == "docker-user") print "jail " order[i]
+    }
+  }
 ' "${seed_jail_files[@]}" | sort -u)"
+malformed="$(printf '%s\n' "${found}" | sed -n 's/^malformed //p')"
+[ -z "${malformed}" ] \
+  || fail "$(printf '%s' "${malformed}" | head -n 1) has a line starting with [ that is not a section header"
 unrecognised="$(printf '%s\n' "${found}" | sed -n 's/^unrecognised //p')"
 [ -z "${unrecognised}" ] \
   || fail "$(printf '%s' "${unrecognised}" | head -n 1) mentions docker-user other than as banaction = docker-user in a jail"

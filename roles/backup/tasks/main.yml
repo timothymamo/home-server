@@ -53,7 +53,7 @@
       backup_log_dir must not be in backup_destination (the copy's --delete would remove it);{{ ' ' }}
       {%- endif -%}
       {%- endif -%}
-      {%- for backup_key in ['backup_max_delete', 'backup_log_retention_days']
+      {%- for backup_key in ['backup_max_delete', 'backup_quiesce_max', 'backup_log_retention_days']
             if lookup('ansible.builtin.vars', backup_key) is boolean
             or lookup('ansible.builtin.vars', backup_key) | string is not match(backup_count_pattern) -%}
       {{ backup_key }} must be a whole number of at least 1;{{ ' ' }}

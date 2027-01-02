@@ -159,6 +159,7 @@
       pull_repo_url: https://example.com/example/home-server.git
       pull_ref: main
       pull_playbook: playbooks/site.yml
+      pull_verify_key_dir: ""
     pull_variable_cases:
       - name: ref-trailing-newline
         pull_ref: "main\n"
@@ -168,6 +169,10 @@
         pull_repo_url: "https://example.com/bad path/home-server.git"
       - name: repo-url-trailing-newline
         pull_repo_url: "https://example.com/example/home-server.git\n"
+      - name: verify-key-dir-relative
+        pull_verify_key_dir: keys
+      - name: verify-key-dir-glob
+        pull_verify_key_dir: "/tmp/*"
     pull_notify_command_cases:
       - name: single-quote
         command: "/usr/local/bin/home-server-notify --to admin@example.com --tag it's"
@@ -421,6 +426,15 @@
       loop_control:
         label: "{{ pull_notify_command_cases[item].name }}"
 
+    - name: Widen the configuration directory before the bad-variable refusal checks
+      ansible.builtin.file:
+        path: /etc/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      changed_when: false
+
     - name: The pull role refuses each bad variable value
       ansible.builtin.include_tasks: tasks/variable_case.yml
       loop: "{{ pull_variable_cases }}"
@@ -440,6 +454,50 @@
       loop: "{{ pull_variable_cases }}"
       loop_control:
         label: "{{ item.name }}"
+
+    - name: The pull role rejects each bad pull_verify_key_dir in its variable check, naming the variable
+      ansible.builtin.assert:
+        that:
+          - pull_variable_case_results[item].rejected | bool
+          - >-
+            pull_variable_case_results[item].failed_task
+            == "Check the pull role's variables"
+          - >-
+            'pull_verify_key_dir' in (pull_variable_case_results[item].error | default(''))
+        fail_msg: >-
+          the pull role must reject {{ item }} as pull_verify_key_dir (empty or an absolute path of
+          letters, digits and / . _ - only) in its variable check before anything changes, naming
+          pull_verify_key_dir; failed task={{ pull_variable_case_results[item].failed_task | default('') }},
+          error={{ pull_variable_case_results[item].error | default('') }}
+      loop:
+        - verify-key-dir-relative
+        - verify-key-dir-glob
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Stat the configuration directory after the bad-variable refusal checks
+      ansible.builtin.stat:
+        path: /etc/home-server
+      register: pull_variable_dir_stat
+      changed_when: false
+
+    - name: The bad-variable refusals, pull_verify_key_dir's included, leave the configuration directory unchanged
+      ansible.builtin.assert:
+        that:
+          - pull_variable_dir_stat.stat.mode == "0755"
+        fail_msg: >-
+          the pull role must refuse every bad variable value, pull_verify_key_dir's rejected relative path
+          and glob included, before anything changes: /etc/home-server became
+          {{ pull_variable_dir_stat.stat.mode }}
+
+    - name: Restore the configuration directory mode after the bad-variable refusal checks
+      ansible.builtin.file:
+        path: /etc/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      changed_when: false
 
     - name: The variable check failure message names pull_repo_url's value when the URL is the fault
       ansible.builtin.assert:

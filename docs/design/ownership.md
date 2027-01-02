@@ -146,7 +146,7 @@ the copy asks for nothing more:
   `backup_restore_executables` (step 4), because the share never kept one. Folder times were never kept on the
   share either; a restored folder has the time of its restore, which no service reads.
 - **The excludes.** `backup_exclude` lists paths under `/srv/appdata` that the backup leaves out, written to
-  `/etc/home-server/backup-exclude` (root, `0600`) and given to both passes with `--exclude-from`. By
+  `/etc/home-server/backup-exclude` (root, `0600`) and given to pass 1 with `--exclude-from`. By
   default: Plex's `Cache/`, `Codecs/`, `Crash Reports/` and `Logs/` (under `plex/Library/Application
   Support/Plex Media Server/`) and ESPHome's build folder `esphome/config/.esphome/`. Each is safe to lose:
   Plex rebuilds its caches and downloads its codecs again, crash reports and logs are of no use after a
@@ -155,57 +155,104 @@ the copy asks for nothing more:
   which the role and the script both check, so the script can leave exactly those paths out of
   `.home-server-executables`. The script reads the list after it takes the pull lock, before any copy and any
   stop: it refuses an exclude file whose own path is not absolute (rsync reads `-` as standard input), copies
-  the checked lines to a root-only file of the run, which both passes read, and keeps the same checked lines
-  for the manifest and the re-copy's rules, so a list an ansible-pull run rewrites while the backup waits for
+  the checked lines to a root-only file of the run, which pass 1 reads, and keeps the same checked lines
+  for the manifest and the stopped-window copy's rules, so a list an ansible-pull run rewrites while the backup waits for
   the lock cannot make the copy and the manifest disagree.
   The copy has no `--delete-excluded`: an excluded path already on the NAS stays there, untouched, so an
-  exclude only ever narrows what a pass copies or deletes. The old copies from before #155 therefore stay on
+  exclude only ever narrows what a copy copies or deletes. The old copies from before #155 therefore stay on
   the NAS until the maintainer removes them once by hand ([Measure the backup](../guides/measure-the-backup.md),
   step 4), which frees their space. A restore never brings them back (#164): it reads the same exclude file,
   with the same check and the same messages, and leaves those paths out of its copy ([Restore](#restore),
   steps 1 and 2).
-- **Two passes.** When `backup_quiesce` names services, pass 1 copies with every service running and without
-  `--delete`; it moves nearly all of a night's changes. A failure of pass 1 ends the run before any service
-  stops; exit 24 (files that vanished while rsync read them, a running service's temporary files) is logged
-  and the run goes on. The destination check runs again, the services stop, the check runs once more, and the
-  re-copy copies again, with `--ignore-times` and without `--delete`, every regular file changed since pass 1
-  started. Why: pass 1 gives each copy the modification time rsync read before it read the file, and rsync
+- **Pass 1 and the stopped window.** When `backup_quiesce` names services, pass 1 copies the whole tree with
+  every service running, with `--delete --max-delete=<backup_max_delete>`: it moves nearly all of a night's
+  changes, deletes at the NAS what is gone from `/srv/appdata`, and is the run's one walk of the share's copy
+  (the stopped window's listing walks `/srv/appdata` once more, on the host's local disk). A failure of pass 1 ends the run before any service stops (exit 25, `--max-delete` reached,
+  with the message the one pass gives); exit 24 (files that vanished while rsync read them, a running
+  service's temporary files) is logged and the run goes on. The destination check runs again, the services
+  stop, the check runs once more, and one stopped-window copy takes what changed since pass 1 started: it
+  copies again, with `--ignore-times`, every file and symlink changed since, and deletes, with `--delete
+  --max-delete=<backup_max_delete>`, the files and symlinks gone from every folder changed since; it never
+  enters a folder with no changed name in or under it, and never walks the share's whole tree. The services restart right after it, before the manifest is written, and the restart logs
+  `the services were stopped for <n> s`. Until #174 a second pass walked the whole tree again with the
+  services stopped, for its `--delete`: on the CIFS share the destination's walk alone took minutes whatever
+  changed, and the services stayed down for more than ten minutes. Why the copy again with
+  `--ignore-times`: pass 1 gives each copy the modification time rsync read before it read the file, and rsync
   compares times in whole seconds (`--modify-window=1` widens that to one second either way), so a database a
-  service wrote in place during pass 1, at the same size and within that window, would look unchanged to pass
-  2's quick check and keep its torn copy.
-  - *Which files.* The script notes the time before pass 1 starts, less 2 seconds for the whole seconds of the
-    clock and of the file times. After the stops, `find -P` lists the regular files of the source whose
-    modification or change time is later; a write during pass 1 sets the change time, which no service can
-    set back. It follows no symlink and skips the excluded paths. The change time covers a write through
-    `write()` and a write fault on a clean mapped page. A service that writes again through a shared mapping
-    (`MAP_SHARED`) to a page already dirty before pass 1 may leave the file its older times: a narrow window,
-    as the kernel writes such pages back within about 30 seconds. No service of today's stacks is known to write
-    so (SQLite writes through `write()`); add such a service's folder to the stopped window only with care.
+  service wrote in place during pass 1, at the same size and within that window, would look unchanged to a
+  quick check and keep its torn copy.
+  - *Which names.* The script notes the time before pass 1 starts, less 2 seconds for the whole seconds of the
+    clock and of the file times. After the stops, `find -P` lists the files, symlinks and folders of the source
+    whose modification or change time is later: a write during pass 1 sets a file's change time, which no
+    service can set back, and a name added, removed or renamed in a folder sets the folder's (a SQLite `-wal`
+    file a service removes at its stop, after pass 1 copied it, is such a name). It follows no symlink and
+    skips the excluded paths: a walk of the source, on the local disk (seconds on ext4, in proportion to the
+    tree). A second `find -P` lists the names directly in each changed folder; a changed folder that vanished
+    in between is dropped from it (and logged), and any other error of either listing fails the run. The
+    folders' `+` rules (below) are written only after the second listing, and none for a folder that is gone
+    by then or no longer a folder (renamed or moved away, removed, or replaced by a file or a symlink): its
+    parent's `P` rules keep its copy at the NAS until the next night's pass 1. A folder that a service not in
+    `backup_quiesce` renames after that check and before the copy reads it still has its old name's `+` rule,
+    so the copy deletes the old name's copy and hides the new name, and the NAS lacks that data until the next
+    night's pass 1: keep a service that renames its data folders in `backup_quiesce`. The change
+    time covers a write through `write()` and a write fault on a clean mapped page. A service that writes
+    again through a shared mapping (`MAP_SHARED`) to a page already dirty before pass 1 may leave the file its
+    older times: a narrow window, as the kernel writes such pages back within about 30 seconds. No service of
+    today's stacks is known to write so (SQLite writes through `write()`); add such a service's folder to the
+    stopped window only with care. A folder renamed or moved during pass 1 keeps its old name at the NAS (the
+    stopped window deletes no folder but one the source replaced with a file of the same name before its
+    listing, below) and its new name is created there empty: the files that moved
+    in with it keep their own times and are not copied. The next night's pass 1 removes the old name and
+    copies the new one's unchanged contents, so until then the NAS holds that data under the old name.
   - *How they are copied.* Not by replaying the names: a stored name read back through the kernel would follow
-    a folder a service swapped for a symlink after the listing, out of the source. The re-copy is a recursive
-    rsync with the passes' flags, restricted by filter rules in a NUL-separated merge file (`--from0
-    --filter='merge <file>'`): the checked excludes first (`- /<path>`), then `+ /<folder>/` for every folder
-    above a listed file and `+ /<file>` for the file, then `- *`. rsync's recursion with `--links` never enters
-    a symlink. A folder swapped for a symlink is not descended into and, as its `+ /<folder>/` rule matches only
-    a folder, not copied by the re-copy at all (pass 2 copies it as the symlink it now is); only a listed file
-    replaced by a symlink is copied, as a symlink. Every pattern starts with
-    `/`, so no name reads as a comment or a rule prefix; a pattern that holds `*`, `?` or `[` has each `\`, `*`,
-    `?` and `[` escaped by a `\`, and one without them is literal, so each rule matches exactly its one name,
-    a line break, a leading `-` or a trailing space included.
-  - *When.* With no file changed the re-copy is skipped and logged. Otherwise the destination check runs once
-    more after the rules are written, right before the re-copy, since the listing can take minutes on a large
-    tree. A list of more than 5000 files is logged as a warning naming the count: the services stay stopped
-    while rsync matches every file against that many rules, so such a night's numbers go on #155. Exit 24 is
-    logged; any other failure of the re-copy fails the run, the services restarted.
+    a folder a service swapped for a symlink after the listing, out of the source. The copy is a recursive
+    rsync with pass 1's flags, restricted by filter rules in a NUL-separated merge file (`--from0
+    --filter='merge <file>'`), first match winning, the sender side choosing what is sent and the receiver
+    side what `--delete` may remove: the checked excludes first (`- /<path>`, neither sent nor deleted); `+
+    /<file>` for every changed file and symlink and `+ /<folder>/` for every changed folder and every folder
+    above a changed name that is still a folder after the second listing, the only folders the copy enters; `- /<folder>/<name>` for every unchanged name
+    directly in a changed folder (neither sent nor deleted); `P /<folder>/*` (protect: the receiver side alone)
+    for every other folder the copy enters, so nothing in it is deleted; `P /<folder>/*/` for every changed
+    folder (`P /*/` for the top), which matches only a folder at the NAS, so no folder gone from a changed
+    folder is deleted in the stopped window (a folder the source replaced with a file of the same name before
+    the first listing is still replaced: the file's `+` rule matches first); then `H *` (hide: the sender side alone). So `--delete`
+    removes only files and symlinks gone from a changed folder (a SQLite `-wal`), a folder gone from it waits
+    for the next night's pass 1, and, as there is no `--delete-excluded`, never an excluded path. rsync's recursion with `--links` never enters a symlink. A
+    folder swapped for a symlink is not descended into and, as its `+ /<folder>/` rule matches only a folder, is
+    not copied as a folder. Every pattern starts with `/`, so no name reads as a comment or a rule prefix; a
+    pattern that holds `*`, `?` or `[` has each `\`, `*`, `?` and `[` of a name escaped by a `\`, and one
+    without them is literal, so each rule matches exactly its one name (or, with the `/*` the script adds, the
+    names directly in its one folder), a line break, a leading `-` or a trailing space included.
+  - *When.* The copy runs on every path, also when nothing changed (logged). The destination check runs once
+    more after the rules are written, right before the copy. A list of more than 5000 files is logged as a
+    warning naming the count: the services stay stopped while rsync matches every name against that many
+    rules, so such a night's numbers go on #155. Exit 24 is logged; any other failure of the copy fails the
+    run, the services restarted.
+  - *The time limit.* The stopped window, from the first stop to the end of the copy, lasts at most
+    `backup_quiesce_max` seconds (`BACKUP_QUIESCE_MAX`, by default 300: on the host the stopped window once
+    copied 184 files in 28 s, and the limit still bounds how long `proxy` and `monitoring` find the services
+    gone), plus the one `docker compose stop` in progress when it passes: a stop is not interrupted, but the
+    limit is checked after each one and no further service is stopped past it. The listings, the destination
+    checks in the window (`mountpoint`, `realpath -e`, `findmnt`) and the copy run under `timeout` with the
+    seconds left, which sends `TERM` to the whole process group at the limit (and `KILL` to the command 10 s
+    later if it ignores `TERM`; a process it started that ignores `TERM` is not waited for, and gets no copy of
+    the pull lock, so it cannot hold the lock past the run); the run then logs a line naming `BACKUP_QUIESCE_MAX` and the limit and fails, the services
+    restarted and the temporary files removed. A value that is not a whole number of at least 1 is refused
+    before any stop. The limit relies on the stopped command dying: it holds only while the backup share is
+    mounted `soft`, the CIFS default, which `roles/mounts` keeps (it writes no `hard`). On a `hard` mount a
+    process waiting on a hung NAS retries without end and may sleep where no signal reaches it, and `timeout`
+    waits for it, so a `hard` option on the backup share would let a hung NAS keep the services stopped.
 
-  Then the check runs again and pass 2 copies with `--delete --max-delete=<backup_max_delete>` what changed
-  since pass 1, then the services restart at once, before the manifest is written. The services are down for
-  the re-copy and pass 2 alone, which have little to copy, and together they are the consistent copy of their
-  databases, as the one pass was. The destination check runs after the wait for the pull lock, after pass 1,
-  after the stops, after the re-copy's listing when it copies again, and right before pass 2, on every path
-  (with no service to stop, or no file to copy again, too); the lock is held from before pass 1 to the run's
-  end; each pass's start and duration, and how long the services were stopped, go to the journal and the dated
-  log. The run's temporary files (the checked excludes and the re-copy's rules) are root-only files in
+  With `backup_quiesce` empty the copy is one pass of the whole tree with `--delete --max-delete`. The
+  services are down for the stopped window alone: one listing of the source on the local disk, then a copy
+  that has little to copy, never enters a folder with no changed name in or under it and never walks the
+  share's whole tree, whatever the tree's
+  size; with pass 1 it is the consistent copy of their databases, as the one
+  pass was. The destination check runs after the wait for the pull lock, after pass 1, after the stops, and
+  right before the stopped-window copy (or the one pass), on every path; the lock is held from before pass 1
+  to the run's end; each pass's start and duration (the stopped-window copy is logged as `pass 1 re-copy of
+  <n> changed files`), and how long the services were stopped, go to the journal and the dated log. The
+  run's temporary files (the checked excludes and the stopped-window copy's rules) are root-only files in
   `/run/home-server`, removed on every way out: success, failure, refusal and signal, but for one case: a
   signal in the instant between `mktemp` creating a file and the script noting it can leave that one empty
   file, which no later run reads (each run makes files of its own, by new random names). The cleanup ignores
@@ -217,8 +264,8 @@ the copy asks for nothing more:
 **Why these four and not the transport.** Issue #155 weighed four changes after the first nightly run took
 2 h 34 min with the database writers stopped throughout, and a rerun with almost nothing changed was still slow:
 per-file work on unchanged files, not the amount of data. The flags remove that per-file work, the excludes
-remove the largest folders of small files that need no backup, and the two passes move what remains out of
-the services' downtime; none changes what a restore gets back but the excluded caches. The fourth, a
+remove the largest folders of small files that need no backup, and pass 1 with the stopped window moves what
+remains out of the services' downtime; none changes what a restore gets back but the excluded caches. The fourth, a
 different transport (an rsync daemon or SSH on the NAS, so rsync compares on the NAS's side rather than over
 SMB), is deferred: it needs a NAS-side rsync daemon or SSH user, a secret for it, a new destination check in
 place of the mount's (the share mounted is what the checks above rely on) and an ADR. It is decided after the

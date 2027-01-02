@@ -28,10 +28,15 @@ how it runs. The user guide [How ansible-pull runs](../guides/ansible-pull.md) i
    regular file, never a folder or a symlink (not followed). It refuses with a message naming what to fix
    otherwise, and never changes or overwrites the folder or the key; a regular file at `/usr/local/bin/sops`
    that does not match the pinned SHA-256, or is not owned by root with mode `0755`, is reinstalled from the
-   pinned release. It then installs `git`, `python3-venv`, `curl` and Debian's `age` with apt, and `sops` from its GitHub
+   pinned release. It then installs `git`, `python3-venv`, `curl`, Debian's `age` and `gpg` with apt, and `sops` from its GitHub
    release, pinned by version and by the SHA-256 of the binary for the host's architecture, checked with
    `sha256sum -c` before it is installed as `/usr/local/bin/sops` (root, mode `0755`). It clones the
-   repository into ansible-pull's checkout at the ref `pull.env` pins, or `main`, creates
+   repository into ansible-pull's checkout at the ref `pull.env` pins, or `main`, fills the
+   [commit-verification keyring](#commit-verification) `/etc/home-server/gnupg` (root, `0700`) from the
+   checkout's `roles/pull/files/*.asc` once their keys are exactly the fingerprints the script pins (the
+   `pull` role's list; a mismatch stops the script before the keyring is created or changed), checks the
+   checkout's commit against that keyring (`git verify-commit HEAD`, with `GNUPGHOME` the keyring; a commit that
+   does not verify stops the script before anything is installed from the checkout), creates
    `/opt/home-server/venv` from `bootstrap/requirements-host.txt` (ansible-core pinned by hash, the version CI
    tests with), and installs the collections of `requirements.yml` (`community.sops` among them) into
    `/opt/home-server/collections`, then writes the SHA-256 of that `requirements.yml` to
@@ -67,14 +72,16 @@ how it runs. The user guide [How ansible-pull runs](../guides/ansible-pull.md) i
      -p EnvironmentFile=/etc/home-server/pull.env \
      -p RuntimeDirectory=home-server -p RuntimeDirectoryMode=0700 -p RuntimeDirectoryPreserve=yes \
      -p Environment=SOPS_AGE_KEY_FILE=/etc/home-server/age.key \
+     -p Environment=GNUPGHOME=/etc/home-server/gnupg \
      -p Environment=LC_ALL=C.UTF-8 \
+     -p WorkingDirectory=/ \
      /usr/bin/flock /run/home-server/pull.lock /opt/home-server/venv/bin/ansible-pull \
-     --url '${HOME_SERVER_REPO}' --checkout '${HOME_SERVER_REF}' --full ... '${HOME_SERVER_PLAYBOOK}'
+     --url '${HOME_SERVER_REPO}' --checkout '${HOME_SERVER_REF}' --full --verify-commit ... '${HOME_SERVER_PLAYBOOK}'
    ```
 
    The values are single-quoted so that systemd expands them from `EnvironmentFile=`, not the root shell;
-   the command is the services' command below. So the first run takes the same lock, and finds the age
-   identity the same way, as every later run. That run installs the `pull` role's units, and from then on the
+   the command is the services' command below. So the first run takes the same lock, finds the age
+   identity the same way, and verifies its commit against the keyring step 3 filled, as every later run. That run installs the `pull` role's units, and from then on the
    host keeps itself in sync.
 
 **On a reinstall** of a host whose data is on the NAS, the stacks must not start on empty folders, and no
@@ -204,20 +211,21 @@ Once the first run has applied, the admin user, its key, the sshd drop-in and th
 Two `Type=oneshot` services, each started by its own timer, run the same command as root, through one lock.
 Both set `Environment=HOME_SERVER_PLAYBOOK=playbooks/site.yml`, then `EnvironmentFile=/etc/home-server/pull.env`
 (which overrides it), and `RuntimeDirectory=home-server` with `RuntimeDirectoryMode=0700` and
-`RuntimeDirectoryPreserve=yes`, so the lock is in a folder only root can write, and `Environment=LC_ALL=C.UTF-8`,
-since ansible-core refuses to start unless the locale's encoding is UTF-8 (`bootstrap.sh` itself runs in the C
+`RuntimeDirectoryPreserve=yes`, so the lock is in a folder only root can write,
+`Environment=GNUPGHOME=/etc/home-server/gnupg`, the keyring of [commit verification](#commit-verification), and
+`Environment=LC_ALL=C.UTF-8`, since ansible-core refuses to start unless the locale's encoding is UTF-8 (`bootstrap.sh` itself runs in the C
 locale, but runs `ansible-galaxy` with `LC_ALL=C.UTF-8` for the same reason):
 
 | Unit | Started by | Command |
 |---|---|---|
 | `home-server-pull.service` | `home-server-pull.timer`: 5 minutes after boot, then every 30 minutes, up to 5 minutes' random delay; or by hand | The command below, with `--only-if-changed`: the playbook `pull.env` names (`playbooks/site.yml` by default), from the ref there, only if a new commit arrived |
 | `home-server-pull-full.service` | `home-server-pull-full.timer`: once a day at `pull_full_run_time` (03:00 by default; a run missed while the host was off starts at boot); or by hand | The same command without `--only-if-changed`, which puts back anything that drifted |
-| `home-server-pull-failure.service` | `OnFailure=` of either service | `pull_notify_command` (mail to root by default, through `mailutils`, which the `packages` role installs, #6), with the failed unit's name and the last 50 lines of its journal on its standard input |
+| `home-server-pull-failure.service` | `OnFailure=` of either service | `pull_notify_command` (mail to root by default, through `mailutils`, which the `packages` role installs, #6), with the failed unit's name, the commit the checkout holds, the pinned key fingerprints and the last 50 lines of its journal on its standard input |
 
 ```bash
 /usr/bin/flock /run/home-server/pull.lock \
   /opt/home-server/venv/bin/ansible-pull \
-  --url "$HOME_SERVER_REPO" --checkout "$HOME_SERVER_REF" --full \
+  --url "$HOME_SERVER_REPO" --checkout "$HOME_SERVER_REF" --full --verify-commit \
   --directory /var/lib/home-server/checkout \
   --inventory inventories/home/hosts.yml --limit homeserver \
   --only-if-changed \
@@ -266,13 +274,8 @@ locale, but runs `ansible-galaxy` with `LC_ALL=C.UTF-8` for the same reason):
   ([trust boundary](security-model.md#trust-boundary-and-its-preconditions)). If `main` or one of its writers
   may be compromised, the maintainer disables both timers (or pins the last trusted commit) at once, and turns
   them back on only once `main`'s protection is checked again.
-- **Commit verification (planned hardening).** `ansible-pull --verify-commit` refuses a checked-out commit
-  whose signature does not verify against the keys in root's keyring. With GitHub's web-flow key there, it
-  proves that the commit was **created on github.com**, not that it came through an approved merge: GitHub
-  signs with that key every commit it creates, including web edits and commits any token holder or App (the
-  agents' bot included) makes through the API. It stops a commit made elsewhere and pushed, such as one from
-  a stolen token's local clone; it does not replace branch protection, and it checks the tip commit only.
-  Decision [D5](decisions.md#decisions-for-the-maintainer).
+- **Commit verification.** Every run verifies the commit it is about to apply
+  ([below](#commit-verification)).
 - **Secrets.** The run decrypts secrets on the host, in memory, at the time the variables are read: the
   `community.sops.sops` vars plugin reads `*.sops.yaml` files in the inventory with the age key at
   `/etc/home-server/age.key` (the unit sets `SOPS_AGE_KEY_FILE`, a path, not the key). A malicious task runs as
@@ -300,8 +303,9 @@ locale, but runs `ansible-galaxy` with `LC_ALL=C.UTF-8` for the same reason):
   `HOME_SERVER_REF` to the last good commit. The `pull` role is first in the play for this reason, and its
   molecule scenario checks the unit files before anything else changes. When even a pinned run fails, the
   full service's `ExecStart=` command, run by hand as root, shows the error outside systemd. It needs the
-  unit's environment: its three `Environment=` values (`HOME_SERVER_PLAYBOOK=playbooks/site.yml`,
-  `SOPS_AGE_KEY_FILE=/etc/home-server/age.key`, a path and never the key, and `LC_ALL=C.UTF-8`), then the
+  unit's environment: its four `Environment=` values (`HOME_SERVER_PLAYBOOK=playbooks/site.yml`,
+  `SOPS_AGE_KEY_FILE=/etc/home-server/age.key`, a path and never the key, `GNUPGHOME=/etc/home-server/gnupg`
+  and `LC_ALL=C.UTF-8`), then the
   `HOME_SERVER_*` values of `pull.env` over them, as `EnvironmentFile=` does. The maintainer types those values
   in rather than sourcing the file, which would run it as shell code as root; the full service, because the
   other one's `--only-if-changed` may skip the run.
@@ -310,6 +314,66 @@ Agents never run `ansible-pull`, here or anywhere (CLAUDE.md, Project rules): th
 only thing that runs it, apart from the maintainer. Nothing connects into the host to apply changes; the host
 only pulls from GitHub. The [How ansible-pull runs](../guides/ansible-pull.md) guide is the maintainer's
 procedure for these units; this section is what it relies on.
+
+### Commit verification
+
+Decision [D5](decisions.md#decisions-for-the-maintainer), #26. Every run, `bootstrap.sh --pull`'s first one
+included, passes `--verify-commit`, and the git module runs `git verify-commit` on the tracked ref (`main`, or
+the pinned SHA) with `GNUPGHOME=/etc/home-server/gnupg`, a keyring of root's (mode `0700`) that holds exactly
+the keys `pull_verify_key_fingerprint` pins, never root's own `~/.gnupg`. Today that is one key, GitHub's
+web-flow key (`968479A1AFF927E37D1A566BB5690EEEBB952194`, from `https://github.com/web-flow.gpg`, in
+`roles/pull/files/github-web-flow.asc`), which signs every commit GitHub creates, so every merge of a PR into
+`main`. The file GitHub serves also holds its former key, expired since 2024-01-16; it is left out, since only
+the tip commit is verified and no tip of `main` is signed by it.
+
+**What it proves.** That the commit at the tip of the ref was **created on github.com**: a merge, a web edit,
+or a commit any token holder or App (the agents' bot and the release App included) makes through the API. It
+stops a commit made elsewhere and pushed, such as one from a stolen token's local clone. It does **not** prove
+that the commit came through a reviewed, approved merge, so it does not replace
+[branch protection](security-model.md#trust-boundary-and-its-preconditions); and it checks the **tip only**: an
+unsigned commit below a signed merge is applied with it. It relies on every commit reaching `main` through a
+merge on github.com, the maintainer's own included ([D17](decisions.md#decisions-for-the-maintainer)).
+
+**The keyring.** The `pull` role first checks every key file it ships (`roles/pull/files/*.asc`, or the folder
+`pull_verify_key_dir` names) against the pinned list, right after its refusal of sops ciphertext and its check of
+its variables, and before anything is applied, the folders included: a file that holds a
+secret key (key files hold public keys only) or no public key at all, a key whose fingerprint is not pinned,
+or a pinned fingerprint that no file holds, fails the run and leaves the keyring as it was. gpg reads each file
+with `--show-keys --no-keyring`, which opens no keyring and writes nothing. A secret key found in the keyring
+itself (`--list-secret-keys`, the gpg agent it starts stopped again) fails the run too, naming its fingerprint,
+before anything changes, `/etc/home-server` and the keyring's folder included. Then
+the role imports a pinned key the keyring lacks and deletes a key no longer pinned, so a rotation's second PR
+drops the old key. gpg is there from `bootstrap.sh` and the `packages` role; the `pull` role does not install it,
+since nothing may change before its check, and its refusal says when gpg cannot read the files. The keyring
+holds public keys only; no trust is set on them, which `git verify-commit` does not need.
+
+**Bootstrap order.** The first step fills the keyring before the first run: from the checkout it cloned, once
+its keys match the fingerprints `bootstrap.sh` pins, the same list as the role's default (the `bootstrap`
+scenario checks that the two agree). It refuses a key file that holds a secret key or no key at all, and a secret key already in the keyring (from an
+earlier run or put there by hand), naming its fingerprint and leaving the keyring unchanged. Then it
+runs `git verify-commit` on the commit it checked out, with that keyring, and stops before it installs anything
+from the checkout (ansible-core, the collections) when the commit does not verify. So no run, the first
+included, applies an unverified commit. The trust in that first step is the trust in the whole bootstrap: TLS to GitHub for the clone, and the maintainer's own
+check of `bootstrap.sh` (and so of the fingerprints it pins) and of the installed commit against their clone.
+
+**When it fails.** The git module moves the checkout to the fetched commit (`git merge --ff-only`) and only then
+verifies it. A commit that does not verify fails the module, and ansible-pull exits non-zero before it runs any
+playbook, so the host stays at the last commit it applied, though the checkout now holds the refused one. The
+next incremental run does not skip it as unchanged: the module verifies the ref on every run, whether or not
+the fetch moved it, so every run fails again, and notifies, until the ref's tip verifies (a new signed merge,
+or a pin to a commit that verifies). The notification names the commit the checkout holds and the pinned
+fingerprints.
+
+**Working directory.** ansible-pull's fetch runs outside the checkout: Ansible reads an `ansible.cfg` from its
+working directory, and the checkout's files are not verified until the fetch has checked them, so the services
+and `bootstrap.sh --pull` set `WorkingDirectory=/`; never set the units' working directory to the checkout, and
+never start a run by hand from inside it.
+
+**Rotation.** GitHub announces a new web-flow key before it switches. A PR adds the new key file beside the old
+one and pins both fingerprints, in the role's default and in `bootstrap.sh`, before the switch; a later PR, once
+the new key signs `main`, removes the old one. A missed switch stops every run, since the host cannot verify
+the merge that would bring it the new key: the maintainer pins the last verified commit, installs the new key
+by hand from the merged PR and unpins ([the guide](../guides/ansible-pull.md#9-rotate-githubs-signing-key)).
 
 ### The `pull.env` grammar
 

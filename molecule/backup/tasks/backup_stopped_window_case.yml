@@ -1,0 +1,186 @@
+---
+# Case (issue #174): a file deleted from the source between pass 1 and the stopped-window copy is removed from
+# the destination while the services are stopped, and a destination-only file planted after pass 1 in an
+# unchanged source folder survives, proving the stopped-window copy deletes only in changed folders instead of
+# walking the whole tree. After pass 1 the rsync after-first-call hook deletes source/app/db.sqlite-wal (the
+# source folder's mtime and ctime become newer than pass 1's start) and plants destination/unchanged/dest-only.txt
+# (that source folder's times stay old). The run must succeed, remove the destination copy of db.sqlite-wal, keep
+# the planted file, and run a merge-filter rsync between the stop and the restart.
+- name: Reset the stopped-window deletion workspace and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/stopped-window
+    - /mnt/testshare/work/stopped-window
+  changed_when: false
+
+- name: Create the stopped-window source, log and destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/stopped-window/source/app
+    - /var/tmp/backup-test/backup/stopped-window/source/unchanged
+    - /var/tmp/backup-test/backup/stopped-window/logs
+    - /mnt/testshare/work/stopped-window
+  changed_when: false
+
+- name: Create the stopped-window source files, exclude file and empty call record
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/backup/stopped-window/source/app/db.sqlite
+      content: "db\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/stopped-window/source/app/db.sqlite-wal
+      content: "wal\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/stopped-window/source/unchanged/keep.txt
+      content: "keep\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/stopped-window/excludes
+      content: ""
+      mode: "0600"
+    - dest: /var/tmp/backup-test/backup/stopped-window/record
+      content: ""
+      mode: "0644"
+  changed_when: false
+
+- name: Give the stopped-window source tree an old mtime so only the changed folder counts after pass 1
+  ansible.builtin.command:
+    argv:
+      - find
+      - /var/tmp/backup-test/backup/stopped-window/source
+      - -exec
+      - touch
+      - -d
+      - 1 minute ago
+      - "{}"
+      - +
+  changed_when: false
+
+- name: Wait four seconds so the source tree's ctime is older than the stopped-window copy's margin
+  ansible.builtin.command:
+    argv:
+      - sleep
+      - "4"
+  changed_when: false
+
+- name: Run the backup script with quiesce and the deletion hook after pass 1
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/stopped-window/source
+    BACKUP_DESTINATION: /mnt/testshare/work/stopped-window
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/stopped-window/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/stopped-window/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a"
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/stopped-window/excludes
+    STUB_RECORD: /var/tmp/backup-test/backup/stopped-window/record
+    STUB_RSYNC_CALLS_FILE: /var/tmp/backup-test/backup/stopped-window/calls
+    STUB_RSYNC_AFTER_CALL_HOOK: /opt/backup-test/delete-source-hook.sh
+    STUB_RSYNC_AFTER_CALL: "1"
+    STUB_DELETE_SOURCE_FILE: /var/tmp/backup-test/backup/stopped-window/source/app/db.sqlite-wal
+    STUB_DELETE_DESTINATION_COPY: /mnt/testshare/work/stopped-window/app/db.sqlite-wal
+    STUB_PLANT_DESTINATION_FILE: /mnt/testshare/work/stopped-window/unchanged/dest-only.txt
+    STUB_PLANT_LINE: planted
+    STUB_DELETE_MARKER: /var/tmp/backup-test/backup/stopped-window/hooked
+  register: backup_stopped_window_run
+  changed_when: false
+  failed_when: false
+
+- name: Read the stopped-window call record
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/backup/stopped-window/record
+  register: backup_stopped_window_record
+  changed_when: false
+
+- name: Stat the stopped-window hook marker, the removed copy and the planted destination file
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /var/tmp/backup-test/backup/stopped-window/hooked
+    - /mnt/testshare/work/stopped-window/app/db.sqlite-wal
+    - /mnt/testshare/work/stopped-window/unchanged/dest-only.txt
+  register: backup_stopped_window_stats
+  changed_when: false
+
+- name: Read the planted destination file and the kept database file
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop:
+    - /mnt/testshare/work/stopped-window/unchanged/dest-only.txt
+    - /mnt/testshare/work/stopped-window/app/db.sqlite
+  register: backup_stopped_window_contents
+  changed_when: false
+  failed_when: false
+
+- name: Split the stopped-window call record and locate the stop and restart
+  ansible.builtin.set_fact:
+    backup_stopped_window_lines: "{{ (backup_stopped_window_record.content | b64decode).splitlines() }}"
+    backup_stopped_window_docker: >-
+      {{ (backup_stopped_window_record.content | b64decode).splitlines()
+         | select('match', '^docker ') | list }}
+    backup_stopped_window_stop_idx: >-
+      {{ (backup_stopped_window_record.content | b64decode).splitlines().index(
+           'docker compose -p stack-a stop svc-a')
+         if 'docker compose -p stack-a stop svc-a' in
+            (backup_stopped_window_record.content | b64decode).splitlines() else -1 }}
+    backup_stopped_window_restart_idx: >-
+      {{ (backup_stopped_window_record.content | b64decode).splitlines().index(
+           'docker compose -p stack-a restart svc-a')
+         if 'docker compose -p stack-a restart svc-a' in
+            (backup_stopped_window_record.content | b64decode).splitlines() else -1 }}
+
+- name: Select the rsync calls inside the stopped window
+  ansible.builtin.set_fact:
+    backup_stopped_window_window_rsync: >-
+      {{ (backup_stopped_window_record.content | b64decode).splitlines()[
+           ((backup_stopped_window_stop_idx | int) + 1):(backup_stopped_window_restart_idx | int)]
+         | select('match', '^rsync ') | list }}
+
+- name: The stopped-window copy deletes the source-gone file and leaves the unchanged folder's planted file
+  ansible.builtin.assert:
+    that:
+      - backup_stopped_window_run.rc == 0
+      - backup_stopped_window_stats.results[0].stat.exists
+      - not backup_stopped_window_stats.results[1].stat.exists
+      - backup_stopped_window_stats.results[2].stat.exists
+      - ((backup_stopped_window_contents.results[0].content | default('')) | b64decode) == "planted\n"
+      - ((backup_stopped_window_contents.results[1].content | default('')) | b64decode) == "db\n"
+      - >-
+        backup_stopped_window_docker
+        | select('equalto', 'docker compose -p stack-a stop svc-a') | list | length == 1
+      - >-
+        backup_stopped_window_docker
+        | select('equalto', 'docker compose -p stack-a restart svc-a') | list | length == 1
+      - >-
+        backup_stopped_window_docker
+        | select('match', '^docker compose -p [^ ]+ start ') | list | length == 0
+      - (backup_stopped_window_stop_idx | int) < (backup_stopped_window_restart_idx | int)
+      - backup_stopped_window_window_rsync | length >= 1
+      - >-
+        (backup_stopped_window_window_rsync | select('search', '--filter[= ]merge') | list | length)
+        == (backup_stopped_window_window_rsync | length)
+    fail_msg: >-
+      with BACKUP_QUIESCE set, the stopped-window copy must delete destination names gone from the source in a
+      folder whose mtime or ctime changed after pass 1 (app/db.sqlite-wal), and must not delete a
+      destination-only file planted after pass 1 in an unchanged folder (unchanged/dest-only.txt), so it may not
+      sweep the whole tree; every rsync between the stop and the restart must carry the filter merge file;
+      rc={{ backup_stopped_window_run.rc }}, hooked={{
+      backup_stopped_window_stats.results[0].stat.exists }}, wal copy exists={{
+      backup_stopped_window_stats.results[1].stat.exists }}, planted exists={{
+      backup_stopped_window_stats.results[2].stat.exists }}, record={{ backup_stopped_window_lines }}

@@ -1,0 +1,224 @@
+---
+# Case (issue #174, reviewer finding): an entered ancestor of a changed file renamed away between the
+# stopped-window copy's two listings. The source starts with app/sub/f and other/keep.txt, so pass 1 copies both
+# to the destination; the rsync after-first-call hook rewrites app/sub/f in place (so the file is changed and
+# app/sub is entered, but app/sub's mtime is unchanged) and writes other/new.tmp (so another folder is changed and
+# the second listing runs). The find stub renames app/sub to app/sub-moved just before the second listing. The
+# run must exit 0, keep destination app/sub/f's pass 1 copy, log that app/sub is gone or no longer a folder since
+# the listing of the changed files to stderr and the dated log, and stop and restart the service once.
+- name: Reset the ancestor-rename workspace and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/stopped-window-ancestor-rename
+    - /mnt/testshare/work/stopped-window-ancestor-rename
+  changed_when: false
+
+- name: Create the ancestor-rename source, nested, other, log and destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/stopped-window-ancestor-rename/source/app/sub
+    - /var/tmp/backup-test/backup/stopped-window-ancestor-rename/source/other
+    - /var/tmp/backup-test/backup/stopped-window-ancestor-rename/logs
+    - /mnt/testshare/work/stopped-window-ancestor-rename
+  changed_when: false
+
+- name: Create the ancestor-rename source files, exclude file and empty call record
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/backup/stopped-window-ancestor-rename/source/app/sub/f
+      content: "before\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/stopped-window-ancestor-rename/source/other/keep.txt
+      content: "other\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/stopped-window-ancestor-rename/excludes
+      content: ""
+      mode: "0600"
+    - dest: /var/tmp/backup-test/backup/stopped-window-ancestor-rename/record
+      content: ""
+      mode: "0644"
+  changed_when: false
+
+- name: Give the ancestor-rename source tree an old mtime so app/sub stays unchanged after the hook
+  ansible.builtin.command:
+    argv:
+      - find
+      - /var/tmp/backup-test/backup/stopped-window-ancestor-rename/source
+      - -exec
+      - touch
+      - -d
+      - 1 minute ago
+      - "{}"
+      - +
+  changed_when: false
+
+- name: Wait four seconds so the source tree's ctime is older than the stopped-window copy's margin
+  ansible.builtin.command:
+    argv:
+      - sleep
+      - "4"
+  changed_when: false
+
+- name: Run the backup script with quiesce and an entered ancestor renamed before the second listing
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/stopped-window-ancestor-rename/source
+    BACKUP_DESTINATION: /mnt/testshare/work/stopped-window-ancestor-rename
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/stopped-window-ancestor-rename/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/stopped-window-ancestor-rename/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a"
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/stopped-window-ancestor-rename/excludes
+    STUB_RECORD: /var/tmp/backup-test/backup/stopped-window-ancestor-rename/record
+    STUB_RSYNC_CALLS_FILE: /var/tmp/backup-test/backup/stopped-window-ancestor-rename/calls
+    STUB_RSYNC_AFTER_CALL_HOOK: /opt/backup-test/ancestor-rename-hook.sh
+    STUB_RSYNC_AFTER_CALL: "1"
+    STUB_ANCESTOR_SOURCE_FILE: /var/tmp/backup-test/backup/stopped-window-ancestor-rename/source/app/sub/f
+    STUB_ANCESTOR_SOURCE_COPY: /mnt/testshare/work/stopped-window-ancestor-rename/app/sub/f
+    STUB_ANCESTOR_BEFORE_CONTENT: before
+    STUB_ANCESTOR_NEW_CONTENT: after
+    STUB_ANCESTOR_OTHER_FILE: /var/tmp/backup-test/backup/stopped-window-ancestor-rename/source/other/new.tmp
+    STUB_ANCESTOR_OTHER_LINE: other-new
+    STUB_ANCESTOR_MARKER: /var/tmp/backup-test/backup/stopped-window-ancestor-rename/hooked
+    STUB_FIND_RENAME_FROM: /var/tmp/backup-test/backup/stopped-window-ancestor-rename/source/app/sub
+    STUB_FIND_RENAME_TO: /var/tmp/backup-test/backup/stopped-window-ancestor-rename/source/app/sub-moved
+    STUB_FIND_RENAME_MARKER: /var/tmp/backup-test/backup/stopped-window-ancestor-rename/renamed
+  register: backup_ancestor_run
+  changed_when: false
+  failed_when: false
+
+- name: Read the ancestor-rename call record
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/backup/stopped-window-ancestor-rename/record
+  register: backup_ancestor_record
+  changed_when: false
+
+- name: Stat the ancestor-rename markers, source folders and destination entries
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /var/tmp/backup-test/backup/stopped-window-ancestor-rename/hooked
+    - /var/tmp/backup-test/backup/stopped-window-ancestor-rename/renamed
+    - /var/tmp/backup-test/backup/stopped-window-ancestor-rename/source/app/sub
+    - /var/tmp/backup-test/backup/stopped-window-ancestor-rename/source/app/sub-moved
+    - /mnt/testshare/work/stopped-window-ancestor-rename/app/sub/f
+    - /mnt/testshare/work/stopped-window-ancestor-rename/app/sub-moved
+    - /mnt/testshare/work/stopped-window-ancestor-rename/other/new.tmp
+  register: backup_ancestor_stats
+  changed_when: false
+
+- name: Read the ancestor's destination copy
+  ansible.builtin.slurp:
+    src: /mnt/testshare/work/stopped-window-ancestor-rename/app/sub/f
+  register: backup_ancestor_copy
+  changed_when: false
+  failed_when: false
+
+- name: Find the log files of the ancestor-rename run
+  ansible.builtin.find:
+    paths: /var/tmp/backup-test/backup/stopped-window-ancestor-rename/logs
+    patterns:
+      - "*.log"
+    file_type: file
+  register: backup_ancestor_log_find
+  changed_when: false
+
+- name: Read the ancestor-rename log files
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop: "{{ backup_ancestor_log_find.files | map(attribute='path') | list }}"
+  register: backup_ancestor_log_slurps
+  changed_when: false
+
+- name: Split the ancestor-rename call record and locate the stop, restart and window rsync calls
+  ansible.builtin.set_fact:
+    backup_ancestor_lines: "{{ (backup_ancestor_record.content | b64decode).splitlines() }}"
+    backup_ancestor_docker: >-
+      {{ (backup_ancestor_record.content | b64decode).splitlines()
+         | select('match', '^docker ') | list }}
+    backup_ancestor_stop_idx: >-
+      {{ (backup_ancestor_record.content | b64decode).splitlines().index(
+           'docker compose -p stack-a stop svc-a')
+         if 'docker compose -p stack-a stop svc-a' in
+            (backup_ancestor_record.content | b64decode).splitlines() else -1 }}
+    backup_ancestor_restart_idx: >-
+      {{ (backup_ancestor_record.content | b64decode).splitlines().index(
+           'docker compose -p stack-a restart svc-a')
+         if 'docker compose -p stack-a restart svc-a' in
+            (backup_ancestor_record.content | b64decode).splitlines() else -1 }}
+
+- name: Select the rsync calls of the ancestor-rename run's stopped window
+  ansible.builtin.set_fact:
+    backup_ancestor_window_rsync: >-
+      {{ backup_ancestor_lines[
+           ((backup_ancestor_stop_idx | int) + 1):(backup_ancestor_restart_idx | int)]
+         | select('match', '^rsync ') | list }}
+
+- name: An entered ancestor renamed away between the listings keeps its destination copy and logs the loss
+  ansible.builtin.assert:
+    that:
+      - backup_ancestor_run.rc == 0
+      - backup_ancestor_stats.results[0].stat.exists
+      - backup_ancestor_stats.results[1].stat.exists
+      - not backup_ancestor_stats.results[2].stat.exists
+      - backup_ancestor_stats.results[3].stat.exists
+      - backup_ancestor_stats.results[4].stat.exists
+      - not backup_ancestor_stats.results[5].stat.exists
+      - backup_ancestor_stats.results[6].stat.exists
+      - ((backup_ancestor_copy.content | default('')) | b64decode) == "before\n"
+      - >-
+        (backup_ancestor_run.stderr | default(''))
+        is search('gone or no longer a folder since the listing of the changed files')
+      - (backup_ancestor_run.stderr | default('')) is search('app/sub')
+      - backup_ancestor_log_slurps.results | length >= 1
+      - >-
+        (backup_ancestor_log_slurps.results | map(attribute='content') | map('b64decode')
+         | join('\n')) is search('gone or no longer a folder since the listing of the changed files')
+      - >-
+        (backup_ancestor_log_slurps.results | map(attribute='content') | map('b64decode')
+         | join('\n')) is search('app/sub')
+      - >-
+        backup_ancestor_docker | select('equalto', 'docker compose -p stack-a stop svc-a')
+        | list | length == 1
+      - >-
+        backup_ancestor_docker | select('equalto', 'docker compose -p stack-a restart svc-a')
+        | list | length == 1
+      - >-
+        backup_ancestor_docker | select('match', '^docker compose -p [^ ]+ start ')
+        | list | length == 0
+      - (backup_ancestor_stop_idx | int) < (backup_ancestor_restart_idx | int)
+      - backup_ancestor_window_rsync | length >= 1
+      - >-
+        (backup_ancestor_window_rsync | select('search', '--filter[= ]merge') | list | length)
+        == (backup_ancestor_window_rsync | length)
+    fail_msg: >-
+      an entered ancestor of a changed file (app/sub, above the rewritten app/sub/f) that is renamed to app/sub-moved
+      before the second stopped-window listing must get no + folder rule: the run must exit 0, keep destination
+      app/sub/f's pass 1 copy, log "gone or no longer a folder since the listing of the changed files" naming
+      app/sub to stderr and the dated log, and stop and restart the service once around one merge-filter copy;
+      rc={{ backup_ancestor_run.rc }}, hooked={{ backup_ancestor_stats.results[0].stat.exists }}, renamed={{
+      backup_ancestor_stats.results[1].stat.exists }}, old source folder exists={{
+      backup_ancestor_stats.results[2].stat.exists }}, moved source folder exists={{
+      backup_ancestor_stats.results[3].stat.exists }}, old copy exists={{
+      backup_ancestor_stats.results[4].stat.exists }}, moved destination copy exists={{
+      backup_ancestor_stats.results[5].stat.exists }}, other new copy exists={{
+      backup_ancestor_stats.results[6].stat.exists }}, old copy={{
+      (backup_ancestor_copy.content | default('')) | b64decode }}, stderr={{
+      backup_ancestor_run.stderr | default('') }}, record={{ backup_ancestor_lines }}

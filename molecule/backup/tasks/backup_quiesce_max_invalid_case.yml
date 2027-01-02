@@ -1,0 +1,87 @@
+---
+# One invalid BACKUP_QUIESCE_MAX case: with the stubs recording on PATH and BACKUP_QUIESCE naming a service, the
+# script must refuse the value, exit non-zero before stopping any service, and name the setting.
+- name: Reset the invalid quiesce-max workspace and destination for {{ backup_quiesce_max_invalid_value }}
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/quiesce-max-invalid/{{ backup_quiesce_max_invalid_value }}
+    - /mnt/testshare/work/quiesce-max-invalid-{{ backup_quiesce_max_invalid_value }}
+  changed_when: false
+
+- name: Create the invalid quiesce-max source, log and destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/quiesce-max-invalid/{{ backup_quiesce_max_invalid_value }}/source
+    - /var/tmp/backup-test/backup/quiesce-max-invalid/{{ backup_quiesce_max_invalid_value }}/logs
+    - /mnt/testshare/work/quiesce-max-invalid-{{ backup_quiesce_max_invalid_value }}
+  changed_when: false
+
+- name: Create the invalid quiesce-max source file and empty call record
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: >-
+        /var/tmp/backup-test/backup/quiesce-max-invalid/{{ backup_quiesce_max_invalid_value }}/source/file.txt
+      content: "appdata\n"
+      mode: "0644"
+    - dest: >-
+        /var/tmp/backup-test/backup/quiesce-max-invalid/{{ backup_quiesce_max_invalid_value }}/record
+      content: ""
+      mode: "0644"
+  changed_when: false
+
+- name: Run the backup script with invalid BACKUP_QUIESCE_MAX {{ backup_quiesce_max_invalid_value }}
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: >-
+      /var/tmp/backup-test/backup/quiesce-max-invalid/{{ backup_quiesce_max_invalid_value }}/source
+    BACKUP_DESTINATION: /mnt/testshare/work/quiesce-max-invalid-{{ backup_quiesce_max_invalid_value }}
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/quiesce-max-invalid/{{ backup_quiesce_max_invalid_value }}/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_QUIESCE_MAX: "{{ backup_quiesce_max_invalid_value }}"
+    BACKUP_RESTORE_MARKER: >-
+      /var/tmp/backup-test/backup/quiesce-max-invalid/{{ backup_quiesce_max_invalid_value }}/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a"
+    STUB_RECORD: >-
+      /var/tmp/backup-test/backup/quiesce-max-invalid/{{ backup_quiesce_max_invalid_value }}/record
+  register: backup_quiesce_max_invalid_run
+  changed_when: false
+  failed_when: false
+
+- name: Read the call record of invalid BACKUP_QUIESCE_MAX {{ backup_quiesce_max_invalid_value }}
+  ansible.builtin.slurp:
+    src: >-
+      /var/tmp/backup-test/backup/quiesce-max-invalid/{{ backup_quiesce_max_invalid_value }}/record
+  register: backup_quiesce_max_invalid_record
+  changed_when: false
+
+- name: The invalid BACKUP_QUIESCE_MAX value is refused before any stop for {{ backup_quiesce_max_invalid_value }}
+  ansible.builtin.assert:
+    that:
+      - backup_quiesce_max_invalid_run.rc != 0
+      - >-
+        (backup_quiesce_max_invalid_record.content | b64decode).splitlines()
+        | select('match', '^docker ') | list | length == 0
+      - (backup_quiesce_max_invalid_run.stderr | default('')) is search('(?i)backup_quiesce_max')
+    fail_msg: >-
+      BACKUP_QUIESCE_MAX={{ backup_quiesce_max_invalid_value }} is not a positive integer, so the backup script
+      must refuse it with a message naming BACKUP_QUIESCE_MAX and exit non-zero before stopping any service;
+      rc={{ backup_quiesce_max_invalid_run.rc }}, stderr={{
+      backup_quiesce_max_invalid_run.stderr | default('') }}, record={{
+      (backup_quiesce_max_invalid_record.content | b64decode).splitlines() }}

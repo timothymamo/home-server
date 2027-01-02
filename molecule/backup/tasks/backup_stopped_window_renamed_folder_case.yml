@@ -1,0 +1,230 @@
+---
+# Case (issue #174, review finding): a folder renamed at the source between pass 1 and the stopped-window copy.
+# After pass 1 copied app/X/data and app/db.sqlite-wal, the rsync after-first-call hook moves source/app/X to
+# source/app/Y and deletes source/app/db.sqlite-wal. The run must exit 0, keep destination app/X/data (a
+# sub-folder gone from a changed folder is not deleted in the stopped window; the next pass 1 removes it), still
+# delete the file destination app/db.sqlite-wal gone from the changed folder, and stop and restart the service. A
+# second run with no hook (the next night's pass 1) removes destination app/X and copies app/Y/data.
+- name: Reset the renamed-folder workspace and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/stopped-window-rename
+    - /mnt/testshare/work/stopped-window-rename
+  changed_when: false
+
+- name: Create the renamed-folder source, log and destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/stopped-window-rename/source/app/X
+    - /var/tmp/backup-test/backup/stopped-window-rename/logs
+    - /mnt/testshare/work/stopped-window-rename
+  changed_when: false
+
+- name: Create the renamed-folder source files, exclude file and empty call records
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/backup/stopped-window-rename/source/app/X/data
+      content: "xdata\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/stopped-window-rename/source/app/db.sqlite-wal
+      content: "wal\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/stopped-window-rename/excludes
+      content: ""
+      mode: "0600"
+    - dest: /var/tmp/backup-test/backup/stopped-window-rename/record
+      content: ""
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/stopped-window-rename/record-next
+      content: ""
+      mode: "0644"
+  changed_when: false
+
+- name: Give the renamed-folder source tree an old mtime so only the changed folders count after pass 1
+  ansible.builtin.command:
+    argv:
+      - find
+      - /var/tmp/backup-test/backup/stopped-window-rename/source
+      - -exec
+      - touch
+      - -d
+      - 1 minute ago
+      - "{}"
+      - +
+  changed_when: false
+
+- name: Wait four seconds so the source tree's ctime is older than the stopped-window copy's margin
+  ansible.builtin.command:
+    argv:
+      - sleep
+      - "4"
+  changed_when: false
+
+- name: Run the backup script with quiesce and the folder rename and file deletion hook after pass 1
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/stopped-window-rename/source
+    BACKUP_DESTINATION: /mnt/testshare/work/stopped-window-rename
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/stopped-window-rename/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/stopped-window-rename/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a"
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/stopped-window-rename/excludes
+    STUB_RECORD: /var/tmp/backup-test/backup/stopped-window-rename/record
+    STUB_RSYNC_CALLS_FILE: /var/tmp/backup-test/backup/stopped-window-rename/calls
+    STUB_RSYNC_AFTER_CALL_HOOK: /opt/backup-test/rename-folder-hook.sh
+    STUB_RSYNC_AFTER_CALL: "1"
+    STUB_RENAME_SOURCE_FOLDER: /var/tmp/backup-test/backup/stopped-window-rename/source/app/X
+    STUB_RENAME_NEW_FOLDER: /var/tmp/backup-test/backup/stopped-window-rename/source/app/Y
+    STUB_RENAME_DELETED_FILE: /var/tmp/backup-test/backup/stopped-window-rename/source/app/db.sqlite-wal
+    STUB_RENAME_SOURCE_COPY: /mnt/testshare/work/stopped-window-rename/app/X/data
+    STUB_RENAME_DELETED_COPY: /mnt/testshare/work/stopped-window-rename/app/db.sqlite-wal
+    STUB_RENAME_MARKER: /var/tmp/backup-test/backup/stopped-window-rename/renamed
+  register: backup_rename_run
+  changed_when: false
+  failed_when: false
+
+- name: Read the renamed-folder call record
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/backup/stopped-window-rename/record
+  register: backup_rename_record
+  changed_when: false
+
+- name: Stat the renamed-folder hook marker and destination entries after the first run
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /var/tmp/backup-test/backup/stopped-window-rename/renamed
+    - /mnt/testshare/work/stopped-window-rename/app/X/data
+    - /mnt/testshare/work/stopped-window-rename/app/db.sqlite-wal
+  register: backup_rename_stats
+  changed_when: false
+
+- name: Read the old destination copy of the renamed folder
+  ansible.builtin.slurp:
+    src: /mnt/testshare/work/stopped-window-rename/app/X/data
+  register: backup_rename_old_copy
+  changed_when: false
+  failed_when: false
+
+- name: Split the renamed-folder call record and locate the stop, restart and window rsync calls
+  ansible.builtin.set_fact:
+    backup_rename_lines: "{{ (backup_rename_record.content | b64decode).splitlines() }}"
+    backup_rename_docker: >-
+      {{ (backup_rename_record.content | b64decode).splitlines()
+         | select('match', '^docker ') | list }}
+    backup_rename_stop_idx: >-
+      {{ (backup_rename_record.content | b64decode).splitlines().index(
+           'docker compose -p stack-a stop svc-a')
+         if 'docker compose -p stack-a stop svc-a' in
+            (backup_rename_record.content | b64decode).splitlines() else -1 }}
+    backup_rename_restart_idx: >-
+      {{ (backup_rename_record.content | b64decode).splitlines().index(
+           'docker compose -p stack-a restart svc-a')
+         if 'docker compose -p stack-a restart svc-a' in
+            (backup_rename_record.content | b64decode).splitlines() else -1 }}
+
+- name: Select the rsync calls of the first renamed-folder run's stopped window
+  ansible.builtin.set_fact:
+    backup_rename_window_rsync: >-
+      {{ backup_rename_lines[
+           ((backup_rename_stop_idx | int) + 1):(backup_rename_restart_idx | int)]
+         | select('match', '^rsync ') | list }}
+
+- name: A folder renamed after pass 1 is kept in the stopped window and a file deleted there is removed
+  ansible.builtin.assert:
+    that:
+      - backup_rename_run.rc == 0
+      - backup_rename_stats.results[0].stat.exists
+      - backup_rename_stats.results[1].stat.exists
+      - not backup_rename_stats.results[2].stat.exists
+      - ((backup_rename_old_copy.content | default('')) | b64decode) == "xdata\n"
+      - >-
+        backup_rename_docker | select('equalto', 'docker compose -p stack-a stop svc-a')
+        | list | length == 1
+      - >-
+        backup_rename_docker | select('equalto', 'docker compose -p stack-a restart svc-a')
+        | list | length == 1
+      - >-
+        backup_rename_docker | select('match', '^docker compose -p [^ ]+ start ')
+        | list | length == 0
+      - (backup_rename_stop_idx | int) < (backup_rename_restart_idx | int)
+      - backup_rename_window_rsync | length >= 1
+      - >-
+        (backup_rename_window_rsync | select('search', '--filter[= ]merge') | list | length)
+        == (backup_rename_window_rsync | length)
+    fail_msg: >-
+      a folder renamed at the source after pass 1 (app/X to app/Y) must not make the stopped-window copy delete
+      the old destination copy app/X/data recursively; the run must exit 0, keep destination app/X/data for the
+      next pass 1, still delete the file app/db.sqlite-wal gone from the changed folder, and stop and restart the
+      service once around one merge-filter copy; rc={{ backup_rename_run.rc }}, renamed={{
+      backup_rename_stats.results[0].stat.exists }}, old copy exists={{
+      backup_rename_stats.results[1].stat.exists }}, deleted wal copy exists={{
+      backup_rename_stats.results[2].stat.exists }}, record={{ backup_rename_lines }}
+
+- name: Run the backup script a second time with no hook, as the next night's pass 1
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/stopped-window-rename/source
+    BACKUP_DESTINATION: /mnt/testshare/work/stopped-window-rename
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/stopped-window-rename/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/stopped-window-rename/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a"
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/stopped-window-rename/excludes
+    STUB_RECORD: /var/tmp/backup-test/backup/stopped-window-rename/record-next
+  register: backup_rename_next_run
+  changed_when: false
+  failed_when: false
+
+- name: Stat the old folder and the renamed folder's file at the destination after the second run
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /mnt/testshare/work/stopped-window-rename/app/X
+    - /mnt/testshare/work/stopped-window-rename/app/Y/data
+  register: backup_rename_next_stats
+  changed_when: false
+
+- name: Read the renamed folder's destination file after the second run
+  ansible.builtin.slurp:
+    src: /mnt/testshare/work/stopped-window-rename/app/Y/data
+  register: backup_rename_next_copy
+  changed_when: false
+  failed_when: false
+
+- name: The next run's pass 1 removes the old folder and copies the renamed folder's file
+  ansible.builtin.assert:
+    that:
+      - backup_rename_next_run.rc == 0
+      - not backup_rename_next_stats.results[0].stat.exists
+      - backup_rename_next_stats.results[1].stat.exists
+      - ((backup_rename_next_copy.content | default('')) | b64decode) == "xdata\n"
+    fail_msg: >-
+      the next run's pass 1 (full-tree --delete, no hook) must remove destination app/X and copy the renamed
+      folder's file app/Y/data; rc={{ backup_rename_next_run.rc }}, old folder exists={{
+      backup_rename_next_stats.results[0].stat.exists }}, new file exists={{
+      backup_rename_next_stats.results[1].stat.exists }}, stderr={{
+      backup_rename_next_run.stderr | default('') }}

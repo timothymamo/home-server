@@ -7,8 +7,52 @@
       - /opt/bootstrap-test/results/nonroot/rc
       - /opt/bootstrap-test/results/nonroot/out
       - /opt/bootstrap-test/results/nonroot/pull-env.exists
+      - /opt/bootstrap-test/bootstrap.sh
       - /opt/bootstrap-test/results/no-key/age-key.exists
       - /opt/bootstrap-test/results/no-key/age-key.stat
+      - /opt/bootstrap-test/results/no-key/gnupg.stat
+      - /opt/bootstrap-test/results/no-key/gnupg.fingerprints
+      - /opt/bootstrap-test/results/verify-unpinned-key/rc
+      - /opt/bootstrap-test/results/verify-unpinned-key/out
+      - /opt/bootstrap-test/results/verify-unpinned-key/gnupg.exists
+      - /opt/bootstrap-test/results/verify-unpinned-key/etc-home-server.entries
+      - /opt/bootstrap-test/results/verify-unpinned-key/unpinned.fingerprint
+      - /opt/bootstrap-test/results/verify-no-key-file/rc
+      - /opt/bootstrap-test/results/verify-no-key-file/out
+      - /opt/bootstrap-test/results/verify-no-key-file/gnupg.exists
+      - /opt/bootstrap-test/results/verify-no-key-file/etc-home-server.entries
+      - /opt/bootstrap-test/results/verify-secret-key/rc
+      - /opt/bootstrap-test/results/verify-secret-key/out
+      - /opt/bootstrap-test/results/verify-secret-key/gnupg.exists
+      - /opt/bootstrap-test/results/verify-secret-key/etc-home-server.entries
+      - /opt/bootstrap-test/results/verify-secret-key/secret.fingerprint
+      - /opt/bootstrap-test/results/verify-key-file-no-key/rc
+      - /opt/bootstrap-test/results/verify-key-file-no-key/out
+      - /opt/bootstrap-test/results/verify-key-file-no-key/gnupg.exists
+      - /opt/bootstrap-test/results/verify-key-file-no-key/etc-home-server.entries
+      - /opt/bootstrap-test/results/verify-unverified-commit/rc
+      - /opt/bootstrap-test/results/verify-unverified-commit/out
+      - /opt/bootstrap-test/results/verify-unverified-commit/gnupg.exists
+      - /opt/bootstrap-test/results/verify-unverified-commit/etc-home-server.entries
+      - /opt/bootstrap-test/results/verify-unverified-commit/cmd.log
+      - /opt/bootstrap-test/results/verify-unverified-commit/git-verify.log
+      - /opt/bootstrap-test/results/verify-key-deletion/rc
+      - /opt/bootstrap-test/results/verify-key-deletion/out
+      - /opt/bootstrap-test/results/verify-key-deletion/gnupg.exists
+      - /opt/bootstrap-test/results/verify-key-deletion/etc-home-server.entries
+      - /opt/bootstrap-test/results/verify-key-deletion/gnupg.fingerprints
+      - /opt/bootstrap-test/results/verify-key-deletion/seeded.fingerprint
+      - /opt/bootstrap-test/results/verify-key-deletion/seeded.before
+      - /opt/bootstrap-test/results/verify-keyring-secret-key/rc
+      - /opt/bootstrap-test/results/verify-keyring-secret-key/out
+      - /opt/bootstrap-test/results/verify-keyring-secret-key/gnupg.exists
+      - /opt/bootstrap-test/results/verify-keyring-secret-key/etc-home-server.entries
+      - /opt/bootstrap-test/results/verify-keyring-secret-key/seeded.fingerprint
+      - /opt/bootstrap-test/results/verify-keyring-secret-key/gnupg.fingerprints.before
+      - /opt/bootstrap-test/results/verify-keyring-secret-key/gnupg.fingerprints.after
+      - /opt/bootstrap-test/results/verify-keyring-secret-key/gnupg.secret-fingerprints.before
+      - /opt/bootstrap-test/results/verify-keyring-secret-key/gnupg.secret-fingerprints.after
+      - /opt/bootstrap-test/results/verify-keyring-secret-key/cmd.log
       - /opt/bootstrap-test/results/no-key/age.key
       - /opt/bootstrap-test/results/no-key/rc
       - /opt/bootstrap-test/results/no-key/out
@@ -124,6 +168,7 @@
       - /opt/bootstrap-test/results/no-final-lf/out
       - /opt/bootstrap-test/results/no-final-lf/cmd.log
       - /opt/bootstrap-test/results/no-key/cmd.log
+      - /opt/bootstrap-test/results/no-key/git-verify.log
       - /opt/bootstrap-test/results/max-size/cmd.log
       - /opt/bootstrap-test/results/pinned/pull.env
       - /opt/bootstrap-test/results/pinned/cmd.log
@@ -269,6 +314,11 @@
          + verify_case_keys | map('regex_replace', '^', verify_results_dir ~ '/') | list }}
     verify_snapshots: "{{ verify_snapshot_dump.stdout | from_json }}"
   tasks:
+    - name: Load the pull role's defaults to compare the bootstrap script's pinned fingerprints
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../roles/pull/defaults/main.yml"
+        name: verify_pull_defaults
+
     # One command reads every snapshot (#64: a slurp each took minutes), each file's bytes as base64, as slurp
     # gave them; a missing snapshot fails it, naming the path, as its slurp did.
     - name: Read the bootstrap scenario's snapshots
@@ -323,6 +373,257 @@
           {{ dict(verify_config_dir_pull_env_keys
                   | zip(verify_config_dir_pull_env_keys | map('regex_replace', '^', verify_results_dir ~ '/')
                         | map('extract', verify_snapshots) | map('b64decode'))) }}
+
+    - name: Read the pull role's pinned fingerprints and the ones bootstrap.sh pins
+      ansible.builtin.set_fact:
+        verify_pull_fingerprints: >-
+          {{ verify_pull_defaults.pull_verify_key_fingerprint | default([]) }}
+        verify_bootstrap_fingerprints: >-
+          {{ verify_bootstrap_files['/opt/bootstrap-test/bootstrap.sh']
+             | regex_findall('(?<![0-9A-Fa-f])[0-9A-F]{40}(?![0-9A-Fa-f])') | unique | sort }}
+
+    - name: The pull role default pins at least one 40-hex uppercase key fingerprint as a list
+      ansible.builtin.assert:
+        that:
+          - verify_pull_fingerprints is sequence
+          - verify_pull_fingerprints is not string
+          - verify_pull_fingerprints is not mapping
+          - verify_pull_fingerprints | length > 0
+          - verify_pull_fingerprints | reject('string') | list | length == 0
+          - >-
+            verify_pull_fingerprints
+            | reject('match', '^[0-9A-F]{40}$') | list | length == 0
+        fail_msg: >-
+          the pull role must define pull_verify_key_fingerprint in roles/pull/defaults/main.yml as a list of
+          one or more 40-hex-digit upper-case key fingerprints; found {{ verify_pull_fingerprints }}
+
+    - name: The bootstrap script pins exactly the pull role's verification fingerprints
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_bootstrap_fingerprints | sort
+            == verify_pull_fingerprints | unique | sort
+        fail_msg: >-
+          bootstrap/bootstrap.sh must pin exactly the fingerprints in the pull role's
+          pull_verify_key_fingerprint so the first ansible-pull is verified too; role
+          {{ verify_pull_fingerprints }}, bootstrap.sh {{ verify_bootstrap_fingerprints }}
+
+    - name: The first step creates a root-only keyring holding the pinned key
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-key/gnupg.stat'].split()
+            == ['True', 'True', '0', '0', '0700']
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-key/gnupg.fingerprints'].split()
+            | sort == verify_pull_fingerprints | sort
+        fail_msg: >-
+          bootstrap.sh without --pull must create /etc/home-server/gnupg owned by root:root with mode 0700
+          and import the pinned key into it after checking its fingerprint; stat
+          {{ verify_bootstrap_files['/opt/bootstrap-test/results/no-key/gnupg.stat'] }},
+          keys {{ verify_bootstrap_files['/opt/bootstrap-test/results/no-key/gnupg.fingerprints'] }},
+          pinned {{ verify_pull_fingerprints }}
+
+    - name: The first step refuses a key file whose fingerprint is not pinned and creates no keyring
+      ansible.builtin.assert:
+        that:
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/verify-unpinned-key/rc']
+            | trim | int) != 0
+          - >-
+            'is not pinned in this script' in
+            verify_bootstrap_files['/opt/bootstrap-test/results/verify-unpinned-key/out']
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/verify-unpinned-key/unpinned.fingerprint']
+            | trim) in
+            verify_bootstrap_files['/opt/bootstrap-test/results/verify-unpinned-key/out']
+          - >-
+            'the keyring /etc/home-server/gnupg was not changed' in
+            verify_bootstrap_files['/opt/bootstrap-test/results/verify-unpinned-key/out']
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/verify-unpinned-key/gnupg.exists']
+            | trim == 'False'
+        fail_msg: >-
+          bootstrap.sh must refuse a checkout whose roles/pull/files holds a key whose fingerprint is not
+          pinned before creating or changing /etc/home-server/gnupg, naming the unpinned key; rc
+          {{ verify_bootstrap_files['/opt/bootstrap-test/results/verify-unpinned-key/rc'] | trim }},
+          output {{ verify_bootstrap_files['/opt/bootstrap-test/results/verify-unpinned-key/out'] }},
+          keyring exists
+          {{ verify_bootstrap_files['/opt/bootstrap-test/results/verify-unpinned-key/gnupg.exists'] | trim }}
+
+    - name: The first step refuses a checkout with no key file and creates no keyring
+      ansible.builtin.assert:
+        that:
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/verify-no-key-file/rc']
+            | trim | int) != 0
+          - >-
+            'no commit-signing key file' in
+            verify_bootstrap_files['/opt/bootstrap-test/results/verify-no-key-file/out']
+          - >-
+            'the keyring was not changed' in
+            verify_bootstrap_files['/opt/bootstrap-test/results/verify-no-key-file/out']
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/verify-no-key-file/gnupg.exists']
+            | trim == 'False'
+        fail_msg: >-
+          bootstrap.sh must refuse a checkout whose roles/pull/files holds no *.asc key file before creating
+          or changing /etc/home-server/gnupg; rc
+          {{ verify_bootstrap_files['/opt/bootstrap-test/results/verify-no-key-file/rc'] | trim }},
+          output {{ verify_bootstrap_files['/opt/bootstrap-test/results/verify-no-key-file/out'] }},
+          keyring exists
+          {{ verify_bootstrap_files['/opt/bootstrap-test/results/verify-no-key-file/gnupg.exists'] | trim }}
+
+    - name: The first step refuses a key file holding a secret key, names public keys only and creates no keyring
+      ansible.builtin.assert:
+        that:
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/verify-secret-key/rc']
+            | trim | int) != 0
+          - >-
+            'secret.asc' in verify_bootstrap_files['/opt/bootstrap-test/results/verify-secret-key/out']
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/verify-secret-key/out']
+            is search('(?i)secret[- ]?key')
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/verify-secret-key/out']
+            is search('(?i)public keys only|public key only')
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/verify-secret-key/gnupg.exists']
+            | trim == 'False'
+        fail_msg: >-
+          bootstrap.sh must refuse a key file holding a secret key, naming that key files must hold public
+          keys only, and create no /etc/home-server/gnupg; rc
+          {{ verify_bootstrap_files['/opt/bootstrap-test/results/verify-secret-key/rc'] | trim }},
+          output {{ verify_bootstrap_files['/opt/bootstrap-test/results/verify-secret-key/out'] }},
+          keyring exists
+          {{ verify_bootstrap_files['/opt/bootstrap-test/results/verify-secret-key/gnupg.exists'] | trim }}
+
+    - name: The first step refuses an .asc key file that yields no key and creates no keyring
+      ansible.builtin.assert:
+        that:
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/verify-key-file-no-key/rc']
+            | trim | int) != 0
+          - >-
+            'empty.asc' in
+            verify_bootstrap_files['/opt/bootstrap-test/results/verify-key-file-no-key/out']
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/verify-key-file-no-key/out']
+            is search('(?i)(no (primary |public )?key|holds no key|yields no key|contains no key|no fingerprint)')
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/verify-key-file-no-key/gnupg.exists']
+            | trim == 'False'
+        fail_msg: >-
+          bootstrap.sh must refuse a key file gpg reads but that yields no primary key, naming the file and
+          creating no /etc/home-server/gnupg; rc
+          {{ verify_bootstrap_files['/opt/bootstrap-test/results/verify-key-file-no-key/rc'] | trim }},
+          output {{ verify_bootstrap_files['/opt/bootstrap-test/results/verify-key-file-no-key/out'] }},
+          keyring exists
+          {{ verify_bootstrap_files['/opt/bootstrap-test/results/verify-key-file-no-key/gnupg.exists'] | trim }}
+
+    - name: The first step verifies the checkout's HEAD after filling the keyring and before pip or ansible-galaxy
+      ansible.builtin.assert:
+        that:
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/verify-unverified-commit/rc']
+            | trim | int) != 0
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/verify-unverified-commit/out']
+            is search('(?i)(does not verify|failed to verify|cannot verify|verification failed)')
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/verify-unverified-commit/cmd.log'].splitlines()
+            | select('match', '^git .*\\bverify-commit\\b HEAD$') | list | length == 1
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/verify-unverified-commit/cmd.log'].splitlines()
+            | select('match', '^(pip|pip3|ansible-galaxy) ') | list | length == 0
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/verify-unverified-commit/git-verify.log'])
+            is search('GNUPGHOME=/etc/home-server/gnupg\\b')
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/verify-unverified-commit/gnupg.exists']
+            | trim == 'True'
+        fail_msg: >-
+          bootstrap.sh must verify the checkout's HEAD with git verify-commit and
+          GNUPGHOME=/etc/home-server/gnupg after install_verify_keys, and stop non-zero before pip and
+          ansible-galaxy when it does not verify; rc
+          {{ verify_bootstrap_files['/opt/bootstrap-test/results/verify-unverified-commit/rc'] | trim }},
+          output {{ verify_bootstrap_files['/opt/bootstrap-test/results/verify-unverified-commit/out'] }},
+          commands {{ verify_bootstrap_files['/opt/bootstrap-test/results/verify-unverified-commit/cmd.log'] }},
+          verify log
+          {{ verify_bootstrap_files['/opt/bootstrap-test/results/verify-unverified-commit/git-verify.log'] }}
+
+    - name: The first step deletes an unpinned key from the keyring and keeps only the pinned keys
+      ansible.builtin.assert:
+        that:
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/verify-key-deletion/rc']
+            | trim | int) == 0
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/verify-key-deletion/seeded.fingerprint']
+            | trim) in verify_bootstrap_files['/opt/bootstrap-test/results/verify-key-deletion/seeded.before']
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/verify-key-deletion/gnupg.fingerprints']
+            ).split() | sort == verify_pull_fingerprints | sort
+          - >-
+            (verify_bootstrap_files['/opt/bootstrap-test/results/verify-key-deletion/seeded.fingerprint']
+            | trim) not in
+            verify_bootstrap_files['/opt/bootstrap-test/results/verify-key-deletion/gnupg.fingerprints'].split()
+        fail_msg: >-
+          bootstrap.sh must delete keys no longer pinned from /etc/home-server/gnupg so the keyring holds
+          the pinned keys alone; rc
+          {{ verify_bootstrap_files['/opt/bootstrap-test/results/verify-key-deletion/rc'] | trim }},
+          output {{ verify_bootstrap_files['/opt/bootstrap-test/results/verify-key-deletion/out'] }},
+          seeded before {{ verify_bootstrap_files['/opt/bootstrap-test/results/verify-key-deletion/seeded.before'] }},
+          keys after {{ verify_bootstrap_files['/opt/bootstrap-test/results/verify-key-deletion/gnupg.fingerprints'] }},
+          seeded {{ verify_bootstrap_files['/opt/bootstrap-test/results/verify-key-deletion/seeded.fingerprint'] }}
+
+    - name: >-
+        The first step refuses a secret key already in the keyring, names it, leaves the keyring unchanged and
+        runs no pip or ansible-galaxy
+      ansible.builtin.assert:
+        that:
+          - (verify_bootstrap_files[verify_keyring_secret_case ~ '/rc'] | trim | int) != 0
+          - >-
+            verify_bootstrap_files[verify_keyring_secret_case ~ '/out'] is search('(?i)secret key')
+          - >-
+            (verify_bootstrap_files[verify_keyring_secret_case ~ '/seeded.fingerprint'] | trim)
+            in verify_bootstrap_files[verify_keyring_secret_case ~ '/out']
+          - >-
+            verify_bootstrap_files[verify_keyring_secret_case ~ '/gnupg.fingerprints.before'] | trim
+            == verify_bootstrap_files[verify_keyring_secret_case ~ '/gnupg.fingerprints.after'] | trim
+          - >-
+            verify_bootstrap_files[verify_keyring_secret_case ~ '/gnupg.secret-fingerprints.before'] | trim
+            == verify_bootstrap_files[verify_keyring_secret_case ~ '/gnupg.secret-fingerprints.after'] | trim
+          - >-
+            verify_bootstrap_files[verify_keyring_secret_case ~ '/gnupg.fingerprints.before'].split()
+            == [(verify_bootstrap_files[verify_keyring_secret_case ~ '/seeded.fingerprint'] | trim)]
+          - >-
+            (verify_bootstrap_files[verify_keyring_secret_case ~ '/seeded.fingerprint'] | trim)
+            in verify_bootstrap_files[
+               verify_keyring_secret_case ~ '/gnupg.secret-fingerprints.after'].split()
+          - >-
+            (verify_bootstrap_files[verify_keyring_secret_case ~ '/gnupg.fingerprints.after'].split()
+             | intersect(verify_pull_fingerprints)) | length == 0
+          - >-
+            verify_bootstrap_files[verify_keyring_secret_case ~ '/cmd.log'].splitlines()
+            | select('match', '^(pip|pip3|ansible-galaxy) ') | list | length == 0
+        fail_msg: >-
+          bootstrap.sh must refuse a secret key already in /etc/home-server/gnupg before importing the pinned
+          keys or changing the keyring, name a secret key and its fingerprint
+          {{ verify_bootstrap_files[verify_keyring_secret_case ~ '/seeded.fingerprint'] }}, leave the
+          throwaway key the keyring's only key (pinned key not imported) and run no pip or ansible-galaxy;
+          rc {{ verify_bootstrap_files[verify_keyring_secret_case ~ '/rc'] | trim }},
+          output {{ verify_bootstrap_files[verify_keyring_secret_case ~ '/out'] }},
+          keys before/after
+          {{ verify_bootstrap_files[verify_keyring_secret_case ~ '/gnupg.fingerprints.before'] }} /
+          {{ verify_bootstrap_files[verify_keyring_secret_case ~ '/gnupg.fingerprints.after'] }},
+          secret keys before/after
+          {{ verify_bootstrap_files[verify_keyring_secret_case ~ '/gnupg.secret-fingerprints.before'] }} /
+          {{ verify_bootstrap_files[verify_keyring_secret_case ~ '/gnupg.secret-fingerprints.after'] }},
+          commands {{ verify_bootstrap_files[verify_keyring_secret_case ~ '/cmd.log'] }}
+      vars:
+        verify_keyring_secret_case: /opt/bootstrap-test/results/verify-keyring-secret-key
 
     - name: Decode the requirements host file's logical lines
       ansible.builtin.set_fact:
@@ -407,6 +708,32 @@
             verify_bootstrap_files['/opt/bootstrap-test/results/no-key/modes/opt-home-server'].split()
             == ['True', 'True', '0', '0', '0755']
 
+    - name: The first step verifies the checkout's HEAD with the keyring before pip and ansible-galaxy
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_no_key_lines | select('match', '^git .*\\bverify-commit\\b HEAD$') | list | length == 1
+          - verify_no_key_lines | select('match', '^pip ') | list | length > 0
+          - verify_no_key_lines | select('match', '^ansible-galaxy ') | list | length > 0
+          - verify_no_key_log.find('verify-commit HEAD') < verify_no_key_log.find('pip ')
+          - verify_no_key_log.find('verify-commit HEAD') < verify_no_key_log.find('ansible-galaxy ')
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-key/git-verify.log']
+            is search('GNUPGHOME=/etc/home-server/gnupg\\b')
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-key/git-verify.log']
+            is search('(?m)git -C /var/lib/home-server/checkout verify-commit HEAD\\s*$')
+        fail_msg: >-
+          bootstrap.sh must verify the checkout's HEAD with git verify-commit under
+          GNUPGHOME=/etc/home-server/gnupg after install_verify_keys and before pip and ansible-galaxy;
+          commands {{ verify_bootstrap_files['/opt/bootstrap-test/results/no-key/cmd.log'] }}, verify log
+          {{ verify_bootstrap_files['/opt/bootstrap-test/results/no-key/git-verify.log'] }}
+      vars:
+        verify_no_key_log: >-
+          {{ verify_bootstrap_files['/opt/bootstrap-test/results/no-key/cmd.log'] }}
+        verify_no_key_lines: >-
+          {{ verify_bootstrap_files['/opt/bootstrap-test/results/no-key/cmd.log'].splitlines() }}
+
     - name: Stat the requirements fixture with its sha256 checksum
       ansible.builtin.stat:
         path: /opt/bootstrap-test/fixtures/requirements.yml
@@ -470,7 +797,8 @@
             | trim).splitlines()[-1] == 'end'
           - >-
             (verify_bootstrap_files['/opt/bootstrap-test/results/key-rerun/etc-home-server.entries']
-            | trim).splitlines()[:-1] == ['/etc/home-server/age.key', '/etc/home-server/pull.env']
+            | trim).splitlines()[:-1]
+            == ['/etc/home-server/age.key', '/etc/home-server/gnupg', '/etc/home-server/pull.env']
           - >-
             verify_bootstrap_files['/opt/bootstrap-test/results/key-rerun/age.key']
             == "# created: 2000-01-01T00:00:00Z\n# public key: age1examplepublickeyexample\n"
@@ -580,14 +908,15 @@
             | trim).splitlines()[-1] == 'end'
           - >-
             (verify_bootstrap_files['/opt/bootstrap-test/results/no-key/etc-home-server.entries']
-            | trim).splitlines()[:-1] == ['/etc/home-server/age.key', '/etc/home-server/pull.env']
+            | trim).splitlines()[:-1]
+            == ['/etc/home-server/age.key', '/etc/home-server/gnupg', '/etc/home-server/pull.env']
           - verify_bootstrap_files['/opt/bootstrap-test/results/no-key/systemd-run.log'] | trim == ''
           - verify_bootstrap_files['/opt/bootstrap-test/results/no-key/ansible-pull.log'] | trim == ''
         fail_msg: >-
           bootstrap.sh must generate /etc/home-server/age.key with age-keygen into a temporary file directly
           under /etc/home-server (never /etc/home-server/age.key itself) under umask 077, move it into place
-          as the only key file (root:root, mode 0400) with no temporary file left beside it (only age.key and
-          pull.env remain in /etc/home-server), and stop before any ansible-pull or systemd-run
+          as the only key file (root:root, mode 0400) with no temporary file left beside it (only age.key,
+          gnupg and pull.env remain in /etc/home-server), and stop before any ansible-pull or systemd-run
 
     - name: The script never reads an age key from its standard input
       ansible.builtin.assert:
@@ -960,7 +1289,10 @@
           - item.log is search('(?m)^-p\\nEnvironmentFile=/etc/home-server/pull\.env\s*$')
           - item.log is search('(?m)^-p\\nEnvironment=HOME_SERVER_PLAYBOOK=playbooks/site\.yml\s*$')
           - item.log is search('(?m)^-p\\nEnvironment=SOPS_AGE_KEY_FILE=/etc/home-server/age\.key\s*$')
+          - item.log is search('(?m)^-p\\nEnvironment=GNUPGHOME=/etc/home-server/gnupg\\s*$')
           - item.log is search('(?m)^-p\\nEnvironment=LC_ALL=C\\.UTF-8\s*$')
+          - "'--verify-commit' in item.args"
+          - item.log is search('(?m)^--verify-commit\\s*$')
           - item.log is search('(?m)^-p\\nRuntimeDirectory=home-server\s*$')
           - item.log is search('(?m)^-p\\nRuntimeDirectoryMode=0700\s*$')
           - item.log is search('(?m)^-p\\nRuntimeDirectoryPreserve=yes\s*$')
@@ -987,6 +1319,19 @@
         - log: "{{ verify_bootstrap_files['/opt/bootstrap-test/results/host-only/systemd-run.log'] }}"
           args: >-
             {{ verify_bootstrap_files['/opt/bootstrap-test/results/host-only/systemd-run.log'].splitlines() }}
+
+    - name: --pull runs systemd-run with WorkingDirectory=/ so its relative paths stay anchored at /
+      ansible.builtin.assert:
+        that:
+          - item.log is search('(?m)^-p\\nWorkingDirectory=/\\s*$')
+        fail_msg: >-
+          bootstrap.sh --pull must pass -p WorkingDirectory=/ to systemd-run, as the pull services set
+          WorkingDirectory=/; systemd-run log was {{ item.log }}
+      loop:
+        - log: "{{ verify_bootstrap_files['/opt/bootstrap-test/results/pull/systemd-run.log'] }}"
+        - log: "{{ verify_bootstrap_files['/opt/bootstrap-test/results/host-only/systemd-run.log'] }}"
+      loop_control:
+        label: "{{ item.log | trim | truncate(80) }}"
 
     - name: Every invalid age key or configuration directory is refused, named, unchanged and runs no pull
       ansible.builtin.assert:

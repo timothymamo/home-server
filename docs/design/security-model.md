@@ -30,8 +30,9 @@ GitHub Apps (Renovate, the release App). The maintainer checks these preconditio
 To cut the host off from the repository at once (a suspected compromise of `main` or of a writer), on the host
 as root: pin `HOME_SERVER_REF` in `/etc/home-server/pull.env` to the full SHA of the last commit known good,
 or stop the timers with `systemctl disable --now home-server-pull.timer home-server-pull-full.timer`. Commit
-verification (D5) narrows what reaches the host to commits created on github.com; it does not replace these
-preconditions.
+verification (D5, [the ansible-pull flow](ansible-pull-flow.md#commit-verification)) narrows what reaches the
+host to a tip commit created on github.com, API commits by any token holder included; it checks the tip only
+and does not replace these preconditions.
 
 ## Containers with host access
 

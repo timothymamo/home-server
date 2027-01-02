@@ -1,7 +1,8 @@
 # Measure the backup
 
 Goal: the nightly backup's numbers on the host before and after
-[#155](https://github.com/timothymamo/home-server/issues/155) (its flags, excludes and two passes), the old
+[#155](https://github.com/timothymamo/home-server/issues/155) (its flags, excludes and two passes, and
+[#174](https://github.com/timothymamo/home-server/issues/174)'s short stopped window), the old
 copies of the excluded caches removed from the NAS, and the numbers on #155 for the transport decision. Why:
 [Backup](../design/ownership.md#backup).
 
@@ -57,12 +58,25 @@ after a backup that completed.
 
 Do this after the first nightly backup with #155 applied (or start one: `systemctl start home-server-backup`).
 
-- [ ] Read each pass's duration, the re-copy's, and how long the services were stopped.
+- [ ] Read pass 1's duration, the stopped-window copy's (`pass 1 re-copy of <n> changed files`), and how long
+  the services were stopped.
   ```
   # new host (ssh <admin>@<host>), as root (sudo -i)
   systemctl status home-server-backup --no-pager | head -5                # inactive, the last run succeeded
-  journalctl -u home-server-backup --since yesterday | grep -E 'pass [12] (started|ended)|re-copy|nothing to copy again|stopped for|copy complete|backup (finished|failed)'
+  journalctl -u home-server-backup --since yesterday | grep -E 'pass 1 (started|ended)|re-copy|copies no file again|stopped for|copy complete|backup (finished|failed)'
   ```
+  The `stopped for <n> s` line should show seconds, well under `BACKUP_QUIESCE_MAX`.
+  ```
+  # new host (ssh <admin>@<host>), as root (sudo -i)
+  grep BACKUP_QUIESCE_MAX /etc/home-server/backup.env   # BACKUP_QUIESCE_MAX=300
+  ```
+- [ ] Look for a run stopped at the time limit.
+  ```
+  # new host (ssh <admin>@<host>), as root (sudo -i)
+  journalctl -u home-server-backup --since '7 days ago' | grep 'stopped for BACKUP_QUIESCE_MAX'
+  ```
+  No line: every stopped window ended in time. A line: that run failed with the services restarted; add the
+  night's re-copy count and the `stopped for` line to step 5's numbers on #174.
 - [ ] Look for a large re-copy.
   ```
   # new host (ssh <admin>@<host>), as root (sudo -i)
@@ -153,5 +167,7 @@ the same way.
 ## 5. Report the numbers
 
 - [ ] Comment on #155 with step 1's and step 3's numbers: files, the two `wc -l` counts, pass 1, the re-copy
-  (and its count, when step 3 found the large re-copy warning), pass 2, the time the services were stopped. They decide whether a different transport (an rsync daemon or SSH on the NAS)
+  (and its count, when step 3 found the large re-copy warning), the time the services were stopped. They
+  decide whether a different transport (an rsync daemon or SSH on the NAS)
   is worth its own PR ([why it waits](../design/ownership.md#backup)).
+- [ ] When step 3 found a run stopped at the time limit, comment on #174 with its lines.

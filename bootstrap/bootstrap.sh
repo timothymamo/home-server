@@ -3,9 +3,10 @@
 # maintainer runs it, as root, on the host, after checking it against their own clone; never piped from the
 # network into a shell.
 #
-#   bash /root/bootstrap.sh                      first step: install git, python3-venv, age, the pinned sops and
-#                                                ansible-core and the collections, check or generate the host's
-#                                                age identity, write /etc/home-server/pull.env, and stop
+#   bash /root/bootstrap.sh                      first step: install git, python3-venv, age, gpg, the pinned sops
+#                                                and ansible-core and the collections, check or generate the
+#                                                host's age identity, install the pinned commit-signing key,
+#                                                write /etc/home-server/pull.env, and stop
 #   bash /root/bootstrap.sh --pull               second step: the first ansible-pull run, in the foreground
 #   bash /root/bootstrap.sh --pull --host-only   second step of a reinstall: the host play only (no Docker, no
 #                                                stack) and the restore-pending marker, until the restore is done
@@ -24,6 +25,11 @@
 # key derived with age-keygen -y, and stops when it cannot be derived. The script never reads a key from the terminal, its standard input or its
 # arguments, and never sends the key anywhere: the backup copy in the maintainer's 1Password is the
 # maintainer's step (the bootstrap guide says how, without the key passing through a terminal or a file).
+#
+# Commit verification (D5, #26): every ansible-pull run, the first included, runs with --verify-commit against
+# the keyring /etc/home-server/gnupg (root's, mode 0700). The first step fills it from the checkout's
+# roles/pull/files/*.asc, only once the keys there are exactly the fingerprints pinned below, the list the pull
+# role's pull_verify_key_fingerprint pins too; after that the pull role keeps it.
 set -euo pipefail
 # Every grep, regex, od and bracket range below runs in the C locale, whatever the caller's (sudo keeps LANG, and
 # the installer sets en_US.UTF-8): there a range like A-Z is the ASCII bytes it names, and nothing else. The
@@ -51,6 +57,14 @@ readonly opt_dir="/opt/home-server"
 readonly venv="${opt_dir}/venv"
 readonly collections="${opt_dir}/collections"
 readonly sops_bin="/usr/local/bin/sops"
+readonly gnupg_home="${config_dir}/gnupg"
+
+# The keys a commit must be signed with, by full fingerprint: the same list as the pull role's
+# pull_verify_key_fingerprint (roles/pull/defaults/main.yml), which the bootstrap scenario checks. Today
+# GitHub's web-flow key, which signs the commits GitHub creates; two during a rotation.
+readonly verify_key_fingerprints=(
+  968479A1AFF927E37D1A566BB5690EEEBB952194
+)
 
 # sops, from its GitHub release (the secrets backend, #8): the version, and the SHA-256 of the binary for each
 # architecture the host may have, from the release's sops-<version>.checksums.txt. Renovate moves them all
@@ -83,9 +97,10 @@ say() {
 usage() {
   cat <<'EOF'
 Usage, as root on the host:
-  bash /root/bootstrap.sh                      first step: install git, python3-venv, age, the pinned sops and
-                                               ansible-core and the collections, check or generate the host's
-                                               age identity, write /etc/home-server/pull.env, and stop
+  bash /root/bootstrap.sh                      first step: install git, python3-venv, age, gpg, the pinned sops
+                                               and ansible-core and the collections, check or generate the
+                                               host's age identity, install the pinned commit-signing key,
+                                               write /etc/home-server/pull.env, and stop
   bash /root/bootstrap.sh --pull               second step: the first ansible-pull run, in the foreground
   bash /root/bootstrap.sh --pull --host-only   second step of a reinstall: the host play only (no Docker, no
                                                stack) and the restore-pending marker, until the restore is done
@@ -387,6 +402,89 @@ generate_age_key() {
   new_identity=1
 }
 
+# Prints the primary key fingerprints of gpg's --with-colons listing on standard input, one a line: the fpr
+# record right after each pub or sec record (a subkey's, after sub or ssb, is skipped).
+primary_fingerprints() {
+  awk -F: '$1 == "pub" || $1 == "sec" { primary = 1; next }
+    $1 == "sub" || $1 == "ssb" { primary = 0 }
+    $1 == "fpr" && primary { print $10; primary = 0 }'
+}
+
+# Fills the commit-verification keyring, /etc/home-server/gnupg (root's, mode 0700), from the checkout's
+# roles/pull/files/*.asc, the pull role's key files. First, with nothing changed, the keys in those files must be
+# exactly the fingerprints pinned at the top of this script: a file holding a secret key (key files hold public
+# keys only) or no key at all, a key not pinned, or a pinned fingerprint no file holds, stops the script (fail
+# closed) before the keyring is created or changed, and so does a secret key already in the keyring. gpg lists
+# each file with --show-keys, which imports nothing, and, with --no-keyring and --trust-model always, opens no
+# keyring or trust database: the folder named as its home (gpgconf's data folder, installed with gpg) is only read. Then every
+# file is imported and any key not pinned is deleted, so the keyring holds the pinned keys alone, as the pull
+# role keeps it. The key files are as trustworthy as the checkout they came from: TLS to GitHub, and the
+# commit the maintainer compares with their own clone (installed commit, above).
+install_verify_keys() {
+  local files=() listing fingerprint pinned file added keyring secret
+  local -A pinned_set=() found_set=()
+  shopt -s nullglob
+  files=("${checkout}"/roles/pull/files/*.asc)
+  shopt -u nullglob
+  [ "${#files[@]}" -gt 0 ] ||
+    die "no commit-signing key file in ${checkout}/roles/pull/files (*.asc): the keyring was not changed"
+  for file in "${files[@]}"; do
+    listing="$(gpg --batch --no-options --homedir /usr/share/gnupg --no-keyring --trust-model always \
+      --with-colons --show-keys <"${file}")" ||
+      die "gpg cannot read the key file ${file}: the keyring was not changed"
+    # A secret key has no place in the repository, and importing one would put it in the keyring.
+    if grep -q -E '^(sec|ssb):' <<<"${listing}"; then
+      die "the key file ${file} holds a secret key: key files must hold public keys only; remove it from" \
+        "the repository (and revoke the key), then run this again: the keyring was not changed"
+    fi
+    added=0
+    while IFS= read -r fingerprint; do
+      found_set["${fingerprint}"]=1
+      added=1
+    done < <(primary_fingerprints <<<"${listing}")
+    [ "${added}" -eq 1 ] ||
+      die "the key file ${file} holds no public key (gpg reads it but finds no primary key):" \
+        "the keyring ${gnupg_home} was not changed; check the installed commit against your own clone"
+  done
+  for pinned in "${verify_key_fingerprints[@]}"; do
+    pinned_set["${pinned}"]=1
+    [ -n "${found_set[${pinned}]:-}" ] ||
+      die "the pinned key ${pinned} is in no key file of ${checkout}/roles/pull/files: the keyring" \
+        "${gnupg_home} was not changed; check the installed commit against your own clone"
+  done
+  for fingerprint in "${!found_set[@]}"; do
+    [ -n "${pinned_set[${fingerprint}]:-}" ] ||
+      die "the key ${fingerprint} in ${checkout}/roles/pull/files is not pinned in this script" \
+        "(${verify_key_fingerprints[*]}): the keyring ${gnupg_home} was not changed; check this script and" \
+        "the installed commit against your own clone"
+  done
+  # A secret key has no place in the keyring either (only public keys verify a commit): one already there, from
+  # an earlier run or by hand, is refused by its fingerprint before the keyring is changed, as the pull role does.
+  # Listing secret keys starts gpg's agent for the keyring, which is stopped again right after.
+  if [ -d "${gnupg_home}" ]; then
+    listing="$(gpg --batch --homedir "${gnupg_home}" --with-colons --list-secret-keys)" ||
+      die "gpg cannot list the secret keys of the keyring ${gnupg_home}: the keyring was not changed"
+    gpgconf --homedir "${gnupg_home}" --kill gpg-agent
+    secret="$(primary_fingerprints <<<"${listing}" | tr '\n' ' ')"
+    [ -z "${secret}" ] ||
+      die "the keyring ${gnupg_home} holds a secret key: ${secret% }; it must hold public keys only: delete it" \
+        "(gpg --homedir ${gnupg_home} --delete-secret-and-public-key <fingerprint>) and revoke the key, then" \
+        "run this again: the keyring was not changed"
+  fi
+  say "installing the pinned commit-signing keys (${verify_key_fingerprints[*]}) into ${gnupg_home}"
+  install -d -o root -g root -m 0700 "${gnupg_home}"
+  gpg --batch --quiet --homedir "${gnupg_home}" --import "${files[@]}"
+  # Listed first, so a gpg that cannot list the keyring stops the script instead of deleting nothing.
+  keyring="$(gpg --batch --homedir "${gnupg_home}" --with-colons --list-keys)" ||
+    die "gpg cannot list the keyring ${gnupg_home}"
+  while IFS= read -r fingerprint; do
+    if [ -z "${pinned_set[${fingerprint}]:-}" ]; then
+      say "deleting the key ${fingerprint}, no longer pinned, from ${gnupg_home}"
+      gpg --batch --yes --quiet --homedir "${gnupg_home}" --delete-keys "${fingerprint}"
+    fi
+  done < <(primary_fingerprints <<<"${keyring}")
+}
+
 # The first step: the tools, the pinned ansible-core and collections, the age identity, and pull.env.
 prepare() {
   # The folder first: pull.env is in it, and a wrong folder is what to fix before anything read from there.
@@ -394,14 +492,15 @@ prepare() {
   check_pull_env
   check_sops_bin
 
-  say "installing git, python3-venv, curl and age"
+  say "installing git, python3-venv, curl, age and gpg"
   # apt and dpkg keep the caller's umask: under 077 the packages' maintainer scripts (the CA bundle, ldconfig's
-  # cache, Python bytecode) would write root-only files, so apt-get alone runs under 022.
+  # cache, Python bytecode) would write root-only files, so apt-get alone runs under 022. gpg: git verify-commit
+  # calls it, and it fills the keyring below.
   (
     umask 022
     DEBIAN_FRONTEND=noninteractive apt-get update
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      git python3-venv ca-certificates curl age
+      git python3-venv ca-certificates curl age gpg
   )
   install_sops
 
@@ -430,6 +529,17 @@ prepare() {
   # The maintainer compares this with the commit they checked in their own clone (the bootstrap guide).
   say "installed commit: $(git -C "${checkout}" rev-parse HEAD)" \
     "(compare it with the commit you checked in your own clone)"
+
+  install_verify_keys
+
+  # The installed commit must verify against the pinned keys before anything from the checkout is installed or
+  # run (requirements-host.txt, requirements.yml), as every ansible-pull run verifies it after this.
+  if ! GNUPGHOME="${gnupg_home}" git -C "${checkout}" verify-commit HEAD; then
+    die "the installed commit $(git -C "${checkout}" rev-parse HEAD) does not verify against the pinned keys" \
+      "(${verify_key_fingerprints[*]}) in ${gnupg_home}: nothing was installed from it; see" \
+      "https://github.com/timothymamo/home-server/blob/main/docs/guides/ansible-pull.md#8-when-a-commit-does-not-verify"
+  fi
+  say "the installed commit verifies against the pinned keys"
 
   say "installing ansible-core into ${venv} from bootstrap/requirements-host.txt (hash-pinned)"
   if [ ! -x "${venv}/bin/python" ]; then
@@ -572,9 +682,11 @@ first_pull() {
     -p RuntimeDirectoryMode=0700 \
     -p RuntimeDirectoryPreserve=yes \
     -p "Environment=SOPS_AGE_KEY_FILE=${age_key}" \
+    -p "Environment=GNUPGHOME=${gnupg_home}" \
     -p Environment=LC_ALL=C.UTF-8 \
+    -p WorkingDirectory=/ \
     /usr/bin/flock /run/home-server/pull.lock /opt/home-server/venv/bin/ansible-pull \
-    --url '${HOME_SERVER_REPO}' --checkout '${HOME_SERVER_REF}' --full \
+    --url '${HOME_SERVER_REPO}' --checkout '${HOME_SERVER_REF}' --full --verify-commit \
     --directory "${checkout}" \
     --inventory inventories/home/hosts.yml --limit homeserver \
     '${HOME_SERVER_PLAYBOOK}'

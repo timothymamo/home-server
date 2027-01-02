@@ -4,11 +4,11 @@
 # star*name, a\b*, x\[y] and [br]acket and, next to the first two, the decoys starXname and ab*. The source tree's
 # mtime is set a minute back and its ctime is made older than the re-copy's margin (a 4-second wait) before the
 # run, so find never lists the decoys. After pass 1, the rsync after-first-call hook rewrites every listed source
-# file with a same-size after line and restores its mtime from its destination copy (so the re-copy lists it by
-# its fresh ctime and needs --ignore-times), and rewrites every decoy's destination copy with a same-size altered
-# line and restores that copy's mtime from the unchanged old source decoy: pass 2's quick check leaves the altered
-# copy alone, so only a re-copy rule that wrongly matches a decoy would overwrite it with the source content. The
-# run must succeed, re-copy all four listed files, and leave both altered decoy destination copies untouched.
+# file with a same-size after line and restores its mtime from its destination copy (so the stopped-window list
+# has it by its fresh ctime and the copy needs --ignore-times), and rewrites every decoy's destination copy with a
+# same-size altered line and restores that copy's mtime from the unchanged old source decoy: the stopped-window
+# copy leaves the altered copy alone unless one of its rules wrongly matches a decoy. The run must succeed,
+# re-copy all four listed files, and leave both altered decoy destination copies untouched.
 - name: Reset the recopy-decoys workspace and destination
   ansible.builtin.file:
     path: "{{ item }}"
@@ -189,9 +189,9 @@
       - item.content is defined
       - ((item.content | default('')) | b64decode) == "altered-654321\n"
     fail_msg: >-
-      the re-copy's NUL-separated rules must escape each backslash, star, question mark and bracket so a rule
-      matches only its listed name: the unchanged old decoy source is not listed by find, and a re-copy rule
-      that wrongly matches the decoy would overwrite the altered destination copy with the source content; {{
+      the stopped-window copy's NUL-separated rules must escape each backslash, star, question mark and bracket
+      so a rule matches only its listed name: the unchanged old decoy source is not listed, and a rule that
+      wrongly matches the decoy would overwrite the altered destination copy with the source content; {{
       item.item }} holds {{ ((item.content | default('')) | b64decode) | default('missing') }}, record={{
       (backup_recopy_decoy_record.content | b64decode).splitlines() }}
   loop: "{{ backup_recopy_decoy_decoys_contents.results }}"

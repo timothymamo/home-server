@@ -24,6 +24,13 @@ pull_playbook: playbooks/site.yml
 pull_verify_key_fingerprint:
   - 968479A1AFF927E37D1A566BB5690EEEBB952194
 
+# The folder the role reads the commit-signing key files from, every *.asc in it, an absolute path; empty (the
+# default) is the role's own files/. Each file must hold public keys only, and together they must hold exactly
+# pull_verify_key_fingerprint. The tests point it at a folder of their own; bootstrap/bootstrap.sh always reads
+# the checkout's roles/pull/files. Empty rather than "{{ role_path }}/files": the role's first check renders
+# every host variable, where role_path is not defined.
+pull_verify_key_dir: ""
+
 # pull_interval and pull_run_timeout are time spans in the subset of systemd's syntax the role accepts: one or
 # more terms, each an integer and a unit, the terms written together or separated by spaces (30min, 2h,
 # 1h30min, 1h 30min). The units: us usec ms msec s sec second seconds m min minute minutes h hr hour hours

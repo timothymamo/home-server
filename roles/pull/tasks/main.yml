@@ -103,6 +103,11 @@
       digits each, no spaces; found {{ pull_verify_key_fingerprint }}
     quiet: true
 
+- name: Choose the folder of the commit-signing key files
+  ansible.builtin.set_fact:
+    pull_verify_key_folder: >-
+      {{ pull_verify_key_dir if pull_verify_key_dir | length > 0 else role_path ~ '/files' }}
+
 - name: Read the fingerprints of the role's commit-signing key files
   ansible.builtin.command:
     argv:
@@ -119,7 +124,7 @@
     stdin: "{{ lookup('ansible.builtin.file', item) }}"
   environment:
     LC_ALL: C
-  loop: "{{ query('ansible.builtin.fileglob', '*.asc') | sort }}"
+  loop: "{{ query('ansible.builtin.fileglob', pull_verify_key_folder ~ '/*.asc') | sort }}"
   loop_control:
     label: "{{ item | basename }}"
   register: pull_verify_key_files
@@ -157,7 +162,8 @@
     that:
       - pull_verify_secret_files | length == 0
     fail_msg: >-
-      pull: these key files in roles/pull/files hold a secret key: {{ pull_verify_secret_files | join(', ') }};
+      pull: these key files in {{ pull_verify_key_folder }} hold a secret key:
+      {{ pull_verify_secret_files | join(', ') }};
       key files must hold public keys only: remove the file (and revoke the key); nothing was changed
     quiet: true
   vars:
@@ -169,24 +175,28 @@
     that:
       - pull_verify_file_fingerprints | length > 0
       - pull_verify_unreadable | length == 0
+      - pull_verify_keyless | length == 0
       - pull_verify_unpinned | length == 0
       - pull_verify_missing | length == 0
     fail_msg: >-
-      pull: the commit-signing keys in roles/pull/files/*.asc must be exactly the keys
+      pull: the commit-signing keys in {{ pull_verify_key_folder }}/*.asc must be exactly the keys
       pull_verify_key_fingerprint pins (nothing was changed); pinned {{ pull_verify_key_fingerprint | join(' ') }};
       key files {{ pull_verify_file_fingerprints | map(attribute='file') | map('basename') | join(', ')
       if pull_verify_file_fingerprints else 'none' }};
       not pinned: {{ pull_verify_unpinned | join(' ') if pull_verify_unpinned else 'none' }};
       pinned with no key file: {{ pull_verify_missing | join(' ') if pull_verify_missing else 'none' }};
       files gpg cannot read (is gpg installed?): {{ pull_verify_unreadable | join(', ')
-      if pull_verify_unreadable else 'none' }}
+      if pull_verify_unreadable else 'none' }};
+      each of these files holds no public key: {{ pull_verify_keyless | join(', ') if pull_verify_keyless else 'none' }}
     quiet: true
   vars:
     pull_verify_unreadable: >-
       {{ pull_verify_file_fingerprints | rejectattr('rc', 'equalto', 0) | map(attribute='file')
-         | map('basename') | list
-         + pull_verify_file_fingerprints | selectattr('fingerprints', 'equalto', []) | map(attribute='file')
          | map('basename') | list }}
+    # Read by gpg without an error, yet with no primary key in it (only a user ID, say): not a key file.
+    pull_verify_keyless: >-
+      {{ pull_verify_file_fingerprints | selectattr('rc', 'equalto', 0) | selectattr('fingerprints', 'equalto', [])
+         | map(attribute='file') | map('basename') | list }}
     pull_verify_found: "{{ pull_verify_file_fingerprints | map(attribute='fingerprints') | flatten | unique }}"
     pull_verify_unpinned: "{{ pull_verify_found | difference(pull_verify_key_fingerprint) }}"
     pull_verify_missing: "{{ pull_verify_key_fingerprint | difference(pull_verify_found) }}"
@@ -295,6 +305,41 @@
     group: root
     mode: "0700"
 
+# A secret key has no place in the keyring either (only public keys verify a commit): one found there is refused by
+# its fingerprint, before the keyring is changed, so the maintainer deletes it (and revokes the key). --list-keys
+# never shows one, so it is read with --list-secret-keys; only the fingerprints are kept, never key material.
+- name: List the secret keys in the commit-verification keyring
+  ansible.builtin.command:
+    argv: [gpg, --batch, --homedir, /etc/home-server/gnupg, --with-colons, --list-secret-keys]
+  environment:
+    LC_ALL: C
+  register: pull_keyring_secret_list
+  changed_when: false
+
+- name: Refuse a secret key in the commit-verification keyring
+  ansible.builtin.assert:
+    that:
+      - pull_keyring_secret_fingerprints | length == 0
+    fail_msg: >-
+      pull: the keyring /etc/home-server/gnupg holds a secret key: {{ pull_keyring_secret_fingerprints | join(' ') }};
+      it must hold public keys only: delete it (gpg --homedir /etc/home-server/gnupg
+      --delete-secret-and-public-key <fingerprint>) and revoke the key; nothing was changed
+    quiet: true
+  vars:
+    pull_keyring_secret_fingerprints: >-
+      {%- set key = namespace(fingerprints=[], primary=false) -%}
+      {%- for line in pull_keyring_secret_list.stdout_lines -%}
+      {%- if line.startswith('sec:') -%}
+      {%- set key.primary = true -%}
+      {%- elif line.startswith('ssb:') -%}
+      {%- set key.primary = false -%}
+      {%- elif line.startswith('fpr:') and key.primary -%}
+      {%- set key.fingerprints = key.fingerprints + [line.split(':')[9]] -%}
+      {%- set key.primary = false -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ key.fingerprints }}
+
 - name: List the keys in the commit-verification keyring
   ansible.builtin.command:
     argv: [gpg, --batch, --homedir, /etc/home-server/gnupg, --with-colons, --list-keys]
@@ -308,9 +353,9 @@
     pull_keyring_fingerprints: >-
       {%- set key = namespace(fingerprints=[], primary=false) -%}
       {%- for line in pull_keyring_list.stdout_lines -%}
-      {%- if line.startswith('pub:') or line.startswith('sec:') -%}
+      {%- if line.startswith('pub:') -%}
       {%- set key.primary = true -%}
-      {%- elif line.startswith('sub:') or line.startswith('ssb:') -%}
+      {%- elif line.startswith('sub:') -%}
       {%- set key.primary = false -%}
       {%- elif line.startswith('fpr:') and key.primary -%}
       {%- set key.fingerprints = key.fingerprints + [line.split(':')[9]] -%}

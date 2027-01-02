@@ -456,6 +456,12 @@
     - name: The backup script keeps a folder renamed away between the stopped-window listings
       ansible.builtin.include_tasks: tasks/backup_stopped_window_renamed_away_folder_case.yml
 
+    - name: A changed folder removed and recreated between the stopped-window listings keeps its destination copy
+      ansible.builtin.include_tasks: tasks/backup_stopped_window_recreated_folder_case.yml
+
+    - name: An entered ancestor renamed away between the stopped-window listings is logged and keeps its copy
+      ansible.builtin.include_tasks: tasks/backup_stopped_window_entered_ancestor_renamed_case.yml
+
     - name: The backup script stops a stopped-window copy still running at BACKUP_QUIESCE_MAX
       ansible.builtin.include_tasks: tasks/backup_quiesce_max_case.yml
 

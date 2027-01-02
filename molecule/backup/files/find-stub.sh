@@ -7,6 +7,9 @@
 #   - STUB_FIND_VANISH_PATH: a call whose arguments hold -files0-from first removes that path (a changed folder
 #     listed by the first find that vanished before the second), touches STUB_FIND_VANISH_MARKER (when set) and
 #     then runs the real find;
+#   - STUB_FIND_RECREATE: with STUB_FIND_VANISH_PATH, such a call runs the real find and, when it succeeds,
+#     recreates the removed path as an empty real folder before it exits (so a later listing's path is back
+#     after the script dropped it);
 #   - STUB_FIND_RENAME_FROM and STUB_FIND_RENAME_TO: such a call first moves that path (a changed folder listed by
 #     the first find that was renamed before the second), touches STUB_FIND_RENAME_MARKER (when set) and then
 #     runs the real find.
@@ -48,6 +51,19 @@ if [ -n "${second_listing}" ] && [ -n "${STUB_FIND_RENAME_FROM:-}" ]; then
   if [ -n "${STUB_FIND_RENAME_MARKER:-}" ]; then
     : > "${STUB_FIND_RENAME_MARKER}"
   fi
+fi
+
+if [ -n "${second_listing}" ] && [ -n "${STUB_FIND_RECREATE:-}" ]; then
+  if [ -z "${STUB_FIND_VANISH_PATH:-}" ]; then
+    echo "find stub: STUB_FIND_RECREATE needs STUB_FIND_VANISH_PATH" >&2
+    exit 1
+  fi
+  status=0
+  /usr/bin/find "$@" || status=$?
+  if [ "${status}" -eq 0 ]; then
+    mkdir -p -- "${STUB_FIND_VANISH_PATH:?}"
+  fi
+  exit "${status}"
 fi
 
 exec /usr/bin/find "$@"

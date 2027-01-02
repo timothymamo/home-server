@@ -1,10 +1,13 @@
 # Managed by the home-server pull role (roles/pull): edits here are put back by the next run.
 # Started by OnFailure= of both pull services; systemd sets MONITOR_UNIT to the unit that failed. It hands
-# pull_notify_command the unit's name, the host's name (%H) and the end of the unit's journal on standard input.
+# pull_notify_command the unit's name, the host's name (%H), the commit the checkout holds, the fingerprints of
+# the keys a commit must be signed with, and the end of the unit's journal, on standard input. The checkout is
+# root's and this runs as root, so git reads it without a safe.directory entry; $$ and %% are systemd's escapes
+# of $ and %.
 [Unit]
 Description=home-server: notify that an ansible-pull run failed
 Documentation=https://github.com/timothymamo/home-server/blob/main/docs/guides/ansible-pull.md
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c '{ printf "%%s failed on %H.\\n\\n" "$MONITOR_UNIT"; journalctl -u "$MONITOR_UNIT" -n 50 --no-pager; } | {{ pull_notify_command }}'
+ExecStart=/bin/sh -c '{ printf "%%s failed on %H.\\n\\n" "$MONITOR_UNIT"; printf "The checkout, /var/lib/home-server/checkout, holds commit %%s. When the journal below says the signature of that commit could not be verified, no playbook ran and the host stays at its last applied commit; a commit must be signed by one of the keys %%s (pull_verify_key_fingerprint; docs/guides/ansible-pull.md).\\n\\n" "$$(git -C /var/lib/home-server/checkout rev-parse HEAD 2>/dev/null || echo unknown)" "{{ pull_verify_key_fingerprint | join(' ') }}"; journalctl -u "$MONITOR_UNIT" -n 50 --no-pager; } | {{ pull_notify_command }}'

@@ -5,6 +5,11 @@ unpinned, the host cut off, a commit that does not verify handled, GitHub's sign
 [the ansible-pull flow](../design/ansible-pull-flow.md#every-run) and its
 [commit verification](../design/ansible-pull-flow.md#commit-verification).
 
+What a verified commit proves: it was created on github.com (a merge, a web edit, or a commit any token holder or
+App made through the API). It checks the ref's tip only, so an unsigned commit below a signed merge is applied
+with it, and it does not replace `main`'s branch protection
+([what it proves](../design/ansible-pull-flow.md#commit-verification)).
+
 ## Before you start
 
 - [ ] The host is bootstrapped ([Bootstrap a host](bootstrap-a-host.md)).
@@ -25,6 +30,7 @@ unpinned, the host cut off, a commit that does not verify handled, GitHub's sign
 | `<new key file>` | The new key's file name under `roles/pull/files/`, such as `github-web-flow-2027.asc` |
 | `<old key file>` | The former key's file there, such as `github-web-flow.asc` |
 | `<branch>` | A branch of the rotation's issue, `chore/<issue>-<slug>` |
+| `<merge sha>` | The full 40-character SHA of the rotation PR's merge commit, from the merged PR's page |
 
 ## 1. Start a run
 
@@ -124,8 +130,10 @@ unpinned, the host cut off, a commit that does not verify handled, GitHub's sign
 ## 6. When ansible-pull itself is broken
 
 - [ ] Pin the last good commit (step 5), over SSH.
-- [ ] If its run fails too, run the full service's command by hand to see the error. Never source `pull.env`;
-  type its values in.
+- [ ] If its run fails too, run the full service's command by hand to see the error, from `/`, never from
+  inside the checkout: Ansible would read the checkout's `ansible.cfg` before the commit is verified
+  ([working directory](../design/ansible-pull-flow.md#commit-verification)). Never source `pull.env`; type its
+  values in.
   ```
   # new host (ssh <admin>@<host>), as root (sudo -i)
   systemctl cat home-server-pull-full                       # the unit: its Environment= lines, EnvironmentFile=, ExecStart=
@@ -137,6 +145,7 @@ unpinned, the host cut off, a commit that does not verify handled, GitHub's sign
   export HOME_SERVER_REPO='<repo>'
   export HOME_SERVER_REF='<ref>'
   export HOME_SERVER_PLAYBOOK='<playbook>'                  # only if pull.env holds it
+  cd /                                                      # never inside the checkout
   <command>                                                 # the run's output, its error at the end
   ```
 
@@ -222,17 +231,21 @@ If the switch was missed (step 8 found `NO_PUBKEY <new key id>`):
   # Mac
   cd <clone>
   git fetch origin
-  git log -20 --format='%H %GK %s' origin/main   # the newest line with <old key id>: its SHA is <full sha>
+  git log --first-parent --format='%H %GK %s' origin/main | grep -m 1 ' <old key id> '   # <full sha> <old key id> ...
   ```
 
 - [ ] Pin it on the host (step 5) and check its full run succeeds.
-- [ ] Add the new key by the PR above (both fingerprints pinned) and merge it.
-- [ ] Install the new key by hand from the merged PR, check its fingerprint, and unpin.
+- [ ] Add the new key by the PR above (both fingerprints pinned) and merge it. Its merge commit's full SHA, from
+  the merged PR's page, is `<merge sha>`.
+- [ ] Install the new key by hand from that merge commit, and check the printed fingerprint against
+  `<new fingerprint>` as GitHub's announcement gives it, read in your browser, never against one printed from the
+  file. Then unpin.
   ```
   # new host (ssh <admin>@<host>), as root (sudo -i)
   git -C /var/lib/home-server/checkout fetch --quiet origin
-  git -C /var/lib/home-server/checkout show origin/main:roles/pull/files/<new key file> > /root/new-key.asc
-  gpg --homedir /etc/home-server/gnupg --with-colons --show-keys /root/new-key.asc | grep '^fpr'   # <new fingerprint> alone
+  git -C /var/lib/home-server/checkout show <merge sha>:roles/pull/files/<new key file> > /root/new-key.asc
+  gpg --homedir /etc/home-server/gnupg --with-colons --show-keys /root/new-key.asc |
+    awk -F: '$1 == "pub" { p = 1; next } $1 == "sub" { p = 0 } $1 == "fpr" && p { print $10; p = 0 }'   # <new fingerprint> alone, one line
   gpg --homedir /etc/home-server/gnupg --import /root/new-key.asc
   rm /root/new-key.asc
   sed -i 's|^HOME_SERVER_REF=.*|HOME_SERVER_REF=main|' /etc/home-server/pull.env
@@ -246,16 +259,20 @@ Only when no key you can install verifies a commit you must apply, and only a co
 (step 5's checks). One run, under the runs' lock, without `--verify-commit`; every later run verifies again, and
 fails while the pin holds that commit.
 
-- [ ] Pin the commit (step 5), then run the full service's command once without `--verify-commit`.
+- [ ] Pin the commit with step 5's `sed` and `cat` lines only, not its full run (which would fail
+  verification), then run the full service's command once without `--verify-commit`.
   ```
   # new host (ssh <admin>@<host>), as root (sudo -i)
+  sed -i 's|^HOME_SERVER_REF=.*|HOME_SERVER_REF=<full sha>|' /etc/home-server/pull.env
   grep '^HOME_SERVER_REF=' /etc/home-server/pull.env   # HOME_SERVER_REF=<full sha>
   systemd-run --unit=home-server-pull-unverified --wait --pipe --collect \
     -p Environment=HOME_SERVER_PLAYBOOK=playbooks/site.yml \
     -p EnvironmentFile=/etc/home-server/pull.env \
     -p RuntimeDirectory=home-server -p RuntimeDirectoryMode=0700 -p RuntimeDirectoryPreserve=yes \
     -p Environment=SOPS_AGE_KEY_FILE=/etc/home-server/age.key \
+    -p Environment=GNUPGHOME=/etc/home-server/gnupg \
     -p Environment=LC_ALL=C.UTF-8 \
+    -p WorkingDirectory=/ \
     /usr/bin/flock /run/home-server/pull.lock /opt/home-server/venv/bin/ansible-pull \
     --url '${HOME_SERVER_REPO}' --checkout '${HOME_SERVER_REF}' --full \
     --directory /var/lib/home-server/checkout \

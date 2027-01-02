@@ -85,9 +85,11 @@ Goal: a freshly installed host that applies this repository to itself with ansib
   - `/etc/home-server/age.key`: a regular file, `chown root:root`, `chmod 0400`.
   - `/usr/local/bin/sops` a folder or symlink: move it away.
   - `pull.env`: the line exactly as above.
-- [ ] If it stops naming a commit-signing key (`not pinned`, or `in no key file`), the checkout does not match
-  the script: compare `installed commit:` with your clone (next check) and the script's hash again (step 2). Never
-  edit the script's pinned fingerprints to get past it.
+- [ ] If it stops naming a commit-signing key (`not pinned`, `in no key file`, `holds a secret key` or `holds no
+  public key`), the checkout does not match the script: compare `installed commit:` with your clone (next check)
+  and the script's hash again (step 2). Never edit the script's pinned fingerprints to get past it.
+- [ ] If it stops with `does not verify`, nothing was installed from the checkout: follow
+  [ansible-pull, step 8](ansible-pull.md#8-when-a-commit-does-not-verify) on the commit it names.
 - [ ] If `installed commit: <installed sha>` differs from `<sha>`, check it and read the change.
   ```
   # Mac
@@ -172,7 +174,7 @@ Only when step 3's last line says the public key is not registered yet.
   ```
 
 - [ ] If it fails with `Failed to verify GPG signature of commit/tag`, the commit it checked out was not signed
-  by GitHub: follow [ansible-pull, step 8](ansible-pull.md#8-when-a-commit-does-not-verify) before anything else.
+  by a key in the host's keyring (or was altered): follow [ansible-pull, step 8](ansible-pull.md#8-when-a-commit-does-not-verify) before anything else.
 
 ## 6. Restore the appdata
 

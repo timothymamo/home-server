@@ -332,9 +332,10 @@ unsigned commit below a signed merge is applied with it. It relies on every comm
 merge on github.com, the maintainer's own included ([D17](decisions.md#decisions-for-the-maintainer)).
 
 **The keyring.** The `pull` role first checks every key file it ships (`roles/pull/files/*.asc`) against the
-pinned list, right after its refusal of sops ciphertext and before anything is applied: a key whose
-fingerprint is not pinned, or a pinned fingerprint that no file holds, fails the run and leaves the keyring as
-it was. gpg reads each file with `--show-keys --no-keyring`, which opens no keyring and writes nothing. Then
+pinned list, right after its refusal of sops ciphertext and before anything is applied: a file that holds a
+secret key (key files hold public keys only), a key whose fingerprint is not pinned, or a pinned fingerprint
+that no file holds, fails the run and leaves the keyring as it was. gpg reads each file with
+`--show-keys --no-keyring`, which opens no keyring and writes nothing. Then
 the role imports a pinned key the keyring lacks and deletes a key no longer pinned, so a rotation's second PR
 drops the old key. gpg is there from `bootstrap.sh` and the `packages` role; the `pull` role does not install it,
 since nothing may change before its check, and its refusal says when gpg cannot read the files. The keyring
@@ -342,8 +343,10 @@ holds public keys only; no trust is set on them, which `git verify-commit` does 
 
 **Bootstrap order.** The first step fills the keyring before the first run: from the checkout it cloned, once
 its keys match the fingerprints `bootstrap.sh` pins, the same list as the role's default (the `bootstrap`
-scenario checks that the two agree). So no run, the first included, applies an unverified commit. The trust in
-that first step is the trust in the whole bootstrap: TLS to GitHub for the clone, and the maintainer's own
+scenario checks that the two agree). It refuses a key file that holds a secret key or no key at all. Then it
+runs `git verify-commit` on the commit it checked out, with that keyring, and stops before it installs anything
+from the checkout (ansible-core, the collections) when the commit does not verify. So no run, the first
+included, applies an unverified commit. The trust in that first step is the trust in the whole bootstrap: TLS to GitHub for the clone, and the maintainer's own
 check of `bootstrap.sh` (and so of the fingerprints it pins) and of the installed commit against their clone.
 
 **When it fails.** The git module moves the checkout to the fetched commit (`git merge --ff-only`) and only then
@@ -353,6 +356,11 @@ next incremental run does not skip it as unchanged: the module verifies the ref 
 the fetch moved it, so every run fails again, and notifies, until the ref's tip verifies (a new signed merge,
 or a pin to a commit that verifies). The notification names the commit the checkout holds and the pinned
 fingerprints.
+
+**Working directory.** ansible-pull's fetch runs outside the checkout: Ansible reads an `ansible.cfg` from its
+working directory, and the checkout's files are not verified until the fetch has checked them, so the services
+and `bootstrap.sh --pull` set `WorkingDirectory=/`; never set the units' working directory to the checkout, and
+never start a run by hand from inside it.
 
 **Rotation.** GitHub announces a new web-flow key before it switches. A PR adds the new key file beside the old
 one and pins both fingerprints, in the role's default and in `bootstrap.sh`, before the switch; a later PR, once

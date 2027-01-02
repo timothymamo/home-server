@@ -10,6 +10,30 @@
       - /etc/systemd/system/home-server-pull.timer
       - /etc/systemd/system/home-server-pull-full.timer
   tasks:
+    - name: Load the pull role's defaults to read the pinned verification fingerprints
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../roles/pull/defaults/main.yml"
+        name: verify_pull_defaults
+
+    - name: Read the pinned verification fingerprints from the pull role's defaults
+      ansible.builtin.set_fact:
+        verify_pull_fingerprints: "{{ verify_pull_defaults.pull_verify_key_fingerprint | default([]) }}"
+
+    - name: The pull role default pins at least one 40-hex uppercase key fingerprint as a list
+      ansible.builtin.assert:
+        that:
+          - verify_pull_fingerprints is sequence
+          - verify_pull_fingerprints is not string
+          - verify_pull_fingerprints is not mapping
+          - verify_pull_fingerprints | length > 0
+          - verify_pull_fingerprints | reject('string') | list | length == 0
+          - >-
+            verify_pull_fingerprints
+            | reject('match', '^[0-9A-F]{40}$') | list | length == 0
+        fail_msg: >-
+          the pull role must define pull_verify_key_fingerprint in roles/pull/defaults/main.yml as a list of
+          one or more 40-hex-digit upper-case key fingerprints; found {{ verify_pull_fingerprints }}
+
     - name: Read the unit files, pull.env and the restore-pending marker
       ansible.builtin.slurp:
         src: "{{ item }}"
@@ -62,6 +86,7 @@
         path: "{{ item.path }}"
       loop:
         - { path: /etc/home-server, mode: "0700", isdir: true }
+        - { path: /etc/home-server/gnupg, mode: "0700", isdir: true }
         - { path: /etc/home-server/pull.env, mode: "0644", isdir: false }
         - { path: /var/lib/home-server, mode: "0755", isdir: true }
         - { path: /var/lib/home-server/checkout, mode: "0700", isdir: true }
@@ -85,6 +110,45 @@
       loop: "{{ verify_path_stats.results }}"
       loop_control:
         label: "{{ item.item.path }}"
+
+    - name: List the public keys in the root-only keyring
+      ansible.builtin.command:
+        argv:
+          - gpg
+          - --homedir
+          - /etc/home-server/gnupg
+          - --with-colons
+          - --list-keys
+      environment:
+        LC_ALL: C
+      register: verify_gnupg_keys
+      changed_when: false
+
+    - name: Read the primary key fingerprints from the root-only keyring
+      ansible.builtin.set_fact:
+        verify_gnupg_primary_fingerprints: >-
+          {%- set found = namespace(fingerprints=[], primary=false) -%}
+          {%- for line in verify_gnupg_keys.stdout_lines -%}
+          {%- if line.startswith('pub:') -%}
+          {%- set found.primary = true -%}
+          {%- elif line.startswith('sub:') -%}
+          {%- set found.primary = false -%}
+          {%- elif line.startswith('fpr:') and found.primary -%}
+          {%- set found.fingerprints = found.fingerprints + [line.split(':')[9]] -%}
+          {%- set found.primary = false -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ found.fingerprints }}
+
+    - name: The root-only keyring holds exactly the pinned fingerprints and no other public key
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_gnupg_primary_fingerprints | sort
+            == verify_pull_fingerprints | sort
+        fail_msg: >-
+          the pull role must import every pinned key into /etc/home-server/gnupg and no other public key;
+          pinned {{ verify_pull_fingerprints }}, in keyring {{ verify_gnupg_primary_fingerprints }}
 
     - name: Stat and read /etc/home-server/age.key
       ansible.builtin.stat:
@@ -148,6 +212,8 @@
           - item is search('(?m)^RuntimeDirectoryMode=0700\s*$')
           - item is search('(?m)^RuntimeDirectoryPreserve=yes\s*$')
           - item is search('(?m)^TimeoutStartSec=3h\s*$')
+          - item is search('(?m)^ExecStart=.*--verify-commit\b')
+          - item is search('(?m)^Environment=GNUPGHOME=/etc/home-server/gnupg\s*$')
           - item is search('(?m)^EnvironmentFile=/etc/home-server/pull\.env\s*$')
           - >-
             item is search('(?m)^Environment=SOPS_AGE_KEY_FILE=/etc/home-server/age\.key\s*$')
@@ -313,6 +379,35 @@
           - verify_failure_service is search('(?m)^ExecStart=.*-u')
           - verify_failure_service is search('(?m)^ExecStart=.*-n')
 
+    - name: The failure unit names each expected key fingerprint in its ExecStart
+      ansible.builtin.assert:
+        that:
+          - item in verify_failure_execstart
+        fail_msg: >-
+          home-server-pull-failure.service's ExecStart must name the expected verification key
+          fingerprint(s) {{ verify_pull_fingerprints }}; ExecStart was {{ verify_failure_execstart }}
+      loop: "{{ verify_pull_fingerprints }}"
+      loop_control:
+        label: "{{ item }}"
+      vars:
+        verify_failure_execstart: >-
+          {{ verify_failure_service | regex_findall('(?m)^ExecStart=(.*)$') | join(' ') }}
+
+    - name: The failure unit reads the commit the checkout holds and says the host stays at its last applied commit
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_failure_execstart is search('/var/lib/home-server/checkout')
+          - verify_failure_execstart is search('rev-parse|HEAD')
+        fail_msg: >-
+          home-server-pull-failure.service's ExecStart must read the commit at
+          /var/lib/home-server/checkout (rev-parse HEAD or equivalent) so the notification names the commit
+          that failed and says the host stays at its last applied commit; ExecStart was
+          {{ verify_failure_execstart }}
+      vars:
+        verify_failure_execstart: >-
+          {{ verify_failure_service | regex_findall('(?m)^ExecStart=(.*)$') | join(' ') }}
+
     - name: The pull.env keeps the pre-seeded ref and playbook and holds the configured repository
       ansible.builtin.assert:
         that:
@@ -397,3 +492,142 @@
       vars:
         verify_galaxy_log_lines: >-
           {{ (verify_galaxy_log | default('')).splitlines() | reject('equalto', '') | list }}
+
+    # --- Commit verification refusals: a key whose fingerprint is not pinned, or a pinned fingerprint with no
+    # key file, must fail the role before any other change and leave the keyring as it was. ---
+    - name: Widen the configuration directory before the fingerprint refusal checks
+      ansible.builtin.file:
+        path: /etc/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      changed_when: false
+
+    - name: Seed a marker file inside the keyring before the fingerprint refusal checks
+      ansible.builtin.copy:
+        content: "unchanged\n"
+        dest: /etc/home-server/gnupg/verify-unchanged-marker
+        owner: root
+        group: root
+        mode: "0600"
+      changed_when: false
+
+    - name: The pull role refuses a key whose fingerprint is not pinned
+      block:
+        - name: Apply the pull role with an unpinned fingerprint
+          ansible.builtin.include_role:
+            name: pull
+          vars:
+            pull_verify_key_fingerprint:
+              - "0000000000000000000000000000000000000000"
+
+        - name: Record that the pull role accepted an unpinned fingerprint
+          ansible.builtin.set_fact:
+            verify_unpinned_fingerprint_rejected: false
+      rescue:
+        - name: Record that the pull role rejected an unpinned fingerprint
+          ansible.builtin.set_fact:
+            verify_unpinned_fingerprint_rejected: true
+            verify_unpinned_fingerprint_error: "{{ ansible_failed_result.msg | default('') }}"
+
+    - name: The pull role refuses a pinned fingerprint with no key file
+      block:
+        - name: Apply the pull role with the real fingerprints plus a missing one
+          ansible.builtin.include_role:
+            name: pull
+          vars:
+            pull_verify_key_fingerprint: >-
+              {{ verify_pull_fingerprints + ['0000000000000000000000000000000000000000'] }}
+
+        - name: Record that the pull role accepted a pinned fingerprint with no key
+          ansible.builtin.set_fact:
+            verify_missing_key_rejected: false
+      rescue:
+        - name: Record that the pull role rejected a pinned fingerprint with no key
+          ansible.builtin.set_fact:
+            verify_missing_key_rejected: true
+            verify_missing_key_error: "{{ ansible_failed_result.msg | default('') }}"
+
+    - name: Stat the configuration directory after the fingerprint refusals
+      ansible.builtin.stat:
+        path: /etc/home-server
+      register: verify_refusal_dir_stat
+      changed_when: false
+
+    - name: List the public keys in the root-only keyring after the fingerprint refusals
+      ansible.builtin.command:
+        argv:
+          - gpg
+          - --homedir
+          - /etc/home-server/gnupg
+          - --with-colons
+          - --list-keys
+      environment:
+        LC_ALL: C
+      register: verify_gnupg_keys_after_refusals
+      changed_when: false
+
+    - name: Read the primary key fingerprints after the fingerprint refusals
+      ansible.builtin.set_fact:
+        verify_gnupg_primary_fingerprints_after_refusals: >-
+          {%- set found = namespace(fingerprints=[], primary=false) -%}
+          {%- for line in verify_gnupg_keys_after_refusals.stdout_lines -%}
+          {%- if line.startswith('pub:') -%}
+          {%- set found.primary = true -%}
+          {%- elif line.startswith('sub:') -%}
+          {%- set found.primary = false -%}
+          {%- elif line.startswith('fpr:') and found.primary -%}
+          {%- set found.fingerprints = found.fingerprints + [line.split(':')[9]] -%}
+          {%- set found.primary = false -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ found.fingerprints }}
+
+    - name: Stat the keyring marker after the fingerprint refusals
+      ansible.builtin.stat:
+        path: /etc/home-server/gnupg/verify-unchanged-marker
+      register: verify_keyring_marker_stat
+      changed_when: false
+
+    - name: Slurp the keyring marker after the fingerprint refusals
+      ansible.builtin.slurp:
+        src: /etc/home-server/gnupg/verify-unchanged-marker
+      register: verify_keyring_marker_slurp
+
+    - name: The pull role fails on an unpinned or missing key before changing anything and leaves the keyring
+      ansible.builtin.assert:
+        that:
+          - verify_unpinned_fingerprint_rejected | default(false) | bool
+          - verify_missing_key_rejected | default(false) | bool
+          - verify_refusal_dir_stat.stat.mode == "0755"
+          - verify_keyring_marker_stat.stat.exists
+          - (verify_keyring_marker_slurp.content | b64decode) == "unchanged\n"
+          - >-
+            verify_gnupg_primary_fingerprints_after_refusals | sort
+            == verify_pull_fingerprints | sort
+        fail_msg: >-
+          the pull role must fail before any other change when a key's fingerprint is not pinned or a pinned
+          fingerprint has no key, and leave the keyring as it was (the real pinned keys only); unpinned
+          rejected={{ verify_unpinned_fingerprint_rejected | default(false) }},
+          missing key rejected={{ verify_missing_key_rejected | default(false) }},
+          config dir mode={{ verify_refusal_dir_stat.stat.mode | default('') }},
+          keyring after={{ verify_gnupg_primary_fingerprints_after_refusals | default([]) }},
+          pinned={{ verify_pull_fingerprints }}; errors
+          {{ verify_unpinned_fingerprint_error | default('') }} /
+          {{ verify_missing_key_error | default('') }}
+
+    - name: Restore the configuration directory mode after the fingerprint refusal checks
+      ansible.builtin.file:
+        path: /etc/home-server
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      changed_when: false
+
+    - name: Remove the keyring marker after the fingerprint refusal checks
+      ansible.builtin.file:
+        path: /etc/home-server/gnupg/verify-unchanged-marker
+        state: absent
+      changed_when: false

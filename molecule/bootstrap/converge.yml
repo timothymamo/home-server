@@ -224,6 +224,16 @@
         - "{{ bootstrap_fixtures_dir }}"
         - "{{ bootstrap_results_dir }}"
 
+    # The container is a fresh image, not a host bootstrap.sh has prepared: install gnupg so the first step's
+    # keyring import and the key listing in verify.yml use the real gpg tool.
+    - name: Install gnupg for the first step's commit-verification keyring
+      ansible.builtin.apt:
+        name:
+          - gnupg
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
     - name: Copy the bootstrap script into the container
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../../bootstrap/bootstrap.sh"
@@ -255,6 +265,14 @@
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/files/sops-checkout.yaml"
         dest: "{{ bootstrap_fixtures_dir }}/sops-checkout.yaml"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Copy the pinned GitHub web-flow key fixture for the stub's checkout
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../roles/pull/files/github-web-flow.asc"
+        dest: "{{ bootstrap_fixtures_dir }}/github-web-flow.asc"
         owner: root
         group: root
         mode: "0644"

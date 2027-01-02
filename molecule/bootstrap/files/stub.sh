@@ -99,12 +99,14 @@ if [ "${name}" = "git" ]; then
         dest="$(basename "${dest}" .git)"
         ;;
     esac
-    mkdir -p "${dest}/bootstrap"
+    mkdir -p "${dest}/bootstrap" "${dest}/roles/pull/files"
     cp "${fixtures}/requirements-host.txt" "${dest}/bootstrap/requirements-host.txt"
     cp "${fixtures}/requirements.yml" "${dest}/requirements.yml"
     # The checked-out repository's .sops.yaml, made up for the scenario and written inside the instance only
     # (the registered case): bootstrap.sh reads it to choose the next step.
     cp "${fixtures}/sops-checkout.yaml" "${dest}/.sops.yaml"
+    # The pinned GitHub web-flow key bootstrap.sh imports into the root-only keyring.
+    cp "${fixtures}/github-web-flow.asc" "${dest}/roles/pull/files/github-web-flow.asc"
   fi
   exit 0
 fi

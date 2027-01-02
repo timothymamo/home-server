@@ -1,0 +1,14 @@
+---
+# Builds the starting state the site playbook expects on a host bootstrap.sh has prepared: gpg is installed,
+# so the pull role's root-only commit-verification keyring can import and list its pinned keys.
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Install gnupg for the root-only keyring
+      ansible.builtin.apt:
+        name:
+          - gnupg
+        state: present
+        update_cache: true
+        cache_valid_time: 3600

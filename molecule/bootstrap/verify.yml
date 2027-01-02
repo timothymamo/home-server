@@ -7,8 +7,11 @@
       - /opt/bootstrap-test/results/nonroot/rc
       - /opt/bootstrap-test/results/nonroot/out
       - /opt/bootstrap-test/results/nonroot/pull-env.exists
+      - /opt/bootstrap-test/bootstrap.sh
       - /opt/bootstrap-test/results/no-key/age-key.exists
       - /opt/bootstrap-test/results/no-key/age-key.stat
+      - /opt/bootstrap-test/results/no-key/gnupg.stat
+      - /opt/bootstrap-test/results/no-key/gnupg.fingerprints
       - /opt/bootstrap-test/results/no-key/age.key
       - /opt/bootstrap-test/results/no-key/rc
       - /opt/bootstrap-test/results/no-key/out
@@ -269,6 +272,11 @@
          + verify_case_keys | map('regex_replace', '^', verify_results_dir ~ '/') | list }}
     verify_snapshots: "{{ verify_snapshot_dump.stdout | from_json }}"
   tasks:
+    - name: Load the pull role's defaults to compare the bootstrap script's pinned fingerprints
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../roles/pull/defaults/main.yml"
+        name: verify_pull_defaults
+
     # One command reads every snapshot (#64: a slurp each took minutes), each file's bytes as base64, as slurp
     # gave them; a missing snapshot fails it, naming the path, as its slurp did.
     - name: Read the bootstrap scenario's snapshots
@@ -323,6 +331,56 @@
           {{ dict(verify_config_dir_pull_env_keys
                   | zip(verify_config_dir_pull_env_keys | map('regex_replace', '^', verify_results_dir ~ '/')
                         | map('extract', verify_snapshots) | map('b64decode'))) }}
+
+    - name: Read the pull role's pinned fingerprints and the ones bootstrap.sh pins
+      ansible.builtin.set_fact:
+        verify_pull_fingerprints: >-
+          {{ verify_pull_defaults.pull_verify_key_fingerprint | default([]) }}
+        verify_bootstrap_fingerprints: >-
+          {{ verify_bootstrap_files['/opt/bootstrap-test/bootstrap.sh']
+             | regex_findall('(?<![0-9A-Fa-f])[0-9A-F]{40}(?![0-9A-Fa-f])') | unique | sort }}
+
+    - name: The pull role default pins at least one 40-hex uppercase key fingerprint as a list
+      ansible.builtin.assert:
+        that:
+          - verify_pull_fingerprints is sequence
+          - verify_pull_fingerprints is not string
+          - verify_pull_fingerprints is not mapping
+          - verify_pull_fingerprints | length > 0
+          - verify_pull_fingerprints | reject('string') | list | length == 0
+          - >-
+            verify_pull_fingerprints
+            | reject('match', '^[0-9A-F]{40}$') | list | length == 0
+        fail_msg: >-
+          the pull role must define pull_verify_key_fingerprint in roles/pull/defaults/main.yml as a list of
+          one or more 40-hex-digit upper-case key fingerprints; found {{ verify_pull_fingerprints }}
+
+    - name: The bootstrap script pins exactly the pull role's verification fingerprints
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_bootstrap_fingerprints | sort
+            == verify_pull_fingerprints | unique | sort
+        fail_msg: >-
+          bootstrap/bootstrap.sh must pin exactly the fingerprints in the pull role's
+          pull_verify_key_fingerprint so the first ansible-pull is verified too; role
+          {{ verify_pull_fingerprints }}, bootstrap.sh {{ verify_bootstrap_fingerprints }}
+
+    - name: The first step creates a root-only keyring holding the pinned key
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-key/gnupg.stat'].split()
+            == ['True', 'True', '0', '0', '0700']
+          - >-
+            verify_bootstrap_files['/opt/bootstrap-test/results/no-key/gnupg.fingerprints'].split()
+            | sort == verify_pull_fingerprints | sort
+        fail_msg: >-
+          bootstrap.sh without --pull must create /etc/home-server/gnupg owned by root:root with mode 0700
+          and import the pinned key into it after checking its fingerprint; stat
+          {{ verify_bootstrap_files['/opt/bootstrap-test/results/no-key/gnupg.stat'] }},
+          keys {{ verify_bootstrap_files['/opt/bootstrap-test/results/no-key/gnupg.fingerprints'] }},
+          pinned {{ verify_pull_fingerprints }}
 
     - name: Decode the requirements host file's logical lines
       ansible.builtin.set_fact:
@@ -470,7 +528,8 @@
             | trim).splitlines()[-1] == 'end'
           - >-
             (verify_bootstrap_files['/opt/bootstrap-test/results/key-rerun/etc-home-server.entries']
-            | trim).splitlines()[:-1] == ['/etc/home-server/age.key', '/etc/home-server/pull.env']
+            | trim).splitlines()[:-1]
+            == ['/etc/home-server/age.key', '/etc/home-server/gnupg', '/etc/home-server/pull.env']
           - >-
             verify_bootstrap_files['/opt/bootstrap-test/results/key-rerun/age.key']
             == "# created: 2000-01-01T00:00:00Z\n# public key: age1examplepublickeyexample\n"
@@ -580,14 +639,15 @@
             | trim).splitlines()[-1] == 'end'
           - >-
             (verify_bootstrap_files['/opt/bootstrap-test/results/no-key/etc-home-server.entries']
-            | trim).splitlines()[:-1] == ['/etc/home-server/age.key', '/etc/home-server/pull.env']
+            | trim).splitlines()[:-1]
+            == ['/etc/home-server/age.key', '/etc/home-server/gnupg', '/etc/home-server/pull.env']
           - verify_bootstrap_files['/opt/bootstrap-test/results/no-key/systemd-run.log'] | trim == ''
           - verify_bootstrap_files['/opt/bootstrap-test/results/no-key/ansible-pull.log'] | trim == ''
         fail_msg: >-
           bootstrap.sh must generate /etc/home-server/age.key with age-keygen into a temporary file directly
           under /etc/home-server (never /etc/home-server/age.key itself) under umask 077, move it into place
-          as the only key file (root:root, mode 0400) with no temporary file left beside it (only age.key and
-          pull.env remain in /etc/home-server), and stop before any ansible-pull or systemd-run
+          as the only key file (root:root, mode 0400) with no temporary file left beside it (only age.key,
+          gnupg and pull.env remain in /etc/home-server), and stop before any ansible-pull or systemd-run
 
     - name: The script never reads an age key from its standard input
       ansible.builtin.assert:
@@ -960,7 +1020,10 @@
           - item.log is search('(?m)^-p\\nEnvironmentFile=/etc/home-server/pull\.env\s*$')
           - item.log is search('(?m)^-p\\nEnvironment=HOME_SERVER_PLAYBOOK=playbooks/site\.yml\s*$')
           - item.log is search('(?m)^-p\\nEnvironment=SOPS_AGE_KEY_FILE=/etc/home-server/age\.key\s*$')
+          - item.log is search('(?m)^-p\\nEnvironment=GNUPGHOME=/etc/home-server/gnupg\s*$')
           - item.log is search('(?m)^-p\\nEnvironment=LC_ALL=C\\.UTF-8\s*$')
+          - "'--verify-commit' in item.args"
+          - item.log is search('(?m)^--verify-commit\s*$')
           - item.log is search('(?m)^-p\\nRuntimeDirectory=home-server\s*$')
           - item.log is search('(?m)^-p\\nRuntimeDirectoryMode=0700\s*$')
           - item.log is search('(?m)^-p\\nRuntimeDirectoryPreserve=yes\s*$')

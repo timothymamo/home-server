@@ -300,6 +300,29 @@ def read_b64(path):
         return base64.b64encode(handle.read()).decode("ascii")
 
 
+def keyring_fingerprints(case):
+    """The primary key fingerprints gpg lists in /etc/home-server/gnupg, or a case failure."""
+    process = subprocess.run(
+        ["/usr/bin/gpg", "--homedir", CONFIG_DIR + "/gnupg", "--with-colons", "--list-keys"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    if process.returncode != 0:
+        case.fail(f"gpg --list-keys exited {process.returncode}: {text(process.stderr).strip()}")
+    fingerprints = []
+    primary = False
+    for row in text(process.stdout).splitlines():
+        if row.startswith("pub:"):
+            primary = True
+        elif row.startswith("sub:"):
+            primary = False
+        elif row.startswith("fpr:") and primary:
+            fingerprints.append(row.split(":")[9])
+            primary = False
+    return fingerprints
+
+
 # --- The cases, in converge.yml's order before #64. ---
 
 
@@ -392,6 +415,10 @@ def no_key():
         ("/opt/home-server", "opt-home-server"),
     ]:
         case.save("modes/" + name, case.modes_line(path))
+    keyring = stat_of(CONFIG_DIR + "/gnupg")
+    case.save("gnupg.stat",
+              line(keyring["exists"], keyring["isdir"], keyring["uid"], keyring["gid"], keyring["mode"]))
+    case.save("gnupg.fingerprints", " ".join(keyring_fingerprints(case)))
     stamp = "/var/lib/home-server/requirements.sha256"
     stamp_info = stat_of(stamp)
     case.save("requirements.sha256.stat",
@@ -411,8 +438,10 @@ def sops_yaml_case(name, sops_text):
     case.mkdir(checkout, 0o700)
     case.mkdir(checkout + "/.git", 0o700)
     case.mkdir(checkout + "/bootstrap", 0o755)
+    case.mkdir(checkout + "/roles/pull/files", 0o755)
     for fixture, target in [("requirements.yml", checkout + "/requirements.yml"),
-                            ("requirements-host.txt", checkout + "/bootstrap/requirements-host.txt")]:
+                            ("requirements-host.txt", checkout + "/bootstrap/requirements-host.txt"),
+                            ("github-web-flow.asc", checkout + "/roles/pull/files/github-web-flow.asc")]:
         with open(FIXTURES_DIR + "/" + fixture, "rb") as handle:
             case.write(target, handle.read(), 0o644)
     case.write(checkout + "/.sops.yaml", sops_text, 0o644)

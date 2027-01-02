@@ -52,6 +52,7 @@
       - /opt/bootstrap-test/results/verify-keyring-secret-key/gnupg.fingerprints.after
       - /opt/bootstrap-test/results/verify-keyring-secret-key/gnupg.secret-fingerprints.before
       - /opt/bootstrap-test/results/verify-keyring-secret-key/gnupg.secret-fingerprints.after
+      - /opt/bootstrap-test/results/verify-keyring-secret-key/cmd.log
       - /opt/bootstrap-test/results/no-key/age.key
       - /opt/bootstrap-test/results/no-key/rc
       - /opt/bootstrap-test/results/no-key/out

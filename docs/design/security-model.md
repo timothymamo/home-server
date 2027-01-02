@@ -274,8 +274,9 @@ So the request never reaches the host:
   only the live files that have the same names as its own: any other old file in `jail.d`, `filter.d` or
   `action.d` stays, and fail2ban merges it with the seed's by name order. A jail whose `logpath` does not
   exist yet (`/var/log/auth.log` for `sshd`, Traefik's `access.log`) can stop fail2ban at its first start;
-  `sudo docker logs fail2ban` and `fail2ban-client status` show it, and restarting fail2ban once the log
-  exists recovers. So that first pull is started from home or the LAN, or at the host's console, never over
+  `sudo docker logs fail2ban` then names the missing file (`fail2ban-client status` answers only while
+  fail2ban's server runs, so it shows the jails once it is back), and restarting fail2ban once the log exists
+  recovers. So that first pull is started from home or the LAN, or at the host's console, never over
   the VPN: the recreation drops the session, and the `sshd` jail can ban the shared VPN address, which every
   VPN client shares. An ssh client that offers many keys (1Password's agent) counts each refused key as a
   failure ("Too many authentication failures"), so ssh to the host offers the host's key alone

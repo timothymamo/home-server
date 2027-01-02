@@ -236,9 +236,10 @@ root `0644`, folders `0755`, so a script a service runs is started through its i
 the role's `compose_stacks_executable_files` (`roles/compose_stacks/vars/main.yml`) and copied root `0755`:
 today the proxy stack's `fail2ban/seed-config.sh`, which linuxserver's init runs from `/custom-cont-init.d` only
 when it is executable, #153; the checkout's own mode is never used, and a new such script is added to that list
-in review and bind-mounted `:ro` in the stack's Compose file; a symlink anywhere in an enabled stack's source
-folder, to a file or a folder, is refused before anything is created, the message naming each link by its path
-in the stack and never what it points to, so no file from outside the stack's folder is copied), renders `.env`
+in review and bind-mounted `:ro` in the stack's Compose file; an enabled stack's source folder that is itself a
+symlink, and a symlink anywhere in it, to a file or a folder, are refused before anything is created, the
+message naming the stack for its folder and each link inside by its path in the stack (`<stack>/<path>`), never
+what it points to, so no file from outside the stack's folder is copied), renders `.env`
 (root, `0600`: `PUID`, `PGID` and `APPDATA` from the role, then `compose_stacks_env.<stack>`, a value that needs
 quoting single-quoted so Compose reads it literally; a key starting with `COMPOSE_` or `DOCKER_` is refused, as
 Compose may read such a variable from the project's `.env` to choose its files, project or daemon, with one

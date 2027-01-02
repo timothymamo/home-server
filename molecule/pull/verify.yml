@@ -947,9 +947,11 @@
         that:
           - verify_no_key_file_rejected | default(false) | bool
           - >-
-            'verify-key-no-key.asc' in (verify_no_key_file_error | default(''))
+            (verify_no_key_file_error | default(''))
+            is search('holds no public key: verify-key-no-key\\.asc')
           - >-
-            (verify_no_key_file_error | default('')) is search('(?i)holds no public key')
+            (verify_no_key_file_error | default(''))
+            is search('files gpg cannot read[^;]*: none')
           - >-
             verify_gnupg_primary_fingerprints_after_no_key | sort
             == verify_gnupg_primary_fingerprints_after_secret | sort
@@ -957,9 +959,10 @@
             verify_gnupg_primary_fingerprints_after_no_key | sort
             == verify_pull_fingerprints | sort
         fail_msg: >-
-          the pull role must refuse a key file gpg reads but that holds no primary key, naming the file and
-          saying it "holds no public key" (not lumping it with files gpg cannot read), and leave
-          /etc/home-server/gnupg as it was; rejected={{ verify_no_key_file_rejected | default(false) }},
+          the pull role must refuse a key file gpg reads but that holds no primary key in the keyless
+          clause "holds no public key: verify-key-no-key.asc" while the unreadable clause ends in ": none"
+          (not lumping it with files gpg cannot read), and leave /etc/home-server/gnupg as it was;
+          rejected={{ verify_no_key_file_rejected | default(false) }},
           failed_task={{ verify_no_key_file_failed_task | default('') }},
           error={{ verify_no_key_file_error | default('') }},
           keyring after={{ verify_gnupg_primary_fingerprints_after_no_key | default([]) }},
@@ -1003,6 +1006,18 @@
         fail_msg: >-
           the throwaway secret key {{ verify_test_key.fingerprint }} was not seeded into
           /etc/home-server/gnupg; secret keys {{ verify_gnupg_secret_keys_before.stdout }}
+
+    - name: Widen the configuration and keyring directory modes before the secret-key refusal check
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - /etc/home-server
+        - /etc/home-server/gnupg
+      changed_when: false
 
     - name: The pull role refuses a root-only keyring that holds a secret key
       block:
@@ -1077,6 +1092,27 @@
             LC_ALL: C
           changed_when: false
 
+        - name: Stat the configuration and keyring directories after the secret-key refusal check
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          loop:
+            - /etc/home-server
+            - /etc/home-server/gnupg
+          register: verify_keyring_secret_dir_stats
+          changed_when: false
+
+        - name: Restore the configuration and keyring directory modes after the secret-key refusal check
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0700"
+          loop:
+            - /etc/home-server
+            - /etc/home-server/gnupg
+          changed_when: false
+
     - name: The pull role fails on a secret key in the keyring, names its fingerprint and leaves the keyring
       ansible.builtin.assert:
         that:
@@ -1089,14 +1125,25 @@
             verify_gnupg_primary_fingerprints_after_keyring_secret | sort
             == (verify_pull_fingerprints + [verify_test_key.fingerprint]) | sort
           - verify_test_key.fingerprint in verify_gnupg_secret_keys_after_refusal.stdout
+          - >-
+            (verify_keyring_secret_dir_stats.results
+             | selectattr('item', 'equalto', '/etc/home-server')
+             | map(attribute='stat.mode') | first) == "0755"
+          - >-
+            (verify_keyring_secret_dir_stats.results
+             | selectattr('item', 'equalto', '/etc/home-server/gnupg')
+             | map(attribute='stat.mode') | first) == "0755"
         fail_msg: >-
           the pull role must refuse a secret key in /etc/home-server/gnupg, naming the secret key and its
-          fingerprint {{ verify_test_key.fingerprint }}, before it changes the keyring further; rejected=
+          fingerprint {{ verify_test_key.fingerprint }}, before it changes anything (the configuration and
+          keyring directory modes stay 0755 until restored in always); rejected=
           {{ verify_keyring_secret_key_rejected | default(false) }},
           failed_task={{ verify_keyring_secret_key_failed_task | default('') }},
           error={{ verify_keyring_secret_key_error | default('') }},
           keyring after={{ verify_gnupg_primary_fingerprints_after_keyring_secret | default([]) }},
-          secret keys after={{ verify_gnupg_secret_keys_after_refusal.stdout | default('') }}
+          secret keys after={{ verify_gnupg_secret_keys_after_refusal.stdout | default('') }},
+          directory modes after={{ verify_keyring_secret_dir_stats.results | default([])
+          | map(attribute='stat.mode') | list }}
 
     - name: List the public keys in the root-only keyring after removing the throwaway secret key
       ansible.builtin.command:

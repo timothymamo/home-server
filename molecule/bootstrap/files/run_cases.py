@@ -408,6 +408,30 @@ def keyring_fingerprints(case):
     return fingerprints
 
 
+def keyring_secret_fingerprints(case):
+    """The primary secret-key fingerprints gpg lists in /etc/home-server/gnupg, or a case failure."""
+    process = subprocess.run(
+        ["/usr/bin/gpg", "--batch", "--homedir", CONFIG_DIR + "/gnupg", "--with-colons",
+         "--list-secret-keys"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    if process.returncode != 0:
+        case.fail(f"gpg --list-secret-keys exited {process.returncode}: {text(process.stderr).strip()}")
+    fingerprints = []
+    primary = False
+    for row in text(process.stdout).splitlines():
+        if row.startswith("sec:"):
+            primary = True
+        elif row.startswith("ssb:"):
+            primary = False
+        elif row.startswith("fpr:") and primary:
+            fingerprints.append(row.split(":")[9])
+            primary = False
+    return fingerprints
+
+
 # --- The cases, in converge.yml's order before #64. ---
 
 
@@ -905,6 +929,31 @@ def key_deletion_case():
     finish_verify_key_case(case)
 
 
+def secret_key_in_keyring_case():
+    """The first step over an existing keyring holding a throwaway secret key: refused, keyring unchanged."""
+    case, checkout = verify_key_checkout_case("verify-keyring-secret-key")
+    copy_fixture_keys(case, checkout)
+    secret_key, fingerprint = generate_unpinned_key(export_secret=True)
+    case.mkdir(CONFIG_DIR + "/gnupg", 0o700)
+    imported = subprocess.run(
+        ["/usr/bin/gpg", "--batch", "--no-options", "--homedir", CONFIG_DIR + "/gnupg", "--import"],
+        input=secret_key, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        env=dict(os.environ, LC_ALL="C"), check=False,
+    )
+    if imported.returncode != 0:
+        raise CaseFailed(f"importing the throwaway secret key failed: {text(imported.stderr).strip()}")
+    case.save("seeded.fingerprint", fingerprint)
+    case.save("gnupg.fingerprints.before", " ".join(keyring_fingerprints(case)))
+    case.save("gnupg.secret-fingerprints.before", " ".join(keyring_secret_fingerprints(case)))
+    case.clear_logs(*ALL_LOGS)
+    rc, output = case.run()
+    case.save("rc", rc)
+    case.save("out", output)
+    case.save("gnupg.fingerprints.after", " ".join(keyring_fingerprints(case)))
+    case.save("gnupg.secret-fingerprints.after", " ".join(keyring_secret_fingerprints(case)))
+    finish_verify_key_case(case)
+
+
 def key_rerun_no_comment():
     """A repeated first step with a key lacking its public key comment (tasks/key_rerun_no_comment_case.yml)."""
     case = Case("key-rerun-no-comment")
@@ -1035,6 +1084,7 @@ def main():
         no_key_in_key_file_case()
         unverified_commit_case()
         key_deletion_case()
+        secret_key_in_keyring_case()
         key_rerun_no_comment()
         age_keygen_failure()
         age_keygen_derive_failure()

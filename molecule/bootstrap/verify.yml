@@ -43,6 +43,15 @@
       - /opt/bootstrap-test/results/verify-key-deletion/gnupg.fingerprints
       - /opt/bootstrap-test/results/verify-key-deletion/seeded.fingerprint
       - /opt/bootstrap-test/results/verify-key-deletion/seeded.before
+      - /opt/bootstrap-test/results/verify-keyring-secret-key/rc
+      - /opt/bootstrap-test/results/verify-keyring-secret-key/out
+      - /opt/bootstrap-test/results/verify-keyring-secret-key/gnupg.exists
+      - /opt/bootstrap-test/results/verify-keyring-secret-key/etc-home-server.entries
+      - /opt/bootstrap-test/results/verify-keyring-secret-key/seeded.fingerprint
+      - /opt/bootstrap-test/results/verify-keyring-secret-key/gnupg.fingerprints.before
+      - /opt/bootstrap-test/results/verify-keyring-secret-key/gnupg.fingerprints.after
+      - /opt/bootstrap-test/results/verify-keyring-secret-key/gnupg.secret-fingerprints.before
+      - /opt/bootstrap-test/results/verify-keyring-secret-key/gnupg.secret-fingerprints.after
       - /opt/bootstrap-test/results/no-key/age.key
       - /opt/bootstrap-test/results/no-key/rc
       - /opt/bootstrap-test/results/no-key/out
@@ -567,6 +576,54 @@
           seeded before {{ verify_bootstrap_files['/opt/bootstrap-test/results/verify-key-deletion/seeded.before'] }},
           keys after {{ verify_bootstrap_files['/opt/bootstrap-test/results/verify-key-deletion/gnupg.fingerprints'] }},
           seeded {{ verify_bootstrap_files['/opt/bootstrap-test/results/verify-key-deletion/seeded.fingerprint'] }}
+
+    - name: >-
+        The first step refuses a secret key already in the keyring, names it, leaves the keyring unchanged and
+        runs no pip or ansible-galaxy
+      ansible.builtin.assert:
+        that:
+          - (verify_bootstrap_files[verify_keyring_secret_case ~ '/rc'] | trim | int) != 0
+          - >-
+            verify_bootstrap_files[verify_keyring_secret_case ~ '/out'] is search('(?i)secret key')
+          - >-
+            (verify_bootstrap_files[verify_keyring_secret_case ~ '/seeded.fingerprint'] | trim)
+            in verify_bootstrap_files[verify_keyring_secret_case ~ '/out']
+          - >-
+            verify_bootstrap_files[verify_keyring_secret_case ~ '/gnupg.fingerprints.before'] | trim
+            == verify_bootstrap_files[verify_keyring_secret_case ~ '/gnupg.fingerprints.after'] | trim
+          - >-
+            verify_bootstrap_files[verify_keyring_secret_case ~ '/gnupg.secret-fingerprints.before'] | trim
+            == verify_bootstrap_files[verify_keyring_secret_case ~ '/gnupg.secret-fingerprints.after'] | trim
+          - >-
+            verify_bootstrap_files[verify_keyring_secret_case ~ '/gnupg.fingerprints.before'].split()
+            == [(verify_bootstrap_files[verify_keyring_secret_case ~ '/seeded.fingerprint'] | trim)]
+          - >-
+            (verify_bootstrap_files[verify_keyring_secret_case ~ '/seeded.fingerprint'] | trim)
+            in verify_bootstrap_files[
+               verify_keyring_secret_case ~ '/gnupg.secret-fingerprints.after'].split()
+          - >-
+            (verify_bootstrap_files[verify_keyring_secret_case ~ '/gnupg.fingerprints.after'].split()
+             | intersect(verify_pull_fingerprints)) | length == 0
+          - >-
+            verify_bootstrap_files[verify_keyring_secret_case ~ '/cmd.log'].splitlines()
+            | select('match', '^(pip|pip3|ansible-galaxy) ') | list | length == 0
+        fail_msg: >-
+          bootstrap.sh must refuse a secret key already in /etc/home-server/gnupg before importing the pinned
+          keys or changing the keyring, name a secret key and its fingerprint
+          {{ verify_bootstrap_files[verify_keyring_secret_case ~ '/seeded.fingerprint'] }}, leave the
+          throwaway key the keyring's only key (pinned key not imported) and run no pip or ansible-galaxy;
+          rc {{ verify_bootstrap_files[verify_keyring_secret_case ~ '/rc'] | trim }},
+          output {{ verify_bootstrap_files[verify_keyring_secret_case ~ '/out'] }},
+          keys before/after
+          {{ verify_bootstrap_files[verify_keyring_secret_case ~ '/gnupg.fingerprints.before'] }} /
+          {{ verify_bootstrap_files[verify_keyring_secret_case ~ '/gnupg.fingerprints.after'] }},
+          secret keys before/after
+          {{ verify_bootstrap_files[verify_keyring_secret_case ~ '/gnupg.secret-fingerprints.before'] }} /
+          {{ verify_bootstrap_files[verify_keyring_secret_case ~ '/gnupg.secret-fingerprints.after'] }},
+          commands {{ verify_bootstrap_files[verify_keyring_secret_case ~ '/cmd.log'] }}
+      vars:
+        verify_keyring_secret_case: /opt/bootstrap-test/results/verify-keyring-secret-key
+
     - name: Decode the requirements host file's logical lines
       ansible.builtin.set_fact:
         verify_requirements_host: >-

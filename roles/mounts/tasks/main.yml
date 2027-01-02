@@ -266,8 +266,9 @@
   register: mounts_systemd
 
 # Only the automounts are enabled: each mounts its share on first access, and a unit that needs a share
-# (RequiresMountsFor=, the docker role) starts its .mount itself. A changed .mount takes effect at the share's
-# next mount: the role never unmounts a share in use.
+# (RequiresMountsFor=, the docker role) starts its .mount itself, which waits for network-online.target; the
+# .automount has no network ordering, which would be a cycle through local-fs.target (the templates, #175).
+# A changed .mount takes effect at the share's next mount: the role never unmounts a share in use.
 - name: Enable and start each share's automount
   ansible.builtin.systemd_service:
     # The unit's name as the template task's mounts_unit_name gives it.

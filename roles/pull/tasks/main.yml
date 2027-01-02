@@ -81,6 +81,55 @@
       SOPS_AGE_KEY_FILE names the host's age identity
     quiet: true
 
+# Before the key files are read, since pull_verify_key_dir names the folder they are read from.
+- name: Check the pull role's variables
+  ansible.builtin.assert:
+    that:
+      # Written to pull.env, so a value of its grammar: no whitespace, quote or backslash.
+      - pull_repo_url is match(pull_env_value_pattern)
+      - pull_ref is match(pull_ref_pattern)
+      - pull_playbook is match(pull_playbook_pattern)
+      # A time span of defaults/main.yml's subset, and never zero (TimeoutStartSec=0 is no timeout at all).
+      - pull_interval | string is match(pull_time_span_pattern)
+      - pull_interval | string | regex_findall('[0-9]+') | map('int') | sum > 0
+      - pull_full_run_time | string is match(pull_clock_time_pattern)
+      - pull_run_timeout | string is match(pull_time_span_pattern)
+      - pull_run_timeout | string | regex_findall('[0-9]+') | map('int') | sum > 0
+      # Paths a root run executes, reads and writes: absolute, of letters, digits and / . _ - only.
+      - pull_ansible_galaxy is match(pull_path_pattern)
+      - pull_requirements_file is match(pull_path_pattern)
+      - pull_collections_dir is match(pull_path_pattern)
+      - pull_requirements_stamp is match(pull_path_pattern)
+      # The folder of the key files, globbed for *.asc: empty (the role's files/) or such a path, so no glob.
+      - pull_verify_key_dir is string
+      - pull_verify_key_dir == '' or pull_verify_key_dir is match(pull_path_pattern)
+    fail_msg: >-
+      pull: pull_repo_url must be non-empty without whitespace, a quote or a backslash, pull_ref main or a full
+      commit SHA (never a tag), pull_playbook a playbook under playbooks/,
+      pull_interval and pull_run_timeout non-zero time spans of integer terms with a unit (30min, 2h, 1h30min,
+      1h 30min; defaults/main.yml lists the units), pull_full_run_time HH:MM:SS;
+      found pull_ref={{ pull_ref }}, pull_playbook={{ pull_playbook }},
+      pull_interval={{ pull_interval }}, pull_run_timeout={{ pull_run_timeout }},
+      pull_full_run_time={{ pull_full_run_time }}, pull_repo_url={{ pull_repo_url }};
+      pull_ansible_galaxy, pull_requirements_file, pull_collections_dir and pull_requirements_stamp absolute
+      paths of letters, digits and / . _ -: {{ pull_ansible_galaxy }}, {{ pull_requirements_file }},
+      {{ pull_collections_dir }}, {{ pull_requirements_stamp }};
+      pull_verify_key_dir empty or such a path: {{ pull_verify_key_dir }}
+    quiet: true
+  vars:
+    pull_path_pattern: '^(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+\Z'
+    # The patterns are single-quoted YAML, so they reach the regex as written; \Z, not $, so that a trailing
+    # line break is refused too. A pull.env value is printable ASCII but for space, " ' and \ (the pull.env
+    # grammar below).
+    pull_env_value_pattern: '^[!#-&(-\[\]-~]+\Z'
+    pull_ref_pattern: '^(main|[0-9a-f]{40})\Z'
+    pull_playbook_pattern: '^playbooks/[A-Za-z0-9_.-]+\.yml\Z'
+    pull_clock_time_pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\Z'
+    pull_time_span_unit: >-
+      (usec|us|msec|ms|seconds|second|sec|s|minutes|minute|min|m|hours|hour|hr|h|days|day|d|weeks|week|w)
+    pull_time_span_pattern: >-
+      ^[0-9]+ *{{ pull_time_span_unit }}( *[0-9]+ *{{ pull_time_span_unit }})*\Z
+
 # Commit verification (D5, #26): the pull services run ansible-pull --verify-commit against the keyring
 # /etc/home-server/gnupg, which holds exactly the keys of pull_verify_key_fingerprint. Every key file of the role
 # (files/*.asc) is checked against that list here, before anything is applied: a key whose fingerprint is not
@@ -130,6 +179,9 @@
   register: pull_verify_key_files
   changed_when: false
   failed_when: false
+  # The files are read on the controller and handed to a command on the target as its stdin, which the task's
+  # output would show in full: a key file that wrongly holds a secret key (refused below) would print it.
+  no_log: true
 
 - name: Collect the primary key fingerprints of the role's key files
   ansible.builtin.set_fact:
@@ -201,50 +253,6 @@
     pull_verify_unpinned: "{{ pull_verify_found | difference(pull_verify_key_fingerprint) }}"
     pull_verify_missing: "{{ pull_verify_key_fingerprint | difference(pull_verify_found) }}"
 
-- name: Check the pull role's variables
-  ansible.builtin.assert:
-    that:
-      # Written to pull.env, so a value of its grammar: no whitespace, quote or backslash.
-      - pull_repo_url is match(pull_env_value_pattern)
-      - pull_ref is match(pull_ref_pattern)
-      - pull_playbook is match(pull_playbook_pattern)
-      # A time span of defaults/main.yml's subset, and never zero (TimeoutStartSec=0 is no timeout at all).
-      - pull_interval | string is match(pull_time_span_pattern)
-      - pull_interval | string | regex_findall('[0-9]+') | map('int') | sum > 0
-      - pull_full_run_time | string is match(pull_clock_time_pattern)
-      - pull_run_timeout | string is match(pull_time_span_pattern)
-      - pull_run_timeout | string | regex_findall('[0-9]+') | map('int') | sum > 0
-      # Paths a root run executes, reads and writes: absolute, of letters, digits and / . _ - only.
-      - pull_ansible_galaxy is match(pull_path_pattern)
-      - pull_requirements_file is match(pull_path_pattern)
-      - pull_collections_dir is match(pull_path_pattern)
-      - pull_requirements_stamp is match(pull_path_pattern)
-    fail_msg: >-
-      pull: pull_repo_url must be non-empty without whitespace, a quote or a backslash, pull_ref main or a full
-      commit SHA (never a tag), pull_playbook a playbook under playbooks/,
-      pull_interval and pull_run_timeout non-zero time spans of integer terms with a unit (30min, 2h, 1h30min,
-      1h 30min; defaults/main.yml lists the units), pull_full_run_time HH:MM:SS;
-      found pull_ref={{ pull_ref }}, pull_playbook={{ pull_playbook }},
-      pull_interval={{ pull_interval }}, pull_run_timeout={{ pull_run_timeout }},
-      pull_full_run_time={{ pull_full_run_time }}, pull_repo_url={{ pull_repo_url }};
-      pull_ansible_galaxy, pull_requirements_file, pull_collections_dir and pull_requirements_stamp absolute
-      paths of letters, digits and / . _ -: {{ pull_ansible_galaxy }}, {{ pull_requirements_file }},
-      {{ pull_collections_dir }}, {{ pull_requirements_stamp }}
-    quiet: true
-  vars:
-    pull_path_pattern: '^(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+\Z'
-    # The patterns are single-quoted YAML, so they reach the regex as written; \Z, not $, so that a trailing
-    # line break is refused too. A pull.env value is printable ASCII but for space, " ' and \ (the pull.env
-    # grammar below).
-    pull_env_value_pattern: '^[!#-&(-\[\]-~]+\Z'
-    pull_ref_pattern: '^(main|[0-9a-f]{40})\Z'
-    pull_playbook_pattern: '^playbooks/[A-Za-z0-9_.-]+\.yml\Z'
-    pull_clock_time_pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\Z'
-    pull_time_span_unit: >-
-      (usec|us|msec|ms|seconds|second|sec|s|minutes|minute|min|m|hours|hour|hr|h|days|day|d|weeks|week|w)
-    pull_time_span_pattern: >-
-      ^[0-9]+ *{{ pull_time_span_unit }}( *[0-9]+ *{{ pull_time_span_unit }})*\Z
-
 # pull_notify_command may hold a real address (the mail recipient), so no task shows it (#30): this one, with
 # no_log, keeps only whether each rule holds, and the check below reads those booleans alone, so its refusal
 # can name the rule broken without the value.
@@ -285,6 +293,56 @@
       {{ pull_notify_command_rules | dict2items | rejectattr('value', 'truthy', convert_bool=True)
          | map(attribute='key') | map('replace', '_', ' ') | join(', ') }}
 
+# A secret key has no place in the commit-verification keyring either (only public keys verify a commit): one
+# found there is refused by its fingerprint before anything changes, the folders included, so the maintainer
+# deletes it (and revokes the key). --list-keys never shows one, so it is read with --list-secret-keys; only the
+# fingerprints are kept, never key material. Listing secret keys starts gpg's agent for the keyring, which is
+# stopped again right after. A keyring not yet there holds no key: the check is skipped.
+- name: Check for the commit-verification keyring
+  ansible.builtin.stat:
+    path: /etc/home-server/gnupg
+    get_checksum: false
+  register: pull_keyring_stat
+
+- name: List the secret keys in the commit-verification keyring
+  ansible.builtin.command:
+    argv: [gpg, --batch, --homedir, /etc/home-server/gnupg, --with-colons, --list-secret-keys]
+  environment:
+    LC_ALL: C
+  register: pull_keyring_secret_list
+  changed_when: false
+  when: pull_keyring_stat.stat.exists
+
+- name: Stop the gpg agent the secret-key listing started
+  ansible.builtin.command:
+    argv: [gpgconf, --homedir, /etc/home-server/gnupg, --kill, gpg-agent]
+  changed_when: false
+  when: pull_keyring_stat.stat.exists
+
+- name: Refuse a secret key in the commit-verification keyring
+  ansible.builtin.assert:
+    that:
+      - pull_keyring_secret_fingerprints | length == 0
+    fail_msg: >-
+      pull: the keyring /etc/home-server/gnupg holds a secret key: {{ pull_keyring_secret_fingerprints | join(' ') }};
+      it must hold public keys only: delete it (gpg --homedir /etc/home-server/gnupg
+      --delete-secret-and-public-key <fingerprint>) and revoke the key; nothing was changed
+    quiet: true
+  vars:
+    pull_keyring_secret_fingerprints: >-
+      {%- set key = namespace(fingerprints=[], primary=false) -%}
+      {%- for line in pull_keyring_secret_list.stdout_lines | default([]) -%}
+      {%- if line.startswith('sec:') -%}
+      {%- set key.primary = true -%}
+      {%- elif line.startswith('ssb:') -%}
+      {%- set key.primary = false -%}
+      {%- elif line.startswith('fpr:') and key.primary -%}
+      {%- set key.fingerprints = key.fingerprints + [line.split(':')[9]] -%}
+      {%- set key.primary = false -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ key.fingerprints }}
+
 - name: Create the root-only configuration folder
   ansible.builtin.file:
     path: /etc/home-server
@@ -304,41 +362,6 @@
     owner: root
     group: root
     mode: "0700"
-
-# A secret key has no place in the keyring either (only public keys verify a commit): one found there is refused by
-# its fingerprint, before the keyring is changed, so the maintainer deletes it (and revokes the key). --list-keys
-# never shows one, so it is read with --list-secret-keys; only the fingerprints are kept, never key material.
-- name: List the secret keys in the commit-verification keyring
-  ansible.builtin.command:
-    argv: [gpg, --batch, --homedir, /etc/home-server/gnupg, --with-colons, --list-secret-keys]
-  environment:
-    LC_ALL: C
-  register: pull_keyring_secret_list
-  changed_when: false
-
-- name: Refuse a secret key in the commit-verification keyring
-  ansible.builtin.assert:
-    that:
-      - pull_keyring_secret_fingerprints | length == 0
-    fail_msg: >-
-      pull: the keyring /etc/home-server/gnupg holds a secret key: {{ pull_keyring_secret_fingerprints | join(' ') }};
-      it must hold public keys only: delete it (gpg --homedir /etc/home-server/gnupg
-      --delete-secret-and-public-key <fingerprint>) and revoke the key; nothing was changed
-    quiet: true
-  vars:
-    pull_keyring_secret_fingerprints: >-
-      {%- set key = namespace(fingerprints=[], primary=false) -%}
-      {%- for line in pull_keyring_secret_list.stdout_lines -%}
-      {%- if line.startswith('sec:') -%}
-      {%- set key.primary = true -%}
-      {%- elif line.startswith('ssb:') -%}
-      {%- set key.primary = false -%}
-      {%- elif line.startswith('fpr:') and key.primary -%}
-      {%- set key.fingerprints = key.fingerprints + [line.split(':')[9]] -%}
-      {%- set key.primary = false -%}
-      {%- endif -%}
-      {%- endfor -%}
-      {{ key.fingerprints }}
 
 - name: List the keys in the commit-verification keyring
   ansible.builtin.command:

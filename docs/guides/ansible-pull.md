@@ -182,7 +182,7 @@ No playbook ran: the host stays at the last commit it applied, and every run fai
   # NO_PUBKEY <key id>: signed by a key the keyring lacks
   # BADSIG, or no [GNUPG:] line at all: altered, or not signed: not created on github.com
   gpg --homedir /etc/home-server/gnupg --with-colons --list-keys |
-    awk -F: '$1 == "pub" { p = 1; next } $1 == "sub" { p = 0 } $1 == "fpr" && p { print $10; p = 0 }'   # the pinned fingerprints alone, one a line
+    awk -F: '$1 == "pub" { p = 1; next } $1 == "sub" { p = 0 } $1 == "fpr" && p { print $10; p = 0 }'   # the keyring's primary fingerprints alone, one per line
   ```
 
 - [ ] `NO_PUBKEY` with GitHub's new key id, after GitHub announced a new web-flow key: step 9, "If the switch

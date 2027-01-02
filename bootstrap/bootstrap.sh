@@ -406,14 +406,14 @@ primary_fingerprints() {
 # roles/pull/files/*.asc, the pull role's key files. First, with nothing changed, the keys in those files must be
 # exactly the fingerprints pinned at the top of this script: a file holding a secret key (key files hold public
 # keys only) or no key at all, a key not pinned, or a pinned fingerprint no file holds, stops the script (fail
-# closed) before the keyring is created or changed. gpg lists each file with
-# --show-keys, which imports nothing, and, with --no-keyring and --trust-model always, opens no keyring or trust
-# database: the folder named as its home (gpgconf's data folder, installed with gpg) is only read. Then every
+# closed) before the keyring is created or changed, and so does a secret key already in the keyring. gpg lists
+# each file with --show-keys, which imports nothing, and, with --no-keyring and --trust-model always, opens no
+# keyring or trust database: the folder named as its home (gpgconf's data folder, installed with gpg) is only read. Then every
 # file is imported and any key not pinned is deleted, so the keyring holds the pinned keys alone, as the pull
 # role keeps it. The key files are as trustworthy as the checkout they came from: TLS to GitHub, and the
 # commit the maintainer compares with their own clone (installed commit, above).
 install_verify_keys() {
-  local files=() listing fingerprint pinned file added keyring
+  local files=() listing fingerprint pinned file added keyring secret
   local -A pinned_set=() found_set=()
   shopt -s nullglob
   files=("${checkout}"/roles/pull/files/*.asc)
@@ -450,6 +450,19 @@ install_verify_keys() {
         "(${verify_key_fingerprints[*]}): the keyring ${gnupg_home} was not changed; check this script and" \
         "the installed commit against your own clone"
   done
+  # A secret key has no place in the keyring either (only public keys verify a commit): one already there, from
+  # an earlier run or by hand, is refused by its fingerprint before the keyring is changed, as the pull role does.
+  # Listing secret keys starts gpg's agent for the keyring, which is stopped again right after.
+  if [ -d "${gnupg_home}" ]; then
+    listing="$(gpg --batch --homedir "${gnupg_home}" --with-colons --list-secret-keys)" ||
+      die "gpg cannot list the secret keys of the keyring ${gnupg_home}: the keyring was not changed"
+    gpgconf --homedir "${gnupg_home}" --kill gpg-agent
+    secret="$(primary_fingerprints <<<"${listing}" | tr '\n' ' ')"
+    [ -z "${secret}" ] ||
+      die "the keyring ${gnupg_home} holds a secret key: ${secret% }; it must hold public keys only: delete it" \
+        "(gpg --homedir ${gnupg_home} --delete-secret-and-public-key <fingerprint>) and revoke the key, then" \
+        "run this again: the keyring was not changed"
+  fi
   say "installing the pinned commit-signing keys (${verify_key_fingerprints[*]}) into ${gnupg_home}"
   install -d -o root -g root -m 0700 "${gnupg_home}"
   gpg --batch --quiet --homedir "${gnupg_home}" --import "${files[@]}"

@@ -334,12 +334,14 @@ that the commit came through a reviewed, approved merge, so it does not replace
 unsigned commit below a signed merge is applied with it. It relies on every commit reaching `main` through a
 merge on github.com, the maintainer's own included ([D17](decisions.md#decisions-for-the-maintainer)).
 
-**The keyring.** The `pull` role first checks every key file it ships (`roles/pull/files/*.asc`) against the
-pinned list, right after its refusal of sops ciphertext and before anything is applied: a file that holds a
+**The keyring.** The `pull` role first checks every key file it ships (`roles/pull/files/*.asc`, or the folder
+`pull_verify_key_dir` names) against the pinned list, right after its refusal of sops ciphertext and its check of
+its variables, and before anything is applied, the folders included: a file that holds a
 secret key (key files hold public keys only) or no public key at all, a key whose fingerprint is not pinned,
 or a pinned fingerprint that no file holds, fails the run and leaves the keyring as it was. gpg reads each file
 with `--show-keys --no-keyring`, which opens no keyring and writes nothing. A secret key found in the keyring
-itself (`--list-secret-keys`) fails the run too, naming its fingerprint, before the keyring is changed. Then
+itself (`--list-secret-keys`, the gpg agent it starts stopped again) fails the run too, naming its fingerprint,
+before anything changes, `/etc/home-server` and the keyring's folder included. Then
 the role imports a pinned key the keyring lacks and deletes a key no longer pinned, so a rotation's second PR
 drops the old key. gpg is there from `bootstrap.sh` and the `packages` role; the `pull` role does not install it,
 since nothing may change before its check, and its refusal says when gpg cannot read the files. The keyring
@@ -347,7 +349,8 @@ holds public keys only; no trust is set on them, which `git verify-commit` does 
 
 **Bootstrap order.** The first step fills the keyring before the first run: from the checkout it cloned, once
 its keys match the fingerprints `bootstrap.sh` pins, the same list as the role's default (the `bootstrap`
-scenario checks that the two agree). It refuses a key file that holds a secret key or no key at all. Then it
+scenario checks that the two agree). It refuses a key file that holds a secret key or no key at all, and a secret key already in the keyring (from an
+earlier run or put there by hand), naming its fingerprint and leaving the keyring unchanged. Then it
 runs `git verify-commit` on the commit it checked out, with that keyring, and stops before it installs anything
 from the checkout (ansible-core, the collections) when the commit does not verify. So no run, the first
 included, applies an unverified commit. The trust in that first step is the trust in the whole bootstrap: TLS to GitHub for the clone, and the maintainer's own

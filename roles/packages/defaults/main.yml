@@ -76,5 +76,6 @@ packages_journald_sync_interval: 30s
 # true: the EFI pstore backend (efi_pstore) is loaded at boot, so a panic's message is kept in an EFI variable
 # and systemd-pstore copies it to /var/lib/systemd/pstore at the next boot. It works with Secure Boot on. false:
 # the module is not listed in modules-load.d, and /etc/modprobe.d/home-server-pstore.conf sets
-# pstore_disable=Y, since systemd-pstore.service loads efi_pstore itself.
+# pstore_disable=Y, since systemd-pstore.service loads efi_pstore itself. A change takes effect at the next boot:
+# the option is read when efi_pstore registers, so on a running host the backend stays as it was.
 packages_pstore_efi: true

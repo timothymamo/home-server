@@ -77,14 +77,23 @@ How the Debian facts above were checked, and how to confirm them on the host:
 
 - The kernel options (`CONFIG_EFI_VARS_PSTORE=m`, `CONFIG_EFI_VARS_PSTORE_DEFAULT_DISABLE` not set): Debian's
   kernel configuration on salsa.debian.org, branch `debian/6.12/trixie`. On the host:
-  `grep EFI_VARS_PSTORE /boot/config-$(uname -r)`.
+  `grep EFI_VARS_PSTORE /boot/config-$(uname -r)`. If a later kernel builds `efi_pstore` in
+  (`CONFIG_EFI_VARS_PSTORE=y`), no module loads, so the modprobe file's option is ignored:
+  `packages_pstore_efi: false` would then need `efi_pstore.pstore_disable=Y` on the kernel command line instead.
 - Secure Boot's lockdown: the lockdown reasons in `include/linux/security.h` of Linux v6.12, where neither EFI
   variables nor pstore is restricted in integrity mode. On the host: `mokutil --sb-state`.
 - systemd-pstore: `units/systemd-pstore.service.in` of systemd v257 (`WantedBy=sysinit.target`,
   `Wants=modprobe@efi_pstore.service`), and `systemd-pstore.service` enabled in a Debian 13 instance. On the
   host: `systemctl is-enabled systemd-pstore.service`.
 - The backend on or off: `cat /sys/module/efi_pstore/parameters/pstore_disable` prints `N` with
-  `packages_pstore_efi: true` and `Y` with `false`.
+  `packages_pstore_efi: true` and `Y` with `false`, after the next boot. The option is read when `efi_pstore`
+  registers its backend, so turning pstore off (or on) takes effect at the next boot: on a running host the
+  backend stays as it was, and the parameter shows `Y` only after a reboot.
+- Breaking a reboot loop of lockups with `nowatchdog` ([the guide](../guides/read-a-crash-trace.md)): the
+  option is documented in `Documentation/admin-guide/kernel-parameters.txt` of Linux v6.12 as turning both
+  lockup detectors off. In `kernel/watchdog.c` it clears `kernel.watchdog`, the switch over both detectors, and
+  the drop-in's `kernel.nmi_watchdog = 1` sets only the hard-lockup detector's own switch, which counts only
+  while `kernel.watchdog` is on: neither detector comes back on, and the rest of `sysctl.d` still applies.
 - rasdaemon's defaults: read from `/etc/default/rasdaemon` in a Debian 13 instance with the package installed.
 
 Where to look after an unexpected reboot: [Read the trace of a crash](../guides/read-a-crash-trace.md).

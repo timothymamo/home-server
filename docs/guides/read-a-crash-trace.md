@@ -23,16 +23,25 @@ ended, the panic message pstore kept, and any hardware error. Why it leaves thes
 Only when the host panics and reboots again soon after each boot.
 
 - [ ] At the GRUB menu, select the Debian entry and press `e`.
-- [ ] At the end of the line that starts with `linux`, add:
+- [ ] At the end of the line that starts with `linux`, add one option. For a loop of lockups (`soft lockup` or
+      `hard LOCKUP`, not an oops), add this one: both lockup detectors stay off, and every other sysctl still
+      applies.
+  ```
+  nowatchdog
+  ```
+  For any other loop (an oops), add this one instead. It skips every `sysctl.d` file for this boot, Debian's
+  hardening defaults too (`fs.protected_*`, `rp_filter`, `sysrq`).
   ```
   systemd.mask=systemd-sysctl.service
   ```
   A `sysctl.*` option on the kernel command line would not help: systemd-sysctl applies the drop-in after it.
-- [ ] Press `Ctrl-x` to boot. This boot runs without the panic sysctls; the next one, without the option, has
-      them again.
-- [ ] Before the next ansible-pull run, set `<switch>: 0` in the host's variables
-      (`inventories/home/host_vars/homeserver/`) in a commit of your own, so the pull writes the drop-in without
-      that panic.
+- [ ] Press `Ctrl-x` to boot. The option holds for this boot alone; the next boot, without it, has the panic
+      sysctls again.
+- [ ] Before the next ansible-pull run, set `<switch>: 0` in `inventories/home/host_vars/homeserver/main.yml`
+      in a commit of your own, so the pull writes the drop-in without that panic. Never in the sops file: the
+      switches are neither secret nor real data.
+- [ ] As soon as that ansible-pull run has applied the fix, reboot without the option. With
+      `systemd.mask=systemd-sysctl.service` the host runs without its hardening sysctls until then.
 - [ ] Read the trace as the steps below say.
 
 ## 2. Read the end of the boot that crashed

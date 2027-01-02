@@ -823,6 +823,19 @@
     verify_proxy_repo_root: "{{ playbook_dir }}/../.."
     verify_proxy_source_dir: "{{ verify_proxy_repo_root }}/stacks/proxy"
     verify_proxy_deploy_dir: /opt/home-server/stacks/proxy
+    # linuxserver's custom-init (baseimage-alpine init-custom-files) runs a /custom-cont-init.d script only when
+    # it is executable (-x), so the deployed fail2ban seed must be 0755 while the other deployed proxy files keep
+    # 0644.
+    verify_proxy_deployed_file_modes:
+      - path: fail2ban/seed-config.sh
+        mode: "0755"
+        why: linuxserver's custom-init runs /custom-cont-init.d/seed-config.sh only when it is executable
+      - path: compose.yaml
+        mode: "0644"
+        why: the Compose file is read, never executed
+      - path: fail2ban/jail.d/sshd.local
+        mode: "0644"
+        why: a jail.d file is configuration, never executed
     verify_proxy_appdata: /srv/appdata
     verify_users_service_name: "{{ users_service_name }}"
     verify_users_service_uid: "{{ users_service_uid }}"

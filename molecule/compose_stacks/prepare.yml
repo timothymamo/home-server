@@ -4,7 +4,11 @@
 # group at gid 1999 on the refusal instance (so a TELEGRAF_GID or secret file group equal to DOCKER_GID can be
 # refused), the stacks folder with the untouched other/ marker and the old/ folder for compose_stacks_absent,
 # and on the symlink instance /var/cache/home-server/transcode and /var/cache/home-server/plex-transcode as
-# symlinks to targets holding marker files.
+# symlinks to targets holding marker files. On the controller it builds the source symlink fixture stacks:
+# with_file_symlink holds link-to-file -> outside-file.txt and with_dir_symlink holds
+# link-to-dir -> outside-dir, both target files carrying marker values the refusal must never show, and
+# with_stack_symlink is itself a link to outside-stack, which holds a valid compose.yaml and marker.txt with a
+# marker value the refusal must never show.
 - name: Prepare the accounts and groups
   hosts: all
   gather_facts: false
@@ -115,6 +119,100 @@
         owner: root
         group: root
         mode: "0640"
+
+- name: Prepare the source symlink fixture stacks on the controller
+  hosts: compose_refusals
+  gather_facts: false
+  vars:
+    compose_source_symlink_fixture: /var/tmp/home-server-compose-stacks-source-symlink-fixture
+  tasks:
+    - name: Create the source symlink fixture folders on the controller
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - "{{ compose_source_symlink_fixture }}"
+        - "{{ compose_source_symlink_fixture }}/outside-dir"
+        - "{{ compose_source_symlink_fixture }}/outside-stack"
+        - "{{ compose_source_symlink_fixture }}/stacks"
+        - "{{ compose_source_symlink_fixture }}/stacks/with_file_symlink"
+        - "{{ compose_source_symlink_fixture }}/stacks/with_dir_symlink"
+      delegate_to: localhost
+      become: false
+      vars:
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+
+    - name: Create the source symlink fixture target files on the controller
+      ansible.builtin.copy:
+        content: "{{ item.content }}"
+        dest: "{{ item.dest }}"
+        mode: "0644"
+      loop:
+        - dest: "{{ compose_source_symlink_fixture }}/outside-file.txt"
+          content: "changeme-symlink-target-file-153\n"
+        - dest: "{{ compose_source_symlink_fixture }}/outside-dir/inside.txt"
+          content: "changeme-symlink-target-dir-153\n"
+        - dest: "{{ compose_source_symlink_fixture }}/outside-stack/marker.txt"
+          content: "changeme-symlink-stack-marker-153\n"
+      delegate_to: localhost
+      become: false
+      vars:
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+
+    - name: Create the source symlink fixture Compose files on the controller
+      ansible.builtin.copy:
+        content: |
+          ---
+          services:
+            fixture:
+              image: example.com/fixture:1.0
+        dest: "{{ compose_source_symlink_fixture }}/stacks/{{ item }}/compose.yaml"
+        mode: "0644"
+      loop:
+        - with_file_symlink
+        - with_dir_symlink
+      delegate_to: localhost
+      become: false
+      vars:
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+
+    - name: Create the source stack symlink fixture Compose file on the controller
+      ansible.builtin.copy:
+        content: |
+          ---
+          services:
+            fixture:
+              image: example.com/fixture:1.0
+        dest: "{{ compose_source_symlink_fixture }}/outside-stack/compose.yaml"
+        mode: "0644"
+      delegate_to: localhost
+      become: false
+      vars:
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+
+    - name: Create the source symlink fixture symlinks on the controller
+      ansible.builtin.file:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        state: link
+        force: true
+      loop:
+        - src: "{{ compose_source_symlink_fixture }}/outside-file.txt"
+          dest: "{{ compose_source_symlink_fixture }}/stacks/with_file_symlink/link-to-file"
+        - src: "{{ compose_source_symlink_fixture }}/outside-dir"
+          dest: "{{ compose_source_symlink_fixture }}/stacks/with_dir_symlink/link-to-dir"
+        - src: "{{ compose_source_symlink_fixture }}/outside-stack"
+          dest: "{{ compose_source_symlink_fixture }}/stacks/with_stack_symlink"
+      delegate_to: localhost
+      become: false
+      vars:
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
 
 - name: Prepare the symlinked transcode path
   hosts: compose_symlink

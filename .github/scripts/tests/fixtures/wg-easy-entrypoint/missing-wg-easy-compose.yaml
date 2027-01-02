@@ -1,0 +1,4 @@
+---
+services:
+  web:
+    image: example.com/fixture:1.0

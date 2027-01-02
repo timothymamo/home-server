@@ -19,7 +19,7 @@ follow each rebuild.
 
 | Stack | Services (from the old Compose file) | Networks |
 |---|---|---|
-| `proxy` | `web` (Traefik), `authelia`, `fail2ban`, `fail2ban-ui`, `wg-easy` | `proxy-net`; Traefik also joins `media-net` and `monitoring-net`; the stack's own: `wg` (wg-easy's and Traefik's, with its subnets), `wg-net` (wg-easy's UI, only wg-easy and Traefik), `docker-api` (`internal: true`, only the socket proxy and Traefik) and `fail2ban-ui` (fail2ban-ui's alone); `fail2ban` on the host network |
+| `proxy` | `web` (Traefik), `authelia`, `fail2ban`, `fail2ban-ui`, `wg-easy` | `proxy-net`; Traefik also joins `media-net` and `monitoring-net`; the stack's own: `wg` (wg-easy's and Traefik's alone, with its subnets; Traefik reaches wg-easy's UI there, issue #153), `docker-api` (`internal: true`, only the socket proxy and Traefik) and `fail2ban-ui` (fail2ban-ui's alone); `fail2ban` on the host network |
 | `monitoring` | `influxdb`, `telegraf`, `grafana`, `speedtest-tracker` | `monitoring-net`, `proxy-net` (speedtest-tracker) |
 | `media` | `gluetun`, `transmission`, `sabnzbd`, `sonarr`, `sonarr-4k`, `radarr`, `radarr-4k`, `lidarr`, `chaptarr`, `prowlarr`, `flaresolverr`, `plex`, `tautulli`, `audiobookshelf`, `notifiarr` | `media-net`, `monitoring-net` (tautulli) |
 | `home_automation` | `homeassistant`, `esphome` | host network |
@@ -231,7 +231,15 @@ read with `stat`, `follow: false`), before it changes anything; so, with `compos
 Docker and fails when an existing one is not the network asked for or not on its pinned subnet and ip_range
 (the message names the network, never a subnet); it creates a missing one with `--subnet` and `--ip-range`. It creates `${APPDATA}` (root, the appdata group, `0750`) and `/opt/home-server/stacks`
 (root, `0755`); for each enabled stack, in order, it copies the folder verbatim (`copy`, never `template`; files
-root `0644`, folders `0755`, so a script a service runs is started through its interpreter), renders `.env`
+root `0644`, folders `0755`, so a script a service runs is started through its interpreter, as wg-easy runs
+`/bin/sh home-dnat.sh`; the one exception is a file a service runs only when it is executable, listed by path in
+the role's `compose_stacks_executable_files` (`roles/compose_stacks/vars/main.yml`) and copied root `0755`:
+today the proxy stack's `fail2ban/seed-config.sh`, which linuxserver's init runs from `/custom-cont-init.d` only
+when it is executable, #153; the checkout's own mode is never used, and a new such script is added to that list
+in review and bind-mounted `:ro` in the stack's Compose file; an enabled stack's source folder that is itself a
+symlink, and a symlink anywhere in it, to a file or a folder, are refused before anything is created, the
+message naming the stack for its folder and each link inside by its path in the stack (`<stack>/<path>`), never
+what it points to, so no file from outside the stack's folder is copied), renders `.env`
 (root, `0600`: `PUID`, `PGID` and `APPDATA` from the role, then `compose_stacks_env.<stack>`, a value that needs
 quoting single-quoted so Compose reads it literally; a key starting with `COMPOSE_` or `DOCKER_` is refused, as
 Compose may read such a variable from the project's `.env` to choose its files, project or daemon, with one
@@ -263,8 +271,11 @@ inventory's site scenario, [testing](testing.md)): the role then writes the file
 
 ## Adding or removing a service
 
-The [Add a service to a stack](../guides/add-a-service.md) guide is the maintainer's procedure; the rules it
-follows are the ones above, and these:
+New services are added by the agents (issue #123): the maintainer asks the dispatcher for one as an issue,
+reviews and merges the agents' PR, and adds the host values it names in a commit of their own. The
+[Add a service to a stack](../guides/add-a-service.md) guide is the maintainer's side; the agents' side (the
+test, the Compose entry, the example values, `make check`) follows the skills and these rules, with the ones
+above:
 
 - **A new stack** (a service that fits none of the four) is a new folder under `stacks/` and an entry in
   `compose_stacks_enabled`, which deserves its own PRD.
@@ -306,8 +317,13 @@ follows are the ones above, and these:
   `inventories/home/host_vars/homeserver/secrets.sops.yaml` (both maps live whole there, since a map defined in
   two host_vars files is replaced, not merged), so the maintainer takes them out in a commit of their own. A
   key the Compose file no longer reads is harmless meanwhile; a secret file dropped from the list is removed
-  by the role. A new service's host values go into the same file, after its PR is merged; until they do, the
-  role refuses the stack, before it changes anything.
+  by the role. A new service's host values go into the same file, best before its PR is merged (issue #123):
+  the role accepts a key of `compose_stacks_env` or `compose_stacks_secret_files` that no Compose file reads
+  yet, under an existing stack or under a stack key no `stacks/<stack>/` folder has yet, as long as that key is
+  a stack's name (a lower-case letter or digit, then lower-case letters, digits, `_` and `-`; any other key
+  is refused, and never shown, since it may be a value pasted into the wrong place). Values merged after the
+  PR leave a window in which the role refuses the stack, before it changes anything, and so every run stops
+  at `compose_stacks` for all stacks.
 
 ## Later: GitOps for Compose
 

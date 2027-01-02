@@ -495,7 +495,13 @@ compose_stacks_variable_problems: >-
   compose_stacks_env is not a mapping of stacks;{{ ' ' }}
   {%- else -%}
   {%- for compose_stacks_stack, compose_stacks_vars in compose_stacks_env.items() -%}
-  {%- if compose_stacks_vars is not mapping -%}
+  {#- A stack key is a stack's name (issue #123): a key for a stack no stacks/<stack>/ folder has yet is accepted,
+      so the maintainer's encrypted commit may come before the service's PR, but a key that is not a name, which
+      may be a value pasted into the wrong place or a path, is refused and never shown. -#}
+  {%- if compose_stacks_stack is not string or compose_stacks_stack is not match(compose_stacks_name_pattern) -%}
+  compose_stacks_env has a stack key that is not a stack name (a lower-case letter or digit, then lower-case
+  letters, digits, _ and -);{{ ' ' }}
+  {%- elif compose_stacks_vars is not mapping -%}
   the stack {{ compose_stacks_stack }} has no mapping of variables;{{ ' ' }}
   {%- else -%}
   {%- for compose_stacks_key, compose_stacks_value in compose_stacks_vars.items() -%}
@@ -612,7 +618,8 @@ compose_stacks_variable_problems: >-
   {%- set compose_stacks_env_map = compose_stacks_env if compose_stacks_env is mapping else {} -%}
   {%- set compose_stacks_enabled_names = compose_stacks_enabled | map('string') | list -%}
   {%- for compose_stacks_stack in (compose_stacks_enabled_names
-        + compose_stacks_env_map.keys() | map('string') | list) | unique -%}
+        + compose_stacks_env_map.keys() | map('string') | select('match', compose_stacks_name_pattern) | list)
+        | unique -%}
   {%- set compose_stacks_vars = compose_stacks_env_map.get(compose_stacks_stack, {}) -%}
   {%- set compose_stacks_vars = compose_stacks_vars if compose_stacks_vars is mapping else {} -%}
   {%- set compose_stacks_source = compose_stacks_src ~ '/' ~ compose_stacks_stack ~ '/compose.yaml' -%}
@@ -686,7 +693,12 @@ compose_stacks_mounted_file_problems: >-
   {%- endif -%}
   {%- set compose_stacks_stack_groups = compose_stacks_mounted_file_groups
         + (compose_stacks_extra_gids | map('string') | list) -%}
-  {%- if compose_stacks_files is string or compose_stacks_files is mapping
+  {#- A stack key is a stack's name (issue #123), as in compose_stacks_env: a future stack's key is accepted, any
+      other key is refused and never shown. -#}
+  {%- if compose_stacks_stack is not string or compose_stacks_stack is not match(compose_stacks_name_pattern) -%}
+  compose_stacks_secret_files has a stack key that is not a stack name (a lower-case letter or digit, then
+  lower-case letters, digits, _ and -);{{ ' ' }}
+  {%- elif compose_stacks_files is string or compose_stacks_files is mapping
         or compose_stacks_files is not sequence -%}
   the stack {{ compose_stacks_stack }} has no list of secret files;{{ ' ' }}
   {%- else -%}
@@ -757,6 +769,44 @@ compose_stacks_source_other_compose_files: >-
         ~ '/*') | map('basename') | select('match', compose_stacks_compose_file_pattern)
         | reject('equalto', 'compose.yaml') | sort -%}
   {%- set _ = compose_stacks_found.append(compose_stacks_stack ~ '/' ~ compose_stacks_file) -%}
+  {%- endfor -%}
+  {%- endfor -%}
+  {{ compose_stacks_found }}
+# The stack files a service executes directly rather than through an interpreter, by stack, as paths inside the
+# stack's folder: the role copies them 0755 and every other stack file 0644 (docs/design/compose-stacks.md). A
+# stack script run as `/bin/sh <script>` stays 0644; one a service runs only when it is executable is added here,
+# in review. The proxy stack's fail2ban seed: linuxserver's init (init-custom-files) runs a
+# /custom-cont-init.d script only when it is executable, and skips it otherwise (issue #153).
+compose_stacks_executable_files:
+  proxy:
+    - fail2ban/seed-config.sh
+# Every folder and file of each enabled stack's source folder (tasks/main.yml lists them on the controller), as
+# { stack, path inside the stack's folder, dir }, in path order, so a folder comes before what it holds.
+compose_stacks_source_entries: >-
+  {%- set compose_stacks_found = [] -%}
+  {%- for compose_stacks_result in compose_stacks_source_found.results | default([]) -%}
+  {%- set compose_stacks_root = compose_stacks_src ~ '/' ~ compose_stacks_result.compose_stacks_stack -%}
+  {%- for compose_stacks_file in compose_stacks_result.files | sort(attribute='path') -%}
+  {%- set _ = compose_stacks_found.append({'stack': compose_stacks_result.compose_stacks_stack,
+        'path': compose_stacks_file.path | relpath(compose_stacks_root), 'dir': compose_stacks_file.isdir}) -%}
+  {%- endfor -%}
+  {%- endfor -%}
+  {{ compose_stacks_found }}
+# Every enabled stack whose source folder is itself a symlink, as <stack>, then every symlink in each enabled
+# stack's source folder, to a file or a folder, as <stack>/<path inside the stack's folder>: the role refuses
+# them (tasks/main.yml). Names and paths only, never a link's target or content.
+compose_stacks_source_symlinks: >-
+  {%- set compose_stacks_found = [] -%}
+  {%- for compose_stacks_result in compose_stacks_source_roots.results | default([]) -%}
+  {%- if compose_stacks_result.stat.islnk | default(false) -%}
+  {%- set _ = compose_stacks_found.append(compose_stacks_result.compose_stacks_stack) -%}
+  {%- endif -%}
+  {%- endfor -%}
+  {%- for compose_stacks_result in compose_stacks_source_found.results | default([]) -%}
+  {%- set compose_stacks_root = compose_stacks_src ~ '/' ~ compose_stacks_result.compose_stacks_stack -%}
+  {%- for compose_stacks_file in compose_stacks_result.files | selectattr('islnk') | sort(attribute='path') -%}
+  {%- set _ = compose_stacks_found.append(compose_stacks_result.compose_stacks_stack ~ '/'
+        ~ compose_stacks_file.path | relpath(compose_stacks_root)) -%}
   {%- endfor -%}
   {%- endfor -%}
   {{ compose_stacks_found }}

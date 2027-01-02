@@ -13,7 +13,12 @@
 #   in table mangle: FORWARD appended or inserted (-A or -I, either), tcp from wg0 to Traefik's wg address NOT
 #     ports 80,443 (`-m multiport ! --dports 80,443`), DROP, and the same for all non-tcp (`! -p tcp`), DROP, so
 #     VPN clients reach Traefik's wg address on 80 and 443 only, never metrics :8082 or any other port; no rule
-#     is added to the filter table's FORWARD (where wg-easy's per-client firewall inserts its own jump at the top).
+#     is added to the filter table's FORWARD (where wg-easy's per-client firewall inserts its own jump at the top);
+#   issue #153: one DROP rule per family (iptables and ip6tables) for tcp from wg0 to wg-easy's own address (or
+#     with no -d, which covers it) on port 51821, so a VPN client cannot reach wg-easy's UI on the wg network past
+#     Authelia, while Traefik's request over the wg bridge (never -i wg0) still reaches it. The rule must be in a
+#     table/chain that sees locally-delivered traffic: INPUT in filter or mangle, or PREROUTING in mangle or raw.
+#     No added rule may drop port 51821 on any interface other than wg0 (no -i, -i eth0, or ! -i wg0).
 # The real firewall is never touched: stub iptables and ip6tables first on PATH log their arguments and answer
 # -C from the rules already added. The script must exit non-zero with a message on stderr when a required
 # variable is missing or an address is not an address, before running any firewall command.
@@ -214,6 +219,72 @@ has_table_nat() {
 
 has_table_mangle() {
   has_pair -t mangle || has_pair --table mangle
+}
+
+has_table_raw() {
+  has_pair -t raw || has_pair --table raw
+}
+
+# The rule is in a table and chain that see locally-delivered traffic: INPUT in filter or mangle, or PREROUTING
+# in mangle or raw. (The filter table is iptables' default and has_table_filter treats no -t option as filter.)
+chain_sees_local_delivery() {
+  if has_chain INPUT && { has_table_filter || has_table_mangle; }; then
+    return 0
+  fi
+  if has_chain PREROUTING && { has_table_mangle || has_table_raw; }; then
+    return 0
+  fi
+  return 1
+}
+
+# True when the rule's one or more -i/--in-interface options all name wg0 and none is negated.
+interface_is_wg0_only() {
+  local arg value found=0 i
+  for ((i = 1; i < ${#rule_args[@]}; i++)); do
+    arg="${rule_args[$i]}"
+    case "${arg}" in
+      -i|--in-interface)
+        found=1
+        value="${rule_args[$((i + 1))]:-}"
+        [ "${rule_args[$((i - 1))]:-}" != "!" ] || return 1
+        [ "${rule_args[$((i + 2))]:-}" != "!" ] || return 1
+        [ "${value}" = "wg0" ] || return 1
+        i=$((i + 1))
+        ;;
+      -i=*|--in-interface=*)
+        found=1
+        [ "${arg#*=}" = "wg0" ] || return 1
+        ;;
+    esac
+  done
+  [ "${found}" -eq 1 ]
+}
+
+# True when the rule has no -d/--destination option (it covers wg-easy's own address) or every destination it
+# names is wg-easy's own address (with or without its /32 or /128 suffix), none negated.
+destination_targets_own_or_absent() {
+  local own="$1" suffix="$2" arg value i
+  for ((i = 1; i < ${#rule_args[@]}; i++)); do
+    arg="${rule_args[$i]}"
+    case "${arg}" in
+      -d|--destination)
+        value="${rule_args[$((i + 1))]:-}"
+        [ "${rule_args[$((i - 1))]:-}" != "!" ] || return 1
+        [ "${rule_args[$((i + 2))]:-}" != "!" ] || return 1
+        if [ "${value}" != "${own}" ] && [ "${value}" != "${own}/${suffix}" ]; then
+          return 1
+        fi
+        i=$((i + 1))
+        ;;
+      -d=*|--destination=*)
+        value="${arg#*=}"
+        if [ "${value}" != "${own}" ] && [ "${value}" != "${own}/${suffix}" ]; then
+          return 1
+        fi
+        ;;
+    esac
+  done
+  return 0
 }
 
 has_table_option() {
@@ -570,6 +641,39 @@ matches_drop_rule() {
   esac
 }
 
+# Issue #153: a DROP of tcp from wg0 to wg-easy's own address (or every destination) on port 51821, in a chain
+# that sees locally delivered traffic, so a VPN client cannot reach wg-easy's UI; traffic to 51821 from Traefik
+# arrives on the wg bridge, not wg0, and is not matched.
+matches_ui_drop_rule() {
+  local bin="$1" own="$2" family="$3" suffix
+  if [ "${family}" = 4 ]; then suffix=32; else suffix=128; fi
+  [ "${rule_args[0]}" = "${bin}" ] || return 1
+  line_is_add || return 1
+  chain_sees_local_delivery || return 1
+  interface_is_wg0_only || return 1
+  protocol_is_positive tcp || return 1
+  has_dport 51821 || return 1
+  jump_matches DROP || return 1
+  destination_targets_own_or_absent "${own}" "${suffix}"
+}
+
+# True when any added rule in iptables or ip6tables drops port 51821 on an interface other than wg0 alone (no -i
+# option, -i eth0, or a negated ! -i wg0): such a rule would also drop Traefik's request from the wg bridge or
+# other traffic on 51821.
+find_foreign_ui_drop() {
+  local line
+  while IFS= read -r line; do
+    [ -n "${line}" ] || continue
+    load_rule_line "${line}"
+    if line_is_add && jump_matches DROP && has_dport 51821; then
+      if ! interface_is_wg0_only; then
+        return 0
+      fi
+    fi
+  done < "${calls_log}"
+  return 1
+}
+
 # True when an added rule is in the filter table's FORWARD chain (no -t option means filter too).
 find_filter_forward_add() {
   local line
@@ -596,6 +700,7 @@ find_rule() {
       mark) matches_mark_rule "$@" && return 0 ;;
       drop-tcp) matches_drop_rule tcp "$@" && return 0 ;;
       drop-nontcp) matches_drop_rule nontcp "$@" && return 0 ;;
+      ui-drop) matches_ui_drop_rule "$@" && return 0 ;;
     esac
   done < "${calls_log}"
   return 1
@@ -706,6 +811,24 @@ if [ -z "${missing}" ]; then
   record main-forward-drop 1
 else
   record main-forward-drop 0 "missing rules:${missing}"
+fi
+
+missing=''
+if ! find_rule ui-drop iptables 203.0.113.42 4; then
+  missing="${missing} iptables DROP tcp from wg0 to wg-easy (203.0.113.42) on port 51821 in a locally-delivered"
+  missing="${missing} chain (filter/mangle INPUT or mangle/raw PREROUTING);"
+fi
+if ! find_rule ui-drop ip6tables 2001:db8::2a 6; then
+  missing="${missing} ip6tables DROP tcp from wg0 to wg-easy (2001:db8::2a) on port 51821 in a locally-delivered"
+  missing="${missing} chain (filter/mangle INPUT or mangle/raw PREROUTING);"
+fi
+if find_foreign_ui_drop; then
+  missing="${missing} a rule drops port 51821 on an interface other than wg0;"
+fi
+if [ -z "${missing}" ]; then
+  record main-wg-easy-ui-drop 1
+else
+  record main-wg-easy-ui-drop 0 "problems:${missing}"
 fi
 
 missing=''

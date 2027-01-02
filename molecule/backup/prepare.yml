@@ -150,14 +150,6 @@
         group: root
         mode: "0755"
 
-    - name: Install the rsync before-match TERM-ignoring slow hook for the kill-after case
-      ansible.builtin.copy:
-        src: "{{ playbook_dir }}/files/slow-stopped-window-term-ignoring-hook.sh"
-        dest: /opt/backup-test/slow-stopped-window-term-ignoring-hook.sh
-        owner: root
-        group: root
-        mode: "0755"
-
     - name: Install the rsync after-first-call hook for the stopped-window folder-rename case
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/files/rename-folder-hook.sh"

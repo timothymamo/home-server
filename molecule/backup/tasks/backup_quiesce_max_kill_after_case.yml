@@ -1,9 +1,9 @@
 ---
-# Case (issue #174, review finding): a stopped-window copy whose hook ignores TERM (trap '' TERM, sleeping 60 s
-# with standard output and error closed) with BACKUP_QUIESCE_MAX=2. After the limit, timeout sends TERM, the
-# process ignores it, and timeout's --kill-after=10 s KILLs the process group; the script must restart the
-# stopped service, log a line naming BACKUP_QUIESCE_MAX to stderr and the dated log, remove its temporary files
-# and exit non-zero within 25 s.
+# Case (issue #174, review finding): a stopped-window copy whose rsync stub process itself ignores TERM (trap ''
+# TERM, sleeping 60 s with standard output and error closed, so it is timeout's direct child and timeout has to
+# wait its --kill-after=10 s delay to KILL it) with BACKUP_QUIESCE_MAX=2. The script must restart the stopped
+# service, log a line naming BACKUP_QUIESCE_MAX to stderr and the dated log, remove its temporary files, exit
+# non-zero within 25 s and leave the ansible-pull lock free.
 - name: Reset the quiesce-max kill-after workspace and destination
   ansible.builtin.file:
     path: "{{ item }}"
@@ -63,7 +63,7 @@
       - /var/tmp/backup-test/backup/quiesce-max-kill-after/source/db.txt
   changed_when: false
 
-- name: Run the backup script with BACKUP_QUIESCE_MAX=2 and a TERM-ignoring slow stopped-window copy
+- name: Run the backup script with BACKUP_QUIESCE_MAX=2 and a stopped-window copy that ignores TERM
   ansible.builtin.command:
     argv:
       - /usr/local/sbin/home-server-backup
@@ -80,8 +80,7 @@
     BACKUP_QUIESCE: "stack-a:svc-a"
     BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/quiesce-max-kill-after/excludes
     STUB_RECORD: /var/tmp/backup-test/backup/quiesce-max-kill-after/record
-    STUB_RSYNC_BEFORE_MATCH: "merge"
-    STUB_RSYNC_BEFORE_MATCH_HOOK: /opt/backup-test/slow-stopped-window-term-ignoring-hook.sh
+    STUB_RSYNC_IGNORE_TERM_MATCH: "merge"
     STUB_SLOW_SECONDS: "60"
     STUB_SLOW_MARKER: /var/tmp/backup-test/backup/quiesce-max-kill-after/slow-started
   register: backup_kill_after_run
@@ -96,6 +95,17 @@
       - +%s
   register: backup_kill_after_end
   changed_when: false
+
+- name: Check the ansible-pull lock is free right after the quiesce-max kill-after run
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/flock
+      - -n
+      - /run/home-server/pull.lock
+      - /bin/true
+  register: backup_kill_after_lock
+  changed_when: false
+  failed_when: false
 
 - name: Read the quiesce-max kill-after call record
   ansible.builtin.slurp:
@@ -136,7 +146,7 @@
   register: backup_kill_after_left
   changed_when: false
 
-- name: The quiesce-max kill-after run restarts the service and logs the limit within 25 s
+- name: The quiesce-max kill-after run restarts the service, logs the limit, frees the lock and exits within 25 s
   ansible.builtin.assert:
     that:
       - backup_kill_after_marker.stat.exists
@@ -159,14 +169,17 @@
         (backup_kill_after_log_slurps.results | map(attribute='content') | map('b64decode')
          | join('\n')) is search('(?i)backup_quiesce_max')
       - backup_kill_after_left.files | length == 0
+      - backup_kill_after_lock.rc == 0
     fail_msg: >-
-      with BACKUP_QUIESCE_MAX=2 a stopped-window copy whose hook ignores TERM must be KILLed after timeout's
-      kill-after delay: the script must restart the stopped service, log a line naming BACKUP_QUIESCE_MAX to
-      stderr and the dated log, remove its temporary files and exit non-zero within 25 s; marker={{
+      with BACKUP_QUIESCE_MAX=2 a stopped-window copy whose own rsync stub process ignores TERM must be KILLed
+      after timeout's kill-after delay: the script must restart the stopped service, log a line naming
+      BACKUP_QUIESCE_MAX to stderr and the dated log, remove its temporary files, exit non-zero within 25 s and
+      leave /run/home-server/pull.lock free; marker={{
       backup_kill_after_marker.stat.exists }}, rc={{
       backup_kill_after_run.rc | default('unset') }}, elapsed={{
       ((backup_kill_after_end.stdout | int) - (backup_kill_after_start.stdout | int))
-      if backup_kill_after_end.stdout is defined else 'unset' }} s, stderr={{
+      if backup_kill_after_end.stdout is defined else 'unset' }} s, lock rc={{
+      backup_kill_after_lock.rc | default('unset') }}, stderr={{
       backup_kill_after_run.stderr | default('') }}, leftover={{
       backup_kill_after_left.files | map(attribute='path') | list }}, record={{
       ((backup_kill_after_record.content | default('')) | b64decode).splitlines() }}

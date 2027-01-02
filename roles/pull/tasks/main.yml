@@ -131,21 +131,38 @@
     pull_verify_file_fingerprints: >-
       {%- set found = namespace(files=[]) -%}
       {%- for result in pull_verify_key_files.results -%}
-      {%- set key = namespace(fingerprints=[], primary=false) -%}
+      {%- set key = namespace(fingerprints=[], primary=false, secret=false) -%}
       {%- for line in result.stdout_lines | default([]) -%}
-      {%- if line.startswith('pub:') -%}
+      {%- if line.startswith('pub:') or line.startswith('sec:') -%}
       {%- set key.primary = true -%}
-      {%- elif line.startswith('sub:') -%}
+      {%- elif line.startswith('sub:') or line.startswith('ssb:') -%}
       {%- set key.primary = false -%}
       {%- elif line.startswith('fpr:') and key.primary -%}
       {%- set key.fingerprints = key.fingerprints + [line.split(':')[9]] -%}
       {%- set key.primary = false -%}
       {%- endif -%}
+      {%- if line.startswith('sec:') or line.startswith('ssb:') -%}
+      {%- set key.secret = true -%}
+      {%- endif -%}
       {%- endfor -%}
       {%- set found.files = found.files + [{'file': result.item, 'rc': result.rc,
-                                            'fingerprints': key.fingerprints}] -%}
+                                            'fingerprints': key.fingerprints, 'secret': key.secret}] -%}
       {%- endfor -%}
       {{ found.files }}
+
+# A secret key has no place in the repository, and importing one would put it in the keyring: refused outright,
+# whether or not its fingerprint is pinned, before the keyring is created or changed.
+- name: Refuse key files that hold a secret key
+  ansible.builtin.assert:
+    that:
+      - pull_verify_secret_files | length == 0
+    fail_msg: >-
+      pull: these key files in roles/pull/files hold a secret key: {{ pull_verify_secret_files | join(', ') }};
+      key files must hold public keys only: remove the file (and revoke the key); nothing was changed
+    quiet: true
+  vars:
+    pull_verify_secret_files: >-
+      {{ pull_verify_file_fingerprints | selectattr('secret') | map(attribute='file') | map('basename') | list }}
 
 - name: Check the role's key files against the pinned fingerprints
   ansible.builtin.assert:
@@ -291,9 +308,9 @@
     pull_keyring_fingerprints: >-
       {%- set key = namespace(fingerprints=[], primary=false) -%}
       {%- for line in pull_keyring_list.stdout_lines -%}
-      {%- if line.startswith('pub:') -%}
+      {%- if line.startswith('pub:') or line.startswith('sec:') -%}
       {%- set key.primary = true -%}
-      {%- elif line.startswith('sub:') -%}
+      {%- elif line.startswith('sub:') or line.startswith('ssb:') -%}
       {%- set key.primary = false -%}
       {%- elif line.startswith('fpr:') and key.primary -%}
       {%- set key.fingerprints = key.fingerprints + [line.split(':')[9]] -%}

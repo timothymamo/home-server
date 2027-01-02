@@ -395,22 +395,25 @@ generate_age_key() {
 }
 
 # Prints the primary key fingerprints of gpg's --with-colons listing on standard input, one a line: the fpr
-# record right after each pub record (a subkey's, after sub, is skipped).
+# record right after each pub or sec record (a subkey's, after sub or ssb, is skipped).
 primary_fingerprints() {
-  awk -F: '$1 == "pub" { primary = 1; next } $1 == "sub" { primary = 0 } $1 == "fpr" && primary { print $10; primary = 0 }'
+  awk -F: '$1 == "pub" || $1 == "sec" { primary = 1; next }
+    $1 == "sub" || $1 == "ssb" { primary = 0 }
+    $1 == "fpr" && primary { print $10; primary = 0 }'
 }
 
 # Fills the commit-verification keyring, /etc/home-server/gnupg (root's, mode 0700), from the checkout's
 # roles/pull/files/*.asc, the pull role's key files. First, with nothing changed, the keys in those files must be
-# exactly the fingerprints pinned at the top of this script: a key not pinned, or a pinned fingerprint no file
-# holds, stops the script (fail closed) before the keyring is created or changed. gpg lists each file with
+# exactly the fingerprints pinned at the top of this script: a file holding a secret key (key files hold public
+# keys only) or no key at all, a key not pinned, or a pinned fingerprint no file holds, stops the script (fail
+# closed) before the keyring is created or changed. gpg lists each file with
 # --show-keys, which imports nothing, and, with --no-keyring and --trust-model always, opens no keyring or trust
 # database: the folder named as its home (gpgconf's data folder, installed with gpg) is only read. Then every
 # file is imported and any key not pinned is deleted, so the keyring holds the pinned keys alone, as the pull
 # role keeps it. The key files are as trustworthy as the checkout they came from: TLS to GitHub, and the
 # commit the maintainer compares with their own clone (installed commit, above).
 install_verify_keys() {
-  local files=() listing fingerprint pinned file
+  local files=() listing fingerprint pinned file added keyring
   local -A pinned_set=() found_set=()
   shopt -s nullglob
   files=("${checkout}"/roles/pull/files/*.asc)
@@ -421,9 +424,19 @@ install_verify_keys() {
     listing="$(gpg --batch --no-options --homedir /usr/share/gnupg --no-keyring --trust-model always \
       --with-colons --show-keys <"${file}")" ||
       die "gpg cannot read the key file ${file}: the keyring was not changed"
+    # A secret key has no place in the repository, and importing one would put it in the keyring.
+    if grep -q -E '^(sec|ssb):' <<<"${listing}"; then
+      die "the key file ${file} holds a secret key: key files must hold public keys only; remove it from" \
+        "the repository (and revoke the key), then run this again: the keyring was not changed"
+    fi
+    added=0
     while IFS= read -r fingerprint; do
       found_set["${fingerprint}"]=1
+      added=1
     done < <(primary_fingerprints <<<"${listing}")
+    [ "${added}" -eq 1 ] ||
+      die "the key file ${file} holds no public key (gpg reads it but finds no primary key):" \
+        "the keyring ${gnupg_home} was not changed; check the installed commit against your own clone"
   done
   for pinned in "${verify_key_fingerprints[@]}"; do
     pinned_set["${pinned}"]=1
@@ -440,12 +453,15 @@ install_verify_keys() {
   say "installing the pinned commit-signing keys (${verify_key_fingerprints[*]}) into ${gnupg_home}"
   install -d -o root -g root -m 0700 "${gnupg_home}"
   gpg --batch --quiet --homedir "${gnupg_home}" --import "${files[@]}"
+  # Listed first, so a gpg that cannot list the keyring stops the script instead of deleting nothing.
+  keyring="$(gpg --batch --homedir "${gnupg_home}" --with-colons --list-keys)" ||
+    die "gpg cannot list the keyring ${gnupg_home}"
   while IFS= read -r fingerprint; do
     if [ -z "${pinned_set[${fingerprint}]:-}" ]; then
       say "deleting the key ${fingerprint}, no longer pinned, from ${gnupg_home}"
       gpg --batch --yes --quiet --homedir "${gnupg_home}" --delete-keys "${fingerprint}"
     fi
-  done < <(gpg --batch --homedir "${gnupg_home}" --with-colons --list-keys | primary_fingerprints)
+  done < <(primary_fingerprints <<<"${keyring}")
 }
 
 # The first step: the tools, the pinned ansible-core and collections, the age identity, and pull.env.
@@ -494,6 +510,15 @@ prepare() {
     "(compare it with the commit you checked in your own clone)"
 
   install_verify_keys
+
+  # The installed commit must verify against the pinned keys before anything from the checkout is installed or
+  # run (requirements-host.txt, requirements.yml), as every ansible-pull run verifies it after this.
+  if ! GNUPGHOME="${gnupg_home}" git -C "${checkout}" verify-commit HEAD; then
+    die "the installed commit $(git -C "${checkout}" rev-parse HEAD) does not verify against the pinned keys" \
+      "(${verify_key_fingerprints[*]}) in ${gnupg_home}: nothing was installed from it; see" \
+      "https://github.com/timothymamo/home-server/blob/main/docs/guides/ansible-pull.md#8-when-a-commit-does-not-verify"
+  fi
+  say "the installed commit verifies against the pinned keys"
 
   say "installing ansible-core into ${venv} from bootstrap/requirements-host.txt (hash-pinned)"
   if [ ! -x "${venv}/bin/python" ]; then
@@ -638,6 +663,7 @@ first_pull() {
     -p "Environment=SOPS_AGE_KEY_FILE=${age_key}" \
     -p "Environment=GNUPGHOME=${gnupg_home}" \
     -p Environment=LC_ALL=C.UTF-8 \
+    -p WorkingDirectory=/ \
     /usr/bin/flock /run/home-server/pull.lock /opt/home-server/venv/bin/ansible-pull \
     --url '${HOME_SERVER_REPO}' --checkout '${HOME_SERVER_REF}' --full --verify-commit \
     --directory "${checkout}" \

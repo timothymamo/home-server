@@ -19,6 +19,7 @@
     verify_panic_sysctl_path: /etc/sysctl.d/60-home-server-panic.conf
     verify_journald_conf_path: /etc/systemd/journald.conf.d/60-home-server.conf
     verify_pstore_conf_path: /etc/modules-load.d/home-server-pstore.conf
+    verify_pstore_modprobe_path: /etc/modprobe.d/home-server-pstore.conf
     verify_kernel_panic_defaults:
       packages_kernel_panic: 10
       packages_kernel_panic_on_oops: 1
@@ -26,12 +27,14 @@
       packages_kernel_hardlockup_panic: 1
       packages_kernel_nmi_watchdog: 1
     verify_journald_sync_interval_default: 30s
+    verify_journald_sync_interval_override: 1min
     verify_kernel_panic_sysctls:
       kernel.panic: "10"
       kernel.panic_on_oops: "1"
       kernel.softlockup_panic: "1"
       kernel.hardlockup_panic: "1"
       kernel.nmi_watchdog: "1"
+      kernel.hung_task_panic: "0"
     verify_kernel_panic_override: 30
     verify_d7_packages:
       - nfs-common
@@ -150,7 +153,7 @@
           packages_pstore_efi must default to true; found
           {{ packages_role_defaults.packages_pstore_efi | default('<missing>') }}
 
-    - name: Read the packages role's tasks and handlers to check the panic sysctl notification
+    - name: Read the packages role's tasks and handlers to check the crash-trace notifications
       ansible.builtin.set_fact:
         verify_packages_tasks: >-
           {{ lookup('file', playbook_dir ~ '/../../roles/packages/tasks/main.yml') | from_yaml }}
@@ -164,21 +167,66 @@
       loop_control:
         label: "{{ item.name | default('<unnamed>') }}"
       when:
-        - (item | to_json) is search('60-home-server-panic\\.conf')
-        - (item | to_json) is search('--load')
-        - (item | to_json) is search('sysctl')
-        - (item | to_json) is search('packages_systemd')
+        - >-
+          ('--load=' ~ verify_panic_sysctl_path) in
+          (item.get('ansible.builtin.command', item.get('command', {})).get('argv', []))
+        - >-
+          (item.get('ansible.builtin.command', item.get('command', {})).get('argv', [])
+           | select('search', 'sysctl') | list | length) > 0
+        - >-
+          'packages_systemd.stat.exists' in (item.when | default('') | string)
+
+    - name: Record the handler that restarts journald only where systemd runs
+      ansible.builtin.set_fact:
+        verify_journald_handler: "{{ item.name }}"
+      loop: "{{ verify_packages_handlers }}"
+      loop_control:
+        label: "{{ item.name | default('<unnamed>') }}"
+      when:
+        - >-
+          (item.get('ansible.builtin.systemd_service',
+           item.get('systemd_service',
+           item.get('ansible.builtin.systemd', item.get('systemd', {})))).get('name', ''))
+          == 'systemd-journald.service'
+        - >-
+          (item.get('ansible.builtin.systemd_service',
+           item.get('systemd_service',
+           item.get('ansible.builtin.systemd', item.get('systemd', {})))).get('state', ''))
+          == 'restarted'
+        - >-
+          'packages_systemd.stat.exists' in (item.when | default('') | string)
 
     - name: Record whether a task writing the panic drop-in notifies that handler
       ansible.builtin.set_fact:
         verify_panic_sysctl_notifies: >-
           {{ verify_panic_sysctl_notifies | default(false)
              or (
-               (item | to_json) is search('60-home-server-panic\.conf')
+               (item.get('ansible.builtin.template', item.get('template', {})).get('dest', ''))
+               == verify_panic_sysctl_path
                and verify_panic_sysctl_handler | default('') | length > 0
                and (
                  (item.notify | default('')) == verify_panic_sysctl_handler
                  or verify_panic_sysctl_handler in (item.notify | default([]))
+               )
+             ) }}
+      loop: >-
+        {{ verify_packages_tasks
+           + (verify_packages_tasks | selectattr('block', 'defined')
+              | map(attribute='block') | list | flatten(levels=1)) }}
+      loop_control:
+        label: "{{ item.name | default('<unnamed>') }}"
+
+    - name: Record whether a task writing the journald drop-in notifies that handler
+      ansible.builtin.set_fact:
+        verify_journald_notifies: >-
+          {{ verify_journald_notifies | default(false)
+             or (
+               (item.get('ansible.builtin.template', item.get('template', {})).get('dest', ''))
+               == verify_journald_conf_path
+               and verify_journald_handler | default('') | length > 0
+               and (
+                 (item.notify | default('')) == verify_journald_handler
+                 or verify_journald_handler in (item.notify | default([]))
                )
              ) }}
       loop: >-
@@ -195,9 +243,22 @@
           - verify_panic_sysctl_notifies | default(false) | bool
         fail_msg: >-
           a task must write {{ verify_panic_sysctl_path }} and notify a handler that runs
-          sysctl --load={{ verify_panic_sysctl_path }} only where systemd runs (gated on
-          packages_systemd); handler found: {{ verify_panic_sysctl_handler | default('<none>') }},
-          notification found: {{ verify_panic_sysctl_notifies | default(false) }}
+          sysctl --load={{ verify_panic_sysctl_path }} only where systemd runs (its when must check
+          packages_systemd.stat.exists); handler found:
+          {{ verify_panic_sysctl_handler | default('<none>') }}, notification found:
+          {{ verify_panic_sysctl_notifies | default(false) }}
+
+    - name: The journald drop-in notifies a handler that restarts journald only where systemd runs
+      ansible.builtin.assert:
+        that:
+          - verify_journald_handler | default('') | length > 0
+          - verify_journald_notifies | default(false) | bool
+        fail_msg: >-
+          a task must write {{ verify_journald_conf_path }} and notify a handler that restarts
+          systemd-journald.service only where systemd runs (its when must check
+          packages_systemd.stat.exists); handler found:
+          {{ verify_journald_handler | default('<none>') }}, notification found:
+          {{ verify_journald_notifies | default(false) }}
 
     - name: Gather the installed package facts
       ansible.builtin.package_facts:
@@ -312,6 +373,22 @@
       register: verify_rasdaemon_link
       changed_when: false
       failed_when: false
+
+    - name: Stat the rasdaemon unit file
+      ansible.builtin.stat:
+        path: "{{ verify_rasdaemon_unit_path }}"
+      register: verify_rasdaemon_unit_stat
+
+    - name: The rasdaemon unit file exists as a regular file or link
+      ansible.builtin.assert:
+        that:
+          - verify_rasdaemon_unit_stat.stat.exists
+          - verify_rasdaemon_unit_stat.stat.isreg or verify_rasdaemon_unit_stat.stat.islnk
+        fail_msg: >-
+          the rasdaemon package must install its unit file {{ verify_rasdaemon_unit_path }};
+          exists={{ verify_rasdaemon_unit_stat.stat.exists | default(false) }},
+          isreg={{ verify_rasdaemon_unit_stat.stat.isreg | default(false) }},
+          islnk={{ verify_rasdaemon_unit_stat.stat.islnk | default(false) }}
 
     - name: Rasdaemon is enabled for multi-user.target
       ansible.builtin.assert:
@@ -540,18 +617,15 @@
       loop_control:
         label: "{{ item.key }}"
 
-    - name: The panic sysctl drop-in holds only the five required keys and no hung_task_panic
+    - name: The panic sysctl drop-in holds exactly the six required keys including kernel.hung_task_panic = 0
       ansible.builtin.assert:
         that:
           - >-
             ((verify_crash_trace_conf[verify_panic_sysctl_path] | default('')).splitlines()
-             | map('trim') | reject('match', '^($|#)') | list | length) == 5
-          - >-
-            (verify_crash_trace_conf[verify_panic_sysctl_path] | default(''))
-            is not search('hung_task_panic')
+             | map('trim') | reject('match', '^($|#)') | list | length) == 6
         fail_msg: >-
-          {{ verify_panic_sysctl_path }} must hold exactly the five panic sysctl keys and never
-          hung_task_panic; found:
+          {{ verify_panic_sysctl_path }} must hold exactly the six panic sysctl keys, including
+          kernel.hung_task_panic = 0; found:
           {{ verify_crash_trace_conf[verify_panic_sysctl_path] | default('') }}
 
     - name: The journald drop-in holds [Journal] and SyncIntervalSec=30s
@@ -577,6 +651,19 @@
         fail_msg: >-
           {{ verify_pstore_conf_path }} must hold the single module line efi_pstore; found:
           {{ verify_crash_trace_conf[verify_pstore_conf_path] | default('') }}
+
+    - name: Stat the pstore modprobe drop-in with the default EFI pstore backend
+      ansible.builtin.stat:
+        path: "{{ verify_pstore_modprobe_path }}"
+      register: verify_pstore_modprobe_default_stat
+
+    - name: The pstore modprobe drop-in is absent while the EFI pstore backend is loaded
+      ansible.builtin.assert:
+        that:
+          - not verify_pstore_modprobe_default_stat.stat.exists
+        fail_msg: >-
+          {{ verify_pstore_modprobe_path }} must be absent while packages_pstore_efi is true;
+          found it exists
 
     - name: /etc/network/interfaces keeps the IPv4 stanza and holds no IPv6 stanza for the uplink
       ansible.builtin.assert:
@@ -1057,45 +1144,176 @@
             (verify_default_keyboard_after_failure_restore_slurp.content | b64decode)
             == verify_default_keyboard
 
-    - name: Apply the packages role with an overridden panic timeout and the EFI pstore backend off
-      ansible.builtin.include_role:
-        name: packages
-      vars:
-        packages_uplink_interface: eth0
-        packages_kernel_panic: "{{ verify_kernel_panic_override }}"
-        packages_pstore_efi: false
+    - name: Check the crash-trace overrides and restore the defaults
+      block:
+        - name: Apply the packages role with overridden panic, journald and EFI pstore settings
+          ansible.builtin.include_role:
+            name: packages
+          vars:
+            packages_uplink_interface: eth0
+            packages_kernel_panic: "{{ verify_kernel_panic_override }}"
+            packages_journald_sync_interval: "{{ verify_journald_sync_interval_override }}"
+            packages_pstore_efi: false
 
-    - name: Flush handlers after the panic and pstore override
-      ansible.builtin.meta: flush_handlers
+        - name: Flush handlers after the panic, journald and pstore override
+          ansible.builtin.meta: flush_handlers
 
-    - name: Stat the pstore drop-in after turning the EFI backend off
-      ansible.builtin.stat:
-        path: "{{ verify_pstore_conf_path }}"
-      register: verify_pstore_conf_disabled_stat
+        - name: Stat the pstore drop-ins after turning the EFI backend off
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          loop:
+            - "{{ verify_pstore_conf_path }}"
+            - "{{ verify_pstore_modprobe_path }}"
+          register: verify_pstore_disabled_stats
+          loop_control:
+            label: "{{ item }}"
 
-    - name: Read the panic sysctl drop-in with the overridden timeout
+        - name: Map the pstore stats after turning the EFI backend off
+          ansible.builtin.set_fact:
+            verify_pstore_disabled_stats_by_path: >-
+              {{ verify_pstore_disabled_stats_by_path | default({})
+                 | combine({item.item: item.stat}) }}
+          loop: "{{ verify_pstore_disabled_stats.results }}"
+          loop_control:
+            label: "{{ item.item }}"
+
+        - name: Read the panic and journald drop-ins with the overrides
+          ansible.builtin.slurp:
+            src: "{{ item }}"
+          loop:
+            - "{{ verify_panic_sysctl_path }}"
+            - "{{ verify_journald_conf_path }}"
+          register: verify_override_slurps
+          loop_control:
+            label: "{{ item }}"
+
+        - name: Read the pstore modprobe drop-in with the EFI backend off where it exists
+          ansible.builtin.slurp:
+            src: "{{ verify_pstore_modprobe_path }}"
+          register: verify_pstore_modprobe_disabled_slurp
+          when: >-
+            verify_pstore_disabled_stats_by_path[verify_pstore_modprobe_path].exists | default(false)
+
+        - name: Start with no override drop-in contents
+          ansible.builtin.set_fact:
+            verify_override_conf: {}
+
+        - name: Decode the panic and journald drop-ins with the overrides
+          ansible.builtin.set_fact:
+            verify_override_conf: >-
+              {{ verify_override_conf | default({})
+                 | combine({item.item: (item.content | b64decode)}) }}
+          loop: "{{ verify_override_slurps.results }}"
+          loop_control:
+            label: "{{ item.item }}"
+
+        - name: Decode the pstore modprobe drop-in with the EFI backend off where it exists
+          ansible.builtin.set_fact:
+            verify_override_conf: >-
+              {{ verify_override_conf | default({})
+                 | combine({verify_pstore_modprobe_path:
+                    (verify_pstore_modprobe_disabled_slurp.content | b64decode)}) }}
+          when: verify_pstore_modprobe_disabled_slurp.content | default('') | length > 0
+
+        - name: >-
+            An overridden panic timeout and journald interval are written, and turning the EFI pstore
+            backend off removes the modules-load drop-in and writes the modprobe disable line
+          ansible.builtin.assert:
+            that:
+              - >-
+                verify_override_conf[verify_panic_sysctl_path]
+                is search('(?m)^\s*kernel\.panic\s*=\s*'
+                ~ (verify_kernel_panic_override | string | regex_escape) ~ '\s*$')
+              - >-
+                verify_override_conf[verify_journald_conf_path]
+                is search('(?m)^\s*SyncIntervalSec\s*=\s*'
+                ~ (verify_journald_sync_interval_override | regex_escape) ~ '\s*$')
+              - >-
+                not (verify_pstore_disabled_stats_by_path[verify_pstore_conf_path].exists
+                | default(false) | bool)
+              - >-
+                verify_pstore_disabled_stats_by_path[verify_pstore_modprobe_path].exists
+                | default(false) | bool
+              - >-
+                verify_pstore_disabled_stats_by_path[verify_pstore_modprobe_path].isreg
+                | default(false) | bool
+              - >-
+                (verify_pstore_disabled_stats_by_path[verify_pstore_modprobe_path].pw_name
+                | default('')) == 'root'
+              - >-
+                (verify_pstore_disabled_stats_by_path[verify_pstore_modprobe_path].gr_name
+                | default('')) == 'root'
+              - >-
+                (verify_pstore_disabled_stats_by_path[verify_pstore_modprobe_path].mode
+                | default('')) == '0644'
+              - >-
+                verify_override_conf[verify_pstore_modprobe_path] | default('')
+                is search('(?m)^\s*options\s+efi_pstore\s+pstore_disable=Y\s*$')
+            fail_msg: >-
+              packages_kernel_panic={{ verify_kernel_panic_override }} must write kernel.panic = 30,
+              packages_journald_sync_interval={{ verify_journald_sync_interval_override }} must write
+              SyncIntervalSec=1min, and packages_pstore_efi=false must remove
+              {{ verify_pstore_conf_path }} and write {{ verify_pstore_modprobe_path }} as a root:root
+              0644 file holding "options efi_pstore pstore_disable=Y"; panic drop-in:
+              {{ verify_override_conf[verify_panic_sysctl_path] | default('') }}, journald drop-in:
+              {{ verify_override_conf[verify_journald_conf_path] | default('') }}, modprobe file:
+              {{ verify_override_conf[verify_pstore_modprobe_path] | default('<missing>') }}
+      always:
+        - name: Re-apply the packages role with the default panic, journald and EFI pstore settings
+          ansible.builtin.include_role:
+            name: packages
+          vars:
+            packages_uplink_interface: eth0
+
+        - name: Flush handlers after restoring the crash-trace defaults
+          ansible.builtin.meta: flush_handlers
+
+    - name: Read the crash-trace drop-ins after restoring the defaults
       ansible.builtin.slurp:
-        src: "{{ verify_panic_sysctl_path }}"
-      register: verify_panic_sysctl_override_slurp
+        src: "{{ item }}"
+      loop:
+        - "{{ verify_panic_sysctl_path }}"
+        - "{{ verify_journald_conf_path }}"
+        - "{{ verify_pstore_conf_path }}"
+      register: verify_restored_slurps
+      loop_control:
+        label: "{{ item }}"
 
-    - name: An overridden panic timeout is written and turning the EFI pstore backend off removes its drop-in
+    - name: Record the restored crash-trace drop-ins
+      ansible.builtin.set_fact:
+        verify_restored_conf: >-
+          {{ verify_restored_conf | default({})
+             | combine({item.item: (item.content | b64decode)}) }}
+      loop: "{{ verify_restored_slurps.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Stat the pstore modprobe drop-in after restoring the defaults
+      ansible.builtin.stat:
+        path: "{{ verify_pstore_modprobe_path }}"
+      register: verify_pstore_modprobe_restored_stat
+
+    - name: >-
+        Restoring the defaults writes kernel.panic = 10, SyncIntervalSec=30s, the modules-load file and
+        removes the modprobe file
       ansible.builtin.assert:
         that:
           - >-
-            (verify_panic_sysctl_override_slurp.content | b64decode)
+            verify_restored_conf[verify_panic_sysctl_path]
             is search('(?m)^\s*kernel\.panic\s*=\s*'
-            ~ (verify_kernel_panic_override | string | regex_escape) ~ '\s*$')
-          - not verify_pstore_conf_disabled_stat.stat.exists
+            ~ (verify_kernel_panic_defaults.packages_kernel_panic | string | regex_escape) ~ '\s*$')
+          - >-
+            verify_restored_conf[verify_journald_conf_path]
+            is search('(?m)^\s*SyncIntervalSec\s*=\s*'
+            ~ (verify_journald_sync_interval_default | regex_escape) ~ '\s*$')
+          - >-
+            ((verify_restored_conf[verify_pstore_conf_path] | default('')).splitlines()
+             | map('trim') | reject('match', '^($|#)') | list) == ['efi_pstore']
+          - not verify_pstore_modprobe_restored_stat.stat.exists
         fail_msg: >-
-          packages_kernel_panic={{ verify_kernel_panic_override }} must write kernel.panic = 30, and
-          packages_pstore_efi=false must remove {{ verify_pstore_conf_path }}; panic drop-in:
-          {{ verify_panic_sysctl_override_slurp.content | default('') | b64decode }}
-
-    - name: Re-apply the packages role with the default panic timeout and EFI pstore backend
-      ansible.builtin.include_role:
-        name: packages
-      vars:
-        packages_uplink_interface: eth0
-
-    - name: Flush handlers after restoring the panic and pstore defaults
-      ansible.builtin.meta: flush_handlers
+          after the overrides, the defaults must be restored: kernel.panic = 10, SyncIntervalSec=30s,
+          {{ verify_pstore_conf_path }} holding efi_pstore and {{ verify_pstore_modprobe_path }}
+          absent; panic drop-in: {{ verify_restored_conf[verify_panic_sysctl_path] | default('') }},
+          journald drop-in: {{ verify_restored_conf[verify_journald_conf_path] | default('') }},
+          modules-load file: {{ verify_restored_conf[verify_pstore_conf_path] | default('<missing>') }},
+          modprobe exists: {{ verify_pstore_modprobe_restored_stat.stat.exists | default('<unknown>') }}

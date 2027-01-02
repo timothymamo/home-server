@@ -97,3 +97,142 @@
         fail_msg: >-
           the packages role must fail with an assert message naming packages_locale when packages_locale has a
           modifier (sr_RS.UTF-8@latin); error: {{ packages_locale_modifier_error | default('') }}
+
+- name: Refuse a negative panic timeout
+  hosts: all
+  gather_facts: false
+  vars:
+    packages_uplink_interface: eth0
+    packages_kernel_panic: -1
+  tasks:
+    - name: Check the packages role rejects a negative packages_kernel_panic
+      block:
+        - name: Apply the packages role with a negative packages_kernel_panic
+          ansible.builtin.include_role:
+            name: packages
+
+        - name: Record that the packages role accepted a negative packages_kernel_panic
+          ansible.builtin.set_fact:
+            packages_negative_panic_rejected: false
+      rescue:
+        - name: Record that the packages role rejected a negative packages_kernel_panic
+          ansible.builtin.set_fact:
+            packages_negative_panic_rejected: true
+            packages_negative_panic_error: "{{ ansible_failed_result.msg | default('') }}"
+
+    - name: The packages role rejects a negative packages_kernel_panic naming it
+      ansible.builtin.assert:
+        that:
+          - packages_negative_panic_rejected | default(false) | bool
+          - "'packages_kernel_panic' in (packages_negative_panic_error | default(''))"
+        fail_msg: >-
+          the packages role must reject packages_kernel_panic=-1 as not a non-negative integer, naming
+          packages_kernel_panic; rejected={{ packages_negative_panic_rejected | default(false) }}, error:
+          {{ packages_negative_panic_error | default('') }}
+
+- name: Refuse a panic_on_oops value other than 0 or 1
+  hosts: all
+  gather_facts: false
+  vars:
+    packages_uplink_interface: eth0
+    packages_kernel_panic_on_oops: 2
+  tasks:
+    - name: Check the packages role rejects a panic_on_oops value other than 0 or 1
+      block:
+        - name: Apply the packages role with packages_kernel_panic_on_oops set to 2
+          ansible.builtin.include_role:
+            name: packages
+
+        - name: Record that the packages role accepted packages_kernel_panic_on_oops set to 2
+          ansible.builtin.set_fact:
+            packages_oops_value_rejected: false
+      rescue:
+        - name: Record that the packages role rejected packages_kernel_panic_on_oops set to 2
+          ansible.builtin.set_fact:
+            packages_oops_value_rejected: true
+            packages_oops_value_error: "{{ ansible_failed_result.msg | default('') }}"
+
+    - name: The packages role rejects a 0/1 sysctl value of 2 naming packages_kernel_panic_on_oops
+      ansible.builtin.assert:
+        that:
+          - packages_oops_value_rejected | default(false) | bool
+          - "'packages_kernel_panic_on_oops' in (packages_oops_value_error | default(''))"
+        fail_msg: >-
+          the packages role must reject packages_kernel_panic_on_oops=2 (the panic_on_oops, softlockup_panic,
+          hardlockup_panic and nmi_watchdog keys must be 0 or 1), naming packages_kernel_panic_on_oops;
+          rejected={{ packages_oops_value_rejected | default(false) }}, error:
+          {{ packages_oops_value_error | default('') }}
+
+- name: Refuse a malformed journald sync interval
+  hosts: all
+  gather_facts: false
+  vars:
+    packages_uplink_interface: eth0
+    packages_journald_sync_interval: soon
+  tasks:
+    - name: Check the packages role rejects a malformed journald sync interval
+      block:
+        - name: Apply the packages role with packages_journald_sync_interval set to soon
+          ansible.builtin.include_role:
+            name: packages
+
+        - name: Record that the packages role accepted packages_journald_sync_interval set to soon
+          ansible.builtin.set_fact:
+            packages_journald_interval_rejected: false
+      rescue:
+        - name: Record that the packages role rejected packages_journald_sync_interval set to soon
+          ansible.builtin.set_fact:
+            packages_journald_interval_rejected: true
+            packages_journald_interval_error: "{{ ansible_failed_result.msg | default('') }}"
+
+    - name: The packages role rejects a malformed packages_journald_sync_interval naming it
+      ansible.builtin.assert:
+        that:
+          - packages_journald_interval_rejected | default(false) | bool
+          - "'packages_journald_sync_interval' in (packages_journald_interval_error | default(''))"
+        fail_msg: >-
+          the packages role must reject packages_journald_sync_interval=soon as not a time span, naming
+          packages_journald_sync_interval; rejected={{ packages_journald_interval_rejected | default(false) }},
+          error: {{ packages_journald_interval_error | default('') }}
+
+- name: Check the refused crash-trace settings were not written
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Read the crash-trace drop-ins after the refused runs
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /etc/sysctl.d/60-home-server-panic.conf
+        - /etc/systemd/journald.conf.d/60-home-server.conf
+      register: packages_refused_slurps
+
+    - name: Map the crash-trace drop-ins after the refused runs by path
+      ansible.builtin.set_fact:
+        packages_refused_conf: >-
+          {{ packages_refused_conf | default({})
+             | combine({item.item: (item.content | b64decode)}) }}
+      loop: "{{ packages_refused_slurps.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: >-
+        A refused crash-trace setting is rejected before writing anything, leaving the default drop-ins
+        in place
+      ansible.builtin.assert:
+        that:
+          - >-
+            packages_refused_conf['/etc/sysctl.d/60-home-server-panic.conf']
+            is search('(?m)^\s*kernel\.panic\s*=\s*10\s*$')
+          - >-
+            packages_refused_conf['/etc/sysctl.d/60-home-server-panic.conf']
+            is search('(?m)^\s*kernel\.panic_on_oops\s*=\s*1\s*$')
+          - >-
+            packages_refused_conf['/etc/systemd/journald.conf.d/60-home-server.conf']
+            is search('(?m)^\s*SyncIntervalSec\s*=\s*30s\s*$')
+        fail_msg: >-
+          a refused crash-trace setting must fail before any task writes, leaving kernel.panic = 10,
+          kernel.panic_on_oops = 1 and SyncIntervalSec=30s; panic drop-in:
+          {{ packages_refused_conf['/etc/sysctl.d/60-home-server-panic.conf'] | default('') }},
+          journald drop-in:
+          {{ packages_refused_conf['/etc/systemd/journald.conf.d/60-home-server.conf'] | default('') }}

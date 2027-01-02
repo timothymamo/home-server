@@ -3,13 +3,14 @@
 # stopped-window copy runs on every path, even when the stopped-window copy has nothing to do. The source is
 # copied once into the destination, then the unchanged source is backed up again with quiesce. The source tree's
 # mtime is set a minute back and its ctime is made older than the stopped-window margin (a 4-second wait after the
-# touch) before the first run, so no run lists any file: the stopped-window copy is skipped and the findmnt calls
-# are 1 before the source, 2 after the lock, 3 after pass 1, 4 after the stops and 5 right before the stopped-window
-# copy. The second run's findmnt stub fails from call 5, so only that check fails; the old stop-flag attempt failed
-# at call 4 instead. The second run must exit non-zero, record exactly five findmnt calls, run pass 1's --delete
-# before the stops and no rsync at all after them (no --ignore-times), and still restart both stopped services. A
-# third run with the stub failing only from call 6 must succeed and record exactly five findmnt calls too: a check
-# moved outside the stopped-window branch would make it six and fail the run.
+# touch) before the first run, so no run lists any file: the stopped-window copy has nothing to copy again and
+# the findmnt calls are 1 before the source, 2 after the lock, 3 after pass 1, 4 after the stops and 5 right
+# before the stopped-window copy. The second run's findmnt stub fails from call 5, so only that check fails; the
+# old stop-flag attempt failed at call 4 instead. The second run must exit non-zero, record exactly five findmnt
+# calls, run pass 1's --delete before the stops and no rsync at all after them (no --ignore-times), and still
+# restart both stopped services. A third run with the stub failing only from call 6 must succeed and record
+# exactly five findmnt calls too: a check moved outside the stopped-window branch would make it six and fail the
+# run.
 - name: Reset the unchanged recheck workspace and destination
   ansible.builtin.file:
     path: "{{ item }}"
@@ -152,7 +153,7 @@
   register: backup_recheck_unchanged_third_calls
   changed_when: false
 
-- name: A successful unchanged rerun records exactly five findmnt calls, none after the skipped re-copy
+- name: A successful unchanged rerun records exactly five findmnt calls, none after the empty stopped-window listing
   ansible.builtin.assert:
     that:
       - backup_recheck_unchanged_third_run.rc == 0

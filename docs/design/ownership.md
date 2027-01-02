@@ -172,7 +172,7 @@ the copy asks for nothing more:
   stop, the check runs once more, and one stopped-window copy takes what changed since pass 1 started: it
   copies again, with `--ignore-times`, every file and symlink changed since, and deletes, with `--delete
   --max-delete=<backup_max_delete>`, the files and symlinks gone from every folder changed since; it never
-  enters an unchanged folder and never walks the share. The services restart right after it, before the manifest is written, and the restart logs
+  enters a folder with no changed name in or under it, and never walks the share's whole tree. The services restart right after it, before the manifest is written, and the restart logs
   `the services were stopped for <n> s`. Until #174 a second pass walked the whole tree again with the
   services stopped, for its `--delete`: on the CIFS share the destination's walk alone took minutes whatever
   changed, and the services stayed down for more than ten minutes. Why the copy again with
@@ -187,13 +187,20 @@ the copy asks for nothing more:
     file a service removes at its stop, after pass 1 copied it, is such a name). It follows no symlink and
     skips the excluded paths: a walk of the source, on the local disk (seconds on ext4, in proportion to the
     tree). A second `find -P` lists the names directly in each changed folder; a changed folder that vanished
-    in between is dropped from it, and any other error of either listing fails the run. The change
+    in between is dropped from it (and logged), and any other error of either listing fails the run. The
+    folders' `+` rules (below) are written only after the second listing, and none for a folder that is gone
+    by then or no longer a folder (renamed or moved away, removed, or replaced by a file or a symlink): its
+    parent's `P` rules keep its copy at the NAS until the next night's pass 1. A folder that a service not in
+    `backup_quiesce` renames after that check and before the copy reads it still has its old name's `+` rule,
+    so the copy deletes the old name's copy and hides the new name, and the NAS lacks that data until the next
+    night's pass 1: keep a service that renames its data folders in `backup_quiesce`. The change
     time covers a write through `write()` and a write fault on a clean mapped page. A service that writes
     again through a shared mapping (`MAP_SHARED`) to a page already dirty before pass 1 may leave the file its
     older times: a narrow window, as the kernel writes such pages back within about 30 seconds. No service of
     today's stacks is known to write so (SQLite writes through `write()`); add such a service's folder to the
     stopped window only with care. A folder renamed or moved during pass 1 keeps its old name at the NAS (the
-    stopped window deletes no folder, below) and its new name is created there empty: the files that moved
+    stopped window deletes no folder but one the source replaced with a file of the same name before its
+    listing, below) and its new name is created there empty: the files that moved
     in with it keep their own times and are not copied. The next night's pass 1 removes the old name and
     copies the new one's unchanged contents, so until then the NAS holds that data under the old name.
   - *How they are copied.* Not by replaying the names: a stored name read back through the kernel would follow
@@ -202,12 +209,12 @@ the copy asks for nothing more:
     --filter='merge <file>'`), first match winning, the sender side choosing what is sent and the receiver
     side what `--delete` may remove: the checked excludes first (`- /<path>`, neither sent nor deleted); `+
     /<file>` for every changed file and symlink and `+ /<folder>/` for every changed folder and every folder
-    above a changed name, the only folders the copy enters; `- /<folder>/<name>` for every unchanged name
+    above a changed name that is still a folder after the second listing, the only folders the copy enters; `- /<folder>/<name>` for every unchanged name
     directly in a changed folder (neither sent nor deleted); `P /<folder>/*` (protect: the receiver side alone)
     for every other folder the copy enters, so nothing in it is deleted; `P /<folder>/*/` for every changed
     folder (`P /*/` for the top), which matches only a folder at the NAS, so no folder gone from a changed
-    folder is deleted in the stopped window (a folder the source replaced with a file of the same name is still
-    replaced: the file's `+` rule matches first); then `H *` (hide: the sender side alone). So `--delete`
+    folder is deleted in the stopped window (a folder the source replaced with a file of the same name before
+    the first listing is still replaced: the file's `+` rule matches first); then `H *` (hide: the sender side alone). So `--delete`
     removes only files and symlinks gone from a changed folder (a SQLite `-wal`), a folder gone from it waits
     for the next night's pass 1, and, as there is no `--delete-excluded`, never an excluded path. rsync's recursion with `--links` never enters a symlink. A
     folder swapped for a symlink is not descended into and, as its `+ /<folder>/` rule matches only a folder, is
@@ -230,11 +237,15 @@ the copy asks for nothing more:
     later if it ignores `TERM`; a process it started that ignores `TERM` is not waited for, and gets no copy of
     the pull lock, so it cannot hold the lock past the run); the run then logs a line naming `BACKUP_QUIESCE_MAX` and the limit and fails, the services
     restarted and the temporary files removed. A value that is not a whole number of at least 1 is refused
-    before any stop.
+    before any stop. The limit relies on the stopped command dying: it holds only while the backup share is
+    mounted `soft`, the CIFS default, which `roles/mounts` keeps (it writes no `hard`). On a `hard` mount a
+    process waiting on a hung NAS retries without end and may sleep where no signal reaches it, and `timeout`
+    waits for it, so a `hard` option on the backup share would let a hung NAS keep the services stopped.
 
   With `backup_quiesce` empty the copy is one pass of the whole tree with `--delete --max-delete`. The
   services are down for the stopped window alone: one listing of the source on the local disk, then a copy
-  that has little to copy, enters only the changed folders and never walks the share, whatever the tree's
+  that has little to copy, never enters a folder with no changed name in or under it and never walks the
+  share's whole tree, whatever the tree's
   size; with pass 1 it is the consistent copy of their databases, as the one
   pass was. The destination check runs after the wait for the pull lock, after pass 1, after the stops, and
   right before the stopped-window copy (or the one pass), on every path; the lock is held from before pass 1

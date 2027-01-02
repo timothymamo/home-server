@@ -41,8 +41,8 @@
 # again with --ignore-times (a file written in place during pass 1, at the same size and within the time
 # resolution rsync's quick check compares, would otherwise keep a torn copy), and, with --delete, the files and
 # symlinks gone from the folders that changed. Its listing walks the source once more with find -P, on the
-# host's local disk (seconds, in proportion to the tree); the copy itself enters only the changed folders and
-# never walks the destination. The services are restarted (docker compose -p <stack> restart <service>) right
+# host's local disk (seconds, in proportion to the tree); the copy itself never enters a folder with no changed
+# name in or under it, and never walks the destination's whole tree. The services are restarted (docker compose -p <stack> restart <service>) right
 # after it, and on every way out once the first is stopped: success, a failed copy, an error or a signal (D16);
 # the restart logs how long they were stopped. The stopped window, from the first stop to the end of that copy,
 # lasts at most BACKUP_QUIESCE_MAX seconds, plus the one docker compose stop in progress when it passes (a stop
@@ -349,8 +349,8 @@ rsync_children_rule() {
 # renamed in a folder changes the folder's times), then the names directly in each changed folder. The rules,
 # first match wins, rsync's sender side choosing what it sends and its receiver side what --delete may remove:
 #   - the checked excludes, as - rules (neither sent nor deleted);
-#   - + for each changed file and symlink, and for each folder above one or changed itself: the folders the copy
-#     enters, and no other;
+#   - + for each changed file and symlink, and for each folder above one or changed itself that is still a folder
+#     after the second listing: the folders the copy enters, and no other;
 #   - - for every other name directly in a changed folder, unchanged: neither sent again nor deleted;
 #   - P (protect, the receiver side alone) for every name directly in a folder the copy enters that did not
 #     change: nothing of it is sent, and none of it is deleted;
@@ -359,20 +359,24 @@ rsync_children_rule() {
 #     the stopped window, where the destination's copy of the folder may be the only one of its data (the new
 #     name, its contents unchanged, is created empty); the next night's pass 1, with --delete on the whole
 #     tree, removes it and copies the new name's contents. A folder the source replaced with a file of the same
-#     name is still replaced: the file's + rule matches first;
+#     name before the first listing is still replaced: the file's + rule matches first;
 #   - H * (hide, the sender side alone) last: nothing else is sent.
 # So --delete removes at the destination only the files and symlinks directly in a changed folder that are gone
-# from it at the source (a database's -wal file removed at the service's stop), and never walks an unchanged
-# folder; a name in a folder swapped for a symlink after the listing matches no + folder rule and is not sent.
+# from it at the source (a database's -wal file removed at the service's stop), and never enters a folder with
+# no changed name in or under it; a name in a folder swapped for a symlink after the listing matches no + folder
+# rule and is not sent.
 # find -P follows no symlink, and skips the excluded paths (pruned: they hold no wildcard) and the names that
 # vanish while it reads them (-ignore_readdir_race). A changed folder that vanishes before the second listing
 # (the starting points of -files0-from are not names find reads in a folder, so -ignore_readdir_race does not
-# cover them) is dropped, and the listing runs again without it; any other error of find fails the run.
+# cover them) is dropped, and the listing runs again without it; any other error of find fails the run. The +
+# folder rules are written after the second listing, and none for a folder gone by then or no longer a folder
+# (renamed or moved away, removed, or replaced by a file or a symlink): its parent's P rules keep its copy at
+# the destination, which the next night's pass 1 deals with.
 write_window_rules() {
   local entry path record kind name rest dir folder times status top_changed=""
-  local -a prune=() changed_folders=() start_points=() present=()
+  local -a prune=() changed_folders=() start_points=() present=() entered_order=() kept=() unchanged=()
   # Source-relative names without a trailing /; the source's top, "", is top_changed (no array key is empty).
-  local -A changed=() entered=() changed_folder=()
+  local -A changed=() entered=() changed_folder=() dropped=()
   window_count=0
   for entry in "${excluded[@]+"${excluded[@]}"}"; do
     rsync_rule - "${entry#/}"
@@ -402,13 +406,13 @@ write_window_rules() {
       rest=${rest#*/}
       if [ -z "${entered["${dir%/}"]+set}" ]; then
         entered["${dir%/}"]=1
-        rsync_rule + "${dir}"
+        entered_order+=("${dir%/}")
       fi
     done
     if [ "${kind}" = d ]; then
       if [ -z "${entered["${name}"]+set}" ]; then
         entered["${name}"]=1
-        rsync_rule + "${name}/"
+        entered_order+=("${name}")
       fi
       changed_folder["${name}"]=1
       changed_folders+=("${name}")
@@ -426,15 +430,18 @@ write_window_rules() {
     start_points+=("${src}${folder:+/${folder}}")
   done
   # The names directly in each changed folder. A starting point that is gone (checked without following a
-  # symlink) is dropped, before the listing and after a failed one, and the listing runs again without it: each
-  # round drops at least one, so it ends. A failure with every starting point still there fails the run.
+  # symlink: -L first, so -e never follows one) is dropped, before the listing and after a failed one, and the
+  # listing runs again without it: each round drops at least one, so it ends. A failure with every starting point
+  # still there fails the run. The - rules of a round are kept only when its listing succeeded.
   while [ "${#start_points[@]}" -gt 0 ]; do
     present=()
+    unchanged=()
     for path in "${start_points[@]}"; do
-      if [ -e "${path}" ] || [ -L "${path}" ]; then
+      if [ -L "${path}" ] || [ -e "${path}" ]; then
         present+=("${path}")
       else
         log "the changed folder $(printf '%q' "${path}") vanished before its listing: the next run copies what it held"
+        dropped["${path}"]=1
       fi
     done
     if [ "${#present[@]}" -lt "${#start_points[@]}" ]; then
@@ -445,7 +452,7 @@ write_window_rules() {
     while IFS= read -r -d '' path; do
       name=${path#"${src}"/}
       if [ -z "${changed["${name}"]+set}" ] && [ -z "${entered["${name}"]+set}" ]; then
-        rsync_rule - "${name}"
+        unchanged+=("${name}")
       fi
     done < <(printf '%s\0' "${start_points[@]}" |
       window_timeout find -P -files0-from - -mindepth 1 -maxdepth 1 -ignore_readdir_race -printf '%p\0')
@@ -455,19 +462,37 @@ write_window_rules() {
       status=$?
     fi
     for path in "${start_points[@]}"; do
-      if [ ! -e "${path}" ] && [ ! -L "${path}" ]; then
+      if [ ! -L "${path}" ] && [ ! -e "${path}" ]; then
         continue 2
       fi
     done
     listing_failed "${status}" "the names in the folders of ${src} changed since pass 1 started" \
       "the listing of the changed folders"
   done
+  for name in "${unchanged[@]+"${unchanged[@]}"}"; do
+    rsync_rule - "${name}"
+  done
+  # The folders the copy enters, written only now, after the second listing: a folder of the first listing that
+  # is gone since, or is no longer a folder (renamed or moved away, removed, or replaced by a symlink or a file),
+  # gets no + rule, so the parent's P rules keep its copy at the destination (a + rule ahead of them would let
+  # --delete remove it) and the next night's pass 1 deals with it. Checked with -L first, following no symlink.
+  for folder in "${entered_order[@]+"${entered_order[@]}"}"; do
+    path="${src}/${folder}"
+    if [ -L "${path}" ] || [ ! -d "${path}" ]; then
+      if [ -z "${dropped["${path}"]+set}" ]; then
+        log "the folder $(printf '%q' "${path}") is gone or no longer a folder since the listing of the changed files: the stopped-window copy leaves its copy, the next run copies what it held"
+      fi
+      continue
+    fi
+    rsync_rule + "${folder}/"
+    kept+=("${folder}")
+  done
   if [ -z "${top_changed}" ]; then
     rsync_children_rule P ""
   else
     rsync_children_rule P "" /
   fi
-  for folder in "${!entered[@]}"; do
+  for folder in "${kept[@]+"${kept[@]}"}"; do
     if [ -z "${changed_folder["${folder}"]+set}" ]; then
       rsync_children_rule P "${folder}"
     else
@@ -552,7 +577,7 @@ if ! is_uint "${BACKUP_LOG_RETENTION_DAYS}" || [ "${BACKUP_LOG_RETENTION_DAYS}" 
   die "BACKUP_LOG_RETENTION_DAYS must be a whole number of at least 1, not ${BACKUP_LOG_RETENTION_DAYS}"
 fi
 
-if [ -e "${BACKUP_RESTORE_MARKER}" ] || [ -L "${BACKUP_RESTORE_MARKER}" ]; then
+if [ -L "${BACKUP_RESTORE_MARKER}" ] || [ -e "${BACKUP_RESTORE_MARKER}" ]; then
   die "a restore is pending (${BACKUP_RESTORE_MARKER} exists): no backup runs until the maintainer removes it after the restore"
 fi
 
@@ -754,12 +779,16 @@ if [ "${#pairs[@]}" -gt 0 ]; then
   # kernel writes such pages back within about 30 s). No service of today's stacks is known to write so (SQLite
   # uses write()): add such a service's folder to the stopped window only with care. A name removed from a folder
   # after pass 1 read it (a database's -wal file removed at the service's stop) leaves the folder newer than
-  # recopy_since, so the copy deletes it there. The copy never enters an unchanged folder and never walks the
-  # destination, whatever the tree's size (the listing walks the source once, on the local disk). A folder
-  # renamed or moved during pass 1 is not deleted under its old name (every folder in a changed folder is
-  # protected), and its new name is created empty: the files moved in with it keep their old times and are not
-  # copied. The next night's pass 1 removes the old name and copies the new one's contents, so until then the
-  # share holds that data under the old name.
+  # recopy_since, so the copy deletes it there. The copy never enters a folder with no changed name in or under
+  # it and never walks the destination's whole tree, whatever the tree's size (the listing walks the source
+  # once, on the local disk). A folder renamed or moved during pass 1 is not deleted under its old name (every
+  # folder in a changed folder is protected), and its new name is created empty: the files moved in with it keep
+  # their old times and are not copied. The next night's pass 1 removes the old name and copies the new one's
+  # contents, so until then the share holds that data under the old name. A folder renamed by a service not in
+  # BACKUP_QUIESCE after write_window_rules last checked it (after the second listing) and before the copy reads
+  # it keeps its old name's + rule: the copy deletes the old name's copy at the destination and hides the new
+  # name, so the share lacks that data until the next night's pass 1. Keep a service that renames its data
+  # folders in BACKUP_QUIESCE.
   # find -P lists the names without following a symlink, and the copy is a recursive rsync restricted by filter
   # rules (write_window_rules), a NUL-separated merge file (--from0): rsync's recursion with --links never enters
   # a folder that became a symlink after the listing, so a listed name never leads it outside the source, and a

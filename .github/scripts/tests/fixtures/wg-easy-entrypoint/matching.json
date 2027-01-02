@@ -1,0 +1,5 @@
+{
+  "Entrypoint": ["docker-entrypoint.sh"],
+  "Cmd": ["/usr/bin/dumb-init", "node", "server/index.mjs"],
+  "WorkingDir": "/app"
+}

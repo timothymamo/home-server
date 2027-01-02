@@ -479,7 +479,7 @@
       {{ verify_proxy_norm_configs.base.services
          .get(verify_proxy_socket_services[0] | default(''), {}).get('networks', {}).keys() | list }}
 
-- name: Check the services joining the wg-net network in the proxy config
+- name: Check the services joining any wg-net network in the proxy config
   ansible.builtin.set_fact:
     verify_proxy_config_wg_net_joiners: >-
       {%- set joiners = [] -%}
@@ -490,20 +490,34 @@
       {%- endfor -%}
       {{ joiners | sort }}
 
-- name: The wg-easy service joins its own wg-net network shared only with Traefik and is not on proxy-net
+- name: Traefik reaches wg-easy's UI over the shared wg network and no wg-net network exists in the config
   ansible.builtin.assert:
     that:
-      - "'wg-net' in (verify_proxy_norm_configs.base.networks | default({})).keys()"
-      - "'wg-net' in verify_proxy_norm_configs.base.services.get('wg-easy', {}).get('networks', {}).keys()"
-      - "'wg-net' in verify_proxy_norm_configs.base.services.get('web', {}).get('networks', {}).keys()"
-      - verify_proxy_config_wg_net_joiners == ['web', 'wg-easy']
+      - "'wg-net' not in (verify_proxy_norm_configs.base.networks | default({})).keys()"
+      - "'wg-net' not in verify_proxy_norm_configs.base.services.get('wg-easy', {}).get('networks', {}).keys()"
+      - "'wg-net' not in verify_proxy_norm_configs.base.services.get('web', {}).get('networks', {}).keys()"
+      - verify_proxy_config_wg_net_joiners == []
+      - "'wg' in verify_proxy_norm_configs.base.services.get('wg-easy', {}).get('networks', {}).keys()"
+      - "'wg' in verify_proxy_norm_configs.base.services.get('web', {}).get('networks', {}).keys()"
       - >-
         'proxy-net' not in verify_proxy_norm_configs.base.services
         .get('wg-easy', {}).get('networks', {}).keys()
+      - >-
+        verify_proxy_norm_configs.base.services.get('wg-easy', {}).get('labels', {})
+        .get('traefik.docker.network', '') in ['', 'wg']
+      - >-
+        verify_proxy_norm_configs.base.services.get('wg-easy', {}).get('labels', {})
+        .get('traefik.http.services.wg-easy.loadbalancer.server.port', '') == '51821'
     fail_msg: >-
-      wg-easy must be on a network of its own, wg-net, shared only with Traefik (web), and must not be on
-      proxy-net; wg-net joiners {{ verify_proxy_config_wg_net_joiners }}, wg-easy networks
-      {{ verify_proxy_norm_configs.base.services.get('wg-easy', {}).get('networks', {}).keys() | list }}
+      issue #153: in docker compose config, wg-easy must join the shared wg network with Traefik (web), no
+      wg-net network or membership may remain, wg-easy must stay off proxy-net, its traefik.docker.network
+      label must be wg (or absent), and its loadbalancer port must be 51821; found networks
+      {{ verify_proxy_norm_configs.base.networks | default({}) | list }}, wg-net joiners
+      {{ verify_proxy_config_wg_net_joiners }}, wg-easy networks
+      {{ verify_proxy_norm_configs.base.services.get('wg-easy', {}).get('networks', {}).keys() | list }},
+      web networks
+      {{ verify_proxy_norm_configs.base.services.get('web', {}).get('networks', {}).keys() | list }},
+      wg-easy labels {{ verify_proxy_norm_configs.base.services.get('wg-easy', {}).get('labels', {}) }}
 
 - name: Collect the resolved wg network joiners and wg-easy's home-dnat.sh mount and entrypoint
   ansible.builtin.set_fact:
@@ -664,7 +678,7 @@
       {%- endfor -%}
       {{ found }}
 
-- name: Authelia runs as PUID:PGID, has WG_UI_HOST and its configuration filters, and fail2ban has APPDATA_GID
+- name: Authelia runs as PUID:PGID and fail2ban has APPDATA_GID and the wg-easy addresses
   ansible.builtin.assert:
     that:
       - >-
@@ -693,16 +707,24 @@
       - >-
         verify_proxy_fail2ban_environment.get('PGID', '')
         == verify_proxy_env_map.APPDATA_GID
+      - >-
+        verify_proxy_fail2ban_environment.get('WG_ADDRESS_V4', '')
+        == verify_proxy_env_map.WG_ADDRESS_V4
+      - >-
+        verify_proxy_fail2ban_environment.get('WG_ADDRESS_V6', '')
+        == verify_proxy_env_map.WG_ADDRESS_V6
     fail_msg: >-
       authelia must run as user PUID:PGID ({{ verify_proxy_env_map.PUID }}:{{ verify_proxy_env_map.PGID }},
       never 1000:1000), set WG_UI_HOST={{ verify_proxy_env_map.WG_UI_HOST }},
       X_AUTHELIA_CONFIG_FILTERS=template and X_AUTHELIA_CONFIG naming /policy/access-control.yml, and mount
       ./authelia/access-control.yml on /policy/access-control.yml read-only; fail2ban's PGID must be
-      APPDATA_GID={{ verify_proxy_env_map.APPDATA_GID }}. Found authelia user
-      {{ verify_proxy_authelia_service.get('user', '<missing>') }}, environment
+      APPDATA_GID={{ verify_proxy_env_map.APPDATA_GID }} and its environment must carry the stack's
+      WG_ADDRESS_V4={{ verify_proxy_env_map.WG_ADDRESS_V4 }} and WG_ADDRESS_V6={{
+      verify_proxy_env_map.WG_ADDRESS_V6 }} so seed-config.sh can ignore the shared WireGuard address in
+      fail2ban; found authelia user {{ verify_proxy_authelia_service.get('user', '<missing>') }}, environment
       {{ verify_proxy_authelia_environment }}, policy mounts
-      {{ verify_proxy_authelia_policy_mounts }}, fail2ban PGID
-      {{ verify_proxy_fail2ban_environment.get('PGID', '<missing>') }}
+      {{ verify_proxy_authelia_policy_mounts }}, fail2ban environment
+      {{ verify_proxy_fail2ban_environment }}
 
 - name: Check the Authelia forward-auth middleware address in the proxy config
   ansible.builtin.set_fact:

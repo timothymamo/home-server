@@ -8,6 +8,28 @@ unpinned, the host cut off. Why: [the ansible-pull flow](../design/ansible-pull-
 - [ ] The host is bootstrapped ([Bootstrap a host](bootstrap-a-host.md)).
 - [ ] You can `ssh <admin>@<host>` and `sudo -i` there.
 - [ ] In the Mac's terminal, run `setopt interactivecomments` (or put it in `~/.zshrc`).
+- [ ] ssh to the host offers the host's key alone, so refused keys never count toward fail2ban's `sshd` jail
+  ([why](../design/security-model.md)):
+  ```
+  # Mac: ~/.ssh/config
+  Host <host>
+    IdentitiesOnly yes
+    IdentityFile <key file>
+  ```
+- [ ] The first run after #153's fix, on a host already deployed: start it from home or the LAN, or at the
+  host's console, never over the VPN (it recreates the proxy stack, and the `sshd` jail can ban the VPN's
+  shared address). Keep the console at hand. If your address is banned, from the console:
+  ```
+  # host console
+  sudo docker exec fail2ban fail2ban-client set sshd unbanip <address>
+  ```
+  If fail2ban stopped at its first start:
+  ```
+  # new host (ssh <admin>@<host>)
+  sudo docker logs fail2ban                        # the jail whose log file is missing
+  sudo docker exec fail2ban fail2ban-client status
+  sudo docker restart fail2ban                     # once that log file exists
+  ```
 
 | Placeholder | What to type |
 |---|---|
@@ -17,6 +39,8 @@ unpinned, the host cut off. Why: [the ansible-pull flow](../design/ansible-pull-
 | `<command>` | The `ExecStart=` that `systemctl cat` prints, without `ExecStart=`: every line of it, each but the last ending in `\` |
 | `<unit playbook>` | The value of the `Environment=HOME_SERVER_PLAYBOOK=` line `systemctl cat` prints |
 | `<repo>`, `<ref>`, `<playbook>` | The values `pull.env` holds, the last line of each key |
+| `<key file>` | The private key file, or 1Password's public key file, of the key the host accepts |
+| `<address>` | The address fail2ban banned: yours, or the VPN's shared one |
 
 ## 1. Start a run
 

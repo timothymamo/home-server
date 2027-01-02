@@ -16,10 +16,14 @@
 # And once per family, in mangle FORWARD:
 #   tcp in on wg0 to Traefik's wg address on any port but 80 and 443 is dropped, and so is every other protocol,
 #   so at that address a client reaches Traefik on those two ports alone (never its metrics on :8082, or its
-#   dashboard). Traefik's other address reachable from wg-easy, on wg-net, is Docker-assigned and not named
-#   here: a known gap (docs/design/security-model.md).
+#   dashboard). wg is the one network wg-easy shares with Traefik (issue #153), so this is Traefik's only
+#   address a client reaches through wg-easy.
 #   mangle FORWARD runs before filter FORWARD and sees the destination after DNAT, and wg-easy never writes to it:
 #   its FORWARD ACCEPTs and its per-client firewall's jump (inserted at the top of filter FORWARD) come too late.
+# And once per family, in mangle INPUT:
+#   tcp in on wg0 to port 51821, wg-easy's UI, at any of wg-easy's own addresses is dropped (issue #153), so a
+#   client never reaches the UI past Authelia; Traefik reaches it over the wg bridge, never through wg0. mangle
+#   INPUT runs before filter INPUT, where wg-easy's PostUp appends its own ACCEPTs.
 # The rules name one interface, wg0, the WireGuard interface wg-easy creates under that fixed name; never a
 # Docker interface (eth0, eth1), whose order Docker does not keep. wg-easy's PostUp appends (-A) its own
 # MASQUERADE and FORWARD ACCEPTs and its PostDown deletes only those (-D); it never flushes a table, so these
@@ -166,4 +170,7 @@ for family in 4 6; do
   fi
   ensure "${tool}" mangle FORWARD -i wg0 -d "${traefik}" -p tcp -m multiport ! --dports 80,443 -j DROP
   ensure "${tool}" mangle FORWARD -i wg0 -d "${traefik}" ! -p tcp -j DROP
+  # wg-easy's UI, port 51821 at any of its own addresses, is never reached from wg0 (issue #153): a client goes
+  # through Traefik and Authelia like everyone else. Traefik's own request comes over the wg bridge, not wg0.
+  ensure "${tool}" mangle INPUT -i wg0 -p tcp --dport 51821 -j DROP
 done

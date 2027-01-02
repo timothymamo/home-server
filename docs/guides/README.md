@@ -11,8 +11,8 @@ maintainer's alone: the agents never run Ansible against one.
    repository to itself.
 3. [How ansible-pull runs](ansible-pull.md): a checklist: start a run, read the logs, recover from a failure,
    pin a commit and roll back, cut the host off ([why it runs so](../design/ansible-pull-flow.md#every-run)).
-4. [Add a service to a stack](add-a-service.md): a checklist: the test first, the Compose entry, its
-   variables, the PR and the rollout ([the rules](../design/compose-stacks.md#adding-or-removing-a-service)).
+4. [Add a service to a stack](add-a-service.md): ask the dispatcher, review and merge the agents' PR, add the
+   host values, check it on the host; remove a service ([the rules](../design/compose-stacks.md#adding-or-removing-a-service)).
 5. [Add a secret](add-a-secret.md): a checklist: your Mac set up once, the value encrypted with SOPS and age,
    the PR merged, rotation and recipients ([why](../design/secrets.md#the-maintainers-procedure)).
 6. [Cut over from the old setup](cut-over.md): a checklist, once: the old host's last backup, the reinstall,

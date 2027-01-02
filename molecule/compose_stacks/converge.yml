@@ -182,7 +182,57 @@
         env:
           GREETING: hello-example
           HOST_LAN_ADDRESSES: "192.0.2.10,2001:DB8:1::10"
+      # Issue #123 item 2: a value the maintainer adds to the encrypted values before the service PR that reads
+      # it is accepted: an extra variable under an existing stack key that no compose file references yet, and a
+      # future stack key in compose_stacks_env or compose_stacks_secret_files that no stacks/<stack>/ folder uses
+      # yet, as long as the stack key is a valid stack name.
+      - name: unused-variable-in-existing-stack
+        env:
+          GREETING: hello-example
+          FUTURE_SERVICE_SETTING: changeme-future-setting-15
+      - name: unused-future-stack-env-accepted
+        env:
+          GREETING: hello-example
+        extra_env:
+          future_service:
+            FUTURE_SETTING: changeme-future-setting-15
+      - name: unused-future-stack-secret-file-accepted
+        env:
+          GREETING: hello-example
+        extra_secret_files:
+          future_service:
+            - name: future_secret
+              content: changeme-future-secret-15
+              owner: root
+              group: root
+              mode: "0600"
     compose_refusal_cases:
+      - name: env-stack-key-invalid-name
+        env:
+          GREETING: hello-example
+        extra_env:
+          "../evil":
+            FUTURE_SETTING: changeme-invalid-stack-value-15
+        expect_patterns:
+          - compose_stacks_env
+        forbidden_values:
+          - changeme-invalid-stack-value-15
+          - "../evil"
+      - name: secret-files-stack-key-invalid-name
+        env:
+          GREETING: hello-example
+        extra_secret_files:
+          "evil$(x)":
+            - name: future_secret
+              content: changeme-invalid-stack-secret-15
+              owner: root
+              group: root
+              mode: "0600"
+        expect_patterns:
+          - compose_stacks_secret_files
+        forbidden_values:
+          - changeme-invalid-stack-secret-15
+          - "evil$(x)"
       - name: quoted-backslash
         env:
           QUOTED_VALUE: "abc\\"
@@ -2140,6 +2190,55 @@
         expected_failed_task: "Check proxy-net's IP range"
         forbidden_values:
           - not-a-cidr
+      # Issue #153 / #123 follow-up (auditor 1, reviewer 1): a symlink in an enabled stack's source folder, or
+      # the stack's source folder itself, must be refused before anything is created, naming compose_stacks and
+      # the link's stack-relative path (or the stack's name), never its target path or content. prepare.yml
+      # builds all three fixture sources on the controller.
+      - name: source-file-symlink
+        stack: with_file_symlink
+        env: {}
+        stacks_src: /var/tmp/home-server-compose-stacks-source-symlink-fixture/stacks
+        expect_patterns:
+          - compose_stacks
+          - link-to-file
+        expected_violation: with_file_symlink/link-to-file
+        forbidden_values:
+          - changeme-symlink-target-file-153
+          - /var/tmp/home-server-compose-stacks-source-symlink-fixture
+          - outside-file.txt
+          - outside-dir
+        absent_paths:
+          - link-to-file
+      - name: source-directory-symlink
+        stack: with_dir_symlink
+        env: {}
+        stacks_src: /var/tmp/home-server-compose-stacks-source-symlink-fixture/stacks
+        expect_patterns:
+          - compose_stacks
+          - link-to-dir
+        expected_violation: with_dir_symlink/link-to-dir
+        forbidden_values:
+          - changeme-symlink-target-dir-153
+          - /var/tmp/home-server-compose-stacks-source-symlink-fixture
+          - outside-file.txt
+          - outside-dir
+        absent_paths:
+          - link-to-dir
+      - name: source-stack-folder-symlink
+        stack: with_stack_symlink
+        env: {}
+        stacks_src: /var/tmp/home-server-compose-stacks-source-symlink-fixture/stacks
+        expect_patterns:
+          - compose_stacks
+          - with_stack_symlink
+        expected_violation: with_stack_symlink
+        forbidden_values:
+          - /var/tmp/home-server-compose-stacks-source-symlink-fixture
+          - outside-stack
+          - changeme-symlink-stack-marker-153
+        absent_paths:
+          - compose.yaml
+          - marker.txt
   tasks:
     - name: Run each compose_stacks refusal case
       ansible.builtin.include_tasks: tasks/refuse_case.yml

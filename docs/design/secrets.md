@@ -109,7 +109,10 @@ What the [Add a secret](../guides/add-a-secret.md) guide does, and why. The back
   encrypted file holds, so an encrypted change from anyone else could not be checked. An agent's PR names the
   new variable, in `inventories/example/` with a made-up value and in its PRD; it never touches an encrypted
   file (it could not add even a placeholder without decrypting), and never decrypts, reads or writes a real
-  value (CLAUDE.md, rule 3).
+  value (CLAUDE.md, rule 3). The maintainer's encrypted commit may merge before the agents' PR, once that PR
+  names the variable: the host accepts a value no role or stack reads yet (a `compose_stacks_env` or
+  `compose_stacks_secret_files` key for a stack that has no `stacks/<stack>/` folder yet), so the first
+  run after the agents' PR merges applies it (`docs/guides/add-a-secret.md`).
 - **Names.** Variables follow the role that uses them (`mounts_smb_password`), or, for a stack, go under
   `compose_stacks_env.<stack>` with the name the Compose file reads (`DUCKDNS_TOKEN`). The PR that introduces
   one adds a made-up value under the same name in `inventories/example/` so the tests pass, such as `changeme`
@@ -122,8 +125,10 @@ What the [Add a secret](../guides/add-a-secret.md) guide does, and why. The back
   comments removed, so review sees which key is added; real, non-secret values are encrypted like secrets
   (ADR 0015, above).
 - **The maintainer's machine.** `sops` is the release `bootstrap/bootstrap.sh` pins (`sops_version`); the
-  script pins the SHA-256 of the Linux binaries only, so on the Mac it is checked against the release's
-  `sops-<version>.checksums.txt`. The maintainer's own age identity is a recipient of every encrypted file
+  script pins the SHA-256 of the Linux and the Darwin binaries, each architecture's own (the Darwin ones only
+  for the Mac, never used by the script), so on the Mac the per-architecture binary is checked against its pin
+  (`sops_sha256_darwin_<arch>`) and against the release's `sops-<version>.checksums.txt`, and installed only
+  if both match. The maintainer's own age identity is a recipient of every encrypted file
   next to the host's, so they can edit them, and is backed up in their 1Password like the host's. `sops`
   reads it from `~/Library/Application Support/sops/age/keys.txt` on macOS, `~/.config/sops/age/keys.txt` on
   Linux, or the path in `SOPS_AGE_KEY_FILE`. It is generated with `age-keygen -pq=false` because age 1.4 and

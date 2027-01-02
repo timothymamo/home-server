@@ -203,6 +203,9 @@ is_uint() {
 # /-separated non-empty components with no wildcard (* ? [), backslash or carriage return, none of them . or ..,
 # and an optional trailing / for a folder. rsync reads such a line as that one path, and so does the manifest
 # below.
+# home-server-restore has the same function body (and is_excluded's, and the path checks and read loop of the
+# BACKUP_EXCLUDE_FILE block below, not its default, copy or rsync arguments): the two scripts share no file, so
+# keep those parts byte-identical.
 is_exclude_path() {
   local pattern=$'^(/[^/*?[\\\r]+)+/?$'
   [[ "$1" =~ ${pattern} ]] || return 1

@@ -1,0 +1,284 @@
+---
+# Case (issue #164): the restore honours BACKUP_EXCLUDE_FILE, a root:root 0600 file naming /plex/Cache/,
+# /plex/Logs/ and the exact-name path /plex/single.db (no trailing /). The source holds files under both excluded
+# folders, a keep folder, a Cache2 folder, a Cachex file and single.db/single.db2 files whose names only start
+# like an excluded entry, and executables under the excluded paths listed in both the source's
+# .home-server-executables and BACKUP_RESTORE_EXECUTABLES_FILE. The restore must exit 0, copy the keep and
+# look-alike entries with the parent exception plex applied (4000:4001), leave nothing under the excluded paths
+# (no entry, no executable), keep the marker for the next full ansible-pull run and remove its /run copy of the
+# checked excludes.
+- name: Reset the restore exclude workspace
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/restore/exclude
+    state: absent
+  changed_when: false
+
+- name: Create the restore exclude source, target and log folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /var/tmp/backup-test/restore/exclude/source/plex/Cache, owner: 3000,
+        group: 3001, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/exclude/source/plex/Logs, owner: 3000,
+        group: 3001, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/exclude/source/plex/keep, owner: 3000,
+        group: 3001, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/exclude/source/plex/Cache2, owner: 3000,
+        group: 3001, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/exclude/target, owner: 0, group: 0, mode: "0755" }
+    - { path: /var/tmp/backup-test/restore/exclude/logs, owner: 0, group: 0, mode: "0755" }
+  changed_when: false
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Create the restore exclude source files, manifest, lists, exclude file and marker
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/restore/exclude/source/plex/Cache/cache.bin
+      content: "cache\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/exclude/source/plex/Cache/run.sh
+      content: "#!/bin/sh\n"
+      mode: "0755"
+    - dest: /var/tmp/backup-test/restore/exclude/source/plex/Cache/role.sh
+      content: "#!/bin/sh\n"
+      mode: "0755"
+    - dest: /var/tmp/backup-test/restore/exclude/source/plex/Logs/app.log
+      content: "log\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/exclude/source/plex/Logs/tool.sh
+      content: "#!/bin/sh\n"
+      mode: "0755"
+    - dest: /var/tmp/backup-test/restore/exclude/source/plex/Logs/role-tool.sh
+      content: "#!/bin/sh\n"
+      mode: "0755"
+    - dest: /var/tmp/backup-test/restore/exclude/source/plex/keep/keep.txt
+      content: "keep\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/exclude/source/plex/keep/run.sh
+      content: "#!/bin/sh\n"
+      mode: "0755"
+    - dest: /var/tmp/backup-test/restore/exclude/source/plex/Cache2/look.txt
+      content: "look alike folder\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/exclude/source/plex/Cachex
+      content: "look alike file\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/exclude/source/plex/single.db
+      content: "excluded single file\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/exclude/source/plex/single.db2
+      content: "look alike single file\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/exclude/source/.home-server-executables
+      content: |
+        plex/keep/run.sh
+        plex/Cache/run.sh
+        plex/Logs/tool.sh
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/exclude/executables
+      content: |
+        plex/Cache/role.sh
+        plex/Logs/role-tool.sh
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/exclude/exceptions
+      content: |
+        plex 4000 4001 -
+      mode: "0644"
+    - dest: /var/tmp/backup-test/restore/exclude/exclude-file
+      content: |
+        /plex/Cache/
+        /plex/Logs/
+        /plex/single.db
+      mode: "0600"
+    - dest: /var/tmp/backup-test/restore/exclude/restore-pending
+      content: "changeme\n"
+      mode: "0644"
+  changed_when: false
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Run the restore script with the exclude file and the parent exception
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - /var/tmp/backup-test/restore/exclude/source
+  environment:
+    BACKUP_RESTORE_TARGET: /var/tmp/backup-test/restore/exclude/target
+    BACKUP_RESTORE_OWNER: "3000"
+    BACKUP_RESTORE_GROUP: "3001"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/restore/exclude/restore-pending
+    BACKUP_RESTORE_EXCEPTIONS_FILE: /var/tmp/backup-test/restore/exclude/exceptions
+    BACKUP_RESTORE_EXECUTABLES_FILE: /var/tmp/backup-test/restore/exclude/executables
+    BACKUP_LOG_DIR: /var/tmp/backup-test/restore/exclude/logs
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/restore/exclude/exclude-file
+  register: restore_exclude_run
+  changed_when: false
+  failed_when: false
+
+- name: List every entry below the restore exclude target
+  ansible.builtin.find:
+    paths: /var/tmp/backup-test/restore/exclude/target
+    recurse: true
+    file_type: any
+    hidden: true
+  register: restore_exclude_find
+  changed_when: false
+
+- name: Classify the restored entries and the excluded, keep and look-alike entries
+  ansible.builtin.set_fact:
+    restore_exclude_entries: >-
+      {{ restore_exclude_find.files
+         | rejectattr('path', 'equalto', '/var/tmp/backup-test/restore/exclude/target') | list }}
+    restore_exclude_excluded_entries: >-
+      {{ restore_exclude_find.files
+         | selectattr('path', 'search', restore_exclude_excluded_pattern) | list }}
+    restore_exclude_plex_entries: >-
+      {{ restore_exclude_find.files
+         | rejectattr('path', 'equalto', '/var/tmp/backup-test/restore/exclude/target')
+         | selectattr('path', 'search', restore_exclude_plex_pattern) | list }}
+  vars:
+    restore_exclude_excluded_pattern: >-
+      ^/var/tmp/backup-test/restore/exclude/target/plex/(Cache|Logs)(/|$)
+    restore_exclude_plex_pattern: >-
+      ^/var/tmp/backup-test/restore/exclude/target/plex(/|$)
+
+- name: Stat the restored keep and look-alike entries, the excluded entries and the marker
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /var/tmp/backup-test/restore/exclude/target
+    - /var/tmp/backup-test/restore/exclude/target/plex/keep/keep.txt
+    - /var/tmp/backup-test/restore/exclude/target/plex/keep/run.sh
+    - /var/tmp/backup-test/restore/exclude/target/plex/Cache2/look.txt
+    - /var/tmp/backup-test/restore/exclude/target/plex/Cachex
+    - /var/tmp/backup-test/restore/exclude/target/plex/Cache
+    - /var/tmp/backup-test/restore/exclude/target/plex/Logs
+    - /var/tmp/backup-test/restore/exclude/target/plex/Cache/run.sh
+    - /var/tmp/backup-test/restore/exclude/target/plex/Cache/role.sh
+    - /var/tmp/backup-test/restore/exclude/target/plex/Logs/tool.sh
+    - /var/tmp/backup-test/restore/exclude/target/plex/Logs/role-tool.sh
+    - /var/tmp/backup-test/restore/exclude/restore-pending
+    - /var/tmp/backup-test/restore/exclude/target/plex/single.db
+    - /var/tmp/backup-test/restore/exclude/target/plex/single.db2
+  register: restore_exclude_stats
+  changed_when: false
+  loop_control:
+    label: "{{ item }}"
+
+- name: Read the restore exclude marker after the run
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/restore/exclude/restore-pending
+  register: restore_exclude_marker_slurp
+  changed_when: false
+
+- name: Find any restore exclude copy left under /run after the restore
+  ansible.builtin.command:
+    argv:
+      - find
+      - /run
+      - -maxdepth
+      - "1"
+      - -name
+      - home-server-restore-exclude.*
+      - -print
+  register: restore_exclude_run_leftover
+  changed_when: false
+
+- name: The restore succeeds, resets the target and leaves the marker in place
+  ansible.builtin.assert:
+    that:
+      - restore_exclude_run.rc == 0
+      - restore_exclude_stats.results[0].stat.exists
+      - restore_exclude_stats.results[0].stat.uid == 0
+      - restore_exclude_stats.results[0].stat.gid == 3001
+      - restore_exclude_stats.results[0].stat.mode == "0750"
+      - restore_exclude_stats.results[11].stat.exists
+      - (restore_exclude_marker_slurp.content | b64decode) == "changeme\n"
+    fail_msg: >-
+      the restore script must exit 0 with a valid BACKUP_EXCLUDE_FILE, reset the target itself to root:3001 0750
+      and leave the restore marker in place; rc={{ restore_exclude_run.rc }}, stderr={{
+      restore_exclude_run.stderr }}, target stat={{
+      restore_exclude_stats.results[0].stat | default({}) }}, marker={{
+      (restore_exclude_marker_slurp.content | default('')) | b64decode }}
+
+- name: The restore leaves nothing under the excluded paths and copies the keep and look-alike entries
+  ansible.builtin.assert:
+    that:
+      - restore_exclude_excluded_entries | length == 0
+      - not restore_exclude_stats.results[5].stat.exists
+      - not restore_exclude_stats.results[6].stat.exists
+      - not restore_exclude_stats.results[7].stat.exists
+      - not restore_exclude_stats.results[8].stat.exists
+      - not restore_exclude_stats.results[9].stat.exists
+      - not restore_exclude_stats.results[10].stat.exists
+      - restore_exclude_stats.results[1].stat.exists
+      - restore_exclude_stats.results[1].stat.isreg
+      - restore_exclude_stats.results[2].stat.exists
+      - restore_exclude_stats.results[2].stat.isreg
+      - restore_exclude_stats.results[3].stat.exists
+      - restore_exclude_stats.results[3].stat.isreg
+      - restore_exclude_stats.results[4].stat.exists
+      - restore_exclude_stats.results[4].stat.isreg
+      - not restore_exclude_stats.results[12].stat.exists
+      - restore_exclude_stats.results[13].stat.exists
+      - restore_exclude_stats.results[13].stat.isreg
+    fail_msg: >-
+      the restore script must leave out the excluded paths /plex/Cache/, /plex/Logs/ and /plex/single.db (no
+      entry, including the manifest and role executables under them), while a literal, anchored match still
+      restores the look-alike plex/Cache2/look.txt, plex/Cachex, plex/keep and plex/single.db2; restored entries={{
+      restore_exclude_entries | map(attribute='path') | list }}, excluded entries={{
+      restore_exclude_excluded_entries | map(attribute='path') | list }}, single.db exists={{
+      restore_exclude_stats.results[12].stat.exists }}, single.db2 exists={{
+      restore_exclude_stats.results[13].stat.exists }}, stderr={{ restore_exclude_run.stderr }}
+
+- name: The restore removes its exclude copy from /run
+  ansible.builtin.assert:
+    that:
+      - restore_exclude_run_leftover.stdout_lines | length == 0
+    fail_msg: >-
+      the restore script must remove its temporary copy of the checked excludes under /run; leftover entries={{
+      restore_exclude_run_leftover.stdout_lines }}
+
+- name: The parent exception is applied and the manifest-listed keep executable is restored executable
+  ansible.builtin.assert:
+    that:
+      - restore_exclude_plex_entries | length >= 1
+      - >-
+        (restore_exclude_plex_entries | selectattr('uid', 'equalto', 4000) | list | length)
+        == (restore_exclude_plex_entries | length)
+      - >-
+        (restore_exclude_plex_entries | selectattr('gid', 'equalto', 4001) | list | length)
+        == (restore_exclude_plex_entries | length)
+      - restore_exclude_stats.results[2].stat.mode == "0750"
+      - restore_exclude_stats.results[1].stat.mode == "0640"
+    fail_msg: >-
+      the restore script must apply the parent exception plex (4000:4001) to every restored entry under plex,
+      including when a child path is excluded, restore plex/keep/keep.txt 0640 and make the manifest-listed
+      plex/keep/run.sh 0750; entries={{ restore_exclude_plex_entries }}, keep.txt={{
+      restore_exclude_stats.results[1].stat | default({}) }}, run.sh={{
+      restore_exclude_stats.results[2].stat | default({}) }}, stderr={{ restore_exclude_run.stderr }}
+
+- name: The restore's last line still names the full ansible-pull run and the marker to keep
+  ansible.builtin.assert:
+    that:
+      - restore_exclude_last_line == restore_exclude_expected_last_line
+    fail_msg: >-
+      home-server-restore's last line must still say the restore is complete, that the next step is the full
+      ansible-pull run and that the marker stays until then; expected '{{ restore_exclude_expected_last_line }}',
+      got '{{ restore_exclude_last_line }}', stderr={{ restore_exclude_run.stderr }}
+  vars:
+    restore_exclude_last_line: "{{ (restore_exclude_run.stderr | trim).splitlines() | last }}"
+    restore_exclude_expected_last_line: >-
+      home-server-restore: restore into /var/tmp/backup-test/restore/exclude/target complete: check it; the next
+      step is the full ansible-pull run (home-server-pull-full), which starts the stacks; keep
+      /var/tmp/backup-test/restore/exclude/restore-pending until then (cut-over guide, step 17)

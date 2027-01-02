@@ -1,7 +1,9 @@
 ---
 # The proxy stack's files (PRD #11): stacks/proxy/authelia/access-control.yml parses as YAML as it is and
 # renders with the example inventory's WG_UI_HOST to deny by default with one two_factor rule and regulation;
-# and stacks/proxy/fail2ban/ holds a seed script, jails and a filter with the sshd and two Traefik jails.
+# stacks/proxy/fail2ban/ holds a seed script, jails and a filter with the sshd and two Traefik jails; and the
+# deployed proxy files keep their pinned modes, the fail2ban seed 0755 (linuxserver's custom-init runs a
+# /custom-cont-init.d script only when it is executable) and the non-executable files 0644.
 - name: Read the deployed Authelia access policy
   ansible.builtin.slurp:
     src: "{{ verify_proxy_deploy_dir }}/authelia/access-control.yml"
@@ -257,6 +259,31 @@
       {%- endif -%}
       {%- endfor -%}
       {{ texts | join('\n') }}
+
+- name: Stat the deployed proxy stack files whose modes are pinned
+  ansible.builtin.stat:
+    path: "{{ verify_proxy_deploy_dir }}/{{ item.path }}"
+  loop: "{{ verify_proxy_deployed_file_modes }}"
+  loop_control:
+    label: "{{ item.path }}"
+  register: verify_proxy_deployed_file_stats
+
+- name: >-
+    The deployed fail2ban seed is a root-owned 0755 executable and the other pinned proxy files are root-owned
+    0644
+  ansible.builtin.assert:
+    that:
+      - item.0.stat.exists
+      - item.0.stat.isreg
+      - item.0.stat.uid == 0
+      - item.0.stat.mode == item.1.mode
+    fail_msg: >-
+      the compose_stacks role must deploy {{ verify_proxy_deploy_dir }}/{{ item.1.path }} as a root-owned
+      regular file with mode {{ item.1.mode }} ({{ item.1.why }}); found
+      {{ item.0.stat | default({}) }}
+  loop: "{{ verify_proxy_deployed_file_stats.results | zip(verify_proxy_deployed_file_modes) | list }}"
+  loop_control:
+    label: "{{ item.1.path }}"
 
 - name: The fail2ban jails set banaction, chain and port and the action acts in DOCKER-USER for the original port
   ansible.builtin.assert:

@@ -1,0 +1,131 @@
+---
+# Case (issue #164): an older backup.env without a BACKUP_EXCLUDE_FILE key, and one with an empty value, make the
+# restore succeed, copy everything including the cache, and print one warning line naming BACKUP_EXCLUDE_FILE.
+# The case temporarily rewrites /etc/home-server/backup.env and puts the original content back before asserting.
+- name: Reset the restore exclude unset workspace
+  ansible.builtin.file:
+    path: /var/tmp/backup-test/restore/exclude-unset
+    state: absent
+  changed_when: false
+
+- name: Create the restore exclude unset source, log folders, files, marker and lists
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: 0
+    group: 0
+    mode: "0755"
+  loop:
+    - { path: /var/tmp/backup-test/restore/exclude-unset/source/plex/Cache }
+    - { path: /var/tmp/backup-test/restore/exclude-unset/source/plex/keep }
+    - { path: /var/tmp/backup-test/restore/exclude-unset/logs }
+  changed_when: false
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Create the restore exclude unset source files, marker and lists
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - dest: /var/tmp/backup-test/restore/exclude-unset/source/plex/Cache/cache.bin
+      content: "cache\n"
+    - dest: /var/tmp/backup-test/restore/exclude-unset/source/plex/keep/keep.txt
+      content: "keep\n"
+    - dest: /var/tmp/backup-test/restore/exclude-unset/source/.home-server-executables
+      content: "# none\n"
+    - dest: /var/tmp/backup-test/restore/exclude-unset/restore-pending
+      content: "changeme\n"
+    - dest: /var/tmp/backup-test/restore/exclude-unset/exceptions
+      content: "# none\n"
+    - dest: /var/tmp/backup-test/restore/exclude-unset/executables
+      content: "# none\n"
+  changed_when: false
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Read the role's backup.env before the unset exclude case changes it
+  ansible.builtin.slurp:
+    src: /etc/home-server/backup.env
+  register: restore_exclude_unset_env_slurp
+  changed_when: false
+
+- name: Record the role's backup.env lines without the BACKUP_EXCLUDE_FILE line
+  ansible.builtin.set_fact:
+    restore_exclude_unset_env_original: "{{ restore_exclude_unset_env_slurp.content | b64decode }}"
+    restore_exclude_unset_env_lines: >-
+      {{ (restore_exclude_unset_env_slurp.content | b64decode).splitlines()
+         | reject('match', '^BACKUP_EXCLUDE_FILE=') | list }}
+
+- name: Run the restore with an older backup.env and with an empty BACKUP_EXCLUDE_FILE
+  ansible.builtin.include_tasks: tasks/restore_exclude_unset_one_case.yml
+  loop:
+    - name: missing-key
+      empty_key: false
+    - name: empty-value
+      empty_key: true
+  loop_control:
+    loop_var: restore_exclude_unset_c
+    label: "{{ restore_exclude_unset_c.name }}"
+
+- name: Put the role's original backup.env back after the unset exclude cases
+  ansible.builtin.copy:
+    content: "{{ restore_exclude_unset_env_original }}"
+    dest: /etc/home-server/backup.env
+    owner: root
+    group: root
+    mode: "0600"
+  changed_when: false
+
+- name: Assert each unset exclude case succeeded, copied the cache and printed one warning line
+  ansible.builtin.assert:
+    that:
+      - item.rc == 0
+      - >-
+        ('home-server-restore: warning: no exclude file: BACKUP_EXCLUDE_FILE is not set or empty')
+        in item.stderr
+      - >-
+        (item.stderr | regex_findall('(?m)^.*no exclude file.*$') | length) == 1
+      - >-
+        (item.stderr | regex_findall('(?m)^.*no exclude file.*BACKUP_EXCLUDE_FILE.*$') | length) == 1
+    fail_msg: >-
+      the restore script must succeed when backup.env has no BACKUP_EXCLUDE_FILE key or an empty value, copy
+      everything and print exactly one warning line
+      'home-server-restore: warning: no exclude file: BACKUP_EXCLUDE_FILE is not set or empty'; case={{
+      item.name }}, rc={{ item.rc }}, stderr={{ item.stderr }}
+  loop: "{{ restore_exclude_unset_runs }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Set the cache and keep files of both unset exclude targets
+  ansible.builtin.set_fact:
+    restore_exclude_unset_target_files:
+      - /var/tmp/backup-test/restore/exclude-unset/target-missing-key/plex/Cache/cache.bin
+      - /var/tmp/backup-test/restore/exclude-unset/target-missing-key/plex/keep/keep.txt
+      - /var/tmp/backup-test/restore/exclude-unset/target-empty-value/plex/Cache/cache.bin
+      - /var/tmp/backup-test/restore/exclude-unset/target-empty-value/plex/keep/keep.txt
+
+- name: Stat the cache and keep files restored by each unset exclude case
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: "{{ restore_exclude_unset_target_files }}"
+  register: restore_exclude_unset_file_stats
+  changed_when: false
+
+- name: The restore copied the cache as well as the keep path for both unset exclude cases
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists
+      - item.stat.isreg
+      - item.stat.uid == 3000
+      - item.stat.gid == 3001
+      - item.stat.mode == "0640"
+    fail_msg: >-
+      the restore script must copy everything, including the cache, when BACKUP_EXCLUDE_FILE has no key or is
+      empty; {{ item.item }} stat={{ item.stat | default({}) }}
+  loop: "{{ restore_exclude_unset_file_stats.results }}"
+  loop_control:
+    label: "{{ item.item }}"

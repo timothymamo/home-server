@@ -161,8 +161,9 @@ the copy asks for nothing more:
   The copy has no `--delete-excluded`: an excluded path already on the NAS stays there, untouched, so an
   exclude only ever narrows what a copy copies or deletes. The old copies from before #155 therefore stay on
   the NAS until the maintainer removes them once by hand ([Measure the backup](../guides/measure-the-backup.md),
-  step 4), and until then a restore brings them back: the restore reads no exclude list (a follow-up issue makes
-  it skip the excluded paths).
+  step 4), which frees their space. A restore never brings them back (#164): it reads the same exclude file,
+  with the same check and the same messages, and leaves those paths out of its copy ([Restore](#restore),
+  steps 1 and 2).
 - **Pass 1 and the stopped window.** When `backup_quiesce` names services, pass 1 copies the whole tree with
   every service running, with `--delete --max-delete=<backup_max_delete>`: it moves nearly all of a night's
   changes, deletes at the NAS what is gone from `/srv/appdata`, and is the run's one walk of the share's copy
@@ -278,7 +279,14 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
 
 1. Refuse unless `/etc/home-server/restore-pending` exists (no stack runs and no backup runs meanwhile).
    Refuse a source or target that resolves to `/`, or either inside the other, before a missing target is
-   created (on the path it will have), and again once it is. Then, before anything is
+   created (on the path it will have), and again once it is. Before that, and before the target is created or
+   changed, it reads `BACKUP_EXCLUDE_FILE` (`/etc/home-server/backup-exclude`, the backup's
+   [excludes](#backup)) once and checks it exactly as `home-server-backup` does, with the same messages (its
+   own path absolute, a readable file, each line a literal path anchored at the top: the two scripts share no
+   file, so the check is the same function body in each); `BACKUP_EXCLUDE_FILE` unset or empty (a `backup.env`
+   from before the key) leaves nothing out, with one warning line. An ownership exception whose path is, or is
+   below, an excluded path is refused with the other exception checks (`the exception path <path> is at or under
+   the excluded path <exclude>`): it would change entries the restore never copies. Then, before anything is
    copied, set `/srv/appdata` itself to `root:<backup_restore_group>` `0750` and check every exception's path
    in the source with step 5's path rules (no symlink on the way, it exists, its `realpath` below the source),
    so a bad list stops the restore with nothing copied. The source's executables manifest (step 4) is read
@@ -288,8 +296,12 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
    file read is the file checked; a manifest of any other kind is ignored with a log line. The temporary
    folder is removed with whatever it holds before the copy below.
 2. `rsync --archive --chown=0:0 --chmod=Dgo-w,Do=,Fug-s,Fa-x,Fgo-w,Fo= --numeric-ids --no-devices
-   --no-specials --exclude='/.home-server-executables*'` from the source (a snapshot or copy of the backup
-   share) into `/srv/appdata`: every entry it creates or updates is `root:root` whatever owns it in the source
+   --no-specials --exclude='/.home-server-executables*' --exclude-from=<checked copy>` from the source (a
+   snapshot or copy of the backup share) into `/srv/appdata`, leaving out the excluded paths: rsync reads the
+   checked lines from a root-only copy of the run under `/run`, removed on every way out, never the exclude file
+   itself. An excluded path an earlier restore left in `/srv/appdata` stays (no `--delete`, no
+   `--delete-excluded`) and is closed, owned and moded by the steps below like any other entry; an executables
+   entry under an excluded path is never made executable (step 4). Every entry it creates or updates is `root:root` whatever owns it in the source
    (`--chown=0:0`), and its mode is stripped in the copy itself (`--chmod`): a file loses setuid, setgid,
    every execute bit, group write and all access for others, a folder group write and all access for others.
    So no `root`-owned setuid or setgid file and no folder anyone but root can write ever exists in
@@ -372,8 +384,9 @@ the owners. The `backup` role ([#15](../../prds/15-backup.md)) installs it as a 
      `..` component, naming it.
 
    An entry gets the bits only when it is a regular file in `/srv/appdata` reached through no symlink (every
-   component checked with `-L`, as for the exceptions); anything else (missing, a folder, a symlink or behind
-   one) is skipped with a log line and does not stop the restore.
+   component checked with `-L`, as for the exceptions) and not under an excluded path; anything else
+   (excluded, missing, a folder, a symlink or behind one) is skipped with a log line and does not stop the
+   restore.
 
    Whoever can write the backup share therefore chooses which restored files become `u+x,g+x`: a new input
    the restore trusts, and a small one, since they can already change any appdata file the restore copies.

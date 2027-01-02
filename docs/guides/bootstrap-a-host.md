@@ -85,6 +85,9 @@ Goal: a freshly installed host that applies this repository to itself with ansib
   - `/etc/home-server/age.key`: a regular file, `chown root:root`, `chmod 0400`.
   - `/usr/local/bin/sops` a folder or symlink: move it away.
   - `pull.env`: the line exactly as above.
+- [ ] If it stops naming a commit-signing key (`not pinned`, or `in no key file`), the checkout does not match
+  the script: compare `installed commit:` with your clone (next check) and the script's hash again (step 2). Never
+  edit the script's pinned fingerprints to get past it.
 - [ ] If `installed commit: <installed sha>` differs from `<sha>`, check it and read the change.
   ```
   # Mac
@@ -168,6 +171,9 @@ Only when step 3's last line says the public key is not registered yet.
   # last line: bootstrap.sh: the first run is done: the pull timers keep the host in step from now on
   ```
 
+- [ ] If it fails with `Failed to verify GPG signature of commit/tag`, the commit it checked out was not signed
+  by GitHub: follow [ansible-pull, step 8](ansible-pull.md#8-when-a-commit-does-not-verify) before anything else.
+
 ## 6. Restore the appdata
 
 A reinstall only; the cut-over follows [Cut over from the old setup](cut-over.md), steps 9 to 17, instead.
@@ -190,8 +196,8 @@ A reinstall only; the cut-over follows [Cut over from the old setup](cut-over.md
   # new host (ssh <admin>@<host>), as root (sudo -i)
   systemctl list-timers 'home-server-*'                       # both timers
   journalctl -u home-server-pull -u home-server-pull-full -n 50   # succeeded
-  stat -c '%U %a %n' /etc/home-server /var/lib/home-server/checkout /opt/home-server /run/home-server
-  # root 700, root 700, root 755, root 700
+  stat -c '%U %a %n' /etc/home-server /etc/home-server/gnupg /var/lib/home-server/checkout /opt/home-server /run/home-server
+  # root 700, root 700, root 700, root 755, root 700
   ```
 
 - [ ] From now on, change the host only through a PR ([How ansible-pull runs](ansible-pull.md)).

@@ -9,13 +9,29 @@
 # that call's copy returned, so a case can change the source between pass 1 and pass 2. When
 # STUB_RSYNC_BEFORE_MATCH_HOOK names a script and STUB_RSYNC_BEFORE_MATCH a string, the stub runs the hook before
 # the real rsync when any argument contains that string, so a case can change the source between the run's own
-# listing and the copy (e.g. swap a folder for a symlink right before the re-copy). The backup script must find
-# rsync by name on PATH.
+# listing and the copy (e.g. swap a folder for a symlink right before the re-copy). When
+# STUB_RSYNC_IGNORE_TERM_MATCH names a string, a call with any argument containing that string ignores TERM in
+# this process, touches STUB_SLOW_MARKER, closes its own standard output and error and sleeps for
+# STUB_SLOW_SECONDS (default 60) as the sleep itself, so it is timeout's direct child and timeout has to KILL it
+# after its kill-after delay. The backup script must find rsync by name on PATH.
 set -eu
 
 if [ -z "${STUB_RECORD:-}" ]; then
   echo "rsync stub: STUB_RECORD is not set" >&2
   exit 1
+fi
+
+if [ -n "${STUB_RSYNC_IGNORE_TERM_MATCH:-}" ]; then
+  for argument in "$@"; do
+    case "${argument}" in
+      *"${STUB_RSYNC_IGNORE_TERM_MATCH}"*)
+        trap '' TERM
+        : > "${STUB_SLOW_MARKER:?}"
+        exec >/dev/null 2>&1
+        exec sleep "${STUB_SLOW_SECONDS:-60}"
+        ;;
+    esac
+  done
 fi
 
 {

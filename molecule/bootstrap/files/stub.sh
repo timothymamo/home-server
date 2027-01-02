@@ -99,13 +99,30 @@ if [ "${name}" = "git" ]; then
         dest="$(basename "${dest}" .git)"
         ;;
     esac
-    mkdir -p "${dest}/bootstrap"
+    mkdir -p "${dest}/bootstrap" "${dest}/roles/pull/files"
     cp "${fixtures}/requirements-host.txt" "${dest}/bootstrap/requirements-host.txt"
     cp "${fixtures}/requirements.yml" "${dest}/requirements.yml"
     # The checked-out repository's .sops.yaml, made up for the scenario and written inside the instance only
     # (the registered case): bootstrap.sh reads it to choose the next step.
     cp "${fixtures}/sops-checkout.yaml" "${dest}/.sops.yaml"
+    # Every commit-signing key file of the pull role, so a rotation's second file is cloned too.
+    for key_file in "${fixtures}/pull-files/"*.asc; do
+      [ -e "${key_file}" ] || continue
+      cp "${key_file}" "${dest}/roles/pull/files/"
+    done
+    exit 0
   fi
+  # git verify-commit: log it with its GNUPGHOME and accept it, unless this case simulates a HEAD that does
+  # not verify (BOOTSTRAP_TEST_GIT_VERIFY_COMMIT_FAIL=1).
+  case " $* " in
+    *" verify-commit "*)
+      printf 'GNUPGHOME=%s %s %s\n' "${GNUPGHOME-unset}" "${name}" "$*" >> "${log_dir}/git-verify.log"
+      if [ "${BOOTSTRAP_TEST_GIT_VERIFY_COMMIT_FAIL:-0}" = "1" ]; then
+        printf '%s\n' 'error: commit does not have a valid signature' >&2
+        exit 1
+      fi
+      ;;
+  esac
   exit 0
 fi
 

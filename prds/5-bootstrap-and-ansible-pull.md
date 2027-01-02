@@ -23,7 +23,7 @@ logs to the journal, and tells the maintainer when a run fails. At this point th
 |---|---|---|
 | Repository | `ansible.cfg`, `requirements.yml`, `playbooks/site.yml`, `host.yml`, `services.yml` (empty plays), `inventories/example/`, `inventories/home/` (logical host only), `.github/CODEOWNERS` (the maintainer for `bootstrap/`, `roles/pull/`, `ansible.cfg`, `requirements.yml`, `inventories/home/`, `.sops.yaml`, `*.sops.yaml`) | Any role but `pull`; removing `roles/example` happens here, with its scenario; the branch protection itself (the maintainer, on GitHub) |
 | Bootstrap | `bootstrap/bootstrap.sh` in two steps (prepare and stop; `--pull`, with `--host-only` for a reinstall), `bootstrap/requirements-host.txt` (hash-pinned ansible-core), the [Bootstrap a host](../docs/guides/bootstrap-a-host.md) guide brought in line (the maintainer checks the script against their own clone: the commit is on `main` and `git show <sha>:bootstrap/bootstrap.sh` has the same SHA-256); `bootstrap/preseed.cfg` and the [Install Debian on the host](../docs/guides/install-debian.md) guide checked against the script (both written in issue #4) | Automating the BIOS, the USB stick or the router; the age identity (#8 adds that step) |
-| `pull` role | `home-server-pull.service` and `.timer`, `home-server-pull-full.service` and `.timer`, the shared `flock`, `OnFailure=` hook, `pull.env` (with `HOME_SERVER_PLAYBOOK`), last-success stamp, the owners and modes of `/etc/home-server`, the checkout and `/opt/home-server` | Commit signature verification (milestone 4, after D5) |
+| `pull` role | `home-server-pull.service` and `.timer`, `home-server-pull-full.service` and `.timer`, the shared `flock`, `OnFailure=` hook, `pull.env` (with `HOME_SERVER_PLAYBOOK`), last-success stamp, the owners and modes of `/etc/home-server`, the checkout and `/opt/home-server`; commit signature verification (milestone 4, D5): the keyring `/etc/home-server/gnupg` with the pinned keys, `--verify-commit` | Installing `gpg` (`bootstrap.sh` and the `packages` role do) |
 | Tests | `molecule/pull/`, `molecule/site/` with the example inventory | Running ansible-pull against GitHub |
 
 ## Acceptance criteria
@@ -100,7 +100,7 @@ logs to the journal, and tells the maintainer when a run fails. At this point th
    `.github/CODEOWNERS`; `roles/example` and its scenario removed.
 2. [x] The `pull` role and `molecule/pull/`.
 3. [x] `bootstrap/` and the bootstrap guide updated to match.
-4. [ ] `--verify-commit` with GitHub's web-flow key (D5, decided: yes, once the first run works without it):
+4. [x] `--verify-commit` with GitHub's web-flow key (D5, decided: yes, once the first run works without it):
    - the `pull` role installs the key into a keyring of root's own (`/etc/home-server/gnupg`, owner root, mode
      `0700`, which the `pull` scenario asserts beside the other owners and modes) and checks it against a
      pinned fingerprint, `pull_verify_key_fingerprint`; a key that does not match fails the run before any

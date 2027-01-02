@@ -6,6 +6,18 @@
   hosts: all
   gather_facts: false
   tasks:
+    # The instance is a fresh container, not a host bootstrap.sh has prepared: install gpg so the root-only
+    # keyring the commit-verification checks use can list and import keys, and git for the git module's
+    # verify_commit fail-closed checks against local repositories.
+    - name: Install gnupg and git for the keyring and git module verification checks
+      ansible.builtin.apt:
+        name:
+          - gnupg
+          - git
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
     - name: Create the configuration directory with a deliberately wide mode
       ansible.builtin.file:
         path: /etc/home-server

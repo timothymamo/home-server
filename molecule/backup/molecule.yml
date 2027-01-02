@@ -16,10 +16,11 @@
 # Script configuration contract (the role renders /etc/home-server/backup.env as shell KEY=value lines; each key
 # can be overridden by a same-named environment variable of the script's call, and the environment wins):
 #   BACKUP_SOURCE, BACKUP_DESTINATION, BACKUP_DESTINATION_MOUNT, BACKUP_LOG_DIR,
-#   BACKUP_LOG_RETENTION_DAYS, BACKUP_MAX_DELETE, BACKUP_RESTORE_MARKER,
+#   BACKUP_LOG_RETENTION_DAYS, BACKUP_MAX_DELETE, BACKUP_QUIESCE_MAX, BACKUP_RESTORE_MARKER,
 #   BACKUP_QUIESCE, BACKUP_EXCLUDE_FILE, BACKUP_RESTORE_TARGET, BACKUP_RESTORE_OWNER, BACKUP_RESTORE_GROUP,
 #   BACKUP_RESTORE_EXCEPTIONS_FILE, BACKUP_RESTORE_EXECUTABLES_FILE
-# BACKUP_QUIESCE is a space-separated list of <stack>:<service> pairs (empty when none). BACKUP_EXCLUDE_FILE names
+# BACKUP_QUIESCE is a space-separated list of <stack>:<service> pairs (empty when none). BACKUP_QUIESCE_MAX is the
+# positive whole number of seconds the services may stay stopped (300 by default). BACKUP_EXCLUDE_FILE names
 # /etc/home-server/backup-exclude (root:root, 0600), one anchored rsync exclude pattern per line, from
 # backup_exclude.
 # /etc/home-server/restore-exceptions (override with BACKUP_RESTORE_EXCEPTIONS_FILE) holds one exception per line:

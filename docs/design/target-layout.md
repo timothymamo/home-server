@@ -55,8 +55,8 @@ On the host:
 /etc/home-server/pull.env           Repository URL, ref, playbook, inventory and limit for ansible-pull (no
                                     secret), mode 0644
 /etc/home-server/age.key            The host's age identity: root only, mode 0400
-/etc/home-server/gnupg/             With commit verification (D5): root's keyring with GitHub's web-flow key,
-                                    mode 0700
+/etc/home-server/gnupg/             Commit verification (D5): root's keyring holding exactly the pinned keys
+                                    (GitHub's web-flow key), mode 0700
 /etc/home-server/restore-pending    Only during a reinstall: written by bootstrap.sh --host-only, removed by
                                     the maintainer after the restore; the backup refuses to run while it exists
 /var/lib/home-server/checkout/      ansible-pull's working copy of this repository: root, mode 0700

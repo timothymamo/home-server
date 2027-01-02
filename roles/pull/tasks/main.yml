@@ -81,6 +81,7 @@
       SOPS_AGE_KEY_FILE names the host's age identity
     quiet: true
 
+# Before the key files are read, since pull_verify_key_dir names the folder they are read from.
 - name: Check the pull role's variables
   ansible.builtin.assert:
     that:
@@ -99,6 +100,9 @@
       - pull_requirements_file is match(pull_path_pattern)
       - pull_collections_dir is match(pull_path_pattern)
       - pull_requirements_stamp is match(pull_path_pattern)
+      # The folder of the key files, globbed for *.asc: empty (the role's files/) or such a path, so no glob.
+      - pull_verify_key_dir is string
+      - pull_verify_key_dir == '' or pull_verify_key_dir is match(pull_path_pattern)
     fail_msg: >-
       pull: pull_repo_url must be non-empty without whitespace, a quote or a backslash, pull_ref main or a full
       commit SHA (never a tag), pull_playbook a playbook under playbooks/,
@@ -109,7 +113,8 @@
       pull_full_run_time={{ pull_full_run_time }}, pull_repo_url={{ pull_repo_url }};
       pull_ansible_galaxy, pull_requirements_file, pull_collections_dir and pull_requirements_stamp absolute
       paths of letters, digits and / . _ -: {{ pull_ansible_galaxy }}, {{ pull_requirements_file }},
-      {{ pull_collections_dir }}, {{ pull_requirements_stamp }}
+      {{ pull_collections_dir }}, {{ pull_requirements_stamp }};
+      pull_verify_key_dir empty or such a path: {{ pull_verify_key_dir }}
     quiet: true
   vars:
     pull_path_pattern: '^(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+\Z'
@@ -124,6 +129,129 @@
       (usec|us|msec|ms|seconds|second|sec|s|minutes|minute|min|m|hours|hour|hr|h|days|day|d|weeks|week|w)
     pull_time_span_pattern: >-
       ^[0-9]+ *{{ pull_time_span_unit }}( *[0-9]+ *{{ pull_time_span_unit }})*\Z
+
+# Commit verification (D5, #26): the pull services run ansible-pull --verify-commit against the keyring
+# /etc/home-server/gnupg, which holds exactly the keys of pull_verify_key_fingerprint. Every key file of the role
+# (files/*.asc) is checked against that list here, before anything is applied: a key whose fingerprint is not
+# pinned, or a pinned fingerprint that no key file holds, fails the run and leaves the keyring as it was. gpg
+# reads each file from its standard input with --show-keys, which lists the keys and imports nothing; with
+# --no-keyring and --trust-model always it opens no keyring or trust database, so the folder named as its home
+# (gpgconf's data folder, there wherever gpg is) is only read. gpg comes with bootstrap.sh's first step and the
+# packages role: the role does not install it, since nothing may change before this check.
+- name: Check the pinned commit-signing key fingerprints
+  ansible.builtin.assert:
+    that:
+      - pull_verify_key_fingerprint is sequence
+      - pull_verify_key_fingerprint is not string
+      - pull_verify_key_fingerprint is not mapping
+      - pull_verify_key_fingerprint | length > 0
+      - pull_verify_key_fingerprint | reject('string') | list | length == 0
+      - pull_verify_key_fingerprint | reject('match', '^[0-9A-F]{40}\Z') | list | length == 0
+    fail_msg: >-
+      pull: pull_verify_key_fingerprint must be a list of one or more full key fingerprints, 40 upper-case hex
+      digits each, no spaces; found {{ pull_verify_key_fingerprint }}
+    quiet: true
+
+- name: Choose the folder of the commit-signing key files
+  ansible.builtin.set_fact:
+    pull_verify_key_folder: >-
+      {{ pull_verify_key_dir if pull_verify_key_dir | length > 0 else role_path ~ '/files' }}
+
+- name: Read the fingerprints of the role's commit-signing key files
+  ansible.builtin.command:
+    argv:
+      - gpg
+      - --batch
+      - --no-options
+      - --homedir
+      - /usr/share/gnupg
+      - --no-keyring
+      - --trust-model
+      - always
+      - --with-colons
+      - --show-keys
+    stdin: "{{ lookup('ansible.builtin.file', item) }}"
+  environment:
+    LC_ALL: C
+  loop: "{{ query('ansible.builtin.fileglob', pull_verify_key_folder ~ '/*.asc') | sort }}"
+  loop_control:
+    label: "{{ item | basename }}"
+  register: pull_verify_key_files
+  changed_when: false
+  failed_when: false
+  # The files are read on the controller and handed to a command on the target as its stdin, which the task's
+  # output would show in full: a key file that wrongly holds a secret key (refused below) would print it.
+  no_log: true
+
+- name: Collect the primary key fingerprints of the role's key files
+  ansible.builtin.set_fact:
+    pull_verify_file_fingerprints: >-
+      {%- set found = namespace(files=[]) -%}
+      {%- for result in pull_verify_key_files.results -%}
+      {%- set key = namespace(fingerprints=[], primary=false, secret=false) -%}
+      {%- for line in result.stdout_lines | default([]) -%}
+      {%- if line.startswith('pub:') or line.startswith('sec:') -%}
+      {%- set key.primary = true -%}
+      {%- elif line.startswith('sub:') or line.startswith('ssb:') -%}
+      {%- set key.primary = false -%}
+      {%- elif line.startswith('fpr:') and key.primary -%}
+      {%- set key.fingerprints = key.fingerprints + [line.split(':')[9]] -%}
+      {%- set key.primary = false -%}
+      {%- endif -%}
+      {%- if line.startswith('sec:') or line.startswith('ssb:') -%}
+      {%- set key.secret = true -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set found.files = found.files + [{'file': result.item, 'rc': result.rc,
+                                            'fingerprints': key.fingerprints, 'secret': key.secret}] -%}
+      {%- endfor -%}
+      {{ found.files }}
+
+# A secret key has no place in the repository, and importing one would put it in the keyring: refused outright,
+# whether or not its fingerprint is pinned, before the keyring is created or changed.
+- name: Refuse key files that hold a secret key
+  ansible.builtin.assert:
+    that:
+      - pull_verify_secret_files | length == 0
+    fail_msg: >-
+      pull: these key files in {{ pull_verify_key_folder }} hold a secret key:
+      {{ pull_verify_secret_files | join(', ') }};
+      key files must hold public keys only: remove the file (and revoke the key); nothing was changed
+    quiet: true
+  vars:
+    pull_verify_secret_files: >-
+      {{ pull_verify_file_fingerprints | selectattr('secret') | map(attribute='file') | map('basename') | list }}
+
+- name: Check the role's key files against the pinned fingerprints
+  ansible.builtin.assert:
+    that:
+      - pull_verify_file_fingerprints | length > 0
+      - pull_verify_unreadable | length == 0
+      - pull_verify_keyless | length == 0
+      - pull_verify_unpinned | length == 0
+      - pull_verify_missing | length == 0
+    fail_msg: >-
+      pull: the commit-signing keys in {{ pull_verify_key_folder }}/*.asc must be exactly the keys
+      pull_verify_key_fingerprint pins (nothing was changed); pinned {{ pull_verify_key_fingerprint | join(' ') }};
+      key files {{ pull_verify_file_fingerprints | map(attribute='file') | map('basename') | join(', ')
+      if pull_verify_file_fingerprints else 'none' }};
+      not pinned: {{ pull_verify_unpinned | join(' ') if pull_verify_unpinned else 'none' }};
+      pinned with no key file: {{ pull_verify_missing | join(' ') if pull_verify_missing else 'none' }};
+      files gpg cannot read (is gpg installed?): {{ pull_verify_unreadable | join(', ')
+      if pull_verify_unreadable else 'none' }};
+      each of these files holds no public key: {{ pull_verify_keyless | join(', ') if pull_verify_keyless else 'none' }}
+    quiet: true
+  vars:
+    pull_verify_unreadable: >-
+      {{ pull_verify_file_fingerprints | rejectattr('rc', 'equalto', 0) | map(attribute='file')
+         | map('basename') | list }}
+    # Read by gpg without an error, yet with no primary key in it (only a user ID, say): not a key file.
+    pull_verify_keyless: >-
+      {{ pull_verify_file_fingerprints | selectattr('rc', 'equalto', 0) | selectattr('fingerprints', 'equalto', [])
+         | map(attribute='file') | map('basename') | list }}
+    pull_verify_found: "{{ pull_verify_file_fingerprints | map(attribute='fingerprints') | flatten | unique }}"
+    pull_verify_unpinned: "{{ pull_verify_found | difference(pull_verify_key_fingerprint) }}"
+    pull_verify_missing: "{{ pull_verify_key_fingerprint | difference(pull_verify_found) }}"
 
 # pull_notify_command may hold a real address (the mail recipient), so no task shows it (#30): this one, with
 # no_log, keeps only whether each rule holds, and the check below reads those booleans alone, so its refusal
@@ -165,6 +293,56 @@
       {{ pull_notify_command_rules | dict2items | rejectattr('value', 'truthy', convert_bool=True)
          | map(attribute='key') | map('replace', '_', ' ') | join(', ') }}
 
+# A secret key has no place in the commit-verification keyring either (only public keys verify a commit): one
+# found there is refused by its fingerprint before anything changes, the folders included, so the maintainer
+# deletes it (and revokes the key). --list-keys never shows one, so it is read with --list-secret-keys; only the
+# fingerprints are kept, never key material. Listing secret keys starts gpg's agent for the keyring, which is
+# stopped again right after. A keyring not yet there holds no key: the check is skipped.
+- name: Check for the commit-verification keyring
+  ansible.builtin.stat:
+    path: /etc/home-server/gnupg
+    get_checksum: false
+  register: pull_keyring_stat
+
+- name: List the secret keys in the commit-verification keyring
+  ansible.builtin.command:
+    argv: [gpg, --batch, --homedir, /etc/home-server/gnupg, --with-colons, --list-secret-keys]
+  environment:
+    LC_ALL: C
+  register: pull_keyring_secret_list
+  changed_when: false
+  when: pull_keyring_stat.stat.exists
+
+- name: Stop the gpg agent the secret-key listing started
+  ansible.builtin.command:
+    argv: [gpgconf, --homedir, /etc/home-server/gnupg, --kill, gpg-agent]
+  changed_when: false
+  when: pull_keyring_stat.stat.exists
+
+- name: Refuse a secret key in the commit-verification keyring
+  ansible.builtin.assert:
+    that:
+      - pull_keyring_secret_fingerprints | length == 0
+    fail_msg: >-
+      pull: the keyring /etc/home-server/gnupg holds a secret key: {{ pull_keyring_secret_fingerprints | join(' ') }};
+      it must hold public keys only: delete it (gpg --homedir /etc/home-server/gnupg
+      --delete-secret-and-public-key <fingerprint>) and revoke the key; nothing was changed
+    quiet: true
+  vars:
+    pull_keyring_secret_fingerprints: >-
+      {%- set key = namespace(fingerprints=[], primary=false) -%}
+      {%- for line in pull_keyring_secret_list.stdout_lines | default([]) -%}
+      {%- if line.startswith('sec:') -%}
+      {%- set key.primary = true -%}
+      {%- elif line.startswith('ssb:') -%}
+      {%- set key.primary = false -%}
+      {%- elif line.startswith('fpr:') and key.primary -%}
+      {%- set key.fingerprints = key.fingerprints + [line.split(':')[9]] -%}
+      {%- set key.primary = false -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ key.fingerprints }}
+
 - name: Create the root-only configuration folder
   ansible.builtin.file:
     path: /etc/home-server
@@ -172,6 +350,62 @@
     owner: root
     group: root
     mode: "0700"
+
+# The keyring git verify-commit uses (GNUPGHOME in the pull services and in bootstrap.sh --pull): root's alone,
+# holding exactly the pinned keys, checked above. A pinned key missing from it is imported from its file; a key
+# no longer pinned (the old key, once a rotation's second PR dropped it) is deleted. gpg's own files in it
+# (pubring.kbx, trustdb.gpg) are left to gpg.
+- name: Create the commit-verification keyring
+  ansible.builtin.file:
+    path: /etc/home-server/gnupg
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: List the keys in the commit-verification keyring
+  ansible.builtin.command:
+    argv: [gpg, --batch, --homedir, /etc/home-server/gnupg, --with-colons, --list-keys]
+  environment:
+    LC_ALL: C
+  register: pull_keyring_list
+  changed_when: false
+
+- name: Read the primary key fingerprints in the keyring
+  ansible.builtin.set_fact:
+    pull_keyring_fingerprints: >-
+      {%- set key = namespace(fingerprints=[], primary=false) -%}
+      {%- for line in pull_keyring_list.stdout_lines -%}
+      {%- if line.startswith('pub:') -%}
+      {%- set key.primary = true -%}
+      {%- elif line.startswith('sub:') -%}
+      {%- set key.primary = false -%}
+      {%- elif line.startswith('fpr:') and key.primary -%}
+      {%- set key.fingerprints = key.fingerprints + [line.split(':')[9]] -%}
+      {%- set key.primary = false -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ key.fingerprints }}
+
+- name: Import the pinned keys the keyring lacks
+  ansible.builtin.command:
+    argv: [gpg, --batch, --homedir, /etc/home-server/gnupg, --import]
+    stdin: "{{ lookup('ansible.builtin.file', item.file) }}"
+  environment:
+    LC_ALL: C
+  loop: "{{ pull_verify_file_fingerprints }}"
+  loop_control:
+    label: "{{ item.file | basename }}"
+  changed_when: true
+  when: item.fingerprints | difference(pull_keyring_fingerprints) | length > 0
+
+- name: Delete the keys no longer pinned from the keyring
+  ansible.builtin.command:
+    argv: [gpg, --batch, --yes, --homedir, /etc/home-server/gnupg, --delete-keys, "{{ item }}"]
+  environment:
+    LC_ALL: C
+  loop: "{{ pull_keyring_fingerprints | difference(pull_verify_key_fingerprint) }}"
+  changed_when: true
 
 # The host's age identity, which the pull services name by path (SOPS_AGE_KEY_FILE): bootstrap.sh generates it
 # or the maintainer copies it there, so the role never creates, reads or rewrites it. When it is there, it is

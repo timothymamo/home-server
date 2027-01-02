@@ -17,23 +17,29 @@
 #
 # /etc/home-server/backup.env keys:
 #   BACKUP_SOURCE, BACKUP_DESTINATION, BACKUP_DESTINATION_MOUNT, BACKUP_LOG_DIR,
-#   BACKUP_LOG_RETENTION_DAYS, BACKUP_MAX_DELETE, BACKUP_RESTORE_MARKER,
+#   BACKUP_LOG_RETENTION_DAYS, BACKUP_MAX_DELETE, BACKUP_QUIESCE_MAX, BACKUP_RESTORE_MARKER,
 #   BACKUP_QUIESCE, BACKUP_EXCLUDE_FILE, BACKUP_RESTORE_TARGET, BACKUP_RESTORE_OWNER, BACKUP_RESTORE_GROUP,
 #   BACKUP_RESTORE_EXCEPTIONS_FILE, BACKUP_RESTORE_EXECUTABLES_FILE
 # Every key is overridable by a same-named environment variable of the script's call, and the environment wins
 # over backup.env. BACKUP_QUIESCE is a space-separated list of <stack>:<service> pairs (empty for none).
-# BACKUP_EXCLUDE_FILE names /etc/home-server/backup-exclude, one anchored rsync exclude pattern per line from
-# backup_exclude. The script validates it after taking the pull lock, copies its lines to a root-only temp file,
-# which only passes 1 and 2 read; the re-copy and the manifest use the in-memory checked list. With
-# BACKUP_QUIESCE set the copy runs in two passes: pass 1 without --delete before any service is stopped; after
-# the stops the source's regular files modified or changed since pass 1 started are listed, a list of more than
-# 5000 logs a warning naming the count, and the listed files are copied again with --ignore-times through a
-# recursive rsync restricted by include rules (never --files-from, and never following a symlink); then pass 2
-# with --delete, the restarts and the manifest; both passes use
-# --no-perms --no-owner --no-group --omit-dir-times --modify-window=1 --no-devices --no-specials and
-# --exclude-from=<copy>. The destination check runs after the wait for the pull lock, after pass 1, after the
-# stops, after the re-copy's listing when the re-copy runs, and right before pass 2 on every path; a failed check
-# ends the run and restarts the stopped services. Temporary files under /run/home-server are removed on every
+# BACKUP_QUIESCE_MAX is the positive whole number of seconds the services may stay stopped (300 by default); a
+# value that is not a positive integer is refused before any stop. BACKUP_EXCLUDE_FILE names
+# /etc/home-server/backup-exclude, one anchored rsync exclude pattern per line from backup_exclude. The script
+# validates it after taking the pull lock and copies its lines to a root-only temp file, which pass 1 reads; the
+# stopped-window rules and the manifest use the in-memory checked list. With BACKUP_QUIESCE set, pass 1 carries
+# --delete and --max-delete before any service is stopped and is the only full-tree walk and full-tree delete;
+# after the stops one stopped-window copy restricted by a filter merge file (--filter=merge, --from0) copies the
+# source's regular files modified or changed since pass 1 started with --ignore-times (a list of more than 5000
+# logs a warning naming the count, and never --files-from or a followed symlink) and deletes destination names
+# gone from the source only in folders whose mtime or ctime is after pass 1's start, with --max-delete; a
+# sub-folder gone from a changed folder is not deleted there (the next pass 1 removes it), a changed folder that
+# vanishes between the two listings does not fail the run, and the time limit is checked after each stop and
+# each listing; then the restarts and the manifest, with no rsync after the first restart. Every rsync carries
+# --no-perms --no-owner --no-group --omit-dir-times --modify-window=1 --no-devices --no-specials, pass 1 carries
+# --exclude-from=<copy> and every stopped-window rsync carries the filter merge file. The destination check runs
+# after the wait for the pull lock, after pass 1, after the stops, after the stopped-window listing when it runs,
+# and right before the stopped-window copy on every path; a failed check ends the run and restarts the stopped
+# services. Temporary files under /run/home-server are removed on every
 # way out, except the one empty file a signal in the instant between mktemp creating it and the script noting it
 # can leave, which no later run reads. Both
 # scripts look up rsync and docker by name on PATH, never by absolute path, so the quiesce cases can put stubs
@@ -318,6 +324,7 @@
           - BACKUP_LOG_DIR=/mnt/testshare/logs
           - BACKUP_LOG_RETENTION_DAYS=14
           - BACKUP_MAX_DELETE=1000
+          - BACKUP_QUIESCE_MAX=300
           - BACKUP_RESTORE_MARKER=/etc/home-server/restore-pending
           - BACKUP_QUIESCE=
           - BACKUP_EXCLUDE_FILE=/etc/home-server/backup-exclude
@@ -328,6 +335,26 @@
           - BACKUP_RESTORE_EXECUTABLES_FILE=/etc/home-server/restore-executables
         verify_restore_exceptions_expected:
           - traefik 0 0 u=rwX,go=
+
+    - name: Render the backup.env template with backup_quiesce_max overridden
+      ansible.builtin.set_fact:
+        verify_backup_env_override_rendered: >-
+          {{ lookup('ansible.builtin.template',
+                    playbook_dir ~ '/../../roles/backup/templates/backup.env.j2') }}
+      vars:
+        backup_quiesce_max: 42
+
+    - name: The backup.env template renders BACKUP_QUIESCE_MAX from backup_quiesce_max when overridden
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_backup_env_override_rendered.splitlines()
+            | select('equalto', 'BACKUP_QUIESCE_MAX=42') | list | length == 1
+        fail_msg: >-
+          the backup role's backup.env template must render BACKUP_QUIESCE_MAX from backup_quiesce_max (300 by
+          default); with backup_quiesce_max 42 the BACKUP_QUIESCE_MAX lines were
+          {{ verify_backup_env_override_rendered.splitlines()
+             | select('match', '^BACKUP_QUIESCE_MAX=') | list }}
 
     - name: Load the example inventory's ownership exceptions for the traefik-logs check
       ansible.builtin.include_vars:
@@ -410,7 +437,7 @@
     - name: The backup script refuses a destination on another file system below the mount
       ansible.builtin.include_tasks: tasks/backup_destination_other_fs_case.yml
 
-    - name: The backup script stops at backup_max_delete and logs the failure
+    - name: The backup script stops at backup_max_delete in pass 1 before any stop and logs the failure
       ansible.builtin.include_tasks: tasks/backup_max_delete_case.yml
 
     - name: The backup script refuses an empty source
@@ -421,6 +448,48 @@
 
     - name: The backup script stops and restarts the quiesced services around rsync, also when rsync fails
       ansible.builtin.include_tasks: tasks/backup_quiesce_case.yml
+
+    - name: The backup script deletes source-gone files in changed folders only in the stopped window
+      ansible.builtin.include_tasks: tasks/backup_stopped_window_case.yml
+
+    - name: The backup script keeps a sub-folder gone from a changed folder until the next pass 1
+      ansible.builtin.include_tasks: tasks/backup_stopped_window_renamed_folder_case.yml
+
+    - name: The backup script keeps destination-only names in a folder entered but unchanged in the stopped window
+      ansible.builtin.include_tasks: tasks/backup_stopped_window_entered_folder_case.yml
+
+    - name: The backup script survives a changed folder that vanishes between the stopped-window listings
+      ansible.builtin.include_tasks: tasks/backup_stopped_window_vanished_folder_case.yml
+
+    - name: The backup script keeps a folder renamed away between the stopped-window listings
+      ansible.builtin.include_tasks: tasks/backup_stopped_window_renamed_away_folder_case.yml
+
+    - name: A changed folder removed and recreated between the stopped-window listings keeps its destination copy
+      ansible.builtin.include_tasks: tasks/backup_stopped_window_recreated_folder_case.yml
+
+    - name: An entered ancestor renamed away between the stopped-window listings is logged and keeps its copy
+      ansible.builtin.include_tasks: tasks/backup_stopped_window_entered_ancestor_renamed_case.yml
+
+    - name: The backup script stops a stopped-window copy still running at BACKUP_QUIESCE_MAX
+      ansible.builtin.include_tasks: tasks/backup_quiesce_max_case.yml
+
+    - name: The backup script stops the changed-files listing at BACKUP_QUIESCE_MAX
+      ansible.builtin.include_tasks: tasks/backup_quiesce_max_listing_case.yml
+
+    - name: The backup script kills a stopped-window copy that ignores TERM at BACKUP_QUIESCE_MAX
+      ansible.builtin.include_tasks: tasks/backup_quiesce_max_kill_after_case.yml
+
+    - name: The backup script checks BACKUP_QUIESCE_MAX after the stops and stops no further service
+      ansible.builtin.include_tasks: tasks/backup_quiesce_max_after_stops_case.yml
+
+    - name: The backup script refuses each invalid BACKUP_QUIESCE_MAX before any stop
+      ansible.builtin.include_tasks: tasks/backup_quiesce_max_invalid_case.yml
+      loop:
+        - "abc"
+        - "0"
+      loop_control:
+        loop_var: backup_quiesce_max_invalid_value
+        label: "BACKUP_QUIESCE_MAX={{ backup_quiesce_max_invalid_value }}"
 
     - name: The backup script refuses BACKUP_SOURCE=/ and writes nothing under the destination
       ansible.builtin.include_tasks: tasks/backup_root_source_case.yml
@@ -440,7 +509,7 @@
     - name: The backup script reads the exclude list after the lock and uses it for the copy and the manifest
       ansible.builtin.include_tasks: tasks/backup_exclude_after_lock_case.yml
 
-    - name: The backup script runs a first pass before stopping services and a short second pass after
+    - name: The backup script runs a full pass with --delete before stopping services and one merge-filter copy
       ansible.builtin.include_tasks: tasks/backup_twopass_case.yml
 
     - name: The backup script re-copies the files of pass 1 with --ignore-times after the services stop
@@ -452,7 +521,7 @@
     - name: The re-copy copies only its listed wildcard names and never an old decoy
       ansible.builtin.include_tasks: tasks/backup_recopy_rule_decoy_case.yml
 
-    - name: A failed re-copy exits non-zero without pass 2 and restarts the services
+    - name: A failed stopped-window copy exits non-zero and restarts the services
       ansible.builtin.include_tasks: tasks/backup_quiesce_recopy_fail_case.yml
 
     - name: A folder swapped for a symlink after pass 1 never pulls an outside file into the destination
@@ -461,13 +530,16 @@
     - name: A folder swapped for a symlink right before the re-copy never pulls an outside file into the destination
       ansible.builtin.include_tasks: tasks/backup_quiesce_symlink_swap_before_recopy_case.yml
 
-    - name: A failed destination check after both stops ends the run before pass 2 and restarts the services
+    - name: A failed destination check after both stops ends the run before the stopped-window copy
       ansible.builtin.include_tasks: tasks/backup_destination_recheck_between_stops_case.yml
 
-    - name: A re-check after the stops fails an unchanged rerun before pass 2 and restarts the services
+    - name: The backup script bounds a destination check after the stops at BACKUP_QUIESCE_MAX
+      ansible.builtin.include_tasks: tasks/backup_destination_recheck_timeout_case.yml
+
+    - name: A re-check after the stops fails an unchanged rerun before the stopped-window copy
       ansible.builtin.include_tasks: tasks/backup_destination_recheck_unchanged_case.yml
 
-    - name: A destination re-check after the re-copy's listing fails before the re-copy and restarts both services
+    - name: A destination re-check after the stopped-window listing fails before the copy
       ansible.builtin.include_tasks: tasks/backup_destination_recheck_after_listing_case.yml
 
     - name: A re-copy of more than 5000 files logs a warning naming the count

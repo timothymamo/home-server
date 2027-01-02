@@ -1,0 +1,178 @@
+---
+# Case (issue #174, review finding): a folder the stopped-window copy enters but that did not change keeps its
+# destination-only names. After pass 1 copied source/E/sub/f, the rsync after-first-call hook rewrites that file
+# and touches its folder E/sub (both changed), leaves folder E itself unchanged, and plants
+# destination/E/dest-only.txt. E is entered (a folder above a changed name) but unchanged, so the merge rules
+# carry a protect rule for its direct names: the run must succeed, copy the rewritten file, keep the planted
+# destination-only file, and stop and restart the service once.
+- name: Reset the entered-folder workspace and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/stopped-window-entered
+    - /mnt/testshare/work/stopped-window-entered
+  changed_when: false
+
+- name: Create the entered-folder source, nested, log and destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/stopped-window-entered/source/E/sub
+    - /var/tmp/backup-test/backup/stopped-window-entered/logs
+    - /mnt/testshare/work/stopped-window-entered
+  changed_when: false
+
+- name: Create the entered-folder source file, exclude file and empty call record
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/backup/stopped-window-entered/source/E/sub/f
+      content: "before\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/stopped-window-entered/excludes
+      content: ""
+      mode: "0600"
+    - dest: /var/tmp/backup-test/backup/stopped-window-entered/record
+      content: ""
+      mode: "0644"
+  changed_when: false
+
+- name: Give the entered-folder source tree an old mtime so folder E stays unchanged after pass 1
+  ansible.builtin.command:
+    argv:
+      - find
+      - /var/tmp/backup-test/backup/stopped-window-entered/source
+      - -exec
+      - touch
+      - -d
+      - 1 minute ago
+      - "{}"
+      - +
+  changed_when: false
+
+- name: Wait four seconds so folder E's ctime is older than the stopped-window copy's margin
+  ansible.builtin.command:
+    argv:
+      - sleep
+      - "4"
+  changed_when: false
+
+- name: Run the backup script with quiesce and the entered-folder hook after pass 1
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/stopped-window-entered/source
+    BACKUP_DESTINATION: /mnt/testshare/work/stopped-window-entered
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/stopped-window-entered/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/stopped-window-entered/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a"
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/stopped-window-entered/excludes
+    STUB_RECORD: /var/tmp/backup-test/backup/stopped-window-entered/record
+    STUB_RSYNC_CALLS_FILE: /var/tmp/backup-test/backup/stopped-window-entered/calls
+    STUB_RSYNC_AFTER_CALL_HOOK: /opt/backup-test/entered-folder-hook.sh
+    STUB_RSYNC_AFTER_CALL: "1"
+    STUB_ENTERED_SOURCE_FILE: /var/tmp/backup-test/backup/stopped-window-entered/source/E/sub/f
+    STUB_ENTERED_SOURCE_COPY: /mnt/testshare/work/stopped-window-entered/E/sub/f
+    STUB_ENTERED_NEW_CONTENT: after
+    STUB_ENTERED_PLANT_DESTINATION_FILE: /mnt/testshare/work/stopped-window-entered/E/dest-only.txt
+    STUB_ENTERED_PLANT_LINE: planted
+    STUB_ENTERED_MARKER: /var/tmp/backup-test/backup/stopped-window-entered/hooked
+  register: backup_entered_run
+  changed_when: false
+  failed_when: false
+
+- name: Read the entered-folder call record
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/backup/stopped-window-entered/record
+  register: backup_entered_record
+  changed_when: false
+
+- name: Stat the entered-folder hook marker and destination entries
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /var/tmp/backup-test/backup/stopped-window-entered/hooked
+    - /mnt/testshare/work/stopped-window-entered/E/dest-only.txt
+    - /mnt/testshare/work/stopped-window-entered/E/sub/f
+  register: backup_entered_stats
+  changed_when: false
+
+- name: Read the rewritten file and the planted destination-only file
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop:
+    - /mnt/testshare/work/stopped-window-entered/E/sub/f
+    - /mnt/testshare/work/stopped-window-entered/E/dest-only.txt
+  register: backup_entered_contents
+  changed_when: false
+  failed_when: false
+
+- name: Split the entered-folder call record and locate the stop, restart and window rsync calls
+  ansible.builtin.set_fact:
+    backup_entered_lines: "{{ (backup_entered_record.content | b64decode).splitlines() }}"
+    backup_entered_docker: >-
+      {{ (backup_entered_record.content | b64decode).splitlines()
+         | select('match', '^docker ') | list }}
+    backup_entered_stop_idx: >-
+      {{ (backup_entered_record.content | b64decode).splitlines().index(
+           'docker compose -p stack-a stop svc-a')
+         if 'docker compose -p stack-a stop svc-a' in
+            (backup_entered_record.content | b64decode).splitlines() else -1 }}
+    backup_entered_restart_idx: >-
+      {{ (backup_entered_record.content | b64decode).splitlines().index(
+           'docker compose -p stack-a restart svc-a')
+         if 'docker compose -p stack-a restart svc-a' in
+            (backup_entered_record.content | b64decode).splitlines() else -1 }}
+
+- name: Select the rsync calls of the entered-folder run's stopped window
+  ansible.builtin.set_fact:
+    backup_entered_window_rsync: >-
+      {{ backup_entered_lines[
+           ((backup_entered_stop_idx | int) + 1):(backup_entered_restart_idx | int)]
+         | select('match', '^rsync ') | list }}
+
+- name: An entered but unchanged folder keeps its planted destination-only file
+  ansible.builtin.assert:
+    that:
+      - backup_entered_run.rc == 0
+      - backup_entered_stats.results[0].stat.exists
+      - backup_entered_stats.results[1].stat.exists
+      - backup_entered_stats.results[2].stat.exists
+      - ((backup_entered_contents.results[0].content | default('')) | b64decode) == "after\n"
+      - ((backup_entered_contents.results[1].content | default('')) | b64decode) == "planted\n"
+      - >-
+        backup_entered_docker | select('equalto', 'docker compose -p stack-a stop svc-a')
+        | list | length == 1
+      - >-
+        backup_entered_docker | select('equalto', 'docker compose -p stack-a restart svc-a')
+        | list | length == 1
+      - >-
+        backup_entered_docker | select('match', '^docker compose -p [^ ]+ start ')
+        | list | length == 0
+      - (backup_entered_stop_idx | int) < (backup_entered_restart_idx | int)
+      - backup_entered_window_rsync | length >= 1
+      - >-
+        (backup_entered_window_rsync | select('search', '--filter[= ]merge') | list | length)
+        == (backup_entered_window_rsync | length)
+    fail_msg: >-
+      the stopped-window copy enters folder E (above changed E/sub) without E having changed, so its merge rules
+      must protect E's destination-only names: destination/E/dest-only.txt must survive, the rewritten
+      destination/E/sub/f must hold the new content, and the service must be stopped and restarted once around one
+      merge-filter copy; rc={{ backup_entered_run.rc }}, hooked={{
+      backup_entered_stats.results[0].stat.exists }}, planted exists={{
+      backup_entered_stats.results[1].stat.exists }}, rewritten exists={{
+      backup_entered_stats.results[2].stat.exists }}, record={{ backup_entered_lines }}

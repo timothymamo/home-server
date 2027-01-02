@@ -792,6 +792,18 @@ compose_stacks_source_entries: >-
   {%- endfor -%}
   {%- endfor -%}
   {{ compose_stacks_found }}
+# Every symlink in each enabled stack's source folder, to a file or a folder, as <stack>/<path inside the stack's
+# folder>: the role refuses them (tasks/main.yml). Paths only, never a link's target or content.
+compose_stacks_source_symlinks: >-
+  {%- set compose_stacks_found = [] -%}
+  {%- for compose_stacks_result in compose_stacks_source_found.results | default([]) -%}
+  {%- set compose_stacks_root = compose_stacks_src ~ '/' ~ compose_stacks_result.compose_stacks_stack -%}
+  {%- for compose_stacks_file in compose_stacks_result.files | selectattr('islnk') | sort(attribute='path') -%}
+  {%- set _ = compose_stacks_found.append(compose_stacks_result.compose_stacks_stack ~ '/'
+        ~ compose_stacks_file.path | relpath(compose_stacks_root)) -%}
+  {%- endfor -%}
+  {%- endfor -%}
+  {{ compose_stacks_found }}
 # The path of every secret file the role writes, under each enabled stack's secrets/ folder: names only, never
 # the content. Any other file there is removed.
 compose_stacks_mounted_file_paths: >-

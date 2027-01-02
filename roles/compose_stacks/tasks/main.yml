@@ -13,8 +13,8 @@
 # shared networks; each stack's variables and secret files (failing on an undefined value); and, with
 # compose_stacks_deploy on, where the pinned subnets and the fixed addresses lie (Docker's address pool, one
 # another, the ip_range, no network, gateway or broadcast address); so do the source folders' checks for a
-# secrets entry and for another Compose file than compose.yaml, the symlink checks on the writable folder,
-# compose_stacks_dir and each enabled stack's folders, the owner and mode check on an existing
+# secrets entry, for another Compose file than compose.yaml and for a symlink, the symlink checks on the
+# writable folder, compose_stacks_dir and each enabled stack's folders, the owner and mode check on an existing
 # compose_stacks_cache_dir and, with compose_stacks_deploy on, the check that each existing shared network is
 # the one asked for, on its pinned subnet and ip_range (networks.yml, which reads the daemon). A task that
 # handles a value of compose_stacks_env or compose_stacks_secret_files sets no_log: true. The host's groups and
@@ -102,6 +102,36 @@
       compose_stacks: the source folders of the enabled stacks hold other Compose files than compose.yaml
       ({{ compose_stacks_source_other_compose_files | join(', ') }}); Compose would merge an override into
       the stack unchecked: fold it into the stack's compose.yaml in the repository
+    quiet: true
+
+# Read on the controller, where the repository is: every folder and file of each enabled stack's source folder,
+# hidden ones too, copied one by one below so that the role, not the checkout, sets each file's mode. find
+# follows no symlink, and reads no content (no checksum).
+- name: List each enabled stack's source folders and files
+  ansible.builtin.find:
+    paths: "{{ compose_stacks_src }}/{{ compose_stacks_stack }}"
+    file_type: any
+    recurse: true
+    hidden: true
+    follow: false
+    get_checksum: false
+  delegate_to: localhost
+  become: false
+  loop: "{{ compose_stacks_enabled }}"
+  loop_control:
+    loop_var: compose_stacks_stack
+  register: compose_stacks_source_found
+
+# A symlink in a stack's source folder, to a file or a folder, would copy what it points to, from anywhere on
+# the controller, into the deployed stack. Each link by its path in the stack, never its target or content.
+- name: Check that no enabled stack's source folder holds a symlink
+  ansible.builtin.assert:
+    that:
+      - compose_stacks_source_symlinks | length == 0
+    fail_msg: >-
+      compose_stacks: the source folders of the enabled stacks hold symlinks
+      ({{ compose_stacks_source_symlinks | join(', ') }}); a stack's files are copied as they are, never through
+      a link: replace each link with the file or folder itself in the repository
     quiet: true
 
 # The host's groups and accounts, read before the checks below: the docker group's gid is DOCKER_GID in each
@@ -361,21 +391,6 @@
   loop_control:
     loop_var: compose_stacks_stack
 
-# Read on the controller, where the repository is: every folder and file of each enabled stack's source folder,
-# hidden ones too, copied one by one below so that the role, not the checkout, sets each file's mode.
-- name: List each enabled stack's source folders and files
-  ansible.builtin.find:
-    paths: "{{ compose_stacks_src }}/{{ compose_stacks_stack }}"
-    file_type: any
-    recurse: true
-    hidden: true
-  delegate_to: localhost
-  become: false
-  loop: "{{ compose_stacks_enabled }}"
-  loop_control:
-    loop_var: compose_stacks_stack
-  register: compose_stacks_source_found
-
 - name: Create each enabled stack's folders
   ansible.builtin.file:
     path: "{{ compose_stacks_dir }}/{{ compose_stacks_entry.stack }}/{{ compose_stacks_entry.path }}"
@@ -394,6 +409,7 @@
   ansible.builtin.copy:
     src: "{{ compose_stacks_src }}/{{ compose_stacks_entry.stack }}/{{ compose_stacks_entry.path }}"
     dest: "{{ compose_stacks_dir }}/{{ compose_stacks_entry.stack }}/{{ compose_stacks_entry.path }}"
+    local_follow: false
     owner: root
     group: root
     mode: >-

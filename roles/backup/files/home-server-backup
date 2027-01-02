@@ -369,9 +369,10 @@ rsync_children_rule() {
 # vanish while it reads them (-ignore_readdir_race). A changed folder that vanishes before the second listing
 # (the starting points of -files0-from are not names find reads in a folder, so -ignore_readdir_race does not
 # cover them) is dropped, and the listing runs again without it; any other error of find fails the run. The +
-# folder rules are written after the second listing, and none for a folder gone by then or no longer a folder
-# (renamed or moved away, removed, or replaced by a file or a symlink): its parent's P rules keep its copy at
-# the destination, which the next night's pass 1 deals with.
+# folder rules are written after the second listing, and none for a folder gone by then, no longer a folder
+# (renamed or moved away, removed, or replaced by a file or a symlink), or dropped before the second listing
+# (even if it is a real folder again by then): its parent's P rules keep its copy at the destination, which the
+# next night's pass 1 deals with.
 write_window_rules() {
   local entry path record kind name rest dir folder times status top_changed=""
   local -a prune=() changed_folders=() start_points=() present=() entered_order=() kept=() unchanged=()

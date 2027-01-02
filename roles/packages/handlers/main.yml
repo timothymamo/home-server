@@ -8,6 +8,21 @@
   changed_when: true
   when: packages_systemd.stat.exists and packages_systemd.stat.isdir
 
+- name: Apply the panic sysctls
+  ansible.builtin.command:
+    argv:
+      - /usr/sbin/sysctl
+      - --load=/etc/sysctl.d/60-home-server-panic.conf
+  changed_when: true
+  when: packages_systemd.stat.exists and packages_systemd.stat.isdir
+
+# journald reads its drop-ins only when it starts; an instance without systemd runs no journald.
+- name: Restart journald
+  ansible.builtin.systemd_service:
+    name: systemd-journald.service
+    state: restarted
+  when: packages_systemd.stat.exists and packages_systemd.stat.isdir
+
 # console-setup.service loads the cached keymap under /etc/console-setup at boot, not /etc/default/keyboard: the
 # cache is rebuilt from the file, or the console keeps the old layout. --save-only writes the cache and touches no
 # console, so it runs the same on the host and in a container.

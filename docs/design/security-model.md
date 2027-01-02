@@ -266,6 +266,20 @@ So the request never reaches the host:
   before that fix the seed has never run: its live `jail.d`, `filter.d` and `action.d` are those restored
   from the old setup's appdata and fail2ban-ui's, with no `zz-ignoreip.local`, and the first start after the
   fix copies the seed's files over them (the cut-over guide's step 20 checks the result).
+- **The first pull after #153's fix, on a host already deployed.** The seed's mode changes from `0644` to
+  `0755`, so the deployer sees a copied file of the proxy stack changed and recreates the whole proxy stack:
+  a short outage of the home-only names, and every VPN session drops. The seed's first run then starts the
+  `sshd` jail (on the host's `INPUT`: 5 failures in 10 minutes ban for an hour, and it ignores neither the
+  shared WireGuard address nor `HOME_SUBNETS`) and the two Traefik jails (on `DOCKER-USER`). It overwrites
+  only the live files that have the same names as its own: any other old file in `jail.d`, `filter.d` or
+  `action.d` stays, and fail2ban merges it with the seed's by name order. A jail whose `logpath` does not
+  exist yet (`/var/log/auth.log` for `sshd`, Traefik's `access.log`) can stop fail2ban at its first start;
+  `sudo docker logs fail2ban` and `fail2ban-client status` show it, and restarting fail2ban once the log
+  exists recovers. So that first pull is started from home or the LAN, or at the host's console, never over
+  the VPN: the recreation drops the session, and the `sshd` jail can ban the shared VPN address, which every
+  VPN client shares. An ssh client that offers many keys (1Password's agent) counts each refused key as a
+  failure ("Too many authentication failures"), so ssh to the host offers the host's key alone
+  ([the ansible-pull guide](../guides/ansible-pull.md#before-you-start) has the steps).
 - **CI checks wg-easy's entrypoint.** `stacks/proxy/compose.yaml` repeats the pinned image's `Entrypoint` and
   `Cmd` to run `home-dnat.sh` first, and a new image could change them without a word in its tag. CI's lint
   job pulls the image the file pins, for `linux/amd64` and `linux/arm64`, and

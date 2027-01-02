@@ -62,6 +62,7 @@ service back on its restored data ([PRD #16](../../prds/16-cut-over-and-decommis
 | `<host address>` | The host's address at home (the first of `HOST_LAN_ADDRESSES`, printed above) |
 | `<media-net subnet>` | `compose_stacks_media_net_subnet` (printed above) |
 | `<jail>` | One of the jails `fail2ban-client status` lists |
+| `<address>` | An address fail2ban banned: yours, or the VPN's shared one |
 | `<folder>` | The media folder's name in the data share (the old host's `nas/data`) |
 | `<path>` | A path relative to `/srv/appdata`, as step 10 maps it |
 | `<config name>` | The `influx-configs` section the rotate block's first line prints, without its brackets (`default`) |
@@ -469,6 +470,15 @@ Docker ran on this install before (a full run started earlier, then rolled back)
   compose_stacks_enabled: [proxy, monitoring, media, home_automation]
   ```
 
+- [ ] Be at home or on the LAN, or at the host's console, never on the VPN: this run starts the proxy stack
+  and fail2ban's `sshd` jail, which can ban the VPN's shared address. ssh offers the host's key alone
+  (`IdentitiesOnly yes` and the host's `IdentityFile` in `~/.ssh/config`: each refused key counts as a
+  failure). Keep the console at hand; a banned address, from it:
+  ```
+  # host console
+  sudo docker exec fail2ban fail2ban-client set sshd unbanip <address>
+  ```
+
 - [ ] Switch to the whole playbook (never delete the line), remove the marker, run twice.
   ```
   # new host (ssh <admin>@<host>)
@@ -626,7 +636,8 @@ Only once step 18's first backup has finished: until then the services it stoppe
   sudo docker exec fail2ban fail2ban-client get traefik-botsearch ignoreip   # the same
   sudo docker exec fail2ban fail2ban-client get sshd ignoreip                # neither <WG_ADDRESS_V4> nor <WG_ADDRESS_V6>
   sudo stat -c '%U %a' /opt/home-server/stacks/proxy/fail2ban/seed-config.sh   # root 755
-  sudo docker logs fail2ban 2>&1 | grep seed-config.sh   # prints nothing; else what the seed refused (no ignoreip then), or "not an executable file": the seed never ran
+  sudo docker logs fail2ban 2>&1 | grep seed-config.sh   # "[custom-init] seed-config.sh: executing..." then "[custom-init] seed-config.sh: exited 0"
+  # a refusal from the seed, or "exited 1": no ignoreip written; "is not an executable file": the seed never ran
   sudo docker network inspect proxy_wg --format '{{range .Containers}}{{.Name}} {{end}}'   # only web and wg-easy
   sudo ls -A /srv/appdata/influxdb2-config               # as step 11
   sudo docker logs telegraf --since 10m                  # no write error

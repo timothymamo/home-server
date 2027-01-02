@@ -99,7 +99,7 @@ that passed the checks by mistake cannot empty the share.
   --max-delete` and the filter merge file, and no `rsync` runs after the restarts (issue #155, issue #174).
 - [x] Given a file removed from a folder after pass 1 copied it, then the stopped-window copy deletes its copy;
   given a file only at the destination in a folder unchanged since pass 1, then it stays: the stopped-window
-  copy deletes only in the folders that changed and never walks the whole tree (issue #174).
+  copy deletes only in the folders that changed and never walks the share (issue #174).
 - [x] Given `BACKUP_QUIESCE_MAX` and a stopped-window copy still running after that many seconds from the first
   stop, then the script stops it, restarts the services, logs a line naming `BACKUP_QUIESCE_MAX`, removes its
   temporary files and exits non-zero; given a value that is not a whole number of at least 1, then it refuses
@@ -256,7 +256,7 @@ that passed the checks by mistake cannot empty the share.
   - **Defaults:** `backup_source` and `backup_restore_target` `/srv/appdata`, `backup_destination_mount`
     `/mnt/nas/backup`, `backup_log_dir` a `logs` folder beside the destination (never created: missing, or on
     an unmounted share, the run logs to the journal alone), `backup_log_retention_days` `30`,
-    `backup_max_delete` `1000`, `backup_schedule` `*-*-* 04:00:00` (after the daily full pull run at 03:00,
+    `backup_max_delete` `1000`, `backup_quiesce_max` `300` (issue #174), `backup_schedule` `*-*-* 04:00:00` (after the daily full pull run at 03:00,
     `Persistent=true`), `backup_quiesce` the database writers above, `backup_exclude` (issue #155) Plex's
     `Cache/`, `Codecs/`, `Crash Reports/` and `Logs/` under `/plex/Library/Application Support/Plex Media
     Server/` and ESPHome's `/esphome/config/.esphome/`. `backup_destination` has no default (real

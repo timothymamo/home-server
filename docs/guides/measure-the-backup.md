@@ -63,7 +63,7 @@ Do this after the first nightly backup with #155 applied (or start one: `systemc
   ```
   # new host (ssh <admin>@<host>), as root (sudo -i)
   systemctl status home-server-backup --no-pager | head -5                # inactive, the last run succeeded
-  journalctl -u home-server-backup --since yesterday | grep -E 'pass 1 (started|ended)|re-copy|copies nothing again|stopped for|copy complete|backup (finished|failed)'
+  journalctl -u home-server-backup --since yesterday | grep -E 'pass 1 (started|ended)|re-copy|copies no file again|stopped for|copy complete|backup (finished|failed)'
   ```
   The `stopped for <n> s` line should show seconds, well under `BACKUP_QUIESCE_MAX`.
   ```

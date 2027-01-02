@@ -165,14 +165,14 @@ the copy asks for nothing more:
   it skip the excluded paths).
 - **Pass 1 and the stopped window.** When `backup_quiesce` names services, pass 1 copies the whole tree with
   every service running, with `--delete --max-delete=<backup_max_delete>`: it moves nearly all of a night's
-  changes, deletes at the NAS what is gone from `/srv/appdata`, and is the run's one walk of the whole tree, on
-  both sides. A failure of pass 1 ends the run before any service stops (exit 25, `--max-delete` reached,
+  changes, deletes at the NAS what is gone from `/srv/appdata`, and is the run's one walk of the share's copy
+  (the stopped window's listing walks `/srv/appdata` once more, on the host's local disk). A failure of pass 1 ends the run before any service stops (exit 25, `--max-delete` reached,
   with the message the one pass gives); exit 24 (files that vanished while rsync read them, a running
   service's temporary files) is logged and the run goes on. The destination check runs again, the services
   stop, the check runs once more, and one stopped-window copy takes what changed since pass 1 started: it
   copies again, with `--ignore-times`, every file and symlink changed since, and deletes, with `--delete
-  --max-delete=<backup_max_delete>`, the names gone from every folder changed since, and it never enters an
-  unchanged folder. The services restart right after it, before the manifest is written, and the restart logs
+  --max-delete=<backup_max_delete>`, the files and symlinks gone from every folder changed since; it never
+  enters an unchanged folder and never walks the share. The services restart right after it, before the manifest is written, and the restart logs
   `the services were stopped for <n> s`. Until #174 a second pass walked the whole tree again with the
   services stopped, for its `--delete`: on the CIFS share the destination's walk alone took minutes whatever
   changed, and the services stayed down for more than ten minutes. Why the copy again with
@@ -185,13 +185,17 @@ the copy asks for nothing more:
     whose modification or change time is later: a write during pass 1 sets a file's change time, which no
     service can set back, and a name added, removed or renamed in a folder sets the folder's (a SQLite `-wal`
     file a service removes at its stop, after pass 1 copied it, is such a name). It follows no symlink and
-    skips the excluded paths. A second `find -P` lists the names directly in each changed folder. The change
+    skips the excluded paths: a walk of the source, on the local disk (seconds on ext4, in proportion to the
+    tree). A second `find -P` lists the names directly in each changed folder; a changed folder that vanished
+    in between is dropped from it, and any other error of either listing fails the run. The change
     time covers a write through `write()` and a write fault on a clean mapped page. A service that writes
     again through a shared mapping (`MAP_SHARED`) to a page already dirty before pass 1 may leave the file its
     older times: a narrow window, as the kernel writes such pages back within about 30 seconds. No service of
     today's stacks is known to write so (SQLite writes through `write()`); add such a service's folder to the
-    stopped window only with care. A file that moved in with its folder (a folder renamed during pass 1) keeps
-    its own times: it is not copied in the stopped window, and the next night's pass 1 copies it.
+    stopped window only with care. A folder renamed or moved during pass 1 keeps its old name at the NAS (the
+    stopped window deletes no folder, below) and its new name is created there empty: the files that moved
+    in with it keep their own times and are not copied. The next night's pass 1 removes the old name and
+    copies the new one's unchanged contents, so until then the NAS holds that data under the old name.
   - *How they are copied.* Not by replaying the names: a stored name read back through the kernel would follow
     a folder a service swapped for a symlink after the listing, out of the source. The copy is a recursive
     rsync with pass 1's flags, restricted by filter rules in a NUL-separated merge file (`--from0
@@ -200,9 +204,12 @@ the copy asks for nothing more:
     /<file>` for every changed file and symlink and `+ /<folder>/` for every changed folder and every folder
     above a changed name, the only folders the copy enters; `- /<folder>/<name>` for every unchanged name
     directly in a changed folder (neither sent nor deleted); `P /<folder>/*` (protect: the receiver side alone)
-    for every other folder the copy enters, so nothing in it is deleted; then `H *` (hide: the sender side
-    alone). So `--delete` removes only names gone from a changed folder, and, as there is no
-    `--delete-excluded`, never an excluded path. rsync's recursion with `--links` never enters a symlink. A
+    for every other folder the copy enters, so nothing in it is deleted; `P /<folder>/*/` for every changed
+    folder (`P /*/` for the top), which matches only a folder at the NAS, so no folder gone from a changed
+    folder is deleted in the stopped window (a folder the source replaced with a file of the same name is still
+    replaced: the file's `+` rule matches first); then `H *` (hide: the sender side alone). So `--delete`
+    removes only files and symlinks gone from a changed folder (a SQLite `-wal`), a folder gone from it waits
+    for the next night's pass 1, and, as there is no `--delete-excluded`, never an excluded path. rsync's recursion with `--links` never enters a symlink. A
     folder swapped for a symlink is not descended into and, as its `+ /<folder>/` rule matches only a folder, is
     not copied as a folder. Every pattern starts with `/`, so no name reads as a comment or a rule prefix; a
     pattern that holds `*`, `?` or `[` has each `\`, `*`, `?` and `[` of a name escaped by a `\`, and one
@@ -216,14 +223,19 @@ the copy asks for nothing more:
   - *The time limit.* The stopped window, from the first stop to the end of the copy, lasts at most
     `backup_quiesce_max` seconds (`BACKUP_QUIESCE_MAX`, by default 300: on the host the stopped window once
     copied 184 files in 28 s, and the limit still bounds how long `proxy` and `monitoring` find the services
-    gone). The listings and the copy run under `timeout` with the seconds left, which stops the whole process
-    group at the limit (and kills it 10 s later if it ignores `TERM`); the run then logs a line naming
-    `BACKUP_QUIESCE_MAX` and the limit and fails, the services restarted and the temporary files removed. A
-    value that is not a whole number of at least 1 is refused before any stop.
+    gone), plus the one `docker compose stop` in progress when it passes: a stop is not interrupted, but the
+    limit is checked after each one and no further service is stopped past it. The listings, the destination
+    checks in the window (`mountpoint`, `realpath -e`, `findmnt`) and the copy run under `timeout` with the
+    seconds left, which sends `TERM` to the whole process group at the limit (and `KILL` to the command 10 s
+    later if it ignores `TERM`; a process it started that ignores `TERM` is not waited for, and gets no copy of
+    the pull lock, so it cannot hold the lock past the run); the run then logs a line naming `BACKUP_QUIESCE_MAX` and the limit and fails, the services
+    restarted and the temporary files removed. A value that is not a whole number of at least 1 is refused
+    before any stop.
 
   With `backup_quiesce` empty the copy is one pass of the whole tree with `--delete --max-delete`. The
-  services are down for the stopped-window copy alone, which has little to copy and walks only the changed
-  folders, whatever the tree's size, and with pass 1 it is the consistent copy of their databases, as the one
+  services are down for the stopped window alone: one listing of the source on the local disk, then a copy
+  that has little to copy, enters only the changed folders and never walks the share, whatever the tree's
+  size; with pass 1 it is the consistent copy of their databases, as the one
   pass was. The destination check runs after the wait for the pull lock, after pass 1, after the stops, and
   right before the stopped-window copy (or the one pass), on every path; the lock is held from before pass 1
   to the run's end; each pass's start and duration (the stopped-window copy is logged as `pass 1 re-copy of

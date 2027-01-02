@@ -35,16 +35,20 @@
 #
 # The copy runs in two steps when BACKUP_QUIESCE names services (<stack>:<service> pairs) (issue #174): pass 1
 # copies the whole tree with --delete while every service runs, so it moves nearly all the changes and is the
-# run's one walk of the whole tree; a failure of pass 1 (other than exit 24, files that vanished while it read
+# run's one walk of the share's copy; a failure of pass 1 (other than exit 24, files that vanished while it read
 # them, which it logs) ends the run before any service stops. Then the services are stopped (docker compose -p
 # <stack> stop <service>) and one stopped-window copy takes only what changed since pass 1 started: the files
 # again with --ignore-times (a file written in place during pass 1, at the same size and within the time
-# resolution rsync's quick check compares, would otherwise keep a torn copy), and, with --delete, the names gone
-# from the folders that changed; it never walks an unchanged folder. The services are restarted (docker compose
-# -p <stack> restart <service>) right after it, and on every way out once the first is stopped: success, a
-# failed copy, an error or a signal (D16); the restart logs how long they were stopped. The stopped window,
-# from the first stop to the end of that copy, lasts at most BACKUP_QUIESCE_MAX seconds: past it the run stops
-# the copy, restarts the services and fails. With BACKUP_QUIESCE empty the copy is one pass with --delete. It
+# resolution rsync's quick check compares, would otherwise keep a torn copy), and, with --delete, the files and
+# symlinks gone from the folders that changed. Its listing walks the source once more with find -P, on the
+# host's local disk (seconds, in proportion to the tree); the copy itself enters only the changed folders and
+# never walks the destination. The services are restarted (docker compose -p <stack> restart <service>) right
+# after it, and on every way out once the first is stopped: success, a failed copy, an error or a signal (D16);
+# the restart logs how long they were stopped. The stopped window, from the first stop to the end of that copy,
+# lasts at most BACKUP_QUIESCE_MAX seconds, plus the one docker compose stop in progress when it passes (a stop
+# is not interrupted, but no further service is stopped): past it the run stops the listing, destination check
+# or copy in progress, restarts the services and fails. With BACKUP_QUIESCE empty the copy is one pass with
+# --delete. It
 # holds the ansible-pull runs' lock from before pass 1 to its end, so no pull run starts a stopped service in
 # the middle of the copy. Its temporary files (the checked excludes, the stopped-window copy's
 # rules) are root-only files in the lock's folder, removed on every way out: success, failure, refusal or signal
@@ -237,7 +241,7 @@ run_pass() {
   fi
   log "pass ${name} started: rsync $* -- ${src}/ ${dest}/"
   set +e
-  "${limit[@]+"${limit[@]}"}" rsync "$@" -- "${src}/" "${dest}/" 2>&1 | log_stream
+  "${limit[@]+"${limit[@]}"}" rsync "$@" -- "${src}/" "${dest}/" {lock_fd}>&- 2>&1 | log_stream
   pass_status=${PIPESTATUS[0]}
   set -e
   log "pass ${name} ended after $((SECONDS - started)) s with exit status ${pass_status}"
@@ -255,13 +259,39 @@ window_seconds_left() {
 quiesce_limit_reached() {
   die "the services were stopped for BACKUP_QUIESCE_MAX=${BACKUP_QUIESCE_MAX} s during $1: stopped it, restarting the services; the copy is incomplete (raise backup_quiesce_max only after looking at why)"
 }
-
 # Runs its arguments under timeout with the seconds left in the stopped window: timeout runs the command in a
 # process group of its own and, at the limit, signals that whole group with TERM (rsync's own child processes
-# and anything a stub started included), then with KILL quiesce_kill_after_seconds later; it exits 124 (137
-# after the KILL).
+# and anything a stub started included), then the command with KILL quiesce_kill_after_seconds later if it
+# ignored TERM; it exits 124 (137 after the KILL). timeout returns as soon as the command itself has ended, so a
+# process the command started that ignores TERM is not waited for: the command gets no copy of the pull lock's
+# descriptor ({lock_fd}>&-, as every rsync of run_pass), so such a process cannot hold the ansible-pull runs'
+# lock once the run has ended.
 window_timeout() {
-  timeout --kill-after="${quiesce_kill_after_seconds}" "${window_left}" "$@"
+  timeout --kill-after="${quiesce_kill_after_seconds}" "${window_left}" "$@" {lock_fd}>&-
+}
+
+# Runs a command of the destination check: as it is before the stopped window, and under timeout with the seconds
+# left in it once the first service is stopped. With no second left it runs nothing and fails (status 124), and
+# dest_failed names the time limit. It may run in a command substitution: it sets no variable of the run.
+dest_command() {
+  local left
+  if [ "${quiesce_deadline}" -eq 0 ]; then
+    "$@"
+    return
+  fi
+  left=$((quiesce_deadline - SECONDS))
+  if [ "${left}" -lt 1 ]; then
+    return 124
+  fi
+  timeout --kill-after="${quiesce_kill_after_seconds}" "${left}" "$@" {lock_fd}>&-
+}
+
+# Ends the run for a failed destination check ($1), naming the stopped window's time limit instead once it is up.
+dest_failed() {
+  if [ "${quiesce_deadline}" -gt 0 ] && [ "${SECONDS}" -ge "${quiesce_deadline}" ]; then
+    quiesce_limit_reached "the destination check"
+  fi
+  die "$1"
 }
 
 # Creates a root-only temporary file of this run under the lock's folder and sets the variable named by $2 to its
@@ -298,17 +328,18 @@ rsync_rule() {
 
 # Prints one rsync filter rule, NUL-terminated, whose pattern is every name directly in the source-relative
 # folder $2 ("" for the source's top): the folder's name escaped as in rsync_rule (the pattern always holds the
-# wildcard), then /*, which matches no /, so never a name deeper down.
+# wildcard), then /*, which matches no /, so never a name deeper down. With $3 set to /, the pattern ends with
+# /*/ and matches only the folders directly in it.
 rsync_children_rule() {
-  local folder=$2
+  local folder=$2 suffix=${3:-}
   folder=${folder//\\/\\\\}
   folder=${folder//\*/\\*}
   folder=${folder//\?/\\?}
   folder=${folder//\[/\\[}
   if [ -n "${folder}" ]; then
-    printf '%s /%s/*\0' "$1" "${folder}"
+    printf '%s /%s/*%s\0' "$1" "${folder}" "${suffix}"
   else
-    printf '%s /*\0' "$1"
+    printf '%s /*%s\0' "$1" "${suffix}"
   fi
 }
 
@@ -323,15 +354,23 @@ rsync_children_rule() {
 #   - - for every other name directly in a changed folder, unchanged: neither sent again nor deleted;
 #   - P (protect, the receiver side alone) for every name directly in a folder the copy enters that did not
 #     change: nothing of it is sent, and none of it is deleted;
+#   - P for every folder directly in a changed folder (the pattern ends with /, so it matches only a folder at
+#     the destination): a folder gone from a changed folder, renamed or moved during pass 1, is not deleted in
+#     the stopped window, where the destination's copy of the folder may be the only one of its data (the new
+#     name, its contents unchanged, is created empty); the next night's pass 1, with --delete on the whole
+#     tree, removes it and copies the new name's contents. A folder the source replaced with a file of the same
+#     name is still replaced: the file's + rule matches first;
 #   - H * (hide, the sender side alone) last: nothing else is sent.
-# So --delete removes at the destination only the names directly in a changed folder that are gone from it at
-# the source (and what is below such a name), and never walks an unchanged folder; a name in a folder swapped
-# for a symlink after the listing matches no + folder rule and is not sent.
+# So --delete removes at the destination only the files and symlinks directly in a changed folder that are gone
+# from it at the source (a database's -wal file removed at the service's stop), and never walks an unchanged
+# folder; a name in a folder swapped for a symlink after the listing matches no + folder rule and is not sent.
 # find -P follows no symlink, and skips the excluded paths (pruned: they hold no wildcard) and the names that
-# vanish while it reads them (-ignore_readdir_race); any other error of find fails the run.
+# vanish while it reads them (-ignore_readdir_race). A changed folder that vanishes before the second listing
+# (the starting points of -files0-from are not names find reads in a folder, so -ignore_readdir_race does not
+# cover them) is dropped, and the listing runs again without it; any other error of find fails the run.
 write_window_rules() {
-  local entry path record kind name rest dir folder times top_changed=""
-  local -a prune=() changed_folders=()
+  local entry path record kind name rest dir folder times status top_changed=""
+  local -a prune=() changed_folders=() start_points=() present=()
   # Source-relative names without a trailing /; the source's top, "", is top_changed (no array key is empty).
   local -A changed=() entered=() changed_folder=()
   window_count=0
@@ -381,33 +420,68 @@ write_window_rules() {
   done < <(window_timeout find -P "${src}" -mindepth 1 -ignore_readdir_race "${prune[@]+"${prune[@]}"}" \
     \( -type f -o -type l -o -type d \) \( -newermt "@${recopy_since}" -o -newerct "@${recopy_since}" \) \
     -printf '%y %P\0')
-  wait "$!" || listing_failed "$?" "the files of ${src} changed since pass 1 started"
-  if [ "${#changed_folders[@]}" -gt 0 ]; then
+  wait "$!" || listing_failed "$?" "the files of ${src} changed since pass 1 started" \
+    "the listing of the changed files"
+  for folder in "${changed_folders[@]+"${changed_folders[@]}"}"; do
+    start_points+=("${src}${folder:+/${folder}}")
+  done
+  # The names directly in each changed folder. A starting point that is gone (checked without following a
+  # symlink) is dropped, before the listing and after a failed one, and the listing runs again without it: each
+  # round drops at least one, so it ends. A failure with every starting point still there fails the run.
+  while [ "${#start_points[@]}" -gt 0 ]; do
+    present=()
+    for path in "${start_points[@]}"; do
+      if [ -e "${path}" ] || [ -L "${path}" ]; then
+        present+=("${path}")
+      else
+        log "the changed folder $(printf '%q' "${path}") vanished before its listing: the next run copies what it held"
+      fi
+    done
+    if [ "${#present[@]}" -lt "${#start_points[@]}" ]; then
+      start_points=("${present[@]+"${present[@]}"}")
+      continue
+    fi
     window_seconds_left "the listing of the changed folders"
     while IFS= read -r -d '' path; do
       name=${path#"${src}"/}
       if [ -z "${changed["${name}"]+set}" ] && [ -z "${entered["${name}"]+set}" ]; then
         rsync_rule - "${name}"
       fi
-    done < <(for folder in "${changed_folders[@]}"; do printf '%s\0' "${src}${folder:+/${folder}}"; done |
+    done < <(printf '%s\0' "${start_points[@]}" |
       window_timeout find -P -files0-from - -mindepth 1 -maxdepth 1 -ignore_readdir_race -printf '%p\0')
-    wait "$!" || listing_failed "$?" "the names in the folders of ${src} changed since pass 1 started"
-  fi
+    if wait "$!"; then
+      break
+    else
+      status=$?
+    fi
+    for path in "${start_points[@]}"; do
+      if [ ! -e "${path}" ] && [ ! -L "${path}" ]; then
+        continue 2
+      fi
+    done
+    listing_failed "${status}" "the names in the folders of ${src} changed since pass 1 started" \
+      "the listing of the changed folders"
+  done
   if [ -z "${top_changed}" ]; then
     rsync_children_rule P ""
+  else
+    rsync_children_rule P "" /
   fi
   for folder in "${!entered[@]}"; do
     if [ -z "${changed_folder["${folder}"]+set}" ]; then
       rsync_children_rule P "${folder}"
+    else
+      rsync_children_rule P "${folder}" /
     fi
   done
   printf '%s\0' 'H *'
 }
 
-# Ends the run after a listing of write_window_rules failed with status $1: the time limit, or find's error.
+# Ends the run after a listing of write_window_rules ($3) failed with status $1: the time limit (as for the
+# copy: 124 from timeout, or 137 once the window's time is up), or find's error.
 listing_failed() {
-  if [ "$1" -eq 124 ] || [ "$1" -eq 137 ]; then
-    quiesce_limit_reached "the listing of the changed files"
+  if [ "$1" -eq 124 ] || { [ "$1" -eq 137 ] && [ "${SECONDS}" -ge "${quiesce_deadline}" ]; }; then
+    quiesce_limit_reached "$3"
   fi
   die "could not list $2"
 }
@@ -484,17 +558,19 @@ fi
 
 # The destination check (PRD #15), in its order. It sets mount and dest, the resolved paths. It runs here, before
 # any service is stopped, and again before each copy (recheck_destination below), the first after the wait of up
-# to two hours for the ansible-pull lock, in which the share may have been unmounted.
+# to two hours for the ansible-pull lock, in which the share may have been unmounted. In the stopped window its
+# commands that reach the share (mountpoint, realpath -e, findmnt) run under the window's time limit
+# (dest_command), so a share that hangs cannot keep the services stopped past it.
 check_destination() {
   local fs fs_target fs_type
-  if ! mountpoint -q -- "${BACKUP_DESTINATION_MOUNT}"; then
-    die "${BACKUP_DESTINATION_MOUNT} is not a mount point: the backup share is not mounted"
+  if ! dest_command mountpoint -q -- "${BACKUP_DESTINATION_MOUNT}"; then
+    dest_failed "${BACKUP_DESTINATION_MOUNT} is not a mount point: the backup share is not mounted"
   fi
-  if ! mount="$(realpath -e -- "${BACKUP_DESTINATION_MOUNT}")"; then
-    die "${BACKUP_DESTINATION_MOUNT} does not resolve"
+  if ! mount="$(dest_command realpath -e -- "${BACKUP_DESTINATION_MOUNT}")"; then
+    dest_failed "${BACKUP_DESTINATION_MOUNT} does not resolve"
   fi
-  if ! dest="$(realpath -e -- "${BACKUP_DESTINATION}")"; then
-    die "the destination ${BACKUP_DESTINATION} does not exist (or is a dangling symlink): the maintainer creates it once on the mounted share"
+  if ! dest="$(dest_command realpath -e -- "${BACKUP_DESTINATION}")"; then
+    dest_failed "the destination ${BACKUP_DESTINATION} does not exist (or is a dangling symlink): the maintainer creates it once on the mounted share"
   fi
   # Strictly below: "${mount}"/* never matches the mount point itself.
   case "${dest}" in
@@ -512,13 +588,13 @@ check_destination() {
   fs=""
   fs_target=""
   fs_type=""
-  if fs="$(findmnt -n -f -d backward -P -o TARGET,FSTYPE -T "${dest}")" &&
+  if fs="$(dest_command findmnt -n -f -d backward -P -o TARGET,FSTYPE -T "${dest}")" &&
     [[ "${fs}" =~ ^TARGET=\"([^\"]*)\"\ FSTYPE=\"([^\"]*)\"$ ]]; then
     fs_target="${BASH_REMATCH[1]}"
     fs_type="${BASH_REMATCH[2]}"
   fi
   if [ -z "${fs_target}" ] || [ "${fs_target}" != "${mount}" ]; then
-    die "the destination ${dest} is on ${fs_target:-an unknown file system}, not on the share mounted at ${mount}"
+    dest_failed "the destination ${dest} is on ${fs_target:-an unknown file system}, not on the share mounted at ${mount}"
   fi
   if [ -z "${fs_type}" ] || [ "${fs_type}" = autofs ]; then
     die "the share at ${mount} is not mounted (${fs_type:-no file system}): only its automount is"
@@ -589,8 +665,8 @@ recheck_destination
 # The excluded paths (issue #155), read here, after the lock, so the list an ansible-pull run may rewrite while
 # the run waits is read once, before any copy and any stop. Every line is checked (rsync would read a wildcard or
 # a rule prefix as more than the one path the manifest leaves out), and the checked lines are kept in excluded,
-# which the manifest and the re-copy's rules use, and copied to a root-only file of this run, which both passes
-# read. Without --delete-excluded rsync deletes no excluded path at the destination, so an exclude only ever
+# which the manifest and the stopped-window copy's rules use, and copied to a root-only file of this run, which
+# pass 1 (or the one pass) reads. Without --delete-excluded rsync deletes no excluded path at the destination, so an exclude only ever
 # narrows what a pass copies or deletes. The exclude file's own path must be absolute: rsync reads
 # --exclude-from=- as standard input.
 excluded=()
@@ -661,6 +737,9 @@ if [ "${#pairs[@]}" -gt 0 ]; then
     if ! docker compose -p "${pair%%:*}" stop "${pair#*:}" 2>&1 | log_stream; then
       die "could not stop ${pair#*:} of stack ${pair%%:*}: no copy of a database being written"
     fi
+    # A stop is not interrupted, but past the limit no further service is stopped: the trap restarts the ones
+    # stopped.
+    window_seconds_left "the stops of the services"
   done
   recheck_destination
 
@@ -676,8 +755,11 @@ if [ "${#pairs[@]}" -gt 0 ]; then
   # uses write()): add such a service's folder to the stopped window only with care. A name removed from a folder
   # after pass 1 read it (a database's -wal file removed at the service's stop) leaves the folder newer than
   # recopy_since, so the copy deletes it there. The copy never enters an unchanged folder and never walks the
-  # whole destination, whatever the tree's size: a file moved in with its folder (a folder renamed) during pass
-  # 1 keeps its old times, is protected, not copied, and reaches the share with the next night's pass 1.
+  # destination, whatever the tree's size (the listing walks the source once, on the local disk). A folder
+  # renamed or moved during pass 1 is not deleted under its old name (every folder in a changed folder is
+  # protected), and its new name is created empty: the files moved in with it keep their old times and are not
+  # copied. The next night's pass 1 removes the old name and copies the new one's contents, so until then the
+  # share holds that data under the old name.
   # find -P lists the names without following a symlink, and the copy is a recursive rsync restricted by filter
   # rules (write_window_rules), a NUL-separated merge file (--from0): rsync's recursion with --links never enters
   # a folder that became a symlink after the listing, so a listed name never leads it outside the source, and a
@@ -685,16 +767,18 @@ if [ "${#pairs[@]}" -gt 0 ]; then
   # more than recopy_warn_count files is logged as a warning. No stored name is read back through the kernel,
   # and none is decoded. It runs on every path, also when nothing changed. Exit 24, files that vanished (a
   # temporary file a service not stopped removed), is no failure; any other failure ends the run, and the trap
-  # restarts the services. The listings and the copy run under timeout (window_timeout), so the stopped window
-  # ends at BACKUP_QUIESCE_MAX seconds from the first stop (up to quiesce_kill_after_seconds more for a process
-  # that ignores TERM): the run then fails, and the trap restarts the services and removes the temporary files.
+  # restarts the services. The listings, the destination checks and the copy run under timeout (window_timeout,
+  # dest_command), and the limit is checked after each stop, so the stopped window ends at BACKUP_QUIESCE_MAX
+  # seconds from the first stop (plus the one docker compose stop in progress when it passes, and up to
+  # quiesce_kill_after_seconds more for a process that ignores TERM): the run then fails, and the trap restarts
+  # the services and removes the temporary files.
   new_temp_file window window_rules
   write_window_rules >"${window_rules}"
   if [ "${window_count}" -gt "${recopy_warn_count}" ]; then
     log "warning: the re-copy lists ${window_count} files, more than ${recopy_warn_count}: the services stay stopped while rsync matches that many rules (report the numbers on issue #155)"
   fi
   if [ "${window_count}" -eq 0 ]; then
-    log "no file changed since pass 1 started: the stopped-window copy copies nothing again"
+    log "no file changed since pass 1 started: the stopped-window copy copies no file again, and still deletes the names gone from the folders that changed"
   fi
   # The listing can take a while: the share may have gone meanwhile.
   recheck_destination

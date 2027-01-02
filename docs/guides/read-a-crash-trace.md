@@ -15,8 +15,27 @@ ended, the panic message pstore kept, and any hardware error. Why it leaves thes
 |---|---|
 | `<admin>`, `<host>` | The admin user and the host's name (`homeserver`) |
 | `<boot>` | The boot to read: `-1` for the one before this, `-2` for the one before that |
+| `<folder>` | A folder under `/var/lib/systemd/pstore`, named by the time of its crash: the newest one |
+| `<switch>` | The variable of the panic at fault: `packages_kernel_panic_on_oops`, `packages_kernel_softlockup_panic` or `packages_kernel_hardlockup_panic` |
 
-## 1. Read the end of the boot that crashed
+## 1. Break a reboot loop
+
+Only when the host panics and reboots again soon after each boot.
+
+- [ ] At the GRUB menu, select the Debian entry and press `e`.
+- [ ] At the end of the line that starts with `linux`, add:
+  ```
+  systemd.mask=systemd-sysctl.service
+  ```
+  A `sysctl.*` option on the kernel command line would not help: systemd-sysctl applies the drop-in after it.
+- [ ] Press `Ctrl-x` to boot. This boot runs without the panic sysctls; the next one, without the option, has
+      them again.
+- [ ] Before the next ansible-pull run, set `<switch>: 0` in the host's variables
+      (`inventories/home/host_vars/homeserver/`) in a commit of your own, so the pull writes the drop-in without
+      that panic.
+- [ ] Read the trace as the steps below say.
+
+## 2. Read the end of the boot that crashed
 
 - [ ] List the boots, and find the one that ended when the host crashed.
   ```
@@ -29,7 +48,7 @@ ended, the panic message pstore kept, and any hardware error. Why it leaves thes
   journalctl -b <boot> -p warning --no-pager | tail -n 50
   ```
 
-## 2. Read the panic message pstore kept
+## 3. Read the panic message pstore kept
 
 - [ ] List what systemd-pstore moved there at this boot; each crash is a folder named by its time.
   ```
@@ -44,8 +63,16 @@ ended, the panic message pstore kept, and any hardware error. Why it leaves thes
   cat /sys/module/pstore/parameters/backend      # efi_pstore
   systemctl status systemd-pstore.service
   ```
+- [ ] Check that systemd-pstore moved every record: `/sys/fs/pstore` is empty after boot.
+  ```
+  ls /sys/fs/pstore
+  ```
+- [ ] Not empty: count the records still held in EFI variables.
+  ```
+  ls /sys/firmware/efi/efivars | grep -ci dump
+  ```
 
-## 3. Read the hardware errors
+## 4. Read the hardware errors
 
 - [ ] Show rasdaemon's counts, then each error it logged.
   ```
@@ -58,6 +85,6 @@ ended, the panic message pstore kept, and any hardware error. Why it leaves thes
   journalctl -b <boot> | grep -iE 'mce|hardware error|aer'
   ```
 
-## 4. Keep what you found
+## 5. Keep what you found
 
 - [ ] Copy what you found into the issue that tracks the crashes, with the boot's date and time.

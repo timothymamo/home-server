@@ -1,0 +1,153 @@
+---
+# Case (issue #174, review finding): the stopped window's time limit is checked after the stops. With
+# BACKUP_QUIESCE_MAX=2, two services in BACKUP_QUIESCE and the docker stub sleeping 3 s on each stop, the first
+# stop already passes the deadline: the script must stop no further service (exactly one stop recorded, of
+# stack-a:svc-a), run no rsync after that stop, restart the one service it stopped, log a line naming
+# BACKUP_QUIESCE_MAX to stderr and the dated log, and exit non-zero.
+- name: Reset the quiesce-max after-stops workspace and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/quiesce-max-after-stops
+    - /mnt/testshare/work/quiesce-max-after-stops
+  changed_when: false
+
+- name: Create the quiesce-max after-stops source, log and destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/quiesce-max-after-stops/source
+    - /var/tmp/backup-test/backup/quiesce-max-after-stops/logs
+    - /mnt/testshare/work/quiesce-max-after-stops
+  changed_when: false
+
+- name: Create the quiesce-max after-stops source file, empty exclude file and empty call record
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/backup/quiesce-max-after-stops/source/db.txt
+      content: "appdata\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/quiesce-max-after-stops/excludes
+      content: ""
+      mode: "0600"
+    - dest: /var/tmp/backup-test/backup/quiesce-max-after-stops/record
+      content: ""
+      mode: "0644"
+  changed_when: false
+
+- name: Give the quiesce-max after-stops source file a fresh mtime just before the run
+  ansible.builtin.command:
+    argv:
+      - touch
+      - /var/tmp/backup-test/backup/quiesce-max-after-stops/source/db.txt
+  changed_when: false
+
+- name: Run the backup script with BACKUP_QUIESCE_MAX=2 and slow stops for two services
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/quiesce-max-after-stops/source
+    BACKUP_DESTINATION: /mnt/testshare/work/quiesce-max-after-stops
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/quiesce-max-after-stops/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_QUIESCE_MAX: "2"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/quiesce-max-after-stops/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a stack-b:svc-b"
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/quiesce-max-after-stops/excludes
+    STUB_RECORD: /var/tmp/backup-test/backup/quiesce-max-after-stops/record
+    STUB_DOCKER_STOP_SLEEP: "3"
+  register: backup_after_stops_run
+  changed_when: false
+  failed_when: false
+  timeout: 30
+
+- name: Read the quiesce-max after-stops call record
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/backup/quiesce-max-after-stops/record
+  register: backup_after_stops_record
+  changed_when: false
+  failed_when: false
+
+- name: Find the log files of the quiesce-max after-stops run
+  ansible.builtin.find:
+    paths: /var/tmp/backup-test/backup/quiesce-max-after-stops/logs
+    patterns:
+      - "*.log"
+    file_type: file
+  register: backup_after_stops_log_find
+  changed_when: false
+
+- name: Read the quiesce-max after-stops log files
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop: "{{ backup_after_stops_log_find.files | map(attribute='path') | list }}"
+  register: backup_after_stops_log_slurps
+  changed_when: false
+
+- name: Split the quiesce-max after-stops call record and locate its stop, restart and rsync calls
+  ansible.builtin.set_fact:
+    backup_after_stops_lines: >-
+      {{ ((backup_after_stops_record.content | default('')) | b64decode).splitlines() }}
+    backup_after_stops_stops: >-
+      {{ ((backup_after_stops_record.content | default('')) | b64decode).splitlines()
+         | select('match', '^docker compose .* stop ') | list }}
+    backup_after_stops_restarts: >-
+      {{ ((backup_after_stops_record.content | default('')) | b64decode).splitlines()
+         | select('match', '^docker compose .* restart ') | list }}
+    backup_after_stops_rsync: >-
+      {{ ((backup_after_stops_record.content | default('')) | b64decode).splitlines()
+         | select('match', '^rsync ') | list }}
+    backup_after_stops_stop_idx: >-
+      {{ ((backup_after_stops_record.content | default('')) | b64decode).splitlines().index(
+           'docker compose -p stack-a stop svc-a')
+         if 'docker compose -p stack-a stop svc-a' in
+            ((backup_after_stops_record.content | default('')) | b64decode).splitlines() else -1 }}
+    backup_after_stops_restart_idx: >-
+      {{ ((backup_after_stops_record.content | default('')) | b64decode).splitlines().index(
+           'docker compose -p stack-a restart svc-a')
+         if 'docker compose -p stack-a restart svc-a' in
+            ((backup_after_stops_record.content | default('')) | b64decode).splitlines() else -1 }}
+
+- name: The limit after the first stop stops no further service and no stopped-window copy runs
+  ansible.builtin.assert:
+    that:
+      - "'rc' in backup_after_stops_run"
+      - backup_after_stops_run.rc != 0
+      - backup_after_stops_stops | length == 1
+      - backup_after_stops_stops[0] == 'docker compose -p stack-a stop svc-a'
+      - backup_after_stops_restarts | length == 1
+      - backup_after_stops_restarts[0] == 'docker compose -p stack-a restart svc-a'
+      - >-
+        backup_after_stops_lines | select('match', '^docker compose -p [^ ]+ start ')
+        | list | length == 0
+      - backup_after_stops_rsync | length == 1
+      - >-
+        (backup_after_stops_lines[
+           ((backup_after_stops_stop_idx | int) + 1):(backup_after_stops_restart_idx | int)]
+         | select('match', '^rsync ') | list | length) == 0
+      - (backup_after_stops_run.stderr | default('')) is search('(?i)backup_quiesce_max')
+      - backup_after_stops_log_slurps.results | length >= 1
+      - >-
+        (backup_after_stops_log_slurps.results | map(attribute='content') | map('b64decode')
+         | join('\n')) is search('(?i)backup_quiesce_max')
+    fail_msg: >-
+      with BACKUP_QUIESCE_MAX=2 and a 3-second stop, the first stop passes the deadline: the script must stop no
+      further service (exactly one stop, of stack-a:svc-a, then the restart of that one service), run no rsync
+      between the stop and the restart (only pass 1's rsync before the stop), log a line naming
+      BACKUP_QUIESCE_MAX to stderr and the dated log and exit non-zero; rc={{
+      backup_after_stops_run.rc | default('unset') }}, stderr={{
+      backup_after_stops_run.stderr | default('') }}, record={{ backup_after_stops_lines }}

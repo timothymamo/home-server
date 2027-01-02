@@ -38,6 +38,14 @@
         group: root
         mode: "0755"
 
+    - name: Install the find stub for the stopped-window listing cases
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/find-stub.sh"
+        dest: /opt/backup-test/bin/find
+        owner: root
+        group: root
+        mode: "0755"
+
     - name: Install the findmnt stub for the destination re-check and two-pass cases
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/files/findmnt-stub.sh"
@@ -138,6 +146,38 @@
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/files/slow-stopped-window-hook.sh"
         dest: /opt/backup-test/slow-stopped-window-hook.sh
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the rsync before-match TERM-ignoring slow hook for the kill-after case
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/slow-stopped-window-term-ignoring-hook.sh"
+        dest: /opt/backup-test/slow-stopped-window-term-ignoring-hook.sh
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the rsync after-first-call hook for the stopped-window folder-rename case
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/rename-folder-hook.sh"
+        dest: /opt/backup-test/rename-folder-hook.sh
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the rsync after-first-call hook for the stopped-window entered-folder case
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/entered-folder-hook.sh"
+        dest: /opt/backup-test/entered-folder-hook.sh
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the rsync after-first-call hook for the stopped-window vanished-folder case
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/vanish-folder-hook.sh"
+        dest: /opt/backup-test/vanish-folder-hook.sh
         owner: root
         group: root
         mode: "0755"

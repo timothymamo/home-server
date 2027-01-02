@@ -31,8 +31,10 @@
 # after the stops one stopped-window copy restricted by a filter merge file (--filter=merge, --from0) copies the
 # source's regular files modified or changed since pass 1 started with --ignore-times (a list of more than 5000
 # logs a warning naming the count, and never --files-from or a followed symlink) and deletes destination names
-# gone from the source only in folders whose mtime or ctime is after pass 1's start, with --max-delete; then the
-# restarts and the manifest, with no rsync after the first restart. Every rsync carries
+# gone from the source only in folders whose mtime or ctime is after pass 1's start, with --max-delete; a
+# sub-folder gone from a changed folder is not deleted there (the next pass 1 removes it), a changed folder that
+# vanishes between the two listings does not fail the run, and the time limit is checked after each stop and
+# each listing; then the restarts and the manifest, with no rsync after the first restart. Every rsync carries
 # --no-perms --no-owner --no-group --omit-dir-times --modify-window=1 --no-devices --no-specials, pass 1 carries
 # --exclude-from=<copy> and every stopped-window rsync carries the filter merge file. The destination check runs
 # after the wait for the pull lock, after pass 1, after the stops, after the stopped-window listing when it runs,
@@ -442,8 +444,26 @@
     - name: The backup script deletes source-gone files in changed folders only in the stopped window
       ansible.builtin.include_tasks: tasks/backup_stopped_window_case.yml
 
+    - name: The backup script keeps a sub-folder gone from a changed folder until the next pass 1
+      ansible.builtin.include_tasks: tasks/backup_stopped_window_renamed_folder_case.yml
+
+    - name: The backup script keeps destination-only names in a folder entered but unchanged in the stopped window
+      ansible.builtin.include_tasks: tasks/backup_stopped_window_entered_folder_case.yml
+
+    - name: The backup script survives a changed folder that vanishes between the stopped-window listings
+      ansible.builtin.include_tasks: tasks/backup_stopped_window_vanished_folder_case.yml
+
     - name: The backup script stops a stopped-window copy still running at BACKUP_QUIESCE_MAX
       ansible.builtin.include_tasks: tasks/backup_quiesce_max_case.yml
+
+    - name: The backup script stops the changed-files listing at BACKUP_QUIESCE_MAX
+      ansible.builtin.include_tasks: tasks/backup_quiesce_max_listing_case.yml
+
+    - name: The backup script kills a stopped-window copy that ignores TERM at BACKUP_QUIESCE_MAX
+      ansible.builtin.include_tasks: tasks/backup_quiesce_max_kill_after_case.yml
+
+    - name: The backup script checks BACKUP_QUIESCE_MAX after the stops and stops no further service
+      ansible.builtin.include_tasks: tasks/backup_quiesce_max_after_stops_case.yml
 
     - name: The backup script refuses each invalid BACKUP_QUIESCE_MAX before any stop
       ansible.builtin.include_tasks: tasks/backup_quiesce_max_invalid_case.yml

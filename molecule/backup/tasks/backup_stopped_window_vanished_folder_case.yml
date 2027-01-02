@@ -1,0 +1,167 @@
+---
+# Case (issue #174, review finding): a changed folder that vanishes between the stopped-window copy's two
+# listings must not fail the run. After pass 1 copied app/keep.txt, the rsync after-first-call hook creates the
+# changed folder source/app/tmp-build with a file in it; the find stub removes that folder just before the second
+# listing (-files0-from) runs the real find. The first listing listed the folder, the second must tolerate its
+# disappearance: the run must exit 0, stop and restart the service once, and leave destination app/keep.txt.
+- name: Reset the vanished-folder workspace and destination
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/tmp/backup-test/backup/stopped-window-vanish
+    - /mnt/testshare/work/stopped-window-vanish
+  changed_when: false
+
+- name: Create the vanished-folder source, app, log and destination folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/tmp/backup-test/backup/stopped-window-vanish/source/app
+    - /var/tmp/backup-test/backup/stopped-window-vanish/logs
+    - /mnt/testshare/work/stopped-window-vanish
+  changed_when: false
+
+- name: Create the vanished-folder source file, exclude file and empty call record
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - dest: /var/tmp/backup-test/backup/stopped-window-vanish/source/app/keep.txt
+      content: "keep\n"
+      mode: "0644"
+    - dest: /var/tmp/backup-test/backup/stopped-window-vanish/excludes
+      content: ""
+      mode: "0600"
+    - dest: /var/tmp/backup-test/backup/stopped-window-vanish/record
+      content: ""
+      mode: "0644"
+  changed_when: false
+
+- name: Give the vanished-folder source tree an old mtime so app is listed as changed only after the hook
+  ansible.builtin.command:
+    argv:
+      - find
+      - /var/tmp/backup-test/backup/stopped-window-vanish/source
+      - -exec
+      - touch
+      - -d
+      - 1 minute ago
+      - "{}"
+      - +
+  changed_when: false
+
+- name: Wait four seconds so the source tree's ctime is older than the stopped-window copy's margin
+  ansible.builtin.command:
+    argv:
+      - sleep
+      - "4"
+  changed_when: false
+
+- name: Run the backup script with quiesce and a changed folder removed before the second listing
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-backup
+  environment:
+    PATH: "/opt/backup-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    BACKUP_SOURCE: /var/tmp/backup-test/backup/stopped-window-vanish/source
+    BACKUP_DESTINATION: /mnt/testshare/work/stopped-window-vanish
+    BACKUP_DESTINATION_MOUNT: /mnt/testshare
+    BACKUP_LOG_DIR: /var/tmp/backup-test/backup/stopped-window-vanish/logs
+    BACKUP_LOG_RETENTION_DAYS: "14"
+    BACKUP_MAX_DELETE: "1000"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/backup/stopped-window-vanish/marker-absent
+    BACKUP_QUIESCE: "stack-a:svc-a"
+    BACKUP_EXCLUDE_FILE: /var/tmp/backup-test/backup/stopped-window-vanish/excludes
+    STUB_RECORD: /var/tmp/backup-test/backup/stopped-window-vanish/record
+    STUB_RSYNC_CALLS_FILE: /var/tmp/backup-test/backup/stopped-window-vanish/calls
+    STUB_RSYNC_AFTER_CALL_HOOK: /opt/backup-test/vanish-folder-hook.sh
+    STUB_RSYNC_AFTER_CALL: "1"
+    STUB_VANISH_COPY: /mnt/testshare/work/stopped-window-vanish/app/keep.txt
+    STUB_VANISH_FOLDER: /var/tmp/backup-test/backup/stopped-window-vanish/source/app/tmp-build
+    STUB_VANISH_MARKER: /var/tmp/backup-test/backup/stopped-window-vanish/created
+    STUB_FIND_VANISH_PATH: /var/tmp/backup-test/backup/stopped-window-vanish/source/app/tmp-build
+    STUB_FIND_VANISH_MARKER: /var/tmp/backup-test/backup/stopped-window-vanish/vanished
+  register: backup_vanish_run
+  changed_when: false
+  failed_when: false
+
+- name: Read the vanished-folder call record
+  ansible.builtin.slurp:
+    src: /var/tmp/backup-test/backup/stopped-window-vanish/record
+  register: backup_vanish_record
+  changed_when: false
+
+- name: Stat the vanished-folder markers and the destination entries
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /var/tmp/backup-test/backup/stopped-window-vanish/created
+    - /var/tmp/backup-test/backup/stopped-window-vanish/vanished
+    - /mnt/testshare/work/stopped-window-vanish/app/keep.txt
+    - /mnt/testshare/work/stopped-window-vanish/app/tmp-build
+  register: backup_vanish_stats
+  changed_when: false
+
+- name: Split the vanished-folder call record and locate the stop, restart and window rsync calls
+  ansible.builtin.set_fact:
+    backup_vanish_lines: "{{ (backup_vanish_record.content | b64decode).splitlines() }}"
+    backup_vanish_docker: >-
+      {{ (backup_vanish_record.content | b64decode).splitlines()
+         | select('match', '^docker ') | list }}
+    backup_vanish_stop_idx: >-
+      {{ (backup_vanish_record.content | b64decode).splitlines().index(
+           'docker compose -p stack-a stop svc-a')
+         if 'docker compose -p stack-a stop svc-a' in
+            (backup_vanish_record.content | b64decode).splitlines() else -1 }}
+    backup_vanish_restart_idx: >-
+      {{ (backup_vanish_record.content | b64decode).splitlines().index(
+           'docker compose -p stack-a restart svc-a')
+         if 'docker compose -p stack-a restart svc-a' in
+            (backup_vanish_record.content | b64decode).splitlines() else -1 }}
+
+- name: Select the rsync calls of the vanished-folder run's stopped window
+  ansible.builtin.set_fact:
+    backup_vanish_window_rsync: >-
+      {{ backup_vanish_lines[
+           ((backup_vanish_stop_idx | int) + 1):(backup_vanish_restart_idx | int)]
+         | select('match', '^rsync ') | list }}
+
+- name: A changed folder that vanishes between the listings does not fail the run
+  ansible.builtin.assert:
+    that:
+      - backup_vanish_stats.results[0].stat.exists
+      - backup_vanish_stats.results[1].stat.exists
+      - backup_vanish_run.rc == 0
+      - backup_vanish_stats.results[2].stat.exists
+      - not backup_vanish_stats.results[3].stat.exists
+      - >-
+        backup_vanish_docker | select('equalto', 'docker compose -p stack-a stop svc-a')
+        | list | length == 1
+      - >-
+        backup_vanish_docker | select('equalto', 'docker compose -p stack-a restart svc-a')
+        | list | length == 1
+      - >-
+        backup_vanish_docker | select('match', '^docker compose -p [^ ]+ start ')
+        | list | length == 0
+      - (backup_vanish_stop_idx | int) < (backup_vanish_restart_idx | int)
+      - backup_vanish_window_rsync | length >= 1
+      - >-
+        (backup_vanish_window_rsync | select('search', '--filter[= ]merge') | list | length)
+        == (backup_vanish_window_rsync | length)
+    fail_msg: >-
+      a changed folder listed by the first stopped-window find (app/tmp-build) that vanishes before the second
+      listing must not fail the run: the run must exit 0, still stop and restart the service once around one
+      merge-filter copy, and leave destination app/keep.txt; rc={{ backup_vanish_run.rc }}, created={{
+      backup_vanish_stats.results[0].stat.exists }}, vanished={{
+      backup_vanish_stats.results[1].stat.exists }}, keep exists={{
+      backup_vanish_stats.results[2].stat.exists }}, vanished folder at destination={{
+      backup_vanish_stats.results[3].stat.exists }}, stderr={{
+      backup_vanish_run.stderr | default('') }}, record={{ backup_vanish_lines }}

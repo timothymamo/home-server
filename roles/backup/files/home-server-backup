@@ -21,11 +21,11 @@
 #   - when the path of BACKUP_EXCLUDE_FILE is not absolute, or the file holds a line that is not a literal path
 #     anchored at the source's top (read and checked once, after the wait for the pull lock: the checked lines go
 #     to a root-only file of the run, which every copy reads, and the manifest uses the same checked lines).
+#   - when BACKUP_QUIESCE_MAX is not a whole number of at least 1.
 # The destination check runs again after the wait for the pull lock, after the first pass, after the stops,
-# after the re-copy's listing when it copies again, and right before the second pass on every path, whatever the
-# re-copy did. rsync gets the resolved "$dest/", never
-# the variable as written, and --no-devices --no-specials; the
-# pass with --delete gets --max-delete=BACKUP_MAX_DELETE, so a destination that passed the checks by mistake
+# and right before the stopped-window copy, after its listing. rsync gets the resolved "$dest/", never
+# the variable as written, and --no-devices --no-specials; every
+# copy with --delete gets --max-delete=BACKUP_MAX_DELETE, so a destination that passed the checks by mistake
 # cannot be emptied. It keeps no owner, group, mode or folder time (--no-perms --no-owner --no-group
 # --omit-dir-times): the share stores none of them, so keeping them meant a chmod, chown or utime on every file
 # at every run. --modify-window=1 allows for the share's coarser file times. The paths of BACKUP_EXCLUDE_FILE
@@ -33,16 +33,20 @@
 # destination's top, the source's executable files outside the excluded paths, which the share's
 # file_mode=0600 does not keep and home-server-restore makes executable again.
 #
-# The copy runs in two passes when BACKUP_QUIESCE names services (<stack>:<service> pairs): pass 1 copies while
-# every service runs, without --delete, so it moves nearly all the changes; a failure of pass 1 (other than exit
-# 24, files that vanished while it read them, which it logs) ends the run before any service stops. Then the
-# services are stopped (docker compose -p <stack> stop <service>), the regular files changed since pass 1
-# started are copied again with --ignore-times (a file written in place during pass 1, at the same size and
-# within the time resolution rsync's quick check compares, would otherwise keep a torn copy), pass 2 copies with
-# --delete what changed since, and they are restarted (docker compose -p <stack> restart <service>) right after it, and on every way
-# out once the first is stopped: success, a failed copy, an error or a signal (D16). With BACKUP_QUIESCE empty
-# the copy is pass 2 alone. It holds the ansible-pull runs' lock from before pass 1 to its end, so no pull run
-# starts a stopped service in the middle of the copy. Its temporary files (the checked excludes, the re-copy's
+# The copy runs in two steps when BACKUP_QUIESCE names services (<stack>:<service> pairs) (issue #174): pass 1
+# copies the whole tree with --delete while every service runs, so it moves nearly all the changes and is the
+# run's one walk of the whole tree; a failure of pass 1 (other than exit 24, files that vanished while it read
+# them, which it logs) ends the run before any service stops. Then the services are stopped (docker compose -p
+# <stack> stop <service>) and one stopped-window copy takes only what changed since pass 1 started: the files
+# again with --ignore-times (a file written in place during pass 1, at the same size and within the time
+# resolution rsync's quick check compares, would otherwise keep a torn copy), and, with --delete, the names gone
+# from the folders that changed; it never walks an unchanged folder. The services are restarted (docker compose
+# -p <stack> restart <service>) right after it, and on every way out once the first is stopped: success, a
+# failed copy, an error or a signal (D16); the restart logs how long they were stopped. The stopped window,
+# from the first stop to the end of that copy, lasts at most BACKUP_QUIESCE_MAX seconds: past it the run stops
+# the copy, restarts the services and fails. With BACKUP_QUIESCE empty the copy is one pass with --delete. It
+# holds the ansible-pull runs' lock from before pass 1 to its end, so no pull run starts a stopped service in
+# the middle of the copy. Its temporary files (the checked excludes, the stopped-window copy's
 # rules) are root-only files in the lock's folder, removed on every way out: success, failure, refusal or signal
 # (but for a signal in the instant between creating one and noting it, see new_temp_file). A second HUP, INT or
 # TERM during the cleanup on the way out (the restarts and the removal) is ignored, but for one that lands in the
@@ -60,16 +64,18 @@ readonly config_file=/etc/home-server/backup.env
 readonly pull_lock_dir=/run/home-server
 readonly pull_lock=/run/home-server/pull.lock
 readonly pull_lock_wait_seconds=7200
-# How long before pass 1 starts the re-copy looks for changed files: the clock's and the file times' whole
-# seconds, with room to spare.
+# How long before pass 1 starts the stopped-window copy looks for changed files and folders: the clock's and the
+# file times' whole seconds, with room to spare.
 readonly recopy_margin_seconds=2
-# A re-copy of more files than this is logged as a warning: the services stay stopped while rsync matches every
-# file against that many rules, and such a night's numbers go on issue #155.
+# A stopped-window copy of more files than this is logged as a warning: the services stay stopped while rsync
+# matches every name against that many rules, and such a night's numbers go on issue #155.
 readonly recopy_warn_count=5000
+# How long after the stopped window's time limit a timed-out listing or copy that ignores TERM gets KILL.
+readonly quiesce_kill_after_seconds=10
 readonly config_keys=(
   BACKUP_SOURCE BACKUP_DESTINATION BACKUP_DESTINATION_MOUNT BACKUP_LOG_DIR BACKUP_LOG_RETENTION_DAYS
-  BACKUP_MAX_DELETE BACKUP_RESTORE_MARKER BACKUP_QUIESCE BACKUP_EXCLUDE_FILE BACKUP_RESTORE_TARGET BACKUP_RESTORE_OWNER
-  BACKUP_RESTORE_GROUP BACKUP_RESTORE_EXCEPTIONS_FILE BACKUP_RESTORE_EXECUTABLES_FILE
+  BACKUP_MAX_DELETE BACKUP_QUIESCE_MAX BACKUP_RESTORE_MARKER BACKUP_QUIESCE BACKUP_EXCLUDE_FILE BACKUP_RESTORE_TARGET
+  BACKUP_RESTORE_OWNER BACKUP_RESTORE_GROUP BACKUP_RESTORE_EXCEPTIONS_FILE BACKUP_RESTORE_EXECUTABLES_FILE
 )
 # The executables manifest at the destination's top, which home-server-restore reads (see the copy below).
 readonly executables_manifest=.home-server-executables
@@ -77,11 +83,13 @@ readonly executables_manifest=.home-server-executables
 log_file=""
 stopped=()
 stopped_at=0
+# When the stopped window must end (SECONDS), once the first service is stopped; 0 before.
+quiesce_deadline=0
 # The run's own temporary files (root, 0600, under the lock's folder), removed on every way out.
 temp_files=()
 # Their paths, set by new_temp_file.
 exclude_copy=""
-recopy_rules=""
+window_rules=""
 
 log() {
   local line
@@ -217,16 +225,43 @@ is_excluded() {
 }
 
 # One rsync pass from "$src/" to "$dest/" with the arguments given. Its output goes to the log. It logs its
-# start and its duration and leaves rsync's exit status in pass_status; it never fails itself.
+# start and its duration and leaves rsync's exit status in pass_status; it never fails itself. With pass_limit
+# set (seconds), rsync runs under timeout (below), and a pass it stops leaves pass_status 124 or 137.
+pass_limit=""
 run_pass() {
   local name=$1 started=${SECONDS}
+  local -a limit=()
   shift
+  if [ -n "${pass_limit}" ]; then
+    limit=(timeout --kill-after="${quiesce_kill_after_seconds}" "${pass_limit}")
+  fi
   log "pass ${name} started: rsync $* -- ${src}/ ${dest}/"
   set +e
-  rsync "$@" -- "${src}/" "${dest}/" 2>&1 | log_stream
+  "${limit[@]+"${limit[@]}"}" rsync "$@" -- "${src}/" "${dest}/" 2>&1 | log_stream
   pass_status=${PIPESTATUS[0]}
   set -e
   log "pass ${name} ended after $((SECONDS - started)) s with exit status ${pass_status}"
+}
+
+# Sets window_left to the seconds left in the stopped window (BACKUP_QUIESCE_MAX from the first stop), or ends
+# the run, whose trap restarts the services, when none are left.
+window_seconds_left() {
+  window_left=$((quiesce_deadline - SECONDS))
+  if [ "${window_left}" -lt 1 ]; then
+    quiesce_limit_reached "$1"
+  fi
+}
+
+quiesce_limit_reached() {
+  die "the services were stopped for BACKUP_QUIESCE_MAX=${BACKUP_QUIESCE_MAX} s during $1: stopped it, restarting the services; the copy is incomplete (raise backup_quiesce_max only after looking at why)"
+}
+
+# Runs its arguments under timeout with the seconds left in the stopped window: timeout runs the command in a
+# process group of its own and, at the limit, signals that whole group with TERM (rsync's own child processes
+# and anything a stub started included), then with KILL quiesce_kill_after_seconds later; it exits 124 (137
+# after the KILL).
+window_timeout() {
+  timeout --kill-after="${quiesce_kill_after_seconds}" "${window_left}" "$@"
 }
 
 # Creates a root-only temporary file of this run under the lock's folder and sets the variable named by $2 to its
@@ -261,16 +296,45 @@ rsync_rule() {
   printf '%s %s\0' "$1" "${pattern}"
 }
 
-# Prints the re-copy's filter rules (see the re-copy below) and sets recopy_count to the number of files they
-# select: the checked excludes first, as - rules, then a + rule for each regular file of the source whose
-# modification or change time is after recopy_since, and for each folder above it, then - * for everything else.
-# find -P follows no symlink, and skips the excluded paths (pruned: they hold no wildcard) and the files that
+# Prints one rsync filter rule, NUL-terminated, whose pattern is every name directly in the source-relative
+# folder $2 ("" for the source's top): the folder's name escaped as in rsync_rule (the pattern always holds the
+# wildcard), then /*, which matches no /, so never a name deeper down.
+rsync_children_rule() {
+  local folder=$2
+  folder=${folder//\\/\\\\}
+  folder=${folder//\*/\\*}
+  folder=${folder//\?/\\?}
+  folder=${folder//\[/\\[}
+  if [ -n "${folder}" ]; then
+    printf '%s /%s/*\0' "$1" "${folder}"
+  else
+    printf '%s /*\0' "$1"
+  fi
+}
+
+# Prints the stopped-window copy's filter rules (see that copy below) and sets window_count to the number of
+# files they select. Two listings of the source, each under the stopped window's time limit: find -P lists every
+# file, symlink and folder whose modification or change time is after recopy_since (a name added, removed or
+# renamed in a folder changes the folder's times), then the names directly in each changed folder. The rules,
+# first match wins, rsync's sender side choosing what it sends and its receiver side what --delete may remove:
+#   - the checked excludes, as - rules (neither sent nor deleted);
+#   - + for each changed file and symlink, and for each folder above one or changed itself: the folders the copy
+#     enters, and no other;
+#   - - for every other name directly in a changed folder, unchanged: neither sent again nor deleted;
+#   - P (protect, the receiver side alone) for every name directly in a folder the copy enters that did not
+#     change: nothing of it is sent, and none of it is deleted;
+#   - H * (hide, the sender side alone) last: nothing else is sent.
+# So --delete removes at the destination only the names directly in a changed folder that are gone from it at
+# the source (and what is below such a name), and never walks an unchanged folder; a name in a folder swapped
+# for a symlink after the listing matches no + folder rule and is not sent.
+# find -P follows no symlink, and skips the excluded paths (pruned: they hold no wildcard) and the names that
 # vanish while it reads them (-ignore_readdir_race); any other error of find fails the run.
-write_recopy_rules() {
-  local entry path name rest dir
-  local -a prune=()
-  local -A listed_dirs=()
-  recopy_count=0
+write_window_rules() {
+  local entry path record kind name rest dir folder times top_changed=""
+  local -a prune=() changed_folders=()
+  # Source-relative names without a trailing /; the source's top, "", is top_changed (no array key is empty).
+  local -A changed=() entered=() changed_folder=()
+  window_count=0
   for entry in "${excluded[@]+"${excluded[@]}"}"; do
     rsync_rule - "${entry#/}"
     path="${src}/${entry#/}"
@@ -281,31 +345,77 @@ write_recopy_rules() {
       prune+=(-path "${path}" -type d -prune -o)
     fi
   done
-  while IFS= read -r -d '' name; do
+  if ! times="$(stat -c '%Y %Z' -- "${src}")"; then
+    die "could not read the times of ${src}"
+  fi
+  if [ "${times% *}" -gt "${recopy_since}" ] || [ "${times#* }" -gt "${recopy_since}" ]; then
+    top_changed=yes
+    changed_folders+=("")
+  fi
+  window_seconds_left "the listing of the changed files"
+  while IFS= read -r -d '' record; do
+    kind=${record%% *}
+    name=${record#* }
     dir=""
     rest=${name}
     while [[ "${rest}" == */* ]]; do
       dir="${dir}${rest%%/*}/"
       rest=${rest#*/}
-      if [ -z "${listed_dirs["${dir}"]+set}" ]; then
-        listed_dirs["${dir}"]=1
+      if [ -z "${entered["${dir%/}"]+set}" ]; then
+        entered["${dir%/}"]=1
         rsync_rule + "${dir}"
       fi
     done
-    rsync_rule + "${name}"
-    recopy_count=$((recopy_count + 1))
-  done < <(find -P "${src}" -mindepth 1 -ignore_readdir_race "${prune[@]+"${prune[@]}"}" -type f \
-    \( -newermt "@${recopy_since}" -o -newerct "@${recopy_since}" \) -printf '%P\0')
-  if ! wait "$!"; then
-    die "could not list the files of ${src} changed since pass 1 started"
+    if [ "${kind}" = d ]; then
+      if [ -z "${entered["${name}"]+set}" ]; then
+        entered["${name}"]=1
+        rsync_rule + "${name}/"
+      fi
+      changed_folder["${name}"]=1
+      changed_folders+=("${name}")
+    else
+      changed["${name}"]=1
+      rsync_rule + "${name}"
+      window_count=$((window_count + 1))
+    fi
+  done < <(window_timeout find -P "${src}" -mindepth 1 -ignore_readdir_race "${prune[@]+"${prune[@]}"}" \
+    \( -type f -o -type l -o -type d \) \( -newermt "@${recopy_since}" -o -newerct "@${recopy_since}" \) \
+    -printf '%y %P\0')
+  wait "$!" || listing_failed "$?" "the files of ${src} changed since pass 1 started"
+  if [ "${#changed_folders[@]}" -gt 0 ]; then
+    window_seconds_left "the listing of the changed folders"
+    while IFS= read -r -d '' path; do
+      name=${path#"${src}"/}
+      if [ -z "${changed["${name}"]+set}" ] && [ -z "${entered["${name}"]+set}" ]; then
+        rsync_rule - "${name}"
+      fi
+    done < <(for folder in "${changed_folders[@]}"; do printf '%s\0' "${src}${folder:+/${folder}}"; done |
+      window_timeout find -P -files0-from - -mindepth 1 -maxdepth 1 -ignore_readdir_race -printf '%p\0')
+    wait "$!" || listing_failed "$?" "the names in the folders of ${src} changed since pass 1 started"
   fi
-  printf '%s\0' '- *'
+  if [ -z "${top_changed}" ]; then
+    rsync_children_rule P ""
+  fi
+  for folder in "${!entered[@]}"; do
+    if [ -z "${changed_folder["${folder}"]+set}" ]; then
+      rsync_children_rule P "${folder}"
+    fi
+  done
+  printf '%s\0' 'H *'
+}
+
+# Ends the run after a listing of write_window_rules failed with status $1: the time limit, or find's error.
+listing_failed() {
+  if [ "$1" -eq 124 ] || [ "$1" -eq 137 ]; then
+    quiesce_limit_reached "the listing of the changed files"
+  fi
+  die "could not list $2"
 }
 
 load_config
 
 for key in BACKUP_SOURCE BACKUP_DESTINATION BACKUP_DESTINATION_MOUNT BACKUP_RESTORE_MARKER BACKUP_MAX_DELETE \
-  BACKUP_LOG_RETENTION_DAYS; do
+  BACKUP_QUIESCE_MAX BACKUP_LOG_RETENTION_DAYS; do
   if [ -z "${!key:-}" ]; then
     echo "home-server-backup: error: ${key} is not set (${config_file})" >&2
     exit 1
@@ -357,6 +467,13 @@ log "backup of ${BACKUP_SOURCE} to ${BACKUP_DESTINATION} started"
 if ! is_uint "${BACKUP_MAX_DELETE}" || [ "${BACKUP_MAX_DELETE}" -lt 1 ]; then
   die "BACKUP_MAX_DELETE must be a whole number of at least 1, not ${BACKUP_MAX_DELETE}"
 fi
+# The stopped window's time limit, in seconds (issue #174). is_uint and the length first: only a number of at
+# most nine digits reaches the arithmetic, where it cannot overflow; 10# reads a leading zero as decimal.
+if ! is_uint "${BACKUP_QUIESCE_MAX}" || [ "${#BACKUP_QUIESCE_MAX}" -gt 9 ] ||
+  [ "$((10#${BACKUP_QUIESCE_MAX}))" -lt 1 ]; then
+  die "BACKUP_QUIESCE_MAX must be a whole number of seconds of at least 1, not ${BACKUP_QUIESCE_MAX}"
+fi
+BACKUP_QUIESCE_MAX=$((10#${BACKUP_QUIESCE_MAX}))
 if ! is_uint "${BACKUP_LOG_RETENTION_DAYS}" || [ "${BACKUP_LOG_RETENTION_DAYS}" -lt 1 ]; then
   die "BACKUP_LOG_RETENTION_DAYS must be a whole number of at least 1, not ${BACKUP_LOG_RETENTION_DAYS}"
 fi
@@ -502,7 +619,7 @@ if [ -n "${BACKUP_EXCLUDE_FILE}" ]; then
   exclude_args=(--exclude-from="${exclude_copy}")
 fi
 
-# What both passes copy (issue #155, docs/design/ownership.md#backup): folders, symlinks as symlinks, and file
+# What every copy copies (issue #155, docs/design/ownership.md#backup): folders, symlinks as symlinks, and file
 # contents with their modification times, which rsync's quick check compares. No owner, group or mode
 # (--no-owner --no-group --no-perms) and no folder time (--omit-dir-times): the share, mounted file_mode=0600
 # dir_mode=0700, stores none of them, so keeping them made rsync chmod, chown or touch every file at every run;
@@ -511,7 +628,7 @@ fi
 # is never created on the share, where it could break the nightly copy. The manifest's exclude, anchored at the
 # top, keeps the executables manifest out of the copy and, rsync deleting no excluded file without
 # --delete-excluded, keeps the destination's own manifest from --delete until it is replaced below.
-# share_args are these flags alone, for the re-copy, whose own rules carry the excludes.
+# share_args are these flags alone, for the stopped-window copy, whose own rules carry the excludes.
 share_args=(
   --recursive --links --times --omit-dir-times --modify-window=1 --no-perms --no-owner --no-group
   --no-devices --no-specials --exclude="/${executables_manifest}"
@@ -519,20 +636,25 @@ share_args=(
 copy_args=("${share_args[@]}" "${exclude_args[@]+"${exclude_args[@]}"}")
 
 if [ "${#pairs[@]}" -gt 0 ]; then
-  # Pass 1, with every service running and without --delete: it copies nearly every change while nothing is
-  # stopped, so pass 2 has little left to do. Exit 24, files that vanished while it read them (a running
-  # service's temporary files), is no failure: pass 2 copies the tree again with the services stopped. The re-copy
-  # below takes every file changed since recopy_since, set before pass 1 reads anything:
-  # recopy_margin_seconds earlier, for the whole seconds of the clock and of the file system's times.
+  # Pass 1, with every service running: the whole tree, with --delete, which reaches only the resolved "$dest/"
+  # and stops at --max-delete. It copies nearly every change, and deletes at the destination what is gone from
+  # the source, while nothing is stopped, so the stopped-window copy has little left to do. Exit 24, files that
+  # vanished while it read them (a running service's temporary files), is no failure: their folders changed, so
+  # the stopped-window copy copies and deletes in them again with the services stopped. The stopped-window copy
+  # below takes every name changed since recopy_since, set before pass 1 reads anything: recopy_margin_seconds
+  # earlier, for the whole seconds of the clock and of the file system's times.
   recopy_since=$((EPOCHSECONDS - recopy_margin_seconds))
-  run_pass 1 "${copy_args[@]}"
+  run_pass 1 "${copy_args[@]}" --delete --max-delete="${BACKUP_MAX_DELETE}"
   if [ "${pass_status}" -eq 24 ]; then
-    log "pass 1: some files vanished while rsync read them (exit status 24): pass 2 copies again with the services stopped"
+    log "pass 1: some files vanished while rsync read them (exit status 24): the stopped-window copy copies their folders again with the services stopped"
+  elif [ "${pass_status}" -eq 25 ]; then
+    die "rsync stopped at --max-delete=${BACKUP_MAX_DELETE}: it would delete more files than that; check the destination before raising backup_max_delete for one run (no service was stopped)"
   elif [ "${pass_status}" -ne 0 ]; then
     die "pass 1 failed with exit status ${pass_status}: no service was stopped"
   fi
   recheck_destination
   stopped_at=${SECONDS}
+  quiesce_deadline=$((stopped_at + BACKUP_QUIESCE_MAX))
   for pair in "${pairs[@]}"; do
     stopped+=("${pair}")
     log "stopping ${pair#*:} of stack ${pair%%:*}"
@@ -542,54 +664,65 @@ if [ "${#pairs[@]}" -gt 0 ]; then
   done
   recheck_destination
 
-  # The re-copy, with the services stopped: every regular file whose modification or change time is after
-  # recopy_since, copied again with --ignore-times. A file a service wrote in place during pass 1, at the same
-  # size and within the time resolution rsync compares (whole seconds, --modify-window=1), would look unchanged
-  # to pass 2's quick check and keep a torn copy of a database; a write during pass 1 leaves the file a change
-  # time after recopy_since, which no service can set back. That holds for a write through write() and for a
-  # write fault on a clean mapped page; a service writing again through a shared mapping (MAP_SHARED) to a page
-  # already dirty before pass 1 may keep the older times, a narrow window (the kernel writes such pages back
-  # within about 30 s). No service of today's stacks is known to write so (SQLite uses write()): add such a
-  # service's folder to the stopped window only with care. find -P lists them without following a symlink, and
-  # the copy is a recursive rsync restricted by filter rules (write_recopy_rules), a NUL-separated merge file
-  # (--from0): rsync's recursion with --links never enters a folder that became a symlink after pass 1, so a
-  # listed name never leads it outside the source. Such a folder's + rule matches only a folder, so the re-copy
-  # skips it (pass 2 copies the symlink); only a listed file replaced by a symlink is copied, as a symlink. The
-  # destination check runs again after the listing, which can take minutes, and a list of more than
-  # recopy_warn_count files is logged as a warning. No stored name is read back through the kernel, and none is
-  # decoded. No --delete: pass 2 deletes. Exit 24, files that vanished (a temporary file a running service
-  # removed), is no failure; any other failure of the re-copy ends the run, and the trap restarts the services.
-  new_temp_file recopy recopy_rules
-  write_recopy_rules >"${recopy_rules}"
-  if [ "${recopy_count}" -gt 0 ]; then
-    if [ "${recopy_count}" -gt "${recopy_warn_count}" ]; then
-      log "warning: the re-copy lists ${recopy_count} files, more than ${recopy_warn_count}: the services stay stopped while rsync matches that many rules (report the numbers on issue #155)"
-    fi
-    # find's walk of the source can take minutes: the share may have gone meanwhile.
-    recheck_destination
-    run_pass "1 re-copy of ${recopy_count} changed files" "${share_args[@]}" --ignore-times \
-      --from0 --filter="merge ${recopy_rules}"
-    if [ "${pass_status}" -eq 24 ]; then
-      log "the re-copy: some files vanished while rsync read them (exit status 24): pass 2 deletes their copies"
-    elif [ "${pass_status}" -ne 0 ]; then
-      die "the re-copy of the files changed since pass 1 started failed with exit status ${pass_status}"
-    fi
-  else
-    log "no file changed since pass 1 started: nothing to copy again"
+  # The stopped-window copy (issue #174), the one copy with the services stopped, logged as the pass 1 re-copy:
+  # every file and symlink whose modification or change time is after recopy_since, copied again with
+  # --ignore-times, and --delete in every folder whose times are after recopy_since alone. A file a service wrote
+  # in place during pass 1, at the same size and within the time resolution rsync compares (whole seconds,
+  # --modify-window=1), would look unchanged to a quick check and keep a torn copy of a database; a write during
+  # pass 1 leaves the file a change time after recopy_since, which no service can set back. That holds for a
+  # write through write() and for a write fault on a clean mapped page; a service writing again through a shared
+  # mapping (MAP_SHARED) to a page already dirty before pass 1 may keep the older times, a narrow window (the
+  # kernel writes such pages back within about 30 s). No service of today's stacks is known to write so (SQLite
+  # uses write()): add such a service's folder to the stopped window only with care. A name removed from a folder
+  # after pass 1 read it (a database's -wal file removed at the service's stop) leaves the folder newer than
+  # recopy_since, so the copy deletes it there. The copy never enters an unchanged folder and never walks the
+  # whole destination, whatever the tree's size: a file moved in with its folder (a folder renamed) during pass
+  # 1 keeps its old times, is protected, not copied, and reaches the share with the next night's pass 1.
+  # find -P lists the names without following a symlink, and the copy is a recursive rsync restricted by filter
+  # rules (write_window_rules), a NUL-separated merge file (--from0): rsync's recursion with --links never enters
+  # a folder that became a symlink after the listing, so a listed name never leads it outside the source, and a
+  # folder's + rule matches only a folder. The destination check runs again after the listing, and a list of
+  # more than recopy_warn_count files is logged as a warning. No stored name is read back through the kernel,
+  # and none is decoded. It runs on every path, also when nothing changed. Exit 24, files that vanished (a
+  # temporary file a service not stopped removed), is no failure; any other failure ends the run, and the trap
+  # restarts the services. The listings and the copy run under timeout (window_timeout), so the stopped window
+  # ends at BACKUP_QUIESCE_MAX seconds from the first stop (up to quiesce_kill_after_seconds more for a process
+  # that ignores TERM): the run then fails, and the trap restarts the services and removes the temporary files.
+  new_temp_file window window_rules
+  write_window_rules >"${window_rules}"
+  if [ "${window_count}" -gt "${recopy_warn_count}" ]; then
+    log "warning: the re-copy lists ${window_count} files, more than ${recopy_warn_count}: the services stay stopped while rsync matches that many rules (report the numbers on issue #155)"
+  fi
+  if [ "${window_count}" -eq 0 ]; then
+    log "no file changed since pass 1 started: the stopped-window copy copies nothing again"
+  fi
+  # The listing can take a while: the share may have gone meanwhile.
+  recheck_destination
+  window_seconds_left "the stopped-window copy"
+  pass_limit=${window_left}
+  run_pass "1 re-copy of ${window_count} changed files" "${share_args[@]}" --ignore-times \
+    --delete --max-delete="${BACKUP_MAX_DELETE}" --from0 --filter="merge ${window_rules}"
+  pass_limit=""
+  if [ "${pass_status}" -eq 24 ]; then
+    log "the stopped-window copy: some files vanished while rsync read them (exit status 24): the next run copies their folders again"
+  elif [ "${pass_status}" -eq 124 ] || { [ "${pass_status}" -eq 137 ] && [ "${SECONDS}" -ge "${quiesce_deadline}" ]; }; then
+    quiesce_limit_reached "the stopped-window copy"
+  elif [ "${pass_status}" -eq 25 ]; then
+    die "rsync stopped at --max-delete=${BACKUP_MAX_DELETE} in the stopped-window copy: it would delete more files than that; check the destination before raising backup_max_delete for one run"
+  elif [ "${pass_status}" -ne 0 ]; then
+    die "the stopped-window copy of the files changed since pass 1 started failed with exit status ${pass_status}"
   fi
 else
-  log "BACKUP_QUIESCE names no service: the copy is pass 2 alone"
-fi
-
-# Pass 2, with the services stopped: what changed since pass 1, and --delete, which reaches only the resolved
-# "$dest/" and stops at --max-delete. The destination check runs right before it, on every path.
-recheck_destination
-run_pass 2 "${copy_args[@]}" --delete --max-delete="${BACKUP_MAX_DELETE}"
-if [ "${pass_status}" -ne 0 ]; then
+  # No service to stop: one pass, the whole tree with --delete, which reaches only the resolved "$dest/" and
+  # stops at --max-delete. The destination check runs right before it.
+  log "BACKUP_QUIESCE names no service: the copy is one pass"
+  recheck_destination
+  run_pass 1 "${copy_args[@]}" --delete --max-delete="${BACKUP_MAX_DELETE}"
   if [ "${pass_status}" -eq 25 ]; then
     die "rsync stopped at --max-delete=${BACKUP_MAX_DELETE}: it would delete more files than that; check the destination before raising backup_max_delete for one run"
+  elif [ "${pass_status}" -ne 0 ]; then
+    die "pass 1 failed with exit status ${pass_status}"
   fi
-  die "pass 2 failed with exit status ${pass_status}"
 fi
 log "copy complete"
 

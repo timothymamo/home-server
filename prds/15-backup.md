@@ -24,7 +24,7 @@ the Compose projects of
 | | In scope | Out of scope |
 |---|---|---|
 | Copy | `rsync --recursive --links --times --omit-dir-times --modify-window=1 --no-perms --no-owner --no-group --no-devices --no-specials --delete` (issue #155, below; `--archive` before it) of `backup_source`, less the paths of `backup_exclude`, to `backup_destination`, a folder inside the backup share (in this host's own folder, a new one beside the old `<host folder>/config`, [below](#decisions-and-open-questions)), never the share's top; refusing to run when `backup_destination_mount` (the share's mount point, `/mnt/nas/backup`) is not a mount point (`mountpoint -q`), when the destination is missing or not strictly below that mount point (the [destination check](#destination-check) below; the role does not create the destination, the maintainer does once, on the mounted share, [#16](16-cut-over-and-decommission.md#acceptance-criteria)), when the source is empty, or while `/etc/home-server/restore-pending` exists (`backup_restore_marker`) | Snapshots and versioning (restic, D10: a later PRD) |
-| Consistency | `backup_quiesce`: the services that write a database (by default InfluxDB, Grafana, the \*arr services, SABnzbd, Plex, Tautulli, Audiobookshelf, speedtest-tracker, Home Assistant and ESPHome), stopped with `docker compose -p <stack> stop <service>` before the copy and restarted after (`docker compose -p <stack> restart <service>`), also when the copy fails (D16 option a); since issue #155 only for the second of two passes, the first copying while they run, without `--delete` | Every service's own export; `sqlite3 .backup` (D16 option c) |
+| Consistency | `backup_quiesce`: the services that write a database (by default InfluxDB, Grafana, the \*arr services, SABnzbd, Plex, Tautulli, Audiobookshelf, speedtest-tracker, Home Assistant and ESPHome), stopped with `docker compose -p <stack> stop <service>` before the copy and restarted after (`docker compose -p <stack> restart <service>`), also when the copy fails (D16 option a); since issue #155 only after a first pass that copies while they run, and since issue #174 that first pass carries `--delete`, and the stopped window is one copy of what changed since it started, within `backup_quiesce_max` seconds (default 300) | Every service's own export; `sqlite3 .backup` (D16 option c) |
 | Scheduling | A systemd service and timer, `OnFailure=` the same notification as the pull | cron |
 | Restore | `/usr/local/sbin/home-server-restore <source>`: refuses unless the restore marker exists, copies the source into `/srv/appdata` with `rsync --archive --chown=0:0 --chmod=Dgo-w,Do=,Fug-s,Fa-x,Fgo-w,Fo= --numeric-ids --no-devices --no-specials --exclude='/.home-server-executables*'` (every entry `root:root`, whoever owns it in the source, and no file with setuid, setgid or an execute bit and nothing writable by group or others, even mid-copy), resets `/srv/appdata` itself to root, `backup_restore_group`, `0750` (rsync gives it the source top folder's mode), makes every entry it already holds `root:root` and closes it the same way, before the copy (so no folder of `/srv/appdata` is open to anyone but root while rsync runs) and again after it over what the copy left (a folder before what it holds, a folder whose `chown -h` fails pruned, refused if one is left), refuses a hard link (a non-folder whose inode has another name) or a device node, FIFO or socket already in `/srv/appdata`, before anything below it is changed and again after each pass, checks before step 4 changes any mode that every owner and group the last step gives (`backup_restore_owner`, `backup_restore_group` and each exception's) is a number or a name `getent` knows, then, while every entry is still `root:root` and no folder is writable by anyone but root, gives every file `a-x,u+rw,g+r,g-w,o=` (`0640`: a restored file's execute bits come only from the two lists), then `u+x,g+x` to each executable listed in `.home-server-executables` (which `home-server-backup` writes at its copy's top, read from a root-only copy of it in a temporary folder under `/run`, never through a symlink; a manifest that is not a regular file, a folder say, is ignored with a log line) or in `backup_restore_executables` (`/etc/home-server/restore-executables`; the role refuses an entry that is absolute, holds a line break, starts with `#` or has an empty, `.` or `..` component) (issue #99), then sets every folder to `2750`, applies the modes of `backup_restore_ownership_exceptions` (checking `mode` against an allow-list and refusing any other: comma-separated clauses each matching `^[ugo]+=[rwX]*$`, none giving `o` write, so no octal, `a`, `+`, `-`, `s` or `t` ([restore](../docs/design/ownership.md#restore), step 5); refusing an exception path that is or passes through a symlink, or whose `realpath` is not under `/srv/appdata`; `find -P` with `chown -h` and `chmod`, never `chown -R` or `chmod -R`; an exception with a mode first strips every execute bit from the files below it, so its mode is the whole mode) and clears setuid and setgid on every regular file, and sets the owners last, in `find -P -depth` passes with `chown -h` (never following a symlink; post-order, a folder after everything it holds, so every folder above an entry is still `root`'s when it is chowned): each entry gets the owner and group of the last exception whose path is it or above it, or `backup_restore_owner`:`backup_restore_group` when none is (issue #102, [ownership plan](../docs/design/ownership.md#restore)) | Removing the marker or starting the stacks (the maintainer, [bootstrap guide](../docs/guides/bootstrap-a-host.md)); the real exception list (the maintainer, #16) |
 
@@ -49,9 +49,9 @@ exits non-zero, deleting and copying nothing, at the first that fails:
 
 The script runs the same check again, and refuses when the destination no longer passes it or now resolves
 elsewhere (issue #58): after the wait of up to two hours for the ansible-pull lock (Decisions), and, with
-`backup_quiesce`, after pass 1, after the stops and, when the re-copy runs, after its listing (issue #155);
-and right before pass 2, the `rsync` with
-`--delete`, on every path, whether or not services were stopped and files copied again.
+`backup_quiesce`, after pass 1 and after the stops (issue #155); and right before the copy that follows, the
+stopped-window copy after its listing or, with no service to stop, the one pass (issue #174), on every path,
+whether or not services were stopped and files copied again.
 
 As a second layer, `rsync` runs with `--max-delete` set to `backup_max_delete` (default `1000`, the host's
 value too, A17; a run that
@@ -90,12 +90,20 @@ that passed the checks by mistake cannot empty the share.
 - [x] Given a non-empty source and the restore marker present, then the script exits non-zero, logs that a
   restore is pending, and the destination is unchanged.
 - [x] Given `backup_quiesce` with services, then the script runs pass 1 before it stops any service, stops
-  each listed service before the re-copy and pass 2 and restarts it after them, also when a copy fails, and
-  never calls `start` (issue #70, issue #155) (checked with a stub `docker` command on the `PATH` in the
-  container that records its calls).
-- [x] Given `backup_quiesce` with services, then pass 1 runs without `--delete`, a failure of pass 1 other than
-  exit 24 ends the run before any service stops, the destination check runs again after the lock, after
-  pass 1, after the stops, after the re-copy's listing when it copies again and right before pass 2, and pass 2 runs with `--delete --max-delete` (issue #155).
+  each listed service before the one stopped-window copy and restarts it after it, also when a copy fails,
+  logs `stopped for <n> s` once, and never calls `start` (issue #70, issue #155, issue #174) (checked with a
+  stub `docker` command on the `PATH` in the container that records its calls).
+- [x] Given `backup_quiesce` with services, then pass 1 runs with `--delete --max-delete`, a failure of pass 1
+  other than exit 24 ends the run before any service stops, the destination check runs again after the lock,
+  after pass 1, after the stops and right before the stopped-window copy, which runs with `--delete
+  --max-delete` and the filter merge file, and no `rsync` runs after the restarts (issue #155, issue #174).
+- [x] Given a file removed from a folder after pass 1 copied it, then the stopped-window copy deletes its copy;
+  given a file only at the destination in a folder unchanged since pass 1, then it stays: the stopped-window
+  copy deletes only in the folders that changed and never walks the whole tree (issue #174).
+- [x] Given `BACKUP_QUIESCE_MAX` and a stopped-window copy still running after that many seconds from the first
+  stop, then the script stops it, restarts the services, logs a line naming `BACKUP_QUIESCE_MAX`, removes its
+  temporary files and exits non-zero; given a value that is not a whole number of at least 1, then it refuses
+  before any stop; the role renders `backup_quiesce_max` (default 300) as `BACKUP_QUIESCE_MAX` (issue #174).
 - [x] Given a file pass 1 copied that is rewritten at the same size and modification time before the services
   stop, then the script copies the files changed since pass 1 started again with `--ignore-times`, by a
   recursive `rsync` restricted by filter rules and never `--files-from`, while the services are stopped, and
@@ -206,7 +214,10 @@ that passed the checks by mistake cannot empty the share.
   `--delete-excluded`) leaves out Plex's caches, codecs, crash reports and logs and ESPHome's build folder,
   each rebuilt by its service. Two passes: pass 1 with the services running and without `--delete` (a failure
   other than exit 24 stops the run before any service stops), then the destination check, the stops, pass 2
-  with `--delete --max-delete`, the restarts: the downtime is pass 2 alone. The fourth, the transport (an rsync
+  with `--delete --max-delete`, the restarts: the downtime is pass 2 alone. (Issue #174 replaced pass 2, which
+  walked the whole tree on the share with the services stopped for more than ten minutes: pass 1 now carries
+  `--delete`, and the stopped window is one copy of the names changed since pass 1 started, deleting only in
+  the folders that changed, within `backup_quiesce_max` seconds.) The fourth, the transport (an rsync
   daemon or SSH on the NAS), is deferred: it needs a NAS-side daemon or SSH user, a secret, a new destination
   check and an ADR, and is decided after the host's numbers ([Measure the
   backup](../docs/guides/measure-the-backup.md)).

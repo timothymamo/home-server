@@ -4,7 +4,9 @@
 # is C.UTF-8, built into libc), the console keyboard (/etc/default/keyboard, no X11), rpcbind and the iperf3
 # server disabled (A11), and no global IPv6 address on the uplink (A8): accept_ra=0 for all, default and the
 # uplink, no inet6 stanza for the uplink in /etc/network/interfaces, and no IPv6 in dhcpcd, the DHCP client
-# Debian 13's installer installs (dhcpcd-base), which does SLAAC itself and ignores accept_ra.
+# Debian 13's installer installs (dhcpcd-base), which does SLAAC itself and ignores accept_ra. For crash traces
+# (#178): a reboot on a kernel lockup or oops (the panic sysctls), the EFI pstore backend loaded at boot, a short
+# journald sync interval, and rasdaemon enabled.
 #
 # Units are enabled, disabled and masked through systemd where it runs; an instance without systemd (a molecule
 # container) gets the same links under /etc/systemd/system written as files. Symbolic links state no owner or
@@ -60,6 +62,40 @@
       packages: packages_keyboard_layout and packages_keyboard_model must be XKB names in lower case (nl, us,
       pc105); found packages_keyboard_layout={{ packages_keyboard_layout }},
       packages_keyboard_model={{ packages_keyboard_model }}
+    quiet: true
+
+# The values are written into a sysctl drop-in and a journald drop-in: only plain numbers and a time span pass.
+# A negative kernel.panic reboots at once, with no time for the message to reach pstore.
+- name: Check the panic timeout
+  ansible.builtin.assert:
+    that:
+      - packages_kernel_panic | string is match('^[0-9]{1,6}\Z')
+    fail_msg: >-
+      packages: packages_kernel_panic must be a non-negative integer, the seconds before a panic reboots (0 never
+      reboots); found packages_kernel_panic={{ packages_kernel_panic }}
+    quiet: true
+
+- name: Check the panic switches
+  ansible.builtin.assert:
+    that:
+      - (packages_kernel_panic_switches.values() | map('string') | select('in', ['0', '1']) | list | length)
+        == (packages_kernel_panic_switches | length)
+    fail_msg: >-
+      packages: packages_kernel_panic_on_oops, packages_kernel_softlockup_panic, packages_kernel_hardlockup_panic
+      and packages_kernel_nmi_watchdog must each be 0 or 1; found
+      {{ packages_kernel_panic_switches.items() | map('join', '=') | join(', ') }}
+    quiet: true
+
+- name: Check the journald sync interval and the EFI pstore switch
+  ansible.builtin.assert:
+    that:
+      - packages_journald_sync_interval is string
+      - packages_journald_sync_interval is match('^[0-9]+(us|ms|s|min|h)?\Z')
+      - packages_pstore_efi is boolean
+    fail_msg: >-
+      packages: packages_journald_sync_interval must be a time span (30s, 1min) and packages_pstore_efi a
+      boolean; found packages_journald_sync_interval={{ packages_journald_sync_interval }},
+      packages_pstore_efi={{ packages_pstore_efi }}
     quiet: true
 
 - name: Install the packages
@@ -182,7 +218,7 @@
 - name: Manage the units through systemd
   when: packages_systemd.stat.exists and packages_systemd.stat.isdir
   block:
-    - name: Enable and start rsyslog and the time sync
+    - name: Enable and start rsyslog, the time sync and rasdaemon
       ansible.builtin.systemd_service:
         name: "{{ item }}"
         enabled: true
@@ -190,6 +226,7 @@
       loop:
         - rsyslog.service
         - systemd-timesyncd.service
+        - rasdaemon.service
 
     - name: Stop, disable and mask rpcbind and the iperf3 server
       ansible.builtin.systemd_service:
@@ -214,7 +251,7 @@
         - sysinit.target.wants
 
     # Each unit's link sits in the wants folder of the target its [Install] section names.
-    - name: Enable rsyslog and the time sync
+    - name: Enable rsyslog, the time sync and rasdaemon
       ansible.builtin.file:
         src: "/usr/lib/systemd/system/{{ item.unit }}"
         dest: "/etc/systemd/system/{{ item.target }}.wants/{{ item.unit }}"
@@ -225,6 +262,8 @@
           target: multi-user.target
         - unit: systemd-timesyncd.service
           target: sysinit.target
+        - unit: rasdaemon.service
+          target: multi-user.target
       loop_control:
         label: "{{ item.unit }}"
 
@@ -250,6 +289,77 @@
     group: root
     mode: "0644"
   notify: Apply the IPv6 sysctls
+
+# Crash traces (#178): the host reboots on a kernel lockup or oops instead of staying hung, the panic message is
+# kept in an EFI variable across the reboot (pstore), and the journal loses at most the last sync interval.
+- name: Reboot on a kernel lockup or oops
+  ansible.builtin.template:
+    src: 60-home-server-panic.conf.j2
+    dest: /etc/sysctl.d/60-home-server-panic.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Apply the panic sysctls
+
+- name: Create journald's drop-in folder
+  ansible.builtin.file:
+    path: /etc/systemd/journald.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Sync the journal to disk often
+  ansible.builtin.template:
+    src: journald.conf.d-60-home-server.conf.j2
+    dest: /etc/systemd/journald.conf.d/60-home-server.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart journald
+
+# systemd-modules-load reads the file at the next boot; systemd-pstore.service also pulls in
+# modprobe@efi_pstore.service. Nothing is loaded now: an instance has no kernel of its own to load into.
+- name: Load the EFI pstore backend at boot
+  ansible.builtin.copy:
+    src: home-server-pstore.conf
+    dest: /etc/modules-load.d/home-server-pstore.conf
+    owner: root
+    group: root
+    mode: "0644"
+  when: packages_pstore_efi
+
+- name: Drop the modprobe option that turns the EFI pstore backend off
+  ansible.builtin.file:
+    path: /etc/modprobe.d/home-server-pstore.conf
+    state: absent
+  when: packages_pstore_efi
+
+- name: Leave the EFI pstore backend out
+  ansible.builtin.file:
+    path: /etc/modules-load.d/home-server-pstore.conf
+    state: absent
+  when: not packages_pstore_efi
+
+# Leaving the module out of modules-load.d is not enough: systemd-pstore.service loads efi_pstore itself through
+# modprobe@efi_pstore.service. The option keeps the module from registering as a pstore backend when it loads.
+- name: Create modprobe's configuration folder
+  ansible.builtin.file:
+    path: /etc/modprobe.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: not packages_pstore_efi
+
+- name: Turn the EFI pstore backend off when the module loads
+  ansible.builtin.copy:
+    src: home-server-pstore-disable.conf
+    dest: /etc/modprobe.d/home-server-pstore.conf
+    owner: root
+    group: root
+    mode: "0644"
+  when: not packages_pstore_efi
 
 - name: Check for the installer's network interfaces file
   ansible.builtin.stat:

@@ -1,0 +1,8 @@
+# Managed by the home-server packages role: reboot on a kernel lockup or oops, after the panic message had time to
+# reach pstore (#178).
+{% for key, value in packages_kernel_panic_sysctls.items() %}
+{{ key }} = {{ value }}
+{% endfor %}
+# Never a panic on a hung task, written here rather than left to the kernel's default: a task stuck on a CIFS or
+# NFS mount would then reboot the host.
+kernel.hung_task_panic = 0

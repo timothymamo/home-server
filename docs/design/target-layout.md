@@ -29,7 +29,7 @@ roles/                        (exists: pull, #5)
   pull/                       The systemd services and timers that run ansible-pull, and their failure hook
   users/                      The admin user, groups, sudo
   ssh/                        sshd hardening and authorized keys
-  packages/                   Base packages, unattended upgrades, rsyslog, time zone
+  packages/                   Base packages, unattended upgrades, rsyslog, time zone, crash traces
   dotfiles/                   zsh, starship, vim, aliases and git config for the admin user
   mounts/                     The NAS's CIFS shares as systemd mounts, with a credentials file
   backup/                     The nightly copy of the services' config data to the NAS

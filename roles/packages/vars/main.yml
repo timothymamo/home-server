@@ -12,6 +12,9 @@ packages_required:
   - systemd-timesyncd
   - keyboard-configuration
   - console-setup
+  # Decodes hardware errors (machine checks, PCIe AER, firmware error records) into the journal and its database
+  # (#178).
+  - rasdaemon
 
 # The locale's name as locale -a lists it: glibc normalises the codeset, so en_US.UTF-8 is listed as en_US.utf8.
 # The codeset ends the name, since the role refuses a locale with a modifier (@latin).
@@ -19,6 +22,22 @@ packages_locale_listed: "{{ packages_locale | regex_replace('\\.UTF-8$', '.utf8'
 
 # C.UTF-8 is built into Debian's libc: it has no line in /etc/locale.gen and is never generated.
 packages_locale_builtin: "{{ packages_locale == 'C.UTF-8' }}"
+
+# The four panic switches by variable name, each 0 or 1, for the role's check of them.
+packages_kernel_panic_switches:
+  packages_kernel_panic_on_oops: "{{ packages_kernel_panic_on_oops }}"
+  packages_kernel_softlockup_panic: "{{ packages_kernel_softlockup_panic }}"
+  packages_kernel_hardlockup_panic: "{{ packages_kernel_hardlockup_panic }}"
+  packages_kernel_nmi_watchdog: "{{ packages_kernel_nmi_watchdog }}"
+
+# The panic sysctls of /etc/sysctl.d/60-home-server-panic.conf, each key with its variable's value (#178). The
+# template adds kernel.hung_task_panic = 0, which is not a variable.
+packages_kernel_panic_sysctls:
+  kernel.panic: "{{ packages_kernel_panic }}"
+  kernel.panic_on_oops: "{{ packages_kernel_panic_on_oops }}"
+  kernel.softlockup_panic: "{{ packages_kernel_softlockup_panic }}"
+  kernel.hardlockup_panic: "{{ packages_kernel_hardlockup_panic }}"
+  kernel.nmi_watchdog: "{{ packages_kernel_nmi_watchdog }}"
 
 # The units stopped, disabled and masked (A11): rpcbind, which nfs-common brings, listens on port 111 with no NFS
 # mount at home; the iperf3 server, which Debian enables with the package, while the client stays.

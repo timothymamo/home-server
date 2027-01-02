@@ -4,9 +4,10 @@
 # the project's own driver playbooks start and remove (molecule/driver/), through nerdctl in the VM and docker
 # in CI; molecule's driver is "default", which runs those playbooks and nothing else.
 #
-# The container has no systemd: the role writes the unit files and the credentials file, installs cifs-utils and
-# skips daemon-reload and enabling when /run/systemd/system is absent, so the scenario sets no extra variable
-# for that. Mounting itself cannot run in a container (ADR 0013).
+# The container runs no systemd as PID 1: prepare.yml installs Debian's systemd package for systemd-analyze
+# verify only, and clears /run/systemd/system if the package created it, so the role writes the unit files and
+# the credentials file, installs cifs-utils and still skips daemon-reload and enabling. Mounting itself cannot run
+# in a container (ADR 0013).
 driver:
   name: default
 
@@ -60,14 +61,15 @@ provisioner:
 verifier:
   name: ansible
 
-# make test's steps (molecule test). Molecule's own list, with only the steps the scenario has: no prepare,
-# dependency, cleanup or side-effect playbook exists, so those steps have nothing to run. Idempotence stays in
-# the sequence: the second converge must report no change.
+# make test's steps (molecule test). Molecule's own list, with prepare after create for systemd-analyze and the
+# TEST-ONLY network-online ordering stand-in: no dependency, cleanup or side-effect playbook exists, so those
+# steps have nothing to run. Idempotence stays in the sequence: the second converge must report no change.
 scenario:
   test_sequence:
     - destroy
     - syntax
     - create
+    - prepare
     - converge
     - idempotence
     - verify

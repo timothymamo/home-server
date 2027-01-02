@@ -80,8 +80,9 @@ dependency, by version and SHA-256; the VM and CI install from that file, and no
 runs except the container image `molecule/driver/Containerfile` pins by digest, the hash-pinned wheels of
 `bootstrap/requirements-host.txt`, which `make check` downloads to check them, installing nothing, and what the
 `sops_decrypt` scenario installs inside its own instance (Debian packages, the sops release `bootstrap.sh` pins
-by SHA-256, and every collection `requirements.yml` pins by commit SHA, `community.sops` and `community.docker`);
-nothing of it is installed on the VM.
+by SHA-256, and every collection `requirements.yml` pins by commit SHA, `community.sops` and `community.docker`),
+and what the `mounts` scenario's prepare installs inside its own instance (Debian's `systemd` package, for
+`systemd-analyze verify` only); nothing of it is installed on the VM.
 
 ## Testing
 
@@ -99,7 +100,8 @@ nothing of it is installed on the VM.
 - Default tests never need credentials, a vault password or an inventory of real machines. They fetch only the
   pinned container image, and what a role under test, or `sops_decrypt`'s prepare (Debian packages, the sops
   release `bootstrap.sh` pins by SHA-256, and every collection `requirements.yml` pins by commit SHA,
-  `community.sops` and `community.docker`), installs inside its own container; nothing is installed on the VM.
+  `community.sops` and `community.docker`), or `mounts`'s prepare (Debian's `systemd` package, for
+  `systemd-analyze verify` only) installs inside its own container; nothing is installed on the VM.
 
 ## Project rules
 

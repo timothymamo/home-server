@@ -174,7 +174,7 @@
         verify_panic_sysctl_notifies: >-
           {{ verify_panic_sysctl_notifies | default(false)
              or (
-               (item | to_json) is search('60-home-server-panic\\.conf')
+               (item | to_json) is search('60-home-server-panic\.conf')
                and verify_panic_sysctl_handler | default('') | length > 0
                and (
                  (item.notify | default('')) == verify_panic_sysctl_handler
@@ -519,12 +519,12 @@
           {{ item }} must exist as a regular root:root file with mode 0644; found
           exists={{ verify_crash_trace_stats_by_path[item].exists | default(false) }},
           mode={{ verify_crash_trace_stats_by_path[item].mode | default('<missing>') }}
-        loop:
-          - "{{ verify_panic_sysctl_path }}"
-          - "{{ verify_journald_conf_path }}"
-          - "{{ verify_pstore_conf_path }}"
-        loop_control:
-          label: "{{ item }}"
+      loop:
+        - "{{ verify_panic_sysctl_path }}"
+        - "{{ verify_journald_conf_path }}"
+        - "{{ verify_pstore_conf_path }}"
+      loop_control:
+        label: "{{ item }}"
 
     - name: The panic sysctl drop-in sets each panic sysctl to its configured value
       ansible.builtin.assert:

@@ -637,7 +637,7 @@ Only once step 18's first backup has finished: until then the services it stoppe
   sudo docker exec fail2ban fail2ban-client get sshd ignoreip                # neither <WG_ADDRESS_V4> nor <WG_ADDRESS_V6>
   sudo stat -c '%U %a' /opt/home-server/stacks/proxy/fail2ban/seed-config.sh   # root 755
   sudo docker logs fail2ban 2>&1 | grep seed-config.sh   # "[custom-init] seed-config.sh: executing..." then "[custom-init] seed-config.sh: exited 0"
-  # a refusal from the seed, or any "exited" but 0: no ignoreip was written; "is not an executable file": the seed never ran
+  # a refusal from the seed ("seed-config.sh: ... (issue #153)"): no ignoreip file at all; any other "exited" but 0: no new ignoreip on that start (an earlier start's may remain); "is not an executable file": the seed never ran
   sudo docker network inspect proxy_wg --format '{{range .Containers}}{{.Name}} {{end}}'   # only web and wg-easy
   sudo ls -A /srv/appdata/influxdb2-config               # as step 11
   sudo docker logs telegraf --since 10m                  # no write error

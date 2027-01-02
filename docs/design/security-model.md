@@ -260,7 +260,9 @@ So the request never reaches the host:
   must therefore ban through an action named `docker-user`: one with another ban action gets no `ignoreip`
   unless the seed is extended to find it. When `seed-config.sh` refuses, fail2ban still starts, with the
   jails copied and no `ignoreip` file: fail-closed for security, since wg-easy's addresses stay bannable at
-  Traefik, and the refusal shows only in the container's log (`sudo docker logs fail2ban`). linuxserver's
+  Traefik, and the refusal shows only in the container's log (`sudo docker logs fail2ban`). A refusal always
+  comes after the seed removed the file; an error before that (copying the seed's files over the live ones)
+  stops the script with the file of an earlier start, if any, left in place. linuxserver's
   init runs the seed only when it is executable: the deployer copies it `0755`
   ([compose-stacks.md](compose-stacks.md)). Until #153's fix it copied it `0644`, so on a host deployed
   before that fix the seed has never run: its live `jail.d`, `filter.d` and `action.d` are those restored

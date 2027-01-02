@@ -9,6 +9,8 @@
       - /etc/systemd/system/home-server-pull-failure.service
       - /etc/systemd/system/home-server-pull.timer
       - /etc/systemd/system/home-server-pull-full.timer
+    verify_temp_secret_key_file: >-
+      {{ playbook_dir }}/../../roles/pull/files/verify-secret-key.asc
   tasks:
     - name: Load the pull role's defaults to read the pinned verification fingerprints
       ansible.builtin.include_vars:
@@ -222,6 +224,16 @@
         - "{{ verify_pull_service }}"
         - "{{ verify_pull_full_service }}"
 
+    - name: Both pull services set WorkingDirectory=/ so relative paths never depend on systemd's default
+      ansible.builtin.assert:
+        that:
+          - item is search('(?m)^WorkingDirectory=/\s*$')
+        fail_msg: >-
+          both pull services must set WorkingDirectory=/ so no run inherits another working directory
+      loop:
+        - "{{ verify_pull_service }}"
+        - "{{ verify_pull_full_service }}"
+
     - name: Both pull services set the default playbook before pull.env and stamp success only on success
       ansible.builtin.assert:
         that:
@@ -398,12 +410,16 @@
         that:
           - >-
             verify_failure_execstart is search('/var/lib/home-server/checkout')
-          - verify_failure_execstart is search('rev-parse|HEAD')
+          - verify_failure_execstart is search('rev-parse HEAD')
+          - verify_failure_execstart is search('stays at its last applied commit')
+          - >-
+            verify_failure_execstart is search('holds commit %%s')
+          - >-
+            verify_failure_execstart is search('[$][$][(]git -C /var/lib/home-server/checkout rev-parse HEAD')
         fail_msg: >-
           home-server-pull-failure.service's ExecStart must read the commit at
-          /var/lib/home-server/checkout (rev-parse HEAD or equivalent) so the notification names the commit
-          that failed and says the host stays at its last applied commit; ExecStart was
-          {{ verify_failure_execstart }}
+          /var/lib/home-server/checkout through rev-parse HEAD, substitute it into the message, and say the
+          host stays at its last applied commit; ExecStart was {{ verify_failure_execstart }}
       vars:
         verify_failure_execstart: >-
           {{ verify_failure_service | regex_findall('(?m)^ExecStart=(.*)$') | join(' ') }}
@@ -599,7 +615,17 @@
       ansible.builtin.assert:
         that:
           - verify_unpinned_fingerprint_rejected | default(false) | bool
+          - >-
+            (verify_unpinned_fingerprint_error | default('')) is search('not pinned')
+          - >-
+            '0000000000000000000000000000000000000000'
+            in (verify_unpinned_fingerprint_error | default(''))
           - verify_missing_key_rejected | default(false) | bool
+          - >-
+            (verify_missing_key_error | default('')) is search('pinned with no key file')
+          - >-
+            '0000000000000000000000000000000000000000'
+            in (verify_missing_key_error | default(''))
           - verify_refusal_dir_stat.stat.mode == "0755"
           - verify_keyring_marker_stat.stat.exists
           - (verify_keyring_marker_slurp.content | b64decode) == "unchanged\n"
@@ -608,7 +634,8 @@
             == verify_pull_fingerprints | sort
         fail_msg: >-
           the pull role must fail before any other change when a key's fingerprint is not pinned or a pinned
-          fingerprint has no key, and leave the keyring as it was (the real pinned keys only); unpinned
+          fingerprint has no key, naming the unpinned fingerprint in the first refusal and the pinned-but-missing
+          fingerprint in the second, and leave the keyring as it was (the real pinned keys only); unpinned
           rejected={{ verify_unpinned_fingerprint_rejected | default(false) }},
           missing key rejected={{ verify_missing_key_rejected | default(false) }},
           config dir mode={{ verify_refusal_dir_stat.stat.mode | default('') }},
@@ -631,3 +658,472 @@
         path: /etc/home-server/gnupg/verify-unchanged-marker
         state: absent
       changed_when: false
+
+    # --- A key file holding a secret key (auditor finding 4): the role reads each key file with gpg --show-keys
+    # and must refuse a file that holds a sec record, naming that key files hold public keys only, even when its
+    # primary fingerprint is pinned. The throwaway key is made inside the instance and never committed. ---
+    - name: Generate a throwaway signing key in the instance for the key-file and rotation checks
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/python3
+          - -c
+          - "{{ verify_generate_key_code }}"
+      vars:
+        verify_generate_key_code: |
+          import base64, json, os, shutil, subprocess, sys, tempfile
+          home = tempfile.mkdtemp(prefix="gnupg-verify-key-", dir="/var/tmp")
+          os.chmod(home, 0o700)
+          env = dict(os.environ, LC_ALL="C")
+          def run(*args):
+              proc = subprocess.run(
+                  ["/usr/bin/gpg", "--batch", "--no-options", "--homedir", home, *args],
+                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, check=False)
+              if proc.returncode != 0:
+                  sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
+                  sys.exit(proc.returncode)
+              return proc.stdout
+          try:
+              run("--pinentry-mode", "loopback", "--passphrase", "",
+                  "--quick-generate-key", "Throwaway Test Key <throwaway@example.invalid>",
+                  "ed25519", "sign", "never")
+              listing = run("--with-colons", "--list-keys").decode("utf-8")
+              public = run("--armor", "--export")
+              secret = run("--armor", "--export-secret-keys")
+          finally:
+              shutil.rmtree(home, ignore_errors=True)
+          fingerprints = []
+          primary = False
+          for row in listing.splitlines():
+              if row.startswith("pub:"):
+                  primary = True
+              elif row.startswith("sub:"):
+                  primary = False
+              elif row.startswith("fpr:") and primary:
+                  fingerprints.append(row.split(":")[9])
+                  primary = False
+          if len(fingerprints) != 1:
+              sys.stderr.write(f"expected one primary fingerprint, got {fingerprints}\n")
+              sys.exit(1)
+          json.dump({"fingerprint": fingerprints[0],
+                     "public_armored": base64.b64encode(public).decode("ascii"),
+                     "secret_armored": base64.b64encode(secret).decode("ascii")}, sys.stdout)
+      register: verify_generate_key
+      changed_when: false
+
+    - name: Read the throwaway signing key's fingerprint and armored keys
+      ansible.builtin.set_fact:
+        verify_test_key: "{{ verify_generate_key.stdout | from_json }}"
+
+    - name: Seed a throwaway secret-key file in the pull role's key files for the refusal check
+      ansible.builtin.copy:
+        content: "{{ verify_test_key.secret_armored | b64decode }}"
+        dest: "{{ verify_temp_secret_key_file }}"
+        mode: "0644"
+      delegate_to: localhost
+      vars:
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      changed_when: false
+
+    - name: The pull role refuses a key file holding a secret key, even with its fingerprint pinned
+      block:
+        - name: Apply the pull role with a secret-key key file and its fingerprint pinned
+          ansible.builtin.include_role:
+            name: pull
+          vars:
+            pull_verify_key_fingerprint: >-
+              {{ verify_pull_fingerprints + [verify_test_key.fingerprint] }}
+
+        - name: Record that the pull role accepted a secret-key key file
+          ansible.builtin.set_fact:
+            verify_secret_key_file_rejected: false
+      rescue:
+        - name: Record that the pull role rejected a secret-key key file and its message
+          ansible.builtin.set_fact:
+            verify_secret_key_file_rejected: true
+            verify_secret_key_file_failed_task: "{{ ansible_failed_task.name }}"
+            verify_secret_key_file_error: "{{ ansible_failed_result.msg | default('') }}"
+      always:
+        - name: Remove the throwaway secret-key file from the pull role's key files
+          ansible.builtin.file:
+            path: "{{ verify_temp_secret_key_file }}"
+            state: absent
+          delegate_to: localhost
+          vars:
+            ansible_connection: local
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          changed_when: false
+
+    - name: List the public keys in the root-only keyring after the secret-key refusal
+      ansible.builtin.command:
+        argv:
+          - gpg
+          - --homedir
+          - /etc/home-server/gnupg
+          - --with-colons
+          - --list-keys
+      environment:
+        LC_ALL: C
+      register: verify_gnupg_keys_after_secret
+      changed_when: false
+
+    - name: Read the primary key fingerprints after the secret-key refusal
+      ansible.builtin.set_fact:
+        verify_gnupg_primary_fingerprints_after_secret: >-
+          {%- set found = namespace(fingerprints=[], primary=false) -%}
+          {%- for line in verify_gnupg_keys_after_secret.stdout_lines -%}
+          {%- if line.startswith('pub:') -%}
+          {%- set found.primary = true -%}
+          {%- elif line.startswith('sub:') -%}
+          {%- set found.primary = false -%}
+          {%- elif line.startswith('fpr:') and found.primary -%}
+          {%- set found.fingerprints = found.fingerprints + [line.split(':')[9]] -%}
+          {%- set found.primary = false -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ found.fingerprints }}
+
+    - name: The pull role fails on a secret-key file naming public keys only and leaves the keyring unchanged
+      ansible.builtin.assert:
+        that:
+          - verify_secret_key_file_rejected | default(false) | bool
+          - >-
+            'verify-secret-key.asc' in (verify_secret_key_file_error | default(''))
+          - >-
+            (verify_secret_key_file_error | default('')) is search('(?i)secret[- ]?key')
+          - >-
+            (verify_secret_key_file_error | default('')) is search('(?i)public keys? only')
+          - >-
+            verify_gnupg_primary_fingerprints_after_secret | sort
+            == verify_pull_fingerprints | sort
+        fail_msg: >-
+          the pull role must refuse a key file holding a secret key in its key-file check, naming the file and
+          that key files must hold public keys only, even when its primary fingerprint is pinned, and leave
+          /etc/home-server/gnupg as it was; rejected=
+          {{ verify_secret_key_file_rejected | default(false) }},
+          failed_task={{ verify_secret_key_file_failed_task | default('') }},
+          error={{ verify_secret_key_file_error | default('') }},
+          keyring after={{ verify_gnupg_primary_fingerprints_after_secret | default([]) }},
+          pinned={{ verify_pull_fingerprints }}
+
+    # --- Rotation (reviewer 6, auditor 3): a key no longer pinned is deleted from the keyring by the role. ---
+    - name: Import a throwaway public key into the root-only keyring before the rotation check
+      ansible.builtin.command:
+        argv:
+          - gpg
+          - --batch
+          - --homedir
+          - /etc/home-server/gnupg
+          - --import
+        stdin: "{{ verify_test_key.public_armored | b64decode }}"
+      environment:
+        LC_ALL: C
+      changed_when: true
+
+    - name: List the keys in the root-only keyring after seeding the throwaway key
+      ansible.builtin.command:
+        argv:
+          - gpg
+          - --homedir
+          - /etc/home-server/gnupg
+          - --with-colons
+          - --list-keys
+      environment:
+        LC_ALL: C
+      register: verify_gnupg_keys_with_seeded
+      changed_when: false
+
+    - name: Read the primary key fingerprints after seeding the throwaway key
+      ansible.builtin.set_fact:
+        verify_gnupg_primary_fingerprints_with_seeded: >-
+          {%- set found = namespace(fingerprints=[], primary=false) -%}
+          {%- for line in verify_gnupg_keys_with_seeded.stdout_lines -%}
+          {%- if line.startswith('pub:') -%}
+          {%- set found.primary = true -%}
+          {%- elif line.startswith('sub:') -%}
+          {%- set found.primary = false -%}
+          {%- elif line.startswith('fpr:') and found.primary -%}
+          {%- set found.fingerprints = found.fingerprints + [line.split(':')[9]] -%}
+          {%- set found.primary = false -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ found.fingerprints }}
+
+    - name: The seeded throwaway public key is in the root-only keyring before the role runs
+      ansible.builtin.assert:
+        that:
+          - verify_test_key.fingerprint in verify_gnupg_primary_fingerprints_with_seeded
+        fail_msg: >-
+          the throwaway public key {{ verify_test_key.fingerprint }} was not seeded into
+          /etc/home-server/gnupg; keyring {{ verify_gnupg_primary_fingerprints_with_seeded }}
+
+    - name: Apply the pull role to delete the throwaway key not pinned from the keyring
+      ansible.builtin.include_role:
+        name: pull
+
+    - name: List the keys in the root-only keyring after the rotation check
+      ansible.builtin.command:
+        argv:
+          - gpg
+          - --homedir
+          - /etc/home-server/gnupg
+          - --with-colons
+          - --list-keys
+      environment:
+        LC_ALL: C
+      register: verify_gnupg_keys_after_rotation
+      changed_when: false
+
+    - name: Read the primary key fingerprints after the rotation check
+      ansible.builtin.set_fact:
+        verify_gnupg_primary_fingerprints_after_rotation: >-
+          {%- set found = namespace(fingerprints=[], primary=false) -%}
+          {%- for line in verify_gnupg_keys_after_rotation.stdout_lines -%}
+          {%- if line.startswith('pub:') -%}
+          {%- set found.primary = true -%}
+          {%- elif line.startswith('sub:') -%}
+          {%- set found.primary = false -%}
+          {%- elif line.startswith('fpr:') and found.primary -%}
+          {%- set found.fingerprints = found.fingerprints + [line.split(':')[9]] -%}
+          {%- set found.primary = false -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ found.fingerprints }}
+
+    - name: After the role runs the keyring holds only the pinned fingerprints
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_gnupg_primary_fingerprints_after_rotation | sort
+            == verify_pull_fingerprints | sort
+          - verify_test_key.fingerprint not in verify_gnupg_primary_fingerprints_after_rotation
+        fail_msg: >-
+          the pull role must delete keys no longer pinned from /etc/home-server/gnupg, leaving only the pinned
+          fingerprints; seeded {{ verify_test_key.fingerprint }}, keyring after
+          {{ verify_gnupg_primary_fingerprints_after_rotation }}, pinned {{ verify_pull_fingerprints }}
+
+    # --- The git module's verify_commit fail-closed check (auditor 3, #26): local bare origin and clones over
+    # file://, no network. Unsigned and untrusted-signed commits fail with git's error; a commit signed by a
+    # key in the GNUPGHOME passed to the module passes. /etc/home-server/gnupg is only read and is checked
+    # unchanged afterwards. ---
+    - name: Build local unsigned and throwaway-signed branches for the git module verification check
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/python3
+          - -c
+          - "{{ verify_git_verify_fixture_code }}"
+      vars:
+        verify_git_verify_fixture_code: |
+          import os, shutil, subprocess, sys
+          base = "/var/tmp/pull-verify-git-module"
+          shutil.rmtree(base, ignore_errors=True)
+          os.makedirs(base)
+          env = dict(os.environ, LC_ALL="C")
+          def run(argv, cwd=None, extra_env=None, data=None):
+              child_env = dict(env)
+              child_env.update(extra_env or {})
+              proc = subprocess.run(argv, cwd=cwd, input=data, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, env=child_env, check=False)
+              if proc.returncode != 0:
+                  sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
+                  sys.exit(proc.returncode)
+              return proc.stdout
+          signing = os.path.join(base, "signing-gnupg")
+          os.mkdir(signing)
+          os.chmod(signing, 0o700)
+          run(["/usr/bin/gpg", "--batch", "--no-options", "--homedir", signing,
+               "--pinentry-mode", "loopback", "--passphrase", "",
+               "--quick-generate-key", "Throwaway Signer <signer@example.invalid>",
+               "ed25519", "sign", "never"])
+          listing = run(["/usr/bin/gpg", "--batch", "--no-options", "--homedir", signing,
+                         "--with-colons", "--list-keys"]).decode("utf-8")
+          fingerprint = None
+          primary = False
+          for row in listing.splitlines():
+              if row.startswith("pub:"):
+                  primary = True
+              elif row.startswith("sub:"):
+                  primary = False
+              elif row.startswith("fpr:") and primary:
+                  fingerprint = row.split(":")[9]
+                  primary = False
+          if not fingerprint:
+              sys.exit("no signing key fingerprint")
+          public = run(["/usr/bin/gpg", "--batch", "--no-options", "--homedir", signing,
+                        "--armor", "--export"])
+          trusted = os.path.join(base, "trusted-gnupg")
+          os.mkdir(trusted)
+          os.chmod(trusted, 0o700)
+          run(["/usr/bin/gpg", "--batch", "--no-options", "--homedir", trusted, "--import"],
+              data=public)
+          origin = os.path.join(base, "origin.git")
+          run(["git", "init", "-q", "--bare", "--initial-branch=unsigned", origin])
+          origin_url = "file://" + origin
+          def commit(branch, sign):
+              work = os.path.join(base, "work-" + branch)
+              run(["git", "init", "-q", "--initial-branch=" + branch, work])
+              command = ["git", "-C", work, "-c", "user.name=Verify Test",
+                         "-c", "user.email=verify@example.invalid"]
+              if sign:
+                  command += ["-c", "user.signingkey=" + fingerprint, "-c", "commit.gpgsign=true"]
+              command += ["commit", "-q", "--allow-empty", "-S", "-m", branch] if sign else \
+                         ["commit", "-q", "--allow-empty", "-m", branch]
+              run(command, extra_env={"GNUPGHOME": signing} if sign else None)
+              run(["git", "-C", work, "push", "-q", origin_url, branch])
+          commit("unsigned", False)
+          commit("signed", True)
+      register: verify_git_verify_fixture
+      changed_when: false
+
+    - name: The git module with verify_commit refuses an unsigned commit with git's verification error
+      block:
+        - name: Check out the unsigned branch with git verify_commit enabled
+          ansible.builtin.git:
+            repo: file:///var/tmp/pull-verify-git-module/origin.git
+            dest: /var/tmp/pull-verify-git-module/checkout-unsigned
+            version: unsigned
+            verify_commit: true
+          environment:
+            GNUPGHOME: /etc/home-server/gnupg
+
+        - name: Record that the git module accepted the unsigned commit
+          ansible.builtin.set_fact:
+            verify_unsigned_commit_rejected: false
+      rescue:
+        - name: Record that the git module refused the unsigned commit and its error
+          ansible.builtin.set_fact:
+            verify_unsigned_commit_rejected: true
+            verify_unsigned_commit_error: >-
+              {{ (ansible_failed_result.msg | default('')) ~ ' '
+                 ~ (ansible_failed_result.stderr | default('')) ~ ' '
+                 ~ (ansible_failed_result.stdout | default('')) }}
+
+    - name: The git module with verify_commit refuses a commit signed by a key not in GNUPGHOME
+      block:
+        - name: Check out the signed branch with the host keyring that lacks its key
+          ansible.builtin.git:
+            repo: file:///var/tmp/pull-verify-git-module/origin.git
+            dest: /var/tmp/pull-verify-git-module/checkout-signed-untrusted
+            version: signed
+            verify_commit: true
+          environment:
+            GNUPGHOME: /etc/home-server/gnupg
+
+        - name: Record that the git module accepted the untrusted signed commit
+          ansible.builtin.set_fact:
+            verify_signed_untrusted_commit_rejected: false
+      rescue:
+        - name: Record that the git module refused the untrusted signed commit and its error
+          ansible.builtin.set_fact:
+            verify_signed_untrusted_commit_rejected: true
+            verify_signed_untrusted_commit_error: >-
+              {{ (ansible_failed_result.msg | default('')) ~ ' '
+                 ~ (ansible_failed_result.stderr | default('')) ~ ' '
+                 ~ (ansible_failed_result.stdout | default('')) }}
+
+    - name: The git module with verify_commit accepts a commit signed by a key in its GNUPGHOME
+      block:
+        - name: Check out the signed branch with a scratch keyring that holds its key
+          ansible.builtin.git:
+            repo: file:///var/tmp/pull-verify-git-module/origin.git
+            dest: /var/tmp/pull-verify-git-module/checkout-signed-trusted
+            version: signed
+            verify_commit: true
+          environment:
+            GNUPGHOME: /var/tmp/pull-verify-git-module/trusted-gnupg
+
+        - name: Record that the git module accepted the trusted signed commit
+          ansible.builtin.set_fact:
+            verify_signed_committed_accepted: true
+      rescue:
+        - name: Record that the git module refused the trusted signed commit and its error
+          ansible.builtin.set_fact:
+            verify_signed_committed_accepted: false
+            verify_signed_committed_error: >-
+              {{ (ansible_failed_result.msg | default('')) ~ ' '
+                 ~ (ansible_failed_result.stderr | default('')) ~ ' '
+                 ~ (ansible_failed_result.stdout | default('')) }}
+
+    - name: The git module with verify_commit fails closed on unsigned and untrusted commits and accepts a trusted one
+      ansible.builtin.assert:
+        that:
+          - verify_unsigned_commit_rejected | default(false) | bool
+          - >-
+            (verify_unsigned_commit_error | default('')) is search('(?i)(gpg|gpgme|verify|signature)')
+          - verify_signed_untrusted_commit_rejected | default(false) | bool
+          - >-
+            (verify_signed_untrusted_commit_error | default(''))
+            is search('(?i)(gpg|gpgme|verify|signature|public key)')
+          - verify_signed_committed_accepted | default(false) | bool
+        fail_msg: >-
+          ansible.builtin.git with verify_commit: true must fail for an unsigned commit and for a commit signed
+          by a key not in GNUPGHOME, with git's verification error, and accept a commit signed by a key in
+          GNUPGHOME; unsigned rejected={{ verify_unsigned_commit_rejected | default(false) }}
+          error={{ verify_unsigned_commit_error | default('') }}; untrusted rejected=
+          {{ verify_signed_untrusted_commit_rejected | default(false) }}
+          error={{ verify_signed_untrusted_commit_error | default('') }}; trusted accepted=
+          {{ verify_signed_committed_accepted | default(false) }}
+          error={{ verify_signed_committed_error | default('') }}
+
+    - name: Remove the local git verification fixture from the instance
+      ansible.builtin.file:
+        path: /var/tmp/pull-verify-git-module
+        state: absent
+      changed_when: false
+
+    - name: Stat the removed local git verification fixture
+      ansible.builtin.stat:
+        path: /var/tmp/pull-verify-git-module
+      register: verify_git_verify_fixture_removed
+      changed_when: false
+
+    - name: Stat the root-only keyring after the git module verification checks
+      ansible.builtin.stat:
+        path: /etc/home-server/gnupg
+      register: verify_keyring_stat_after_git
+      changed_when: false
+
+    - name: List the keys in the root-only keyring after the git module verification checks
+      ansible.builtin.command:
+        argv:
+          - gpg
+          - --homedir
+          - /etc/home-server/gnupg
+          - --with-colons
+          - --list-keys
+      environment:
+        LC_ALL: C
+      register: verify_gnupg_keys_after_git
+      changed_when: false
+
+    - name: Read the primary key fingerprints after the git module verification checks
+      ansible.builtin.set_fact:
+        verify_gnupg_primary_fingerprints_after_git: >-
+          {%- set found = namespace(fingerprints=[], primary=false) -%}
+          {%- for line in verify_gnupg_keys_after_git.stdout_lines -%}
+          {%- if line.startswith('pub:') -%}
+          {%- set found.primary = true -%}
+          {%- elif line.startswith('sub:') -%}
+          {%- set found.primary = false -%}
+          {%- elif line.startswith('fpr:') and found.primary -%}
+          {%- set found.fingerprints = found.fingerprints + [line.split(':')[9]] -%}
+          {%- set found.primary = false -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ found.fingerprints }}
+
+    - name: The git module verification checks leave the keyring holding only the pinned keys and clean up
+      ansible.builtin.assert:
+        that:
+          - not verify_git_verify_fixture_removed.stat.exists
+          - >-
+            verify_gnupg_primary_fingerprints_after_git | sort
+            == verify_pull_fingerprints | sort
+          - verify_keyring_stat_after_git.stat.exists
+          - verify_keyring_stat_after_git.stat.mode == "0700"
+        fail_msg: >-
+          the git module verification checks must leave /etc/home-server/gnupg holding exactly the pinned
+          keys (mode 0700) and remove /var/tmp/pull-verify-git-module; keyring
+          {{ verify_gnupg_primary_fingerprints_after_git | default([]) }}, pinned
+          {{ verify_pull_fingerprints }}, fixture exists
+          {{ verify_git_verify_fixture_removed.stat.exists }}

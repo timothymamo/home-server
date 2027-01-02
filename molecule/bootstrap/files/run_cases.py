@@ -43,7 +43,7 @@ SOPS = "/usr/local/bin/sops"
 # The home-server paths a case starts without: the first cases' list, then the full one most cases clean.
 FIRST_DIRS = ["/etc/home-server", "/opt/home-server", "/run/home-server"]
 HOME_DIRS = ["/etc/home-server", "/var/lib/home-server", "/opt/home-server", "/run/home-server"]
-ALL_LOGS = ["cmd.log", "systemd-run.log", "systemd-run.marker", "ansible-pull.log"]
+ALL_LOGS = ["cmd.log", "systemd-run.log", "systemd-run.marker", "ansible-pull.log", "git-verify.log"]
 UTF8_LOCALE = {"LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
 KEY_WITH_COMMENT = (
     "# created: 2000-01-01T00:00:00Z\n# public key: age1examplepublickeyexample\nAGE-SECRET-KEY-PLACEHOLDER\n"
@@ -301,7 +301,42 @@ def read_b64(path):
         return base64.b64encode(handle.read()).decode("ascii")
 
 
-def generate_unpinned_key():
+def copy_fixture_keys(case, checkout):
+    """Copy every commit-signing key file fixture into the checkout's roles/pull/files."""
+    source = FIXTURES_DIR + "/pull-files"
+    for name in sorted(os.listdir(source)):
+        if not name.endswith(".asc"):
+            continue
+        with open(source + "/" + name, "rb") as handle:
+            case.write(checkout + "/roles/pull/files/" + name, handle.read(), 0o644)
+
+
+def crc24(data):
+    """OpenPGP's ASCII-armor CRC-24 of a packet stream."""
+    crc = 0xB704CE
+    for byte in data:
+        crc ^= byte << 16
+        for _ in range(8):
+            crc <<= 1
+            if crc & 0x1000000:
+                crc ^= 0x1864CFB
+    return crc & 0xFFFFFF
+
+
+def no_key_armored_file():
+    """A valid armored OpenPGP block holding only a user ID packet: gpg --show-keys exits 0 with no pub."""
+    body = b"Not a key <nokey@example.invalid>"
+    packet = bytes([0xCD, len(body)]) + body
+    encoded = base64.b64encode(packet).decode("ascii")
+    lines = [encoded[i:i + 64] for i in range(0, len(encoded), 64)]
+    checksum = base64.b64encode(crc24(packet).to_bytes(3, "big")).decode("ascii")
+    return ("\n".join(
+        ["-----BEGIN PGP PUBLIC KEY BLOCK-----", ""] + lines +
+        ["=" + checksum, "-----END PGP PUBLIC KEY BLOCK-----", ""]
+    )).encode("utf-8")
+
+
+def generate_unpinned_key(export_secret=False):
     """An armored made-up signing key and its primary fingerprint, from a throwaway GNUPGHOME."""
     home = tempfile.mkdtemp(prefix="gnupg-unpinned-", dir=TEST_DIR)
     os.chmod(home, 0o700)
@@ -319,9 +354,10 @@ def generate_unpinned_key():
                 f"generating the unpinned test key exited {generated.returncode}: "
                 f"{text(generated.stderr).strip()}"
             )
+        export_args = ["/usr/bin/gpg", "--batch", "--no-options", "--homedir", home,
+                       "--armor", "--export-secret-keys" if export_secret else "--export"]
         exported = subprocess.run(
-            ["/usr/bin/gpg", "--batch", "--no-options", "--homedir", home, "--armor", "--export"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment, check=False,
+            export_args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment, check=False,
         )
         listing = subprocess.run(
             ["/usr/bin/gpg", "--batch", "--no-options", "--homedir", home,
@@ -456,7 +492,7 @@ def no_key():
                 with open(path, "rb") as handle:
                     leaked = leaked or b"AGE-SECRET-KEY-FROM-STDIN" in handle.read()
     case.save("stdin-leaked", leaked)
-    case.snapshot_logs("cmd.log", "systemd-run.log", "ansible-pull.log")
+    case.snapshot_logs("cmd.log", "systemd-run.log", "ansible-pull.log", "git-verify.log")
     for path, name in [
         ("/etc/home-server", "etc-home-server"),
         ("/var/lib/home-server", "var-lib-home-server"),
@@ -489,10 +525,10 @@ def sops_yaml_case(name, sops_text):
     case.mkdir(checkout + "/bootstrap", 0o755)
     case.mkdir(checkout + "/roles/pull/files", 0o755)
     for fixture, target in [("requirements.yml", checkout + "/requirements.yml"),
-                            ("requirements-host.txt", checkout + "/bootstrap/requirements-host.txt"),
-                            ("github-web-flow.asc", checkout + "/roles/pull/files/github-web-flow.asc")]:
+                            ("requirements-host.txt", checkout + "/bootstrap/requirements-host.txt")]:
         with open(FIXTURES_DIR + "/" + fixture, "rb") as handle:
             case.write(target, handle.read(), 0o644)
+    copy_fixture_keys(case, checkout)
     case.write(checkout + "/.sops.yaml", sops_text, 0o644)
     case.clear_logs(*ALL_LOGS)
     rc, output = case.run()
@@ -787,8 +823,7 @@ def finish_verify_key_case(case):
 def unpinned_verify_key_case():
     """The first step against a checkout holding the pinned key plus a generated unpinned one."""
     case, checkout = verify_key_checkout_case("verify-unpinned-key")
-    with open(FIXTURES_DIR + "/github-web-flow.asc", "rb") as handle:
-        case.write(checkout + "/roles/pull/files/github-web-flow.asc", handle.read(), 0o644)
+    copy_fixture_keys(case, checkout)
     extra_key, fingerprint = generate_unpinned_key()
     case.write(checkout + "/roles/pull/files/unpinned.asc", extra_key, 0o644)
     case.save("unpinned.fingerprint", fingerprint)
@@ -806,6 +841,67 @@ def no_verify_key_file_case():
     rc, output = case.run()
     case.save("rc", rc)
     case.save("out", output)
+    finish_verify_key_case(case)
+
+
+def secret_verify_key_case():
+    """The first step against a checkout holding the pinned key plus a generated secret-key file."""
+    case, checkout = verify_key_checkout_case("verify-secret-key")
+    copy_fixture_keys(case, checkout)
+    secret_key, fingerprint = generate_unpinned_key(export_secret=True)
+    case.write(checkout + "/roles/pull/files/secret.asc", secret_key, 0o644)
+    case.save("secret.fingerprint", fingerprint)
+    case.clear_logs(*ALL_LOGS)
+    rc, output = case.run()
+    case.save("rc", rc)
+    case.save("out", output)
+    finish_verify_key_case(case)
+
+
+def no_key_in_key_file_case():
+    """The first step against a checkout adding a valid .asc file that holds no key."""
+    case, checkout = verify_key_checkout_case("verify-key-file-no-key")
+    copy_fixture_keys(case, checkout)
+    case.write(checkout + "/roles/pull/files/empty.asc", no_key_armored_file(), 0o644)
+    case.clear_logs(*ALL_LOGS)
+    rc, output = case.run()
+    case.save("rc", rc)
+    case.save("out", output)
+    finish_verify_key_case(case)
+
+
+def unverified_commit_case():
+    """The first step against a checkout whose HEAD does not verify: nothing is installed from it."""
+    case, checkout = verify_key_checkout_case("verify-unverified-commit")
+    copy_fixture_keys(case, checkout)
+    case.clear_logs(*ALL_LOGS)
+    rc, output = case.run(env={"BOOTSTRAP_TEST_GIT_VERIFY_COMMIT_FAIL": "1"})
+    case.save("rc", rc)
+    case.save("out", output)
+    case.snapshot_logs("cmd.log", "git-verify.log")
+    finish_verify_key_case(case)
+
+
+def key_deletion_case():
+    """The first step over a keyring that already holds an unpinned key: only the pinned keys remain."""
+    case, checkout = verify_key_checkout_case("verify-key-deletion")
+    copy_fixture_keys(case, checkout)
+    extra_key, fingerprint = generate_unpinned_key()
+    case.mkdir(CONFIG_DIR + "/gnupg", 0o700)
+    imported = subprocess.run(
+        ["/usr/bin/gpg", "--batch", "--no-options", "--homedir", CONFIG_DIR + "/gnupg", "--import"],
+        input=extra_key, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        env=dict(os.environ, LC_ALL="C"), check=False,
+    )
+    if imported.returncode != 0:
+        raise CaseFailed(f"importing the throwaway key failed: {text(imported.stderr).strip()}")
+    case.save("seeded.fingerprint", fingerprint)
+    case.save("seeded.before", " ".join(keyring_fingerprints(case)))
+    case.clear_logs(*ALL_LOGS)
+    rc, output = case.run()
+    case.save("rc", rc)
+    case.save("out", output)
+    case.save("gnupg.fingerprints", " ".join(keyring_fingerprints(case)))
     finish_verify_key_case(case)
 
 
@@ -935,6 +1031,10 @@ def main():
             config_dir_pull_env_case(case)
         unpinned_verify_key_case()
         no_verify_key_file_case()
+        secret_verify_key_case()
+        no_key_in_key_file_case()
+        unverified_commit_case()
+        key_deletion_case()
         key_rerun_no_comment()
         age_keygen_failure()
         age_keygen_derive_failure()

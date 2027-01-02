@@ -24,3 +24,6 @@ maintainer's alone: the agents never run Ansible against one.
    browser, the tunnel closed ([why](../design/security-model.md#exposure)).
 9. [Measure the backup](measure-the-backup.md): a checklist: the nightly backup's numbers before and after
    #155, the excluded caches removed from the NAS copy once ([why](../design/ownership.md#backup)).
+10. [Read the trace of a crash](read-a-crash-trace.md): a checklist after an unexpected reboot: the journal of
+    the boot that crashed, the panic message pstore kept, rasdaemon's hardware errors
+    ([why](../design/roles-and-playbooks.md#the-packages-roles-crash-traces)).

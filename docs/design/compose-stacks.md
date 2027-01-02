@@ -231,7 +231,12 @@ read with `stat`, `follow: false`), before it changes anything; so, with `compos
 Docker and fails when an existing one is not the network asked for or not on its pinned subnet and ip_range
 (the message names the network, never a subnet); it creates a missing one with `--subnet` and `--ip-range`. It creates `${APPDATA}` (root, the appdata group, `0750`) and `/opt/home-server/stacks`
 (root, `0755`); for each enabled stack, in order, it copies the folder verbatim (`copy`, never `template`; files
-root `0644`, folders `0755`, so a script a service runs is started through its interpreter), renders `.env`
+root `0644`, folders `0755`, so a script a service runs is started through its interpreter, as wg-easy runs
+`/bin/sh home-dnat.sh`; the one exception is a file a service runs only when it is executable, listed by path in
+the role's `compose_stacks_executable_files` (`roles/compose_stacks/vars/main.yml`) and copied root `0755`:
+today the proxy stack's `fail2ban/seed-config.sh`, which linuxserver's init runs from `/custom-cont-init.d` only
+when it is executable, #153; the checkout's own mode is never used, and a new such script is added to that list
+in review, its bind mount `:ro`), renders `.env`
 (root, `0600`: `PUID`, `PGID` and `APPDATA` from the role, then `compose_stacks_env.<stack>`, a value that needs
 quoting single-quoted so Compose reads it literally; a key starting with `COMPOSE_` or `DOCKER_` is refused, as
 Compose may read such a variable from the project's `.env` to choose its files, project or daemon, with one

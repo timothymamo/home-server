@@ -772,6 +772,26 @@ compose_stacks_source_other_compose_files: >-
   {%- endfor -%}
   {%- endfor -%}
   {{ compose_stacks_found }}
+# The stack files a service executes directly rather than through an interpreter, by stack, as paths inside the
+# stack's folder: the role copies them 0755 and every other stack file 0644 (docs/design/compose-stacks.md). A
+# stack script run as `/bin/sh <script>` stays 0644; one a service runs only when it is executable is added here,
+# in review. The proxy stack's fail2ban seed: linuxserver's init (init-custom-files) runs a
+# /custom-cont-init.d script only when it is executable, and skips it otherwise (issue #153).
+compose_stacks_executable_files:
+  proxy:
+    - fail2ban/seed-config.sh
+# Every folder and file of each enabled stack's source folder (tasks/main.yml lists them on the controller), as
+# { stack, path inside the stack's folder, dir }, in path order, so a folder comes before what it holds.
+compose_stacks_source_entries: >-
+  {%- set compose_stacks_found = [] -%}
+  {%- for compose_stacks_result in compose_stacks_source_found.results | default([]) -%}
+  {%- set compose_stacks_root = compose_stacks_src ~ '/' ~ compose_stacks_result.compose_stacks_stack -%}
+  {%- for compose_stacks_file in compose_stacks_result.files | sort(attribute='path') -%}
+  {%- set _ = compose_stacks_found.append({'stack': compose_stacks_result.compose_stacks_stack,
+        'path': compose_stacks_file.path | relpath(compose_stacks_root), 'dir': compose_stacks_file.isdir}) -%}
+  {%- endfor -%}
+  {%- endfor -%}
+  {{ compose_stacks_found }}
 # The path of every secret file the role writes, under each enabled stack's secrets/ folder: names only, never
 # the content. Any other file there is removed.
 compose_stacks_mounted_file_paths: >-

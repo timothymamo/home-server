@@ -1,7 +1,8 @@
 ---
 # The compose_stacks role, the deployer (PRD #10, ADR 0011, docs/design/compose-stacks.md): for each stack of
 # compose_stacks_enabled, in order, it copies stacks/<stack>/ verbatim to compose_stacks_dir/<stack>/ (copy, never
-# template: a stack's files are plain Compose and may hold {{ }} of their own), renders its .env (root, 0600) and
+# template: a stack's files are plain Compose and may hold {{ }} of their own; root, 0644, but the files of
+# compose_stacks_executable_files, 0755), renders its .env (root, 0600) and
 # its secret files into its secrets/ folder (root, 0700, every other file there removed), then, with
 # compose_stacks_deploy on, creates the shared networks and brings the stacks up
 # with community.docker. It creates the appdata root and the allowlist's writable folder (PLEX_TRANSCODE_DIR),
@@ -360,19 +361,64 @@
   loop_control:
     loop_var: compose_stacks_stack
 
-# Verbatim: copy, never template. A file the repository no longer has stays until the stack is taken down.
-- name: Copy each enabled stack's files
-  ansible.builtin.copy:
-    src: "{{ compose_stacks_src }}/{{ compose_stacks_stack }}/"
-    dest: "{{ compose_stacks_dir }}/{{ compose_stacks_stack }}/"
-    owner: root
-    group: root
-    mode: "0644"
-    directory_mode: "0755"
+# Read on the controller, where the repository is: every folder and file of each enabled stack's source folder,
+# hidden ones too, copied one by one below so that the role, not the checkout, sets each file's mode.
+- name: List each enabled stack's source folders and files
+  ansible.builtin.find:
+    paths: "{{ compose_stacks_src }}/{{ compose_stacks_stack }}"
+    file_type: any
+    recurse: true
+    hidden: true
+  delegate_to: localhost
+  become: false
   loop: "{{ compose_stacks_enabled }}"
   loop_control:
     loop_var: compose_stacks_stack
-  register: compose_stacks_copied
+  register: compose_stacks_source_found
+
+- name: Create each enabled stack's folders
+  ansible.builtin.file:
+    path: "{{ compose_stacks_dir }}/{{ compose_stacks_entry.stack }}/{{ compose_stacks_entry.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ compose_stacks_source_entries | selectattr('dir') | list }}"
+  loop_control:
+    loop_var: compose_stacks_entry
+    label: "{{ compose_stacks_entry.stack }}/{{ compose_stacks_entry.path }}"
+
+# Verbatim: copy, never template. Root, 0644, but a file of compose_stacks_executable_files (vars/main.yml),
+# 0755: never the checkout's own mode. A file the repository no longer has stays until the stack is taken down.
+- name: Copy each enabled stack's files
+  ansible.builtin.copy:
+    src: "{{ compose_stacks_src }}/{{ compose_stacks_entry.stack }}/{{ compose_stacks_entry.path }}"
+    dest: "{{ compose_stacks_dir }}/{{ compose_stacks_entry.stack }}/{{ compose_stacks_entry.path }}"
+    owner: root
+    group: root
+    mode: >-
+      {{ '0755' if compose_stacks_entry.path in (compose_stacks_executable_files[compose_stacks_entry.stack]
+         | default([])) else '0644' }}
+  loop: "{{ compose_stacks_source_entries | rejectattr('dir') | list }}"
+  loop_control:
+    loop_var: compose_stacks_entry
+    label: "{{ compose_stacks_entry.stack }}/{{ compose_stacks_entry.path }}"
+  register: compose_stacks_files_copied
+
+# One result per enabled stack, in order, changed when a file of it was: the bring-up (deploy.yml) recreates the
+# containers of a stack whose copied files changed.
+- name: Record which enabled stacks' files changed
+  ansible.builtin.set_fact:
+    compose_stacks_copied:
+      results: >-
+        {%- set compose_stacks_found = [] -%}
+        {%- for compose_stacks_stack in compose_stacks_enabled -%}
+        {%- set _ = compose_stacks_found.append({'compose_stacks_stack': compose_stacks_stack,
+              'changed': compose_stacks_files_copied.results | default([])
+              | selectattr('compose_stacks_entry.stack', 'equalto', compose_stacks_stack)
+              | selectattr('changed') | list | length > 0}) -%}
+        {%- endfor -%}
+        {{ compose_stacks_found }}
 
 - name: Render each enabled stack's .env
   ansible.builtin.template:

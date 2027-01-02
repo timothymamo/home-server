@@ -143,6 +143,69 @@
       loop_control:
         label: "{{ item.path }}"
 
+    - name: Run systemd-analyze verify on each share's mount and automount unit
+      ansible.builtin.command:
+        argv:
+          - systemd-analyze
+          - verify
+          - "{{ item }}"
+      loop: "{{ verify_mount_unit_paths }}"
+      register: verify_systemd_analyze
+      changed_when: false
+      failed_when: false
+      loop_control:
+        label: "{{ item }}"
+
+    - name: No share's mount or automount unit shows a systemd ordering cycle
+      ansible.builtin.assert:
+        that:
+          - >-
+            ((item.stdout | default('')) ~ '\n' ~ (item.stderr | default('')))
+            is not search('(?i)ordering cycle')
+        fail_msg: >-
+          systemd-analyze verify reports an ordering cycle for {{ item.item }}: an automount unit is ordered
+          before local-fs.target by default, while the host reaches network-online.target only after
+          local-fs.target, so the .automount must not carry Wants= or After= network-online.target; output:
+          {{ (item.stdout | default('')) ~ '\n' ~ (item.stderr | default('')) }}
+      loop: "{{ verify_systemd_analyze.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Each share's automount unit carries no network-online.target ordering
+      ansible.builtin.assert:
+        that:
+          - >-
+            (verify_unit_contents[item.automount_unit].splitlines() | map('trim')
+             | select('match', '^(Wants|After)=')
+             | select('search', 'network-online[.]target') | list | length == 0)
+        fail_msg: >-
+          the mounts role must not put Wants= or After= network-online.target in {{ item.automount_unit }}:
+          an automount unit is ordered before local-fs.target by default while the host reaches
+          network-online.target only after local-fs.target, forming an ordering cycle; found
+          {{ verify_unit_contents[item.automount_unit].splitlines() | map('trim')
+             | select('match', '^(Wants|After)=') | list }}
+      loop: "{{ verify_mounts_shares }}"
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Each share's mount unit keeps the network-online.target ordering
+      ansible.builtin.assert:
+        that:
+          - >-
+            (verify_unit_contents[item.mount_unit].splitlines() | map('trim')
+             | select('match', '^Wants=.*network-online[.]target') | list | length > 0)
+          - >-
+            (verify_unit_contents[item.mount_unit].splitlines() | map('trim')
+             | select('match', '^After=.*network-online[.]target') | list | length > 0)
+        fail_msg: >-
+          the mounts role must keep Wants=network-online.target and After=network-online.target in
+          {{ item.mount_unit }} so a mount waits for the network; found
+          {{ verify_unit_contents[item.mount_unit].splitlines() | map('trim')
+             | select('match', '^(Wants|After)=') | list }}
+      loop: "{{ verify_mounts_shares }}"
+      loop_control:
+        label: "{{ item.path }}"
+
     - name: Stat the SMB credentials file
       ansible.builtin.stat:
         path: "{{ verify_smb_credentials_path }}"

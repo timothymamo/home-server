@@ -1,0 +1,82 @@
+---
+# Builds the starting state the mounts scenario's verify needs: Debian's systemd package, for systemd-analyze
+# verify only (the container still runs no systemd as PID 1, so the role skips daemon-reload and enabling), and a
+# TEST-ONLY stand-in for the host's network-online.target chain. On the host, network-online.target is reached
+# only after local-fs.target (through sysinit.target); a stand-in service with systemd's default dependencies is
+# ordered After=sysinit.target (and so after local-fs.target) and Before=network-online.target, and a drop-in
+# makes network-online.target Want it, so systemd-analyze verify sees the same ordering chain the host has. The
+# stand-in is fixture state in the container only and never a real unit.
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  vars:
+    mounts_standin_unit: /etc/systemd/system/molecule-network-standin.service
+    mounts_standin_dropin_dir: /etc/systemd/system/network-online.target.d
+    mounts_standin_dropin: /etc/systemd/system/network-online.target.d/molecule-standin.conf
+  tasks:
+    - name: Install Debian's systemd package for systemd-analyze verify
+      ansible.builtin.apt:
+        name:
+          - systemd
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Check that the systemd package provides systemd-analyze
+      ansible.builtin.stat:
+        path: /usr/bin/systemd-analyze
+      register: mounts_systemd_analyze
+
+    - name: The systemd package provides systemd-analyze
+      ansible.builtin.assert:
+        that:
+          - mounts_systemd_analyze.stat.exists
+          - mounts_systemd_analyze.stat.isreg
+        fail_msg: >-
+          the systemd package installed in the instance must provide /usr/bin/systemd-analyze for the
+          ordering-cycle check; found {{ mounts_systemd_analyze.stat | default({}) }}
+
+    - name: Ensure installing systemd left no /run/systemd/system the role would mistake for running systemd
+      ansible.builtin.file:
+        path: /run/systemd/system
+        state: absent
+
+    - name: Create the network-online.target drop-in directory
+      ansible.builtin.file:
+        path: "{{ mounts_standin_dropin_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Write the TEST-ONLY stand-in service reproducing the host's network-online ordering chain
+      ansible.builtin.copy:
+        content: |
+          # TEST ONLY (molecule/mounts prepare.yml): a stand-in ordered after sysinit.target, which is after
+          # local-fs.target on the host, and before network-online.target. No DefaultDependencies=no, so the
+          # service's default dependencies (After=sysinit.target) give it the host's ordering.
+          [Unit]
+          Description=molecule test-only network ordering stand-in
+          Before=network-online.target
+
+          [Service]
+          Type=oneshot
+          ExecStart=/bin/true
+
+          [Install]
+          WantedBy=network-online.target
+        dest: "{{ mounts_standin_unit }}"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Make network-online.target want the TEST-ONLY stand-in
+      ansible.builtin.copy:
+        content: |
+          # TEST ONLY (molecule/mounts prepare.yml): pulls the stand-in into network-online.target's ordering.
+          [Unit]
+          Wants=molecule-network-standin.service
+        dest: "{{ mounts_standin_dropin }}"
+        owner: root
+        group: root
+        mode: "0644"

@@ -5,7 +5,7 @@
 # a non-mapping entry; and an option whose leading key is reserved or starts with pass, cred or user (in any
 # case), or whose value is sec=none or an SMB1 vers=1.0/vers=1 (in any case), is refused, naming the key in
 # parentheses but never its value; reserved options include noperm, guest, posix, unix, cifsacl, modefromsid
-# and idsfromsid. The container has no systemd, so the role writes the unit files and the credentials file and
+# and idsfromsid. The container runs no systemd, so the role writes the unit files and the credentials file and
 # installs cifs-utils; mounting itself is not tested (ADR 0013).
 - name: Converge
   hosts: all

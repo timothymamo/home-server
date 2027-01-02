@@ -529,7 +529,7 @@
             | select('match', '^(pip|pip3|ansible-galaxy) ') | list | length == 0
           - >-
             (verify_bootstrap_files['/opt/bootstrap-test/results/verify-unverified-commit/git-verify.log'])
-            is search('GNUPGHOME=/etc/home-server/gnupg\b')
+            is search('GNUPGHOME=/etc/home-server/gnupg\\b')
           - >-
             verify_bootstrap_files['/opt/bootstrap-test/results/verify-unverified-commit/gnupg.exists']
             | trim == 'True'
@@ -661,10 +661,10 @@
           - verify_no_key_log.find('verify-commit HEAD') < verify_no_key_log.find('ansible-galaxy ')
           - >-
             verify_bootstrap_files['/opt/bootstrap-test/results/no-key/git-verify.log']
-            is search('GNUPGHOME=/etc/home-server/gnupg\b')
+            is search('GNUPGHOME=/etc/home-server/gnupg\\b')
           - >-
             verify_bootstrap_files['/opt/bootstrap-test/results/no-key/git-verify.log']
-            is search('(?m)git -C /var/lib/home-server/checkout verify-commit HEAD\s*$')
+            is search('(?m)git -C /var/lib/home-server/checkout verify-commit HEAD\\s*$')
         fail_msg: >-
           bootstrap.sh must verify the checkout's HEAD with git verify-commit under
           GNUPGHOME=/etc/home-server/gnupg after install_verify_keys and before pip and ansible-galaxy;
@@ -1265,7 +1265,7 @@
     - name: --pull runs systemd-run with WorkingDirectory=/ so its relative paths stay anchored at /
       ansible.builtin.assert:
         that:
-          - item.log is search('(?m)^-p\nWorkingDirectory=/\s*$')
+          - item.log is search('(?m)^-p\\nWorkingDirectory=/\\s*$')
         fail_msg: >-
           bootstrap.sh --pull must pass -p WorkingDirectory=/ to systemd-run, as the pull services set
           WorkingDirectory=/; systemd-run log was {{ item.log }}

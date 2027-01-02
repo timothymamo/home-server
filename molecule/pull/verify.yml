@@ -227,7 +227,7 @@
     - name: Both pull services set WorkingDirectory=/ so relative paths never depend on systemd's default
       ansible.builtin.assert:
         that:
-          - item is search('(?m)^WorkingDirectory=/\s*$')
+          - item is search('(?m)^WorkingDirectory=/\\s*$')
         fail_msg: >-
           both pull services must set WorkingDirectory=/ so no run inherits another working directory
       loop:
@@ -969,19 +969,30 @@
               command += ["commit", "-q", "--allow-empty", "-S", "-m", branch] if sign else \
                          ["commit", "-q", "--allow-empty", "-m", branch]
               run(command, extra_env={"GNUPGHOME": signing} if sign else None)
+              sha = run(["git", "-C", work, "rev-parse", "HEAD"]).decode("utf-8").strip()
               run(["git", "-C", work, "push", "-q", origin_url, branch])
-          commit("unsigned", False)
-          commit("signed", True)
+              return sha
+          print("unsigned=" + commit("unsigned", False))
+          print("signed=" + commit("signed", True))
       register: verify_git_verify_fixture
       changed_when: false
 
+    - name: Read the fixture commits' full SHAs to pass as version to the git module
+      ansible.builtin.set_fact:
+        verify_unsigned_commit_sha: >-
+          {{ verify_git_verify_fixture.stdout_lines | select('match', '^unsigned=')
+             | map('regex_replace', '^unsigned=', '') | first }}
+        verify_signed_commit_sha: >-
+          {{ verify_git_verify_fixture.stdout_lines | select('match', '^signed=')
+             | map('regex_replace', '^signed=', '') | first }}
+
     - name: The git module with verify_commit refuses an unsigned commit with git's verification error
       block:
-        - name: Check out the unsigned branch with git verify_commit enabled
+        - name: Check out the unsigned commit with git verify_commit enabled
           ansible.builtin.git:
             repo: file:///var/tmp/pull-verify-git-module/origin.git
             dest: /var/tmp/pull-verify-git-module/checkout-unsigned
-            version: unsigned
+            version: "{{ verify_unsigned_commit_sha }}"
             verify_commit: true
           environment:
             GNUPGHOME: /etc/home-server/gnupg
@@ -1000,11 +1011,11 @@
 
     - name: The git module with verify_commit refuses a commit signed by a key not in GNUPGHOME
       block:
-        - name: Check out the signed branch with the host keyring that lacks its key
+        - name: Check out the signed commit with the host keyring that lacks its key
           ansible.builtin.git:
             repo: file:///var/tmp/pull-verify-git-module/origin.git
             dest: /var/tmp/pull-verify-git-module/checkout-signed-untrusted
-            version: signed
+            version: "{{ verify_signed_commit_sha }}"
             verify_commit: true
           environment:
             GNUPGHOME: /etc/home-server/gnupg
@@ -1023,11 +1034,11 @@
 
     - name: The git module with verify_commit accepts a commit signed by a key in its GNUPGHOME
       block:
-        - name: Check out the signed branch with a scratch keyring that holds its key
+        - name: Check out the signed commit with a scratch keyring that holds its key
           ansible.builtin.git:
             repo: file:///var/tmp/pull-verify-git-module/origin.git
             dest: /var/tmp/pull-verify-git-module/checkout-signed-trusted
-            version: signed
+            version: "{{ verify_signed_commit_sha }}"
             verify_commit: true
           environment:
             GNUPGHOME: /var/tmp/pull-verify-git-module/trusted-gnupg
@@ -1049,11 +1060,20 @@
         that:
           - verify_unsigned_commit_rejected | default(false) | bool
           - >-
-            (verify_unsigned_commit_error | default('')) is search('(?i)(gpg|gpgme|verify|signature)')
+            (verify_unsigned_commit_error | default(''))
+            is search('(?i)(Failed to verify GPG signature|does not have a valid signature|no signature)')
+          - >-
+            verify_unsigned_commit_sha in (verify_unsigned_commit_error | default(''))
+          - >-
+            'not found' not in (verify_unsigned_commit_error | default('') | lower)
           - verify_signed_untrusted_commit_rejected | default(false) | bool
           - >-
             (verify_signed_untrusted_commit_error | default(''))
-            is search('(?i)(gpg|gpgme|verify|signature|public key)')
+            is search('(?i)(no public key|NO_PUBKEY|no signature|does not have a valid signature)')
+          - >-
+            verify_signed_commit_sha in (verify_signed_untrusted_commit_error | default(''))
+          - >-
+            'not found' not in (verify_signed_untrusted_commit_error | default('') | lower)
           - verify_signed_committed_accepted | default(false) | bool
         fail_msg: >-
           ansible.builtin.git with verify_commit: true must fail for an unsigned commit and for a commit signed

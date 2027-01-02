@@ -8,6 +8,11 @@
   refuses to start unless the locale's encoding is UTF-8, so the run never depends on the host's locale.
   --full: without it ansible-pull fetches depth=1 and the git module's `merge --ff-only origin/main` of the full
   clone bootstrap.sh made fails once main moves on; no --force, so local commits are never thrown away.
+  --verify-commit (D5, #26): the git module runs git verify-commit on the ref after it has checked it out, with
+  the keyring GNUPGHOME names (the pinned keys alone, never root's ~/.gnupg); a commit it cannot verify fails the
+  run before any playbook starts, and so does every later run while the ref's tip is that commit.
+  WorkingDirectory=/: ansible-pull's fetch runs before the commit is verified, and Ansible reads an ansible.cfg
+  from its working directory, so the run never starts inside the checkout, whose files are not yet verified.
 #}
 {% macro unit(description, only_if_changed) -%}
 # Managed by the home-server pull role (roles/pull): edits here are put back by the next run.
@@ -22,14 +27,16 @@ OnFailure=home-server-pull-failure.service
 Type=oneshot
 Environment=HOME_SERVER_PLAYBOOK={{ pull_playbook }}
 Environment=SOPS_AGE_KEY_FILE=/etc/home-server/age.key
+Environment=GNUPGHOME=/etc/home-server/gnupg
 Environment=LC_ALL=C.UTF-8
 EnvironmentFile=/etc/home-server/pull.env
+WorkingDirectory=/
 RuntimeDirectory=home-server
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 TimeoutStartSec={{ pull_run_timeout }}
 ExecStart=/usr/bin/flock /run/home-server/pull.lock /opt/home-server/venv/bin/ansible-pull \
-  --url "${HOME_SERVER_REPO}" --checkout "${HOME_SERVER_REF}" --full \
+  --url "${HOME_SERVER_REPO}" --checkout "${HOME_SERVER_REF}" --full --verify-commit \
   --directory /var/lib/home-server/checkout \
   --inventory inventories/home/hosts.yml --limit homeserver \
 {% if only_if_changed %}

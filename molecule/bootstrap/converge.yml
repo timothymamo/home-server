@@ -224,6 +224,16 @@
         - "{{ bootstrap_fixtures_dir }}"
         - "{{ bootstrap_results_dir }}"
 
+    # The container is a fresh image, not a host bootstrap.sh has prepared: install gnupg so the first step's
+    # keyring import and the key listing in verify.yml use the real gpg tool.
+    - name: Install gnupg for the first step's commit-verification keyring
+      ansible.builtin.apt:
+        name:
+          - gnupg
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
     - name: Copy the bootstrap script into the container
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../../bootstrap/bootstrap.sh"
@@ -258,6 +268,25 @@
         owner: root
         group: root
         mode: "0644"
+
+    - name: Create the fixture folder for the pull role's commit-signing key files
+      ansible.builtin.file:
+        path: "{{ bootstrap_fixtures_dir }}/pull-files"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Copy every commit-signing key file of the pull role for the stub's checkout
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "{{ bootstrap_fixtures_dir }}/pull-files/{{ item | basename }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ query('ansible.builtin.fileglob', playbook_dir ~ '/../../roles/pull/files/*.asc') | sort }}"
+      loop_control:
+        label: "{{ item | basename }}"
 
     - name: Copy the test stub into the container
       ansible.builtin.copy:

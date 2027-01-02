@@ -16,6 +16,9 @@
         pull_playbook: >-
           {{ pull_variable_case.pull_playbook
              | default(pull_variable_case_defaults.pull_playbook) }}
+        pull_verify_key_dir: >-
+          {{ pull_variable_case.pull_verify_key_dir
+             | default(pull_variable_case_defaults.pull_verify_key_dir) }}
 
     - name: Record that the pull role accepted the bad variable
       ansible.builtin.set_fact:

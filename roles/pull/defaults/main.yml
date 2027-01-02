@@ -15,6 +15,22 @@ pull_ref: main
 # HOME_SERVER_PLAYBOOK already in pull.env (playbooks/host.yml during a reinstall) is kept.
 pull_playbook: playbooks/site.yml
 
+# The keys a commit must be signed with for a pull service to apply it (ansible-pull --verify-commit, D5, #26):
+# the full fingerprints, 40 upper-case hex digits each, of the keys in roles/pull/files/*.asc, which the role
+# installs into the keyring /etc/home-server/gnupg and nothing else. One key today: GitHub's web-flow key, which
+# signs the commits GitHub creates (the merge of every PR), from https://github.com/web-flow.gpg. Two during a
+# rotation (docs/guides/ansible-pull.md): the role fails before it changes anything unless the key files hold
+# exactly these keys. bootstrap/bootstrap.sh pins the same list, which the bootstrap scenario checks.
+pull_verify_key_fingerprint:
+  - 968479A1AFF927E37D1A566BB5690EEEBB952194
+
+# The folder the role reads the commit-signing key files from, every *.asc in it, an absolute path; empty (the
+# default) is the role's own files/. Each file must hold public keys only, and together they must hold exactly
+# pull_verify_key_fingerprint. The tests point it at a folder of their own; bootstrap/bootstrap.sh always reads
+# the checkout's roles/pull/files. Empty rather than "{{ role_path }}/files": the role's first check renders
+# every host variable, where role_path is not defined.
+pull_verify_key_dir: ""
+
 # pull_interval and pull_run_timeout are time spans in the subset of systemd's syntax the role accepts: one or
 # more terms, each an integer and a unit, the terms written together or separated by spaces (30min, 2h,
 # 1h30min, 1h 30min). The units: us usec ms msec s sec second seconds m min minute minutes h hr hour hours
@@ -40,8 +56,8 @@ pull_collections_dir: /opt/home-server/collections
 pull_requirements_stamp: /var/lib/home-server/requirements.sha256
 
 # The command home-server-pull-failure.service runs when a pull service fails (D11: mail, through mailutils,
-# which the packages role installs, #6). It reads the message on its standard input: the failed unit's name
-# and the end of its journal. It runs as root through /bin/sh inside a single-quoted systemd argument: no
-# single quote, backslash or line break in it, and a literal % or $ is written %% or $$ (the role refuses any
-# other % or $, which systemd would expand itself).
+# which the packages role installs, #6). It reads the message on its standard input: the failed unit's name,
+# the commit the checkout holds, the pinned fingerprints, and the end of its journal. It runs as root through
+# /bin/sh inside a single-quoted systemd argument: no single quote, backslash or line break in it, and a literal
+# % or $ is written %% or $$ (the role refuses any other % or $, which systemd would expand itself).
 pull_notify_command: '/usr/bin/mail -s "home-server: an ansible-pull run failed" root'

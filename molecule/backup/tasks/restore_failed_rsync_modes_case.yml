@@ -105,6 +105,33 @@
       (setgid-file) so the stub's recorded copy modes are not vacuous; found
       {{ restore_failed_rsync_source_stats.results | map(attribute='stat') | list }}
 
+- name: Read the rendered backup.env and stat its exclude file for the failed-rsync case
+  ansible.builtin.slurp:
+    src: /etc/home-server/backup.env
+  register: restore_failed_rsync_backup_env
+  changed_when: false
+
+- name: Stat the exclude file named by backup.env for the failed-rsync case
+  ansible.builtin.stat:
+    path: /etc/home-server/backup-exclude
+  register: restore_failed_rsync_exclude_stat
+  changed_when: false
+
+- name: The failed-rsync restore reads a non-empty exclude file so it makes an exclude copy under /run
+  ansible.builtin.assert:
+    that:
+      - >-
+        'BACKUP_EXCLUDE_FILE=/etc/home-server/backup-exclude'
+        in (restore_failed_rsync_backup_env.content | b64decode).splitlines()
+      - restore_failed_rsync_exclude_stat.stat.exists
+      - restore_failed_rsync_exclude_stat.stat.isreg
+      - restore_failed_rsync_exclude_stat.stat.size > 0
+    fail_msg: >-
+      the failed-rsync case must run with BACKUP_EXCLUDE_FILE naming the non-empty
+      /etc/home-server/backup-exclude from backup.env, so the restore makes its temporary exclude copy under /run;
+      backup.env={{ (restore_failed_rsync_backup_env.content | b64decode).splitlines() }}, exclude stat={{
+      restore_failed_rsync_exclude_stat.stat | default({}) }}
+
 - name: Run the restore script with the rsync stub that fails after a partial copy
   ansible.builtin.command:
     argv:
@@ -123,6 +150,19 @@
   register: restore_failed_rsync_run
   changed_when: false
   failed_when: false
+
+- name: Find any restore exclude copy left under /run after the failed-rsync restore
+  ansible.builtin.command:
+    argv:
+      - find
+      - /run
+      - -maxdepth
+      - "1"
+      - -name
+      - home-server-restore-exclude.*
+      - -print
+  register: restore_failed_rsync_exclude_leftover
+  changed_when: false
 
 - name: List every entry below the failed-rsync target
   ansible.builtin.find:
@@ -176,3 +216,11 @@
       restore_failed_rsync_run.rc }}, recorded={{ restore_failed_rsync_mode_lines }}, stderr={{
       restore_failed_rsync_run.stderr }}, target entries={{
       restore_failed_rsync_entries | map(attribute='path') | list }}
+
+- name: The failed-rsync restore removes its exclude copy from /run through on_exit
+  ansible.builtin.assert:
+    that:
+      - restore_failed_rsync_exclude_leftover.stdout_lines | length == 0
+    fail_msg: >-
+      a restore whose rsync fails mid-copy must remove its temporary copy of the checked excludes under /run
+      through the EXIT trap; leftover entries={{ restore_failed_rsync_exclude_leftover.stdout_lines }}

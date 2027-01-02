@@ -1,0 +1,50 @@
+---
+# One unset BACKUP_EXCLUDE_FILE case: writes backup.env without the key (or with an empty value), removes that
+# case's target, runs the restore without BACKUP_EXCLUDE_FILE in the call's environment and records its result.
+- name: Set the backup.env content for the exclude case {{ restore_exclude_unset_c.name }}
+  ansible.builtin.set_fact:
+    restore_exclude_unset_env_content: >-
+      {{ ((restore_exclude_unset_env_lines
+           + (['BACKUP_EXCLUDE_FILE='] if restore_exclude_unset_c.empty_key else []))
+          | join('\n')) ~ '\n' }}
+
+- name: Write backup.env for the exclude case {{ restore_exclude_unset_c.name }}
+  ansible.builtin.copy:
+    content: "{{ restore_exclude_unset_env_content }}"
+    dest: /etc/home-server/backup.env
+    owner: root
+    group: root
+    mode: "0600"
+  changed_when: false
+
+- name: Remove the unset exclude target for the case {{ restore_exclude_unset_c.name }}
+  ansible.builtin.file:
+    path: "/var/tmp/backup-test/restore/exclude-unset/target-{{ restore_exclude_unset_c.name }}"
+    state: absent
+  changed_when: false
+
+- name: Run the restore script with the backup.env for the case {{ restore_exclude_unset_c.name }}
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/home-server-restore
+      - /var/tmp/backup-test/restore/exclude-unset/source
+  environment:
+    BACKUP_RESTORE_TARGET: >-
+      /var/tmp/backup-test/restore/exclude-unset/target-{{ restore_exclude_unset_c.name }}
+    BACKUP_RESTORE_OWNER: "3000"
+    BACKUP_RESTORE_GROUP: "3001"
+    BACKUP_RESTORE_MARKER: /var/tmp/backup-test/restore/exclude-unset/restore-pending
+    BACKUP_RESTORE_EXCEPTIONS_FILE: /var/tmp/backup-test/restore/exclude-unset/exceptions
+    BACKUP_RESTORE_EXECUTABLES_FILE: /var/tmp/backup-test/restore/exclude-unset/executables
+    BACKUP_LOG_DIR: /var/tmp/backup-test/restore/exclude-unset/logs
+  register: restore_exclude_unset_run
+  changed_when: false
+  failed_when: false
+
+- name: Record the unset exclude run result for the case {{ restore_exclude_unset_c.name }}
+  ansible.builtin.set_fact:
+    restore_exclude_unset_runs: >-
+      {{ (restore_exclude_unset_runs | default([]))
+         + [{'name': restore_exclude_unset_c.name,
+             'rc': restore_exclude_unset_run.rc,
+             'stderr': restore_exclude_unset_run.stderr}] }}

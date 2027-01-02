@@ -476,9 +476,13 @@ write_window_rules() {
   # is gone since, or is no longer a folder (renamed or moved away, removed, or replaced by a symlink or a file),
   # gets no + rule, so the parent's P rules keep its copy at the destination (a + rule ahead of them would let
   # --delete remove it) and the next night's pass 1 deals with it. Checked with -L first, following no symlink.
+  # A changed folder dropped before the second listing is skipped the same way even if it is a real folder again
+  # (removed or renamed and recreated by a service not stopped): its unchanged names got no - rule, so a + rule
+  # would let --delete remove their copies. Its changed descendants are then not reached either, their + rules
+  # needing it entered: the next night's pass 1 copies them.
   for folder in "${entered_order[@]+"${entered_order[@]}"}"; do
     path="${src}/${folder}"
-    if [ -L "${path}" ] || [ ! -d "${path}" ]; then
+    if [ -n "${dropped["${path}"]+set}" ] || [ -L "${path}" ] || [ ! -d "${path}" ]; then
       if [ -z "${dropped["${path}"]+set}" ]; then
         log "the folder $(printf '%q' "${path}") is gone or no longer a folder since the listing of the changed files: the stopped-window copy leaves its copy, the next run copies what it held"
       fi

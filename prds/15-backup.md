@@ -99,7 +99,8 @@ that passed the checks by mistake cannot empty the share.
   --max-delete` and the filter merge file, and no `rsync` runs after the restarts (issue #155, issue #174).
 - [x] Given a file removed from a folder after pass 1 copied it, then the stopped-window copy deletes its copy;
   given a file only at the destination in a folder unchanged since pass 1, then it stays: the stopped-window
-  copy deletes only in the folders that changed and never walks the share (issue #174).
+  copy deletes only in the folders that changed, never enters a folder with no changed name in or under it and
+  never walks the share's whole tree (issue #174).
 - [x] Given `BACKUP_QUIESCE_MAX` and a stopped-window copy still running after that many seconds from the first
   stop, then the script stops it, restarts the services, logs a line naming `BACKUP_QUIESCE_MAX`, removes its
   temporary files and exits non-zero; given a value that is not a whole number of at least 1, then it refuses
